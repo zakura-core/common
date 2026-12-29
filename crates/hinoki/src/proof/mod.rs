@@ -9,6 +9,14 @@ mod keygen;
 pub use keygen::KeygenOptions;
 mod proof_encoding;
 mod prover;
+
+// Both synthesis paths submit their assembled witness here. Tests also check
+// that the direct evaluation agrees with the prover on that same witness.
+#[cfg(feature = "test-check")]
+use crate::testing::CircuitChecker as Prover;
+#[cfg(not(feature = "test-check"))]
+use HinokiKey as Prover;
+
 pub(super) mod reductions;
 #[cfg(test)]
 mod tests;

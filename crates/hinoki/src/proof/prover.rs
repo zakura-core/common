@@ -17,7 +17,8 @@ use halo2_proofs::plonk::{
 };
 
 use super::{
-    HinokiKey, HinokiProof, TRANSCRIPT_TAG, open_claim, opening_row_factors, opening_weights,
+    HinokiKey, HinokiProof, Prover, TRANSCRIPT_TAG, open_claim, opening_row_factors,
+    opening_weights,
     reductions::{masked_pallas, sumcheck::grind},
 };
 
@@ -61,7 +62,7 @@ impl HinokiKey {
                 && self.accepts_instance(instance)
             {
                 let witness = self.witness_beside_synthesis(instance, inputs, synthesize)?;
-                return self.prove_witness(instance, witness);
+                return Prover::prove_witness(self, instance, witness);
             }
         }
         self.prove_with_advice(instance, inputs, synthesize()?)
@@ -130,17 +131,10 @@ impl HinokiKey {
         let witness = self
             .relation
             .witness_from_advice(instance, inputs, advice)?;
-        self.prove_witness(instance, witness)
+        Prover::prove_witness(self, instance, witness)
     }
 
-    fn prove_witness(&self, instance: &[&[Fp]], witness: Witness) -> Result<HinokiProof, String> {
-        #[cfg(feature = "test-check")]
-        return crate::testing::cross_check(self, instance, witness, Self::prove_assembled);
-        #[cfg(not(feature = "test-check"))]
-        self.prove_assembled(instance, witness)
-    }
-
-    fn prove_assembled(
+    pub(crate) fn prove_witness(
         &self,
         instance: &[&[Fp]],
         (mut witness, values, operands): Witness,

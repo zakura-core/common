@@ -56,20 +56,19 @@ impl CircuitChecker<'_> {
         let witness = relation.witness_from_advice(instance, &inputs, advice)?;
         relation.check_witness(&witness, instance)
     }
-}
 
-/// Compare every real proof in the test build with the direct check.
-pub(crate) fn cross_check(
-    key: &HinokiKey,
-    instance: &[&[Fp]],
-    witness: Witness,
-    prove: impl FnOnce(&HinokiKey, &[&[Fp]], Witness) -> Result<HinokiProof, String>,
-) -> Result<HinokiProof, String> {
-    let checked = key.relation.check_witness(&witness, instance);
-    // A device can also fail for want of memory or randomness.
-    let device = crate::lowmem::active();
-    let proved = prove(key, instance, witness);
-    let agree = checked.is_ok() == proved.is_ok() || (device && proved.is_err());
-    assert!(agree, "check: {checked:?}, proof: {:?}", proved.map(|_| ()));
-    proved
+    /// Compare every real proof in the test build with the direct check.
+    pub(crate) fn prove_witness(
+        key: &HinokiKey,
+        instance: &[&[Fp]],
+        witness: Witness,
+    ) -> Result<HinokiProof, String> {
+        let checked = key.relation.check_witness(&witness, instance);
+        // A device can also fail for want of memory or randomness.
+        let device = crate::lowmem::active();
+        let proved = key.prove_witness(instance, witness);
+        let agree = checked.is_ok() == proved.is_ok() || (device && proved.is_err());
+        assert!(agree, "check: {checked:?}, proof: {:?}", proved.map(|_| ()));
+        proved
+    }
 }
