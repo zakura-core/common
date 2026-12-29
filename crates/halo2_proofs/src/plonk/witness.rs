@@ -24,7 +24,9 @@ struct WitnessCollection<'a, F: Field, Storage> {
     _marker: core::marker::PhantomData<F>,
 }
 
-/// What a collection knows of where the circuit's regions go.
+/// What a collection knows of where the circuit's regions go. Only a build
+/// with `std` remembers them, so each build makes some of these and not others.
+#[allow(dead_code)]
 enum Placement<'a> {
     /// Nothing, and it does not listen.
     Unknown,
