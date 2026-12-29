@@ -68,7 +68,13 @@ impl Layout {
         let mut available = Vec::with_capacity(PAD_WORDS);
         for lane in 0..self.final_lanes {
             available.clear();
-            available.extend((0..PAD_WORDS).filter(|i| i % self.final_lanes != lane));
+            // Keep the eligible pads in index order, skipping this lane.
+            let mut start = 0;
+            for skip in (lane..PAD_WORDS).step_by(self.final_lanes) {
+                available.extend(start..skip);
+                start = skip + 1;
+            }
+            available.extend(start..PAD_WORDS);
             let first = PAD_WORDS + lane;
             for (i, pos) in (first..end).step_by(self.final_lanes).enumerate() {
                 let remaining = available.len().checked_sub(i).filter(|&n| n > 0)?;
