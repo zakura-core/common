@@ -173,13 +173,15 @@ fn bit_sumcheck_dense(
         let coefficients = prefetched_coeffs.take().unwrap_or_else(|| {
             let tables = &combined;
             #[cfg(feature = "multicore")]
-            if crate::binary_field::opt_f_enabled() && use_table_par(tables.len(), row_len) {
+            if use_table_par(tables.len(), row_len) {
+                // Each table stays on one worker, so the blocks of a table
+                // are not shared out again.
                 return tables
                     .par_iter()
                     .zip(&rows)
                     .map(|(table, weights)| match &packed {
                         Some(lookup) => table.packed_round(weights, point.len(), lookup),
-                        None => table.round(weights),
+                        None => table.round_on_worker(weights),
                     })
                     .the_best_reduce(|| [F::ZERO; 2], sum_pair);
             }
@@ -210,10 +212,17 @@ fn bit_sumcheck_dense(
         // Bind the row tables and sum the next round in one pass. The round
         // that ends the packed rounds takes the path below, which unpacks
         // the tables and materializes the prepared binary columns.
-        if crate::binary_field::opt_f_enabled() && row_len > 2 {
+        // Without the field kernels the fused pass is worth its single worker
+        // per table only when the tables are shared out.
+        #[cfg(feature = "multicore")]
+        let fuse_dense = use_table_par(combined.len(), row_len);
+        #[cfg(not(feature = "multicore"))]
+        let fuse_dense = false;
+        let kernels = crate::binary_field::opt_f_enabled();
+        if (kernels || fuse_dense) && row_len > 2 {
             let tables = &mut combined;
             let next_round = point.len();
-            if next_round < PACKED_ROW_ROUNDS {
+            if kernels && next_round < PACKED_ROW_ROUNDS {
                 let lookup = BitLinearMap::new(&equality_table(&point)).into_first_table();
                 let next_half = row_len / 2;
                 let width = 1 << next_round;
@@ -729,37 +738,19 @@ fn message_round(
 }
 
 fn round(values: &[F], weights: &[F]) -> [F; 2] {
-    if crate::binary_field::opt_f_enabled() {
-        #[cfg(feature = "multicore")]
-        {
-            const BLOCK: usize = 1 << 11;
-            if crate::multicore::current_num_threads() > 1 && values.len() > BLOCK {
-                return values
-                    .par_chunks(BLOCK)
-                    .zip(weights.par_chunks(BLOCK))
-                    .map(|(v, w)| binary_field::sumcheck_dot_round(v, w))
-                    .the_best_reduce(|| [F::ZERO; 2], sum_pair);
-            }
-        }
-        return binary_field::sumcheck_dot_round(values, weights);
-    }
-    const BLOCK: usize = 1 << 10;
     #[cfg(feature = "multicore")]
-    let blocks = values.par_chunks(BLOCK).zip(weights.par_chunks(BLOCK));
-    #[cfg(not(feature = "multicore"))]
-    let blocks = values.chunks(BLOCK).zip(weights.chunks(BLOCK));
-    blocks
-        .map(|(values, weights)| {
-            let mut endpoint = ProductSum::default();
-            let mut quadratic = ProductSum::default();
-            let (pairs, _) = values.as_chunks::<2>();
-            for (a, b) in pairs.iter().zip(weights.as_chunks::<2>().0) {
-                endpoint.add(a[0], b[0]);
-                quadratic.add(a[0] + a[1], b[0] + b[1]);
-            }
-            [endpoint.sum(), quadratic.sum()]
-        })
-        .the_best_reduce(|| [F::ZERO; 2], sum_pair)
+    {
+        // A shorter table costs less to sum than to hand to the workers.
+        const BLOCK: usize = 1 << 11;
+        if crate::multicore::current_num_threads() > 1 && values.len() > BLOCK {
+            return values
+                .par_chunks(BLOCK)
+                .zip(weights.par_chunks(BLOCK))
+                .map(|(v, w)| binary_field::sumcheck_dot_round(v, w))
+                .the_best_reduce(|| [F::ZERO; 2], sum_pair);
+        }
+    }
+    binary_field::sumcheck_dot_round(values, weights)
 }
 
 fn sum_pair([a, b]: [F; 2], [c, d]: [F; 2]) -> [F; 2] {
@@ -800,6 +791,15 @@ impl<'a> RowWitness<'a> {
             };
         }
         Self::Dense(combine_columns(shape, weights, witness))
+    }
+
+    /// [`Self::round`] for a caller that shares the tables out itself.
+    #[cfg(feature = "multicore")]
+    fn round_on_worker(&self, weights: &[F]) -> [F; 2] {
+        match self {
+            Self::Dense(values) => binary_field::sumcheck_dot_round(values, weights),
+            Self::Packed { .. } => self.round(weights),
+        }
     }
 
     fn round(&self, weights: &[F]) -> [F; 2] {
