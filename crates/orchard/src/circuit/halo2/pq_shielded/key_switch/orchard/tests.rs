@@ -250,8 +250,9 @@ enum Edit {
     Scope(usize),
     /// The note was sent with another ephemeral key.
     EphemeralKey(usize),
-    /// The input and the next one have each other's paths.
-    Paths(usize),
+    /// The input and the next one have each other's places in the tree. Neither has a value
+    /// if the flag is set.
+    Paths(usize, bool),
     /// One sibling on the path differs.
     Sibling(usize, usize),
     /// A public input is one more than it should be: an anchor limb, what an input reveals,
@@ -274,7 +275,9 @@ fn the_constraints_take_a_spend_exactly_if_it_is_true() {
         Just(Edit::Nothing).boxed(),
         input().prop_map(Edit::Scope).boxed(),
         input().prop_map(Edit::EphemeralKey).boxed(),
-        input().prop_map(Edit::Paths).boxed(),
+        (input(), any::<bool>())
+            .prop_map(|(i, empty)| Edit::Paths(i, empty))
+            .boxed(),
         (input(), 0..DEPTH)
             .prop_map(|(i, level)| Edit::Sibling(i, level))
             .boxed(),
@@ -289,6 +292,7 @@ fn the_constraints_take_a_spend_exactly_if_it_is_true() {
             Edit::Scope(i) | Edit::EphemeralKey(i) => values[i] = values[i].max(1),
             // Without a value in the spend, any anchor will do.
             Edit::Public(..) => values[0] = values[0].max(1),
+            Edit::Paths(i, true) => (values[i], values[(i + 1) % NOTES]) = (0, 0),
             _ => {}
         }
         let mut fixture = Fixture::new(values);
@@ -307,11 +311,15 @@ fn the_constraints_take_a_spend_exactly_if_it_is_true() {
                 inputs[i].epk = Value::known(pallas::Affine::generator());
                 false
             }
-            Edit::Paths(i) => {
+            Edit::Paths(i, _) => {
                 let next = (i + 1) % NOTES;
-                let path = inputs[i].path.take();
-                inputs[i].path = inputs[next].path.take();
-                inputs[next].path = path;
+                let mut path = inputs[i].path.take().unwrap();
+                let other = inputs[next].path.as_mut().unwrap();
+                core::mem::swap(&mut path, other);
+                // The Pallas relation takes the root from the leaf in the path, and the binary
+                // relation from the note. They differ unless each note keeps its own leaf.
+                core::mem::swap(&mut path.leaf, &mut other.leaf);
+                inputs[i].path = Some(path);
                 values[i] == 0 && values[next] == 0
             }
             Edit::Sibling(i, level) => {
