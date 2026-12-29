@@ -153,10 +153,22 @@ impl KeygenOptions {
             };
             let field = || {
                 let data = assembled()?;
+                // The workers have the binary circuit, and then what the
+                // key needs of it alone. Until that is made the key may
+                // wait for them longer than for this thread, which then
+                // asks nothing more of them.
+                let workers_are_free = || one || part.get().is_some();
+                let shape = instance_shape.clone();
+                let field = FieldSide::compile_beside(
+                    &data,
+                    shape,
+                    bindings,
+                    Some(self),
+                    &workers_are_free,
+                );
                 // A failure here is found again below, after the errors that
                 // `compile` reports first.
-                let mut field =
-                    FieldSide::compile(&data, instance_shape.clone(), bindings, Some(self)).ok();
+                let mut field = field.ok();
                 // What the field side has no more use for takes
                 // milliseconds to free, and the key waits for this thread
                 // unless the binary circuit takes longer. It is freed once
