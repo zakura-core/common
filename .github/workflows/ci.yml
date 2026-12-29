@@ -1781,14 +1781,10 @@ jobs:
       - name: Verify working directory is clean
         run: git diff --exit-code
 
-  librustzcash-configurations:
-    name: >-
-      ${{ needs.changes.outputs.librustzcash == 'true' &&
-          'librustzcash subset / Configuration checks' ||
-          'PQ shielded / Transaction proof checks' }}
+  pq-transaction-proofs:
+    name: PQ shielded / Transaction proof checks
     needs: changes
-    # Hinoki also needs the end-to-end PQ shielded checks and the full
-    # feature compile check. The other configurations are librustzcash checks.
+    # Hinoki also needs the transaction proofs and full feature compile check.
     if: needs.changes.outputs.librustzcash == 'true' || needs.changes.outputs.hinoki == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 60
@@ -1797,8 +1793,10 @@ jobs:
         with:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@ca36e3307eb02aaffd8a9268ae90e586fd4f461e # zizmor: ignore[impostor-commit,ref-version-mismatch] -- pinned 1.97.0; action uses orphan commits
+      - name: Restore Rust build caches
+        uses: ./.github/actions/rust-cache
         with:
-          components: clippy
+          key: pq-transaction-proofs
       - name: Check PQ shielded verification dependencies
         run: |
           cargo +1.97.0 check -p zakura-primitives --locked --lib --no-default-features --features pq-shielded-verification
@@ -1818,31 +1816,58 @@ jobs:
           cargo +1.97.0 test --release -p zakura-primitives --locked --lib
           --features pq-shielded-transaction
           -- ironwood_joinsplit::proofs sapling_withdrawal::proofs
+      - name: Check all supported backend features
+        if: ${{ !cancelled() }}
+        run: >-
+          cargo +1.97.0 check
+          -p zakura-address
+          -p zakura-keys
+          -p zakura-primitives
+          -p zakura-protocol
+          -p zakura-proofs
+          -p zakura-transparent
+          -p zakura-zcash-script
+          -p zakura-zip321
+          --all-targets
+          --features "$(python3 .github/scripts/supported_features.py zakura-address zakura-keys zakura-primitives zakura-protocol zakura-proofs zakura-transparent zakura-zcash-script zakura-zip321)"
+
+  librustzcash-configurations:
+    name: librustzcash subset / Configuration checks
+    needs: changes
+    if: needs.changes.outputs.librustzcash == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@ca36e3307eb02aaffd8a9268ae90e586fd4f461e # zizmor: ignore[impostor-commit,ref-version-mismatch] -- pinned 1.97.0; action uses orphan commits
+        with:
+          components: clippy
+      - name: Restore Rust build caches
+        uses: ./.github/actions/rust-cache
+        with:
+          key: librustzcash-configurations
       - name: Check node construction without wallet derivation
-        if: needs.changes.outputs.librustzcash == 'true'
         run: >-
           cargo +1.97.0 check -p zakura-primitives --locked --lib
           --no-default-features --features backend-halo2,std,circuits,multicore
       - name: Test coinbase construction without wallet derivation
-        if: needs.changes.outputs.librustzcash == 'true'
         run: >-
           cargo +1.97.0 test -p zakura-primitives --locked --lib
           --no-default-features --features backend-halo2,std,circuits,multicore
           transaction::builder::coinbase_tests
       - name: Check Sapling dummy notes without wallet derivation
-        if: needs.changes.outputs.librustzcash == 'true'
         run: >-
           cargo +1.97.0 test -p zakura-sapling-crypto --locked --lib
           --no-default-features --features std,circuit,multicore
           dummy_note_derivation_and_randomness_are_unchanged
       - name: Test keys without indexed ZIP 32 addresses
-        if: needs.changes.outputs.librustzcash == 'true'
         run: >-
           cargo +1.97.0 test -p zakura-keys --locked --lib
           --no-default-features
           --features backend-halo2,std,orchard,sapling,transparent-inputs,unstable,test-dependencies
       - name: Check no-default-features
-        if: needs.changes.outputs.librustzcash == 'true'
         run: >-
           cargo +1.97.0 check
           -p zakura-address
@@ -1857,7 +1882,7 @@ jobs:
           --no-default-features
           --features zakura-keys/backend-halo2,zakura-primitives/backend-halo2
       - name: Check transparent-inputs-only
-        if: ${{ !cancelled() && needs.changes.outputs.librustzcash == 'true' }}
+        if: ${{ !cancelled() }}
         run: >-
           cargo +1.97.0 check
           -p zakura-address
@@ -1873,7 +1898,7 @@ jobs:
           --features zakura-keys/backend-halo2,zakura-primitives/backend-halo2
           --features zakura-keys/transparent-inputs,zakura-primitives/transparent-inputs
       - name: Check transparent-key-encoding-only
-        if: ${{ !cancelled() && needs.changes.outputs.librustzcash == 'true' }}
+        if: ${{ !cancelled() }}
         run: >-
           cargo +1.97.0 check
           -p zakura-address
@@ -1889,7 +1914,7 @@ jobs:
           --features zakura-keys/backend-halo2,zakura-primitives/backend-halo2
           --features zakura-keys/transparent-key-encoding
       - name: Check Sapling-only
-        if: ${{ !cancelled() && needs.changes.outputs.librustzcash == 'true' }}
+        if: ${{ !cancelled() }}
         run: >-
           cargo +1.97.0 check
           -p zakura-address
@@ -1905,7 +1930,7 @@ jobs:
           --features zakura-keys/backend-halo2,zakura-primitives/backend-halo2
           --features zakura-keys/sapling,zakura-primitives/circuits
       - name: Check Orchard
-        if: ${{ !cancelled() && needs.changes.outputs.librustzcash == 'true' }}
+        if: ${{ !cancelled() }}
         run: >-
           cargo +1.97.0 check
           -p zakura-address
@@ -1920,22 +1945,8 @@ jobs:
           --no-default-features
           --features zakura-keys/backend-halo2,zakura-primitives/backend-halo2
           --features zakura-keys/orchard,zakura-primitives/circuits
-      - name: Check all supported backend features
-        if: ${{ !cancelled() }}
-        run: >-
-          cargo +1.97.0 check
-          -p zakura-address
-          -p zakura-keys
-          -p zakura-primitives
-          -p zakura-protocol
-          -p zakura-proofs
-          -p zakura-transparent
-          -p zakura-zcash-script
-          -p zakura-zip321
-          --all-targets
-          --features "$(python3 .github/scripts/supported_features.py zakura-address zakura-keys zakura-primitives zakura-protocol zakura-proofs zakura-transparent zakura-zcash-script zakura-zip321)"
       - name: Clippy each feature of each imported crate
-        if: ${{ !cancelled() && needs.changes.outputs.librustzcash == 'true' }}
+        if: ${{ !cancelled() }}
         shell: bash
         run: |
           for package in zakura-keys zakura-primitives zakura-protocol zakura-proofs zakura-zip321; do
@@ -1957,13 +1968,13 @@ jobs:
               done
           done
       - name: Install beta Clippy
-        if: ${{ !cancelled() && needs.changes.outputs.librustzcash == 'true' }}
+        if: ${{ !cancelled() }}
         continue-on-error: true
         uses: dtolnay/rust-toolchain@482f49bd06e5fc9083e4fd71e1327793b1c839fe # zizmor: ignore[impostor-commit,ref-version-mismatch] -- pinned beta; action uses orphan commits
         with:
           components: clippy
       - name: Clippy on beta
-        if: ${{ !cancelled() && needs.changes.outputs.librustzcash == 'true' }}
+        if: ${{ !cancelled() }}
         continue-on-error: true
         run: >-
           cargo +beta clippy
@@ -2063,6 +2074,7 @@ jobs:
       - librustzcash-test
       - pq-model-test
       - check-pq-payments
+      - pq-transaction-proofs
       - librustzcash-configurations
       - librustzcash-no-std
     runs-on: ubuntu-latest
@@ -2114,6 +2126,7 @@ jobs:
             librustzcash-test,
             pq-model-test,
             check-pq-payments,
+            pq-transaction-proofs,
             librustzcash-configurations,
             librustzcash-no-std
 
