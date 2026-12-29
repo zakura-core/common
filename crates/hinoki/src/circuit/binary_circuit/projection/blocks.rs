@@ -1649,21 +1649,62 @@ impl Plan {
     /// The position in the gate sumcheck of each product's gate, in the order
     /// of the product sumcheck.
     pub(crate) fn product_gates(&self) -> Vec<u32> {
-        let mut offsets = HashMap::<_, Vec<u32>>::new();
-        let mut gates = vec![0; self.products];
+        use crate::multicore::prelude::*;
+
+        // The blocks that write positions, each with the number of its shape
+        // among the distinct ones.
+        let mut numbers = HashMap::new();
+        let mut shapes = Vec::new();
+        let mut writers = Vec::new();
         for (i, block) in self.blocks.iter().enumerate() {
             let at = self.position(i);
             if at.lane != 0 {
                 continue;
             }
-            let offsets = offsets
-                .entry(Arc::as_ptr(&block.shape))
-                .or_insert_with(|| block.shape.product_gates());
-            for (lanes, &offset) in gates[at.product..].chunks_mut(at.width).zip(&*offsets) {
+            let shape = *numbers.entry(Arc::as_ptr(&block.shape)).or_insert_with(|| {
+                shapes.push(&block.shape);
+                shapes.len() - 1
+            });
+            writers.push((at, shape));
+        }
+        let offsets: Vec<Vec<u32>> = shapes
+            .into_par_iter()
+            .map(|shape| shape.product_gates())
+            .collect();
+        let write = |gates: &mut [u32], at: super::aligned::Position, offsets: &[u32]| {
+            for (lanes, &offset) in gates.chunks_mut(at.width).zip(offsets) {
                 let first = at.gate + offset as usize * at.width;
                 for (gate, position) in lanes.iter_mut().zip(first..) {
                     *gate = position as u32;
                 }
+            }
+        };
+
+        // Blocks write disjoint ranges, so workers can share the table once
+        // it is cut at their bounds.
+        let mut gates = vec![0; self.products];
+        writers.sort_unstable_by_key(|(at, _)| at.product);
+        let mut parts = Vec::with_capacity(writers.len());
+        let mut rest = gates.as_mut_slice();
+        let mut end = 0;
+        for &(at, shape) in &writers {
+            let len = offsets[shape].len() * at.width;
+            if at.product < end || len > rest.len() - (at.product - end) {
+                parts.clear();
+                break;
+            }
+            let (part, tail) = std::mem::take(&mut rest)[at.product - end..].split_at_mut(len);
+            parts.push((part, at, shape));
+            rest = tail;
+            end = at.product + len;
+        }
+        if parts.len() == writers.len() {
+            parts
+                .into_par_iter()
+                .for_each(|(part, at, shape)| write(part, at, &offsets[shape]));
+        } else {
+            for (at, shape) in writers {
+                write(&mut gates[at.product..], at, &offsets[shape]);
             }
         }
         gates
