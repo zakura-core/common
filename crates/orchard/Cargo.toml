@@ -118,7 +118,7 @@ recovery-circuit = ["closed-pool-recovery", "test-dependencies"]
 closed-pool-verification = ["pq-shielded-proofs", "dep:jubjub", "dep:sapling"]
 closed-pool-recovery = ["closed-pool-verification", "circuit", "sapling/wallet", "dep:zip32"]
 # Transactions need the proof implementation without the generated benchmark fixtures.
-pq-shielded-proofs = ["backend-halo2", "verifier", "dep:blake2s_simd", "dep:hinoki", "hardware-wallet", "orchard-legacy/hinoki-temporary-products"]
+pq-shielded-proofs = ["backend-halo2", "verifier", "dep:blake2s_simd", "dep:hinoki", "hardware-wallet", "orchard-legacy/hinoki"]
 # Existing consumers still select this feature name.
 recovery-proofs = ["pq-shielded-proofs"]
 # The key switch authorization prover a hardware wallet runs without `std`, with the
