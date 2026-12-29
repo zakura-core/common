@@ -682,11 +682,13 @@ mod tests {
                     let (state, literals) = prefix.parts();
                     let again = Prefix::from_parts(state, literals).unwrap();
                     again.literal_slots(&circuit, &mut suffix, fixed_zero);
-                    // Every literal of an address that came before has its slot.
+                    // The first two addresses each have a literal that no
+                    // address before them has. The others have none: the
+                    // level 3 has the set bits of the levels 1 and 2.
                     let literals = (suffix.iter().enumerate())
                         .filter(|(i, bit)| bit.constant_value().is_some() && !fixed_zero(i / 8))
                         .count();
-                    assert_eq!(literals == 0, matches!(call, 2 | 4), "call {call}");
+                    assert_eq!(literals == 0, call >= 2, "call {call}");
                 }
                 suffix.extend((0..NODES * 8).map(|_| circuit.input().unwrap()));
                 let digest = prefix
@@ -696,7 +698,8 @@ mod tests {
             }
             let circuit = circuit.build().unwrap();
             let inputs: Vec<_> = (0..circuit.input_count()).map(|i| i % 3 == 0).collect();
-            (digests, circuit.bit_count(), circuit.evaluate(&inputs).unwrap())
+            let witness = circuit.evaluate(&inputs).unwrap();
+            (digests, circuit.bit_count(), witness)
         };
         assert_eq!(build(false), build(true));
         assert!(Prefix::<32>::from_parts(&[], 0).is_none());
