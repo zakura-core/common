@@ -179,6 +179,16 @@ struct Scratch {
     key: Vec<u8>,
     /// The cells of the gate in order, each above its number.
     order: Vec<u64>,
+    /// What the table of compiled shapes answered when this scratch asked
+    /// it, by what it was asked with. The table is behind a lock that all
+    /// workers take, and a worker that waits for it sleeps: with more
+    /// workers than processors that are free, asking for every gate took
+    /// longer than compiling the shapes. A scratch is used with one table.
+    asked: HashMap<
+        Vec<u8>,
+        Option<alloc::sync::Arc<CompiledShape>>,
+        crate::circuit::binary_circuit::FormBuild,
+    >,
 }
 
 /// What the compiler does with a gate, worked out ahead of the compiler's
@@ -1293,8 +1303,17 @@ impl FieldSide {
         let worked_out = if ahead {
             use crate::multicore::prelude::*;
             let c = &c;
-            let worked_out = (gates.into_par_iter())
-                .map_init(Scratch::default, |scratch, gate| sized(c, scratch, gate));
+            // A worker takes many pieces of the gates, and keeps one scratch
+            // for all of them, with what it has asked the table already.
+            let scratches: Vec<_> = (0..crate::multicore::current_num_threads())
+                .map(|_| std::sync::Mutex::new(Scratch::default()))
+                .collect();
+            let scratch = || scratches.iter().find_map(|scratch| scratch.try_lock().ok());
+            let worked_out =
+                (gates.into_par_iter()).map_init(scratch, |scratch, gate| match scratch {
+                    Some(scratch) => sized(c, scratch, gate),
+                    None => sized(c, &mut Scratch::default(), gate),
+                });
             worked_out.collect()
         } else {
             in_order(&c, gates)
@@ -2094,7 +2113,7 @@ impl Compiler {
         shapes: &CompiledShapes,
         scratch: &mut Scratch,
     ) -> Option<(Option<alloc::sync::Arc<CompiledShape>>, Box<[Cell]>)> {
-        let Scratch { key, order } = scratch;
+        let Scratch { key, order, asked } = scratch;
         key.clear();
         let mut own = Vec::new();
         let (shape, cells) = match gate.shaped() {
@@ -2122,6 +2141,9 @@ impl Compiler {
         for (&cell, &place) in cells.iter().zip(order.iter()) {
             key.push(u8::from(self.has_slot(cell)));
             key.extend_from_slice(&(place as u16).to_le_bytes());
+        }
+        if let Some(compiled) = asked.get(&key[..]) {
+            return Some((compiled.clone(), own.into_boxed_slice()));
         }
         let known = shapes
             .read()
@@ -2157,6 +2179,7 @@ impl Compiler {
             let mut shapes = shapes.write().expect("no panic with the lock");
             shapes.entry(key.clone()).or_insert(compiled).clone()
         });
+        asked.insert(key.clone(), compiled.clone());
         Some((compiled, own.into_boxed_slice()))
     }
 
