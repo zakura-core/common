@@ -178,11 +178,14 @@ impl fmt::Display for Failure {
     }
 }
 
-pub(crate) fn compare(case: &TransactionCase) -> Result<Outcome, Failure> {
+pub(crate) fn compare(
+    model: crate::mutations::Evaluation,
+    case: &TransactionCase,
+) -> Result<Outcome, Failure> {
     let compare = || {
-        let outcome = production::compare_reader(&case.encode(), &case.coins)?;
+        let outcome = production::compare_reader(model, &case.encode(), &case.coins)?;
         if case.edit.is_none() {
-            production::compare_builder(&case.tx, &case.coins)?;
+            production::compare_builder(model, &case.tx, &case.coins)?;
         }
         Ok(outcome)
     };

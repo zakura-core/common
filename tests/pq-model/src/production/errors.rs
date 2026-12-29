@@ -43,10 +43,11 @@ pub(crate) fn check_reason(
 }
 
 pub(crate) fn check_transaction_rules(
+    model: crate::mutations::Evaluation,
     transaction: &ProductionTransaction,
     tx: &Transaction,
 ) -> Result<BTreeSet<TransactionRule>, Disagreement> {
-    let mut broken = tx.broken_transaction_rules();
+    let mut broken = model.transaction_rules(tx);
     let error = transaction.check_v7_transaction_rules().err();
     match (error, broken.first()) {
         (None, None) => {}

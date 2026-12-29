@@ -55,7 +55,7 @@ fn money(value: i64) -> bool {
     (0..=MAX_MONEY).contains(&value)
 }
 
-fn repeats<'a>(items: impl IntoIterator<Item = &'a [u8; 32]>) -> bool {
+pub(crate) fn repeats<'a>(items: impl IntoIterator<Item = &'a [u8; 32]>) -> bool {
     let mut seen = BTreeSet::new();
     items.into_iter().any(|item| !seen.insert(item))
 }
@@ -85,7 +85,7 @@ impl Transaction {
         broken
     }
 
-    fn bundles_fit(&self) -> bool {
+    pub(crate) fn bundles_fit(&self) -> bool {
         if let Some(transparent) = &self.transparent {
             // It would have no encoding as an entry of the map.
             if !transparent.has_inputs()
@@ -127,7 +127,7 @@ impl Transaction {
         spends && joinsplits
     }
 
-    fn proofs_fit(&self) -> bool {
+    pub(crate) fn proofs_fit(&self) -> bool {
         let complete = |proofs: &[Vec<u8>], statements| {
             proofs.len() == statements && proofs.iter().all(|proof| !proof.is_empty())
         };
@@ -141,7 +141,7 @@ impl Transaction {
             })
     }
 
-    fn amounts_fit(&self) -> bool {
+    pub(crate) fn amounts_fit(&self) -> bool {
         let coins = self.transparent.as_ref().is_none_or(|bundle| {
             (bundle.outputs.iter().map(|out| out.value))
                 .chain(bundle.pq_outputs.iter().map(|out| out.value))
@@ -166,7 +166,7 @@ impl Transaction {
             && commitments.into_iter().all(|bytes| canonical(&bytes))
     }
 
-    fn repeats_a_nullifier(&self) -> bool {
+    pub(crate) fn repeats_a_nullifier(&self) -> bool {
         let sapling = (self.sapling.as_ref()).is_some_and(|b| b.nullifiers[0] == b.nullifiers[1]);
         let orchard = self.orchard.iter().flat_map(|b| &b.spends);
         let ironwood = self.ironwood.iter().flat_map(|b| &b.joinsplits);
@@ -178,7 +178,7 @@ impl Transaction {
 
     /// Whether the deltas are what the withdrawal needs: Sapling funds one positive output
     /// and a positive fee, and nothing is left.
-    fn withdrawal_is_funded(&self) -> bool {
+    pub(crate) fn withdrawal_is_funded(&self) -> bool {
         let bundle = self.transparent.clone().unwrap_or_default();
         let [output] = bundle.pq_outputs[..] else {
             return false;
@@ -200,7 +200,7 @@ impl Transaction {
     }
 
     /// Whether each delta is that of its bundle, and what leaves the pools is the fee.
-    fn is_balanced(&self) -> bool {
+    pub(crate) fn is_balanced(&self) -> bool {
         let spends = self.orchard.iter().flat_map(|b| &b.spends);
         let orchard: i128 = spends.map(|spend| i128::from(spend.balance)).sum();
         let joinsplits = self.ironwood.iter().flat_map(|b| &b.joinsplits);
@@ -263,25 +263,33 @@ impl Transaction {
     /// Whether there is a coin for each input, each worth an amount of money, and together
     /// worth what the transaction says that they add.
     pub fn adds_up(&self, coins: &Coins) -> bool {
-        let bundle = self.transparent.clone().unwrap_or_default();
-        let delta = i128::from(self.delta(TRANSPARENT.0));
+        let created = self.transparent.as_ref().map_or(0, Transparent::created);
+        self.has_matching_coins(coins)
+            && coins.value() - created == i128::from(self.delta(TRANSPARENT.0))
+    }
+
+    pub(crate) fn has_matching_coins(&self, coins: &Coins) -> bool {
+        let empty = Transparent::default();
+        let bundle = self.transparent.as_ref().unwrap_or(&empty);
         let exist = (coins.legacy.iter().map(|coin| coin.value))
             .chain(coins.pq.iter().map(|coin| coin.value))
             .all(money);
         exist
             && coins.legacy.len() == bundle.inputs.len()
             && coins.pq.len() == bundle.pq_inputs.len()
-            && coins.value() - bundle.created() == delta
     }
 
     /// Whether the inputs can spend these coins: they add up, and coins that share an
     /// authorization have one lock.
     pub fn is_funded_by(&self, coins: &Coins) -> bool {
+        self.adds_up(coins) && self.locks_match(coins)
+    }
+
+    pub(crate) fn locks_match(&self, coins: &Coins) -> bool {
         let same_lock = |pair: &[PqCoin]| pair[0].commitment == pair[1].commitment;
-        self.adds_up(coins)
-            && self.transparent.as_ref().is_none_or(|bundle| {
-                !bundle.shared || (bundle.shares_correctly() && coins.pq.windows(2).all(same_lock))
-            })
+        self.transparent.as_ref().is_none_or(|bundle| {
+            !bundle.shared || (bundle.shares_correctly() && coins.pq.windows(2).all(same_lock))
+        })
     }
 }
 

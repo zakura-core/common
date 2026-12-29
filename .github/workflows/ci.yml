@@ -1776,6 +1776,8 @@ jobs:
           key: pq-model
       - name: Run the PQ transaction model tests
         run: cargo +stable test --locked --release -p zakura-pq-model
+      - name: Check that the fuzz targets compile
+        run: cargo +stable check --locked --manifest-path crates/zcash_primitives/fuzz/Cargo.toml --lib --bins
       - name: Verify working directory is clean
         run: git diff --exit-code
 

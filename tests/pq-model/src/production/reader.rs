@@ -11,9 +11,13 @@ use zcash_primitives::transaction::{
 
 /// Compares what a node does with these bytes, and with the coins that it found for the
 /// transparent inputs.
-pub(crate) fn compare_reader(bytes: &[u8], coins: &Coins) -> Result<Outcome, Disagreement> {
+pub(crate) fn compare_reader(
+    model: crate::mutations::Evaluation,
+    bytes: &[u8],
+    coins: &Coins,
+) -> Result<Outcome, Disagreement> {
     let production = super::read(bytes);
-    let tx = match Transaction::decode(bytes) {
+    let tx = match model.decode(bytes) {
         Ok(tx) => tx,
         // Its rules are not in the model.
         Err(Malformed::OutOfScope) => return Ok(Outcome::OutOfScope),
@@ -23,7 +27,7 @@ pub(crate) fn compare_reader(bytes: &[u8], coins: &Coins) -> Result<Outcome, Dis
             return Ok(Outcome::Malformed(reason));
         }
     };
-    let broken = tx.broken_rules();
+    let broken = model.broken_rules(&tx);
     let (envelope, transaction) = match production {
         Err(error) if broken.is_empty() => {
             return Err(Disagreement::new(
@@ -49,10 +53,10 @@ pub(crate) fn compare_reader(bytes: &[u8], coins: &Coins) -> Result<Outcome, Dis
 
     compare_results(Check::Encoding, super::write(&transaction) == bytes, true)?;
     compare_results(Check::ModelEncoding, tx.encode() == bytes, true)?;
-    compare_results(Check::TxId, *transaction.txid().as_ref(), tx.txid())?;
+    compare_results(Check::TxId, *transaction.txid().as_ref(), model.txid(&tx))?;
     let id = envelope.txid(|_| None).map_err(unhashed)?;
-    compare_results(Check::EnvelopeTxId, *id.as_ref(), tx.txid())?;
-    let auth = tx.auth_commitment();
+    compare_results(Check::EnvelopeTxId, *id.as_ref(), model.txid(&tx))?;
+    let auth = model.auth_commitment(&tx);
     compare_results(
         Check::AuthDigest,
         transaction.auth_commitment().as_bytes(),
@@ -60,9 +64,9 @@ pub(crate) fn compare_reader(bytes: &[u8], coins: &Coins) -> Result<Outcome, Dis
     )?;
     let envelope_auth = envelope.auth_digest(|_| None).map_err(unhashed)?;
     compare_results(Check::EnvelopeAuthDigest, envelope_auth.as_bytes(), &auth)?;
-    check_operation(&transaction, &tx)?;
-    let broken = check_transaction_rules(&transaction, &tx)?;
-    let funded = check_coins(transaction, &tx, coins)?;
+    check_operation(model, &transaction, &tx)?;
+    let broken = check_transaction_rules(model, &transaction, &tx)?;
+    let funded = check_coins(model, transaction, &tx, coins)?;
     Ok(Outcome::Read {
         tx: Box::new(tx),
         broken,
@@ -78,6 +82,7 @@ fn unhashed(error: impl fmt::Debug) -> Disagreement {
 }
 
 fn check_operation(
+    model: crate::mutations::Evaluation,
     transaction: &ProductionTransaction,
     tx: &Transaction,
 ) -> Result<(), Disagreement> {
@@ -149,17 +154,18 @@ fn check_operation(
     compare_results(
         Check::MinimumFee,
         quote.map(u64::from),
-        Some(tx.minimum_fee()),
+        Some(model.minimum_fee(tx)),
     )
 }
 
 /// Compares whether these coins fund the transaction, and what its proofs then cover.
 fn check_coins(
+    model: crate::mutations::Evaluation,
     transaction: ProductionTransaction,
     tx: &Transaction,
     coins: &Coins,
 ) -> Result<bool, Disagreement> {
-    let funded = tx.is_funded_by(coins);
+    let funded = model.funded(tx, coins);
     let prepared = super::prepare(transaction, coins);
     if tx.kind() != Kind::Payment {
         compare_results(Check::PaymentPreparation, prepared.is_some(), false)?;
@@ -169,7 +175,7 @@ fn check_coins(
     compare_results(
         Check::PaymentDigest,
         sighash,
-        funded.then(|| tx.sighash(coins)),
+        funded.then(|| model.sighash(tx, coins)),
     )?;
     Ok(funded)
 }
