@@ -228,6 +228,30 @@ pub(super) fn commit_bases(domain: OrchardCommitDomains) -> (pallas::Affine, pal
     (domain.hash_domain().Q(), domain.r().generator())
 }
 
+/// Work out what the circuit needs of each generator that it multiplies by
+/// a scalar, in the order that it comes to them: the spend authorization
+/// base, the blinding bases of the two commitments, and the nullifier base.
+///
+/// A key is built from a synthesis of the circuit, and nothing else of a
+/// key waits for the synthesis as its field side does. This is run on a
+/// thread of its own from the start of a key, so that the synthesis finds
+/// each generator worked out when it comes to it.
+#[cfg(feature = "multicore")]
+pub(super) fn prepare_fixed_bases() {
+    use crate::constants::fixed_bases::spend_auth_g;
+    // Every scalar is of a field of this many bits, or a few more that are
+    // in the same windows.
+    let bits = Scalar::NUM_BITS as usize;
+    for generator in [
+        spend_auth_g::generator(),
+        commit_bases(OrchardCommitDomains::CommitIvk).1,
+        commit_bases(OrchardCommitDomains::NoteCommit).1,
+        OrchardBaseFieldBases::NullifierK.generator(),
+    ] {
+        CompleteCurveConfig::prepare_multiply(generator, bits);
+    }
+}
+
 /// Region containing exactly the computed root's three 96-bit limbs.
 /// The binary membership circuit binds these advice cells to its hash output.
 pub(super) const ROOT_REGION: &str = "BLAKE2s-256 recovery root";
