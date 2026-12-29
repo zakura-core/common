@@ -424,6 +424,9 @@ pub(super) struct Template {
     additions: Vec<Addition>,
     /// The two-operand and three-operand additions that the block spent.
     spent: [usize; 2],
+    /// The slots of the block that are inputs of the circuit which its body
+    /// made, from the block's first slot, in the order they were made.
+    made_inputs: Vec<u32>,
 }
 
 /// A copy of a block that committed word operands with wires of its own.
@@ -566,6 +569,41 @@ impl BinaryCircuitBuilder {
         outputs: &mut [BinaryWire],
         body: BlockBody,
     ) -> Result<(), &'static str> {
+        self.repeat(parameters, inputs, outputs, body, false)
+    }
+
+    /// [`Self::repeated_block`] for a block whose `body` makes inputs of
+    /// the circuit, wherever in the block it makes them. A copy has the
+    /// same inputs in the same places, so the circuit takes its inputs in
+    /// the order that it would if `body` ran every time.
+    ///
+    /// Such a block is this builder's own: it is not built ahead, and
+    /// [`PrebuiltBlocks::built`] does not list it. `body` still runs every
+    /// time if it adds bindings.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`Self::repeated_block`].
+    pub fn repeated_block_with_inputs(
+        &mut self,
+        parameters: &[usize],
+        inputs: &[&[BinaryWire]],
+        outputs: &mut [BinaryWire],
+        body: BlockBody,
+    ) -> Result<(), &'static str> {
+        self.repeat(parameters, inputs, outputs, body, true)
+    }
+
+    /// [`Self::repeated_block`], or [`Self::repeated_block_with_inputs`] if
+    /// the block `makes_inputs`.
+    fn repeat(
+        &mut self,
+        parameters: &[usize],
+        inputs: &[&[BinaryWire]],
+        outputs: &mut [BinaryWire],
+        body: BlockBody,
+        makes_inputs: bool,
+    ) -> Result<(), &'static str> {
         for wire in inputs.iter().copied().flatten() {
             self.validate(wire)?;
         }
@@ -589,11 +627,18 @@ impl BinaryCircuitBuilder {
         let (mut key, used) = self.block_key(parameters, inputs, outputs.len(), body, leading);
         // A block asks for word additions, and gets one where a budget has
         // some left. With none left it builds gates in their place.
-        key.push(usize::from(budgets[0] != 0) | usize::from(budgets[1] != 0) << 1);
+        // A block that makes inputs is another block than one of the same
+        // function that may not, and no block built ahead has its key.
+        key.push(
+            usize::from(budgets[0] != 0)
+                | usize::from(budgets[1] != 0) << 1
+                | usize::from(makes_inputs) << 2,
+        );
         let mut template = self.templates.get(&key).cloned();
         // A block that was announced is copied as one of this builder's own
         // is, once it is built.
         if template.is_none()
+            && !makes_inputs
             && let Some(prebuilt) = &self.prebuilt
         {
             key.push(self.options());
@@ -645,7 +690,9 @@ impl BinaryCircuitBuilder {
         let spent = [0, 1].map(|kind| budgets[kind].saturating_sub(left[kind]));
         let ran_out =
             (0..2).any(|kind| budgets[kind] != 0 && left[kind] == 0 || left[kind] > budgets[kind]);
-        if outside(self) == before
+        let after = outside(self);
+        if after[1] == before[1]
+            && (after[0] == before[0] || makes_inputs)
             && !ran_out
             && let Some(log) = log.filter(|log| !log.earlier)
             && let Some(template) = self.template(
@@ -657,12 +704,15 @@ impl BinaryCircuitBuilder {
                 log,
                 additions,
                 spent,
+                before[0],
             )
         {
             let template = Arc::new(template);
             self.local_blocks
                 .insert(Arc::as_ptr(&template) as usize, block);
-            if let Some(built) = (self.prebuilt.as_ref()).and_then(|blocks| blocks.0.built.as_ref())
+            if !makes_inputs
+                && let Some(built) =
+                    (self.prebuilt.as_ref()).and_then(|blocks| blocks.0.built.as_ref())
             {
                 let mut form = Vec::with_capacity(key.len());
                 for &number in &key[1..] {
@@ -771,6 +821,7 @@ impl BinaryCircuitBuilder {
         log: OperandLog,
         additions: usize,
         spent: [usize; 2],
+        made_inputs: usize,
     ) -> Option<Template> {
         let end = self.blocks.end;
         let blocks = self.blocks.blocks();
@@ -830,7 +881,12 @@ impl BinaryCircuitBuilder {
             .filter(|(form, _)| form.wires.iter().any(inside))
             .cloned()
             .collect();
+        // The body made these after the block began, so each is a slot of it.
+        let made_inputs = (self.circuit.inputs[made_inputs..].iter())
+            .map(|&slot| (slot as usize).checked_sub(start.bits).map(|at| at as u32))
+            .collect::<Option<_>>()?;
         Some(Template {
+            made_inputs,
             additions,
             outside,
             inside: within,
@@ -942,6 +998,7 @@ impl BinaryCircuitBuilder {
             self.local_blocks.insert(known, block);
         }
         self.circuit.bits = end.bits;
+        (self.circuit.inputs).extend(template.made_inputs.iter().map(|at| start.bits as u32 + at));
         self.bounded = true;
         self.nested |= template.nested;
         self.open_temporary = template.open_temporary;
@@ -1483,6 +1540,107 @@ mod tests {
         let circuit = g.build().unwrap();
         let inputs = circuit.input_count();
         (circuit, inputs, built)
+    }
+
+    /// How often [`with_inputs`] ran.
+    static BUILT_WITH_INPUTS: core::sync::atomic::AtomicUsize =
+        core::sync::atomic::AtomicUsize::new(0);
+
+    /// A block that makes an input before its first gate, one between two
+    /// gates and one after its last, and reads each of them.
+    fn with_inputs(
+        circuit: &mut BinaryCircuitBuilder,
+        parameters: &[usize],
+        inputs: &[&[BinaryWire]],
+        outputs: &mut [BinaryWire],
+    ) -> Result<(), &'static str> {
+        BUILT_WITH_INPUTS.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+        let [a, b] = [inputs[0], inputs[1]];
+        let first = circuit.input()?;
+        let mut carry = circuit.and(&first, &a[0])?;
+        for (i, output) in outputs.iter_mut().enumerate() {
+            let made = circuit.input()?;
+            let sum = circuit.xor(&circuit.xor(&a[i], &b[i])?, &made)?;
+            carry = circuit.assign(sum.clone(), Some([carry, made]))?;
+            *output = match (i + parameters[0]) % 3 {
+                0 => circuit.derive(circuit.xor(&sum, &carry)?)?,
+                1 => carry.clone(),
+                _ => sum,
+            };
+        }
+        let last = circuit.input()?;
+        outputs[0] = circuit.xor(&outputs[0], &last)?;
+        Ok(())
+    }
+
+    /// Blocks of [`with_inputs`] one after another. Returns the circuit and
+    /// how often the function ran.
+    fn inputs_chain(copy: bool, made: bool) -> (BinaryCircuit, usize) {
+        let count = || BUILT_WITH_INPUTS.load(core::sync::atomic::Ordering::Relaxed);
+        let before = count();
+        let mut g = BinaryCircuitBuilder::new();
+        let x: Vec<_> = (0..WIDTH).map(|_| g.input().unwrap()).collect();
+        let y: Vec<_> = (0..WIDTH).map(|_| g.input().unwrap()).collect();
+        g.projection_boundary();
+        let mut all = Vec::new();
+        let blocks = [
+            (0, &x, &y),
+            (1, &x, &y),
+            (0, &y, &x),
+            (0, &x, &y),
+            (1, &y, &x),
+            (0, &x, &x),
+        ];
+        for (parameter, a, b) in blocks {
+            let mut outputs = vec![BinaryWire::default(); WIDTH];
+            let inputs = [&a[..], &b[..]];
+            match (copy, made) {
+                (true, true) => {
+                    g.repeated_block_with_inputs(&[parameter], &inputs, &mut outputs, with_inputs)
+                }
+                (true, false) => g.repeated_block(&[parameter], &inputs, &mut outputs, with_inputs),
+                (false, _) => with_inputs(&mut g, &[parameter], &inputs, &mut outputs)
+                    .map(|()| g.projection_boundary()),
+            }
+            .unwrap();
+            all.extend(outputs);
+        }
+        for wire in all {
+            g.assign(wire, None).unwrap();
+        }
+        (g.build().unwrap(), count() - before)
+    }
+
+    #[test]
+    fn a_block_that_makes_inputs_is_copied_with_its_inputs() {
+        // The tests run beside each other, and only this one counts here.
+        let (built, all) = inputs_chain(false, true);
+        assert_eq!(all, 6);
+        // The first block of each parameter is built, and so is the last,
+        // which reads the same wires twice. The other three are copies.
+        let (copied, some) = inputs_chain(true, true);
+        assert_eq!(some, 3);
+        assert_eq!(digest(&copied), digest(&built));
+        assert_eq!(copied.input_count(), built.input_count());
+        // A block that was not said to make inputs is built every time.
+        let (plain, every) = inputs_chain(true, false);
+        assert_eq!(every, 6);
+        assert_eq!(digest(&plain), digest(&built));
+        let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+        for _ in 0..4 {
+            let bits: Vec<_> = (0..built.input_count())
+                .map(|_| {
+                    seed ^= seed << 13;
+                    seed ^= seed >> 7;
+                    seed ^= seed << 17;
+                    seed & 1 != 0
+                })
+                .collect();
+            assert_eq!(
+                copied.evaluate_with_operands(&bits).unwrap(),
+                built.evaluate_with_operands(&bits).unwrap()
+            );
+        }
     }
 
     #[test]

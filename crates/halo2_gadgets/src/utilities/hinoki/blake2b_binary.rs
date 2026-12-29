@@ -241,28 +241,102 @@ pub fn hash_256s_node_at(
     [left, right]: [&[BinaryWire]; 2],
     has_right: &BinaryWire,
 ) -> Result<[[BinaryWire; 32]; 8], &'static str> {
-    const CHILD_BITS: usize = BLOCK_WORDS * 32 / 2;
-    if left.len() != CHILD_BITS || right.len() != CHILD_BITS {
-        return Err("a BLAKE2s tree node has 32-byte children");
+    PreparedNode::new(circuit, domain, position, [left, right], has_right)?.compress(circuit)
+}
+
+/// What the compression of a tree node reads: [`hash_256s_node_at`] up to
+/// its compression, which [`Self::compress`] adds.
+///
+/// The gates up to there differ from one level of a tree to the next, and
+/// the compression is the same block at every level. A caller that builds
+/// the first as a block of its own, to copy it where a level repeats, ends
+/// that block here: it returns [`Self::wires`] from the block, and takes
+/// them up again with [`Self::from_wires`].
+#[derive(Debug)]
+pub struct PreparedNode {
+    /// The sixteen words of the message block.
+    block: Vec<BinaryWire>,
+    /// The chaining value, and then the eight words the compression starts
+    /// its other half from.
+    state: Vec<BinaryWire>,
+}
+
+impl PreparedNode {
+    /// The number of [`Self::wires`].
+    pub const WIRES: usize = 2 * BLOCK_WORDS * 32;
+
+    /// The gates of [`hash_256s_node_at`] before its compression.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`hash_256s_node_at`].
+    pub fn new(
+        circuit: &mut BinaryCircuitBuilder,
+        domain: TreeDomain,
+        position: &[BinaryWire; 32],
+        [left, right]: [&[BinaryWire]; 2],
+        has_right: &BinaryWire,
+    ) -> Result<Self, &'static str> {
+        const CHILD_BITS: usize = BLOCK_WORDS * 32 / 2;
+        if left.len() != CHILD_BITS || right.len() != CHILD_BITS {
+            return Err("a BLAKE2s tree node has 32-byte children");
+        }
+        for wire in left.iter().chain(right).chain([has_right]) {
+            circuit.validate(wire)?;
+        }
+        let mut h = domain.initial_state(circuit, position)?;
+        // Give the layer byte and position fixed slots so all levels share rounds.
+        for bit in &mut h[4][..u8::BITS as usize] {
+            *bit = circuit.assign(core::mem::take(bit), None)?;
+        }
+        h[5] = commit_word(circuit, h[5].clone())?;
+        let (block, state, words) = prepare(
+            circuit,
+            &mut h,
+            &[left, right].concat(),
+            CHILD_BITS / u8::BITS as usize,
+            true,
+            CompressionLayout::Recovery(has_right),
+        )?;
+        debug_assert_eq!(words, BLOCK_WORDS);
+        Ok(Self { block, state })
     }
-    for wire in left.iter().chain(right).chain([has_right]) {
-        circuit.validate(wire)?;
+
+    /// The wires that the compression reads, [`Self::WIRES`] of them.
+    pub fn wires(&self) -> impl Iterator<Item = &BinaryWire> {
+        self.block.iter().chain(&self.state)
     }
-    let mut h = domain.initial_state(circuit, position)?;
-    // Give the layer byte and position fixed slots so all levels share rounds.
-    for bit in &mut h[4][..u8::BITS as usize] {
-        *bit = circuit.assign(core::mem::take(bit), None)?;
+
+    /// The node of these [`Self::wires`]. `None` if there are not
+    /// [`Self::WIRES`] of them.
+    pub fn from_wires(wires: &[BinaryWire]) -> Option<Self> {
+        let (block, state) = wires.split_at_checked(Self::WIRES / 2)?;
+        (state.len() == block.len()).then(|| Self {
+            block: block.to_vec(),
+            state: state.to_vec(),
+        })
     }
-    h[5] = commit_word(circuit, h[5].clone())?;
-    compress(
-        circuit,
-        &mut h,
-        &[left, right].concat(),
-        CHILD_BITS / u8::BITS as usize,
-        true,
-        CompressionLayout::Recovery(has_right),
-    )?;
-    Ok(h)
+
+    /// Compress the node, and return its digest as [`hash_256s_node_at`]
+    /// does.
+    ///
+    /// # Errors
+    ///
+    /// Rejects foreign wires or a full builder.
+    pub fn compress(
+        self,
+        circuit: &mut BinaryCircuitBuilder,
+    ) -> Result<[[BinaryWire; 32]; 8], &'static str> {
+        let Self { block, state } = self;
+        let mut h: State<32> =
+            core::array::from_fn(|word| core::array::from_fn(|bit| state[word * 32 + bit].clone()));
+        let layout = CompressionLayout::Committed;
+        // The gates before the compression are not part of the block that
+        // repeats.
+        circuit.projection_boundary();
+        compress_prepared(circuit, &mut h, &block, &state, BLOCK_WORDS, true, layout)?;
+        Ok(h)
+    }
 }
 
 type State<const W: usize = WORD_BITS> = [Word<W>; DIGEST_WORDS];
@@ -409,13 +483,33 @@ fn compress<const W: usize>(
     last: bool,
     layout: CompressionLayout<'_>,
 ) -> Result<(), &'static str> {
+    let (block, state, words) = prepare(circuit, h, bits, count, last, layout)?;
+    if matches!(layout, CompressionLayout::Recovery(_)) {
+        circuit.projection_boundary();
+    }
+    compress_prepared(circuit, h, &block, &state, words, last, layout)
+}
+
+/// The message block and the state that the compression of `bits` reads,
+/// and how many words of the block it mixes, with the gates that `layout`
+/// puts before the compression. The block of
+/// [`CompressionLayout::Recovery`] is left open.
+#[allow(clippy::type_complexity)]
+fn prepare<const W: usize>(
+    circuit: &mut BinaryCircuitBuilder,
+    h: &mut State<W>,
+    bits: &[BinaryWire],
+    count: usize,
+    last: bool,
+    layout: CompressionLayout<'_>,
+) -> Result<(Vec<BinaryWire>, Vec<BinaryWire>, usize), &'static str> {
     // The message and the state are each written once, where they stay: a
     // wire is too large to build somewhere else and then move a word, and
     // again a block, at a time.
-    let mut block = Vec::with_capacity(BLOCK_WORDS * W);
-    block.extend_from_slice(bits.get(..BLOCK_WORDS * W).unwrap_or(bits));
-    block.resize(BLOCK_WORDS * W, BinaryWire::default());
-    let block: &mut [Word<W>; BLOCK_WORDS] = (block.as_chunks_mut::<W>().0)
+    let mut block_wires = Vec::with_capacity(BLOCK_WORDS * W);
+    block_wires.extend_from_slice(bits.get(..BLOCK_WORDS * W).unwrap_or(bits));
+    block_wires.resize(BLOCK_WORDS * W, BinaryWire::default());
+    let block: &mut [Word<W>; BLOCK_WORDS] = (block_wires.as_chunks_mut::<W>().0)
         .try_into()
         .expect("the block has sixteen words");
     let iv = if W == 32 {
@@ -429,12 +523,12 @@ fn compress<const W: usize>(
     } else {
         compression_iv(count, last)
     };
-    let mut state = Vec::with_capacity(BLOCK_WORDS * W);
-    state.extend_from_slice(h.as_flattened());
+    let mut state_wires = Vec::with_capacity(BLOCK_WORDS * W);
+    state_wires.extend_from_slice(h.as_flattened());
     for word in iv {
-        state.extend((0..W).map(|bit| BinaryWire::constant(word >> bit & 1 != 0)));
+        state_wires.extend((0..W).map(|bit| BinaryWire::constant(word >> bit & 1 != 0)));
     }
-    let state: &mut [Word<W>; BLOCK_WORDS] = (state.as_chunks_mut::<W>().0)
+    let state: &mut [Word<W>; BLOCK_WORDS] = (state_wires.as_chunks_mut::<W>().0)
         .try_into()
         .expect("the state has sixteen words");
     let words = match layout {
@@ -451,7 +545,6 @@ fn compress<const W: usize>(
             for bit in &mut counter[5..=6] {
                 *bit = circuit.assign(bit.clone().xor(full)?, None)?;
             }
-            circuit.projection_boundary();
             BLOCK_WORDS
         }
         CompressionLayout::Aligned if bits.len() == BLOCK_WORDS * W => {
@@ -468,6 +561,21 @@ fn compress<const W: usize>(
         CompressionLayout::Temporary(plan) => plan.prepare(circuit, block, state, h, bits.len())?,
         _ => BLOCK_WORDS,
     };
+    Ok((block_wires, state_wires, words))
+}
+
+/// Compress the message `block`, of which `words` words are mixed, from
+/// the chaining value `h` and `state`, as [`prepare`] left them, and put
+/// the next chaining value in `h`.
+fn compress_prepared<const W: usize>(
+    circuit: &mut BinaryCircuitBuilder,
+    h: &mut State<W>,
+    block: &[BinaryWire],
+    state: &[BinaryWire],
+    words: usize,
+    last: bool,
+    layout: CompressionLayout<'_>,
+) -> Result<(), &'static str> {
     let all = DIGEST_WORDS * W;
     let [derived, committed, temporary] = match layout {
         CompressionLayout::Standard => [0; 3],
@@ -478,7 +586,7 @@ fn compress<const W: usize>(
         _ => [0, all, 0],
     };
     let parameters = [derived, committed, temporary];
-    let inputs = [&block[..words], &h[..], &state[..]].map(<[Word<W>]>::as_flattened);
+    let inputs = [&block[..words * W], h.as_flattened(), state];
     let mut next = vec![BinaryWire::constant(false); DIGEST_WORDS * W];
     let outputs = &mut next[..];
     let standard = matches!(layout, CompressionLayout::Standard);
