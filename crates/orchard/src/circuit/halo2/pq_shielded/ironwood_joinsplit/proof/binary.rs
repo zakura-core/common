@@ -427,7 +427,7 @@ impl Builder {
         }
         // Use the very same position bits for the leaf address, sibling
         // routing, and every parent address. Clear each routed bit in turn.
-        let mut position = self.input_word();
+        let position = self.input_word();
         // A leaf always hashes both 32-byte fields in the same layout as a full node.
         let (cmx, rho) = leaf.split_at(FIELD_BITS);
         let domain = |layer| TreeDomain {
