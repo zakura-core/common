@@ -262,11 +262,15 @@ impl<const N: usize> BonsaiJoinSplitKey<N> {
         grouped: usize,
     ) -> Result<Self, String> {
         let circuit = BonsaiPayment::<N>::unknown();
-        let config = BonsaiPayment::<N>::configure(&mut ConstraintSystem::default());
+        // Configured once, for finding the cells and for the key.
+        let mut cs = ConstraintSystem::default();
+        let config = BonsaiPayment::<N>::configure(&mut cs);
         let lengths = preimages::payment_lengths(N);
         let k = const { payment_row_log(N) };
         // Inlining fits a payment of 2 notes in a commitment of half the size.
-        let layout = Layout::<N>::discover(k, &circuit, &config, Some(&lengths))?;
+        let configured = (cs, config.clone());
+        let layout =
+            Layout::<N>::discover_configured(k, &circuit, configured, &config, Some(&lengths))?;
         let signature_cells = (layout.signature.as_slice())
             .try_into()
             .map_err(|_| "expected every cell of the signature check")?;

@@ -130,11 +130,19 @@ impl KeySwitchValidityKey {
         paths: impl FnOnce() -> Result<binary::Paths, &'static str> + Send,
     ) -> Result<Self, String> {
         let circuit = KeySwitchValidity::unknown();
-        let config = KeySwitchValidity::configure(&mut ConstraintSystem::default());
+        // Configured once, for finding the cells and for the key.
+        let mut cs = ConstraintSystem::default();
+        let config = KeySwitchValidity::configure(&mut cs);
         let lengths = preimages::validity_lengths();
         let k = const { row_log(KEY_SWITCH_INPUTS, KEY_SWITCH_OUTPUTS) };
-        let layout =
-            Layout::<KEY_SWITCH_INPUTS>::discover(k, &circuit, &config.join_split, Some(&lengths))?;
+        let (configured, config) = ((cs, config.clone()), &config.join_split);
+        let layout = Layout::<KEY_SWITCH_INPUTS>::discover_configured(
+            k,
+            &circuit,
+            configured,
+            config,
+            Some(&lengths),
+        )?;
         let primary = primary_len(KEY_SWITCH_INPUTS, KEY_SWITCH_OUTPUTS);
         let mut columns = shape_columns(1, primary - ROOT_LIMBS, 0, BALANCE_ROW + 1);
         columns.push(vec![InstanceValue::Unsigned(u64::BITS as u8); DIGEST_WORDS]);
