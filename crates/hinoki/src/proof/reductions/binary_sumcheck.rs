@@ -568,9 +568,17 @@ impl<O: ProductOperands, I: Fn(usize) -> (usize, usize) + Sync> ProductSource<'_
     }
 
     /// The right factors of each pair of products, bound at `at`.
+    ///
+    /// The right bits of a pair are witness data, so they select its entries
+    /// with a mask and no branch depends on them.
     fn bound_right(&self, at: Gf) -> Vec<Gf> {
+        // The right bit of product `i` and where its weight is.
+        let product = |i: usize| {
+            let [_, bit] = self.operands.pair(i);
+            (bit, (self.index)(i))
+        };
         // A table of bound entries pays for itself when the products outnumber it.
-        let tables = (4 * self.low.len() <= self.len).then(|| {
+        if 4 * self.low.len() <= self.len {
             let hi: Vec<Gf> = self.low.iter().map(|&entry| entry * at).collect();
             let lo: Vec<Gf> = self
                 .low
@@ -578,39 +586,76 @@ impl<O: ProductOperands, I: Fn(usize) -> (usize, usize) + Sync> ProductSource<'_
                 .zip(&hi)
                 .map(|(&entry, &hi)| entry + hi)
                 .collect();
-            [lo, hi]
-        });
-        (0..self.len.div_ceil(2))
-            .into_par_iter()
-            .map(|pair| {
-                let (_, right) = self.pair(pair);
-                match (&tables, right) {
-                    (_, [None, None]) => Gf::ZERO,
-                    (Some([lo, _]), [Some((entry, row)), None]) => lo[entry] * self.high[row],
-                    (Some([_, hi]), [None, Some((entry, row))]) => hi[entry] * self.high[row],
-                    (Some([lo, hi]), [Some((e0, r0)), Some((e1, r1))]) => {
-                        if r0 == r1 {
-                            (lo[e0] + hi[e1]) * self.high[r0]
-                        } else {
-                            lo[e0] * self.high[r0] + hi[e1] * self.high[r1]
-                        }
+            return self.for_each_pair(
+                || (),
+                |(), i| {
+                    let (b0, (e0, r0)) = product(i);
+                    let first = Self::select(lo[e0], b0);
+                    if i + 1 == self.len {
+                        return first * self.high[r0];
                     }
-                    (None, right) => {
-                        let [b0, b1] = right
-                            .map(|product| product.map_or(Gf::ZERO, |(entry, _)| self.low[entry]));
-                        match right.map(|product| product.map(|(_, row)| row)) {
-                            [Some(r0), Some(r1)] if r0 != r1 => {
-                                interpolate(b0 * self.high[r0], b1 * self.high[r1], at)
-                            }
-                            [Some(row), _] | [None, Some(row)] => {
-                                interpolate(b0, b1, at) * self.high[row]
-                            }
-                            [None, None] => Gf::ZERO,
-                        }
+                    let (b1, (e1, r1)) = product(i + 1);
+                    let second = Self::select(hi[e1], b1);
+                    // The products of a pair are in one row but for the
+                    // pair that spans two.
+                    if r0 == r1 {
+                        (first + second) * self.high[r0]
+                    } else {
+                        first * self.high[r0] + second * self.high[r1]
                     }
+                },
+            );
+        }
+        // A pair is `b0 * h0 * (1 + at) + b1 * h1 * at` for its entries `b`
+        // and row factors `h`. Keep the two scalars while the rows last.
+        self.for_each_pair(
+            || ([usize::MAX; 2], [Gf::ZERO; 2]),
+            |(rows, scales), i| {
+                let mut term = |lane: usize| {
+                    let (bit, (entry, row)) = product(i + lane);
+                    if row != rows[lane] {
+                        rows[lane] = row;
+                        scales[lane] = self.high[row] * if lane == 0 { Gf::ONE + at } else { at };
+                    }
+                    Self::select(self.low[entry], bit) * scales[lane]
+                };
+                let first = term(0);
+                if i + 1 == self.len {
+                    return first;
                 }
-            })
-            .collect()
+                first + term(1)
+            },
+        )
+    }
+
+    /// `value` if `bit` is set, without a branch on it.
+    #[inline(always)]
+    fn select(value: Gf, bit: bool) -> Gf {
+        Gf::from_bits(value.bits() & 0u128.wrapping_sub(u128::from(bit)))
+    }
+
+    /// The value of each pair of products from `value`, which is given the
+    /// pair's first product, and the state that `state` made for the run of
+    /// pairs that a worker takes.
+    fn for_each_pair<S>(
+        &self,
+        state: impl Fn() -> S + Send + Sync,
+        value: impl Fn(&mut S, usize) -> Gf + Send + Sync,
+    ) -> Vec<Gf> {
+        let pairs = self.len.div_ceil(2);
+        #[cfg(feature = "multicore")]
+        {
+            (0..pairs)
+                .into_par_iter()
+                .with_min_len(Self::PAIRS_PER_TASK)
+                .map_init(state, |state, pair| value(state, 2 * pair))
+                .collect()
+        }
+        #[cfg(not(feature = "multicore"))]
+        {
+            let mut state = state();
+            (0..pairs).map(|pair| value(&mut state, 2 * pair)).collect()
+        }
     }
 }
 
