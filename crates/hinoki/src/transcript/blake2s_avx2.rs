@@ -314,43 +314,39 @@ unsafe fn search_final_group(work: &OpeningWork, base: u64, bits: u32) -> Option
     }
 }
 
-/// Deterministic multicore search over fixed-size aligned windows: always
-/// returns the exact smallest valid nonce across all threads.
+/// Split the nonces across the workers in chunks, which the workers claim in
+/// order until one starts past the smallest valid nonce found. Every chunk
+/// below that nonce has then been claimed, and the worker that claimed it
+/// searches it to its end or to a smaller valid nonce.
 fn first_nonce_parallel(work: &OpeningWork, bits: u32, threads: usize) -> Option<u64> {
-    // 4,096 nonces = 512 AVX2 batches (~12-18 us/chunk): coarse enough to hide
-    // Rayon dispatch, fine enough to prevent tail overshoot.
+    // 4,096 nonces are 512 AVX2 batches: enough to outlast the cost of
+    // claiming them, and a bound on what each worker searches past the
+    // first valid nonce.
     const CHUNK: u64 = 4_096;
-    let chunks_per_window = (threads as u64).max(2) * 2;
-    let window_size = chunks_per_window * CHUNK;
-    let mut win_start = 0u64;
-
-    loop {
-        let best = AtomicU64::new(u64::MAX);
-        let remaining = (u64::MAX - 7).saturating_sub(win_start);
-        if remaining == 0 {
-            // SAFETY: caller verified AVX2.
-            return unsafe { search_final_group(work, u64::MAX - 7, bits) };
-        }
-        let this_window = remaining.min(window_size);
-        let num_chunks = this_window.div_ceil(CHUNK);
-
-        (0..num_chunks).into_par_iter().for_each(|c| {
-            let start = win_start + c * CHUNK;
-            if start >= best.load(Ordering::Relaxed) {
+    // The aligned searches end here. The final group of eight follows.
+    const END: u64 = u64::MAX - 7;
+    let best = AtomicU64::new(u64::MAX);
+    let next = AtomicU64::new(0);
+    (0..threads).into_par_iter().for_each(|_| {
+        loop {
+            let chunk = next.fetch_add(1, Ordering::Relaxed);
+            let Some(start) = chunk.checked_mul(CHUNK) else {
+                return;
+            };
+            if start >= END || start >= best.load(Ordering::Relaxed) {
                 return;
             }
-            let end = (start + CHUNK).min(win_start + this_window);
+            let end = start.saturating_add(CHUNK).min(END);
             // SAFETY: caller verified AVX2.
             if let Some(found) = unsafe { work.search_range(start, end, bits, Some(&best)) } {
                 best.fetch_min(found, Ordering::Relaxed);
             }
-        });
-
-        let found = best.load(Ordering::Relaxed);
-        if found != u64::MAX {
-            return Some(found);
         }
-        win_start += this_window;
+    });
+    match best.load(Ordering::Relaxed) {
+        // SAFETY: caller verified AVX2.
+        u64::MAX => unsafe { search_final_group(work, END, bits) },
+        found => Some(found),
     }
 }
 
