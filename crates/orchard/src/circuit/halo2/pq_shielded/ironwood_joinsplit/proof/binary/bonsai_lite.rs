@@ -453,9 +453,10 @@ fn undo_switches(
     for (&(i, d), flag) in places.iter().zip(flags).rev() {
         let inputs = [&rows[i][..], &rows[i + d][..], core::slice::from_ref(flag)];
         g.repeated_part(&[], &inputs, &mut pair, switch_nodes)?;
-        let (low, high) = pair.split_at_mut(NODE);
-        rows[i] = low.iter_mut().map(core::mem::take).collect();
-        rows[i + d] = high.iter_mut().map(core::mem::take).collect();
+        // The rows keep their room, and `pair` is written anew each time.
+        let (low, high) = pair.split_at(NODE);
+        rows[i].clone_from_slice(low);
+        rows[i + d].clone_from_slice(high);
     }
     for (output, bit) in outputs.iter_mut().zip(rows.into_iter().flatten()) {
         *output = bit;

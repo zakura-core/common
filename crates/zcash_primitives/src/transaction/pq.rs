@@ -221,6 +221,32 @@ fn check_shared_spend(
     super::v7::pq_transparent::check_shared_coins(coins)
 }
 
+/// Checks the ZIP 248 transparent value pool delta in zatoshis.
+///
+/// Supply the values of all spent coins and all created outputs, including both
+/// legacy and post-quantum entries in each. The caller must match one trusted
+/// coin to each input and validate individual amounts before calling.
+pub fn check_transparent_delta(
+    delta: i64,
+    spent: impl IntoIterator<Item = u64>,
+    created: impl IntoIterator<Item = u64>,
+) -> Result<(), PqInputError> {
+    // The sums can exceed u64 even when their difference fits in a signed balance.
+    fn total(values: impl IntoIterator<Item = u64>) -> Result<i128, PqInputError> {
+        values
+            .into_iter()
+            .map(i128::from)
+            .try_fold(0i128, i128::checked_add)
+            .ok_or(PqInputError::TransparentDeltaMismatch)
+    }
+
+    if total(spent)? - total(created)? == i128::from(delta) {
+        Ok(())
+    } else {
+        Err(PqInputError::TransparentDeltaMismatch)
+    }
+}
+
 impl<A: Authorization> TransactionData<A> {
     /// Checks that the transparent value pool delta is the value of the coins spent,
     /// `transparent_previous_outputs` and `pq_previous_outputs`, less the value of the
@@ -230,32 +256,23 @@ impl<A: Authorization> TransactionData<A> {
         transparent_previous_outputs: &[TxOut],
         pq_previous_outputs: &[PqTxOut],
     ) -> Result<(), PqInputError> {
-        // At most a few hundred thousand values of at most 2^63 each, so no sum of them
-        // overflows an i128.
-        let total = |values: &mut dyn Iterator<Item = Zatoshis>| -> i128 {
-            values.map(|v| i128::from(u64::from(v))).sum()
-        };
-        let spent = total(&mut transparent_previous_outputs.iter().map(TxOut::value))
-            + total(&mut pq_previous_outputs.iter().map(PqTxOut::value));
-        let created = total(
-            &mut self
-                .transparent_bundle()
-                .into_iter()
-                .flat_map(|b| b.vout.iter().map(TxOut::value)),
-        ) + total(
-            &mut self
-                .pq_parts()
-                .into_iter()
-                .flat_map(|p| p.outputs().iter().map(PqTxOut::value)),
-        );
+        let spent = transparent_previous_outputs
+            .iter()
+            .map(TxOut::value)
+            .chain(pq_previous_outputs.iter().map(PqTxOut::value));
+        let created = self
+            .transparent_bundle()
+            .into_iter()
+            .flat_map(|b| b.vout.iter().map(TxOut::value))
+            .chain(
+                self.pq_parts()
+                    .into_iter()
+                    .flat_map(|p| p.outputs().iter().map(PqTxOut::value)),
+            );
         let delta = self
             .v7_fields()
             .map_or(0, |fields| i64::from(fields.value_deltas.transparent));
-        if spent - created == i128::from(delta) {
-            Ok(())
-        } else {
-            Err(PqInputError::TransparentDeltaMismatch)
-        }
+        check_transparent_delta(delta, spent.map(u64::from), created.map(u64::from))
     }
 }
 

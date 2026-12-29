@@ -39,6 +39,11 @@ impl fmt::Debug for OpaquePayload {
 }
 
 impl OpaquePayload {
+    /// Heap bytes reserved by this buffer, including spare capacity.
+    pub fn heap_bytes(&self) -> usize {
+        self.0.capacity()
+    }
+
     /// Checks the size before accepting the payload.
     pub fn from_bytes(bytes: Vec<u8>) -> Result<Self, OpaquePayloadError> {
         if bytes.len() != OPAQUE_PAYLOAD_LEN {

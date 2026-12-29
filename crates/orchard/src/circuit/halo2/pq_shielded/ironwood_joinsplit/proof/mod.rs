@@ -53,6 +53,8 @@ const fn blocks(notes: usize) -> &'static [u8] {
 }
 /// The net value leaving the pool uses the complete signed i64 range.
 const BALANCE_BITS: u8 = i64::BITS as u8;
+/// The bits of a public limit on a balance, which is not negative.
+pub(crate) const LIMIT_BITS: usize = BALANCE_BITS as usize - 1;
 
 /// Three-operand word additions for delegated BLAKE2b PRFexpand calls.
 pub(crate) const PRF_WORD_BUDGET: usize = 1_400;
@@ -341,17 +343,17 @@ fn instance_shape(notes: usize) -> InstanceShape {
 }
 
 /// The shape of a statement whose primary column holds `digests` digests, each in the limbs
-/// of an anchor, then `fields` field elements, and then `flags` bits, with the value balances
-/// of `pools` pools.
-pub(crate) fn shape(digests: usize, fields: usize, flags: usize, pools: usize) -> InstanceShape {
-    InstanceShape::new(shape_columns(digests, fields, flags, pools))
+/// of an anchor, then `fields` field elements, and then `limits` limits on a balance, with the
+/// value balances of `pools` pools.
+pub(crate) fn shape(digests: usize, fields: usize, limits: usize, pools: usize) -> InstanceShape {
+    InstanceShape::new(shape_columns(digests, fields, limits, pools))
 }
 
 /// The bounds of each public value of [`shape`], by column.
 pub(crate) fn shape_columns(
     digests: usize,
     fields: usize,
-    flags: usize,
+    limits: usize,
     pools: usize,
 ) -> Vec<Vec<InstanceValue>> {
     // The last limb of a digest holds the bytes that the others leave.
@@ -362,7 +364,10 @@ pub(crate) fn shape_columns(
     let mut columns = vec![Vec::new(); INSTANCE_COLUMNS];
     columns[PRIMARY_COLUMN] = limbs
         .chain(core::iter::repeat_n(InstanceValue::Field, fields))
-        .chain(core::iter::repeat_n(InstanceValue::Unsigned(1), flags))
+        .chain(core::iter::repeat_n(
+            InstanceValue::Unsigned(LIMIT_BITS as u8),
+            limits,
+        ))
         .collect();
     columns[SIGHASH_COLUMN] =
         vec![
@@ -478,9 +483,9 @@ mod tests {
         // Pin the compiled relation separately from the domain and opening parameters.
         // This covers the shared BLAKE2s-256 parent rounds and the captured BLAKE2b-512 calls.
         const CIRCUIT_DIGEST: [u8; 32] = [
-            0x8d, 0xe3, 0x1e, 0x8a, 0x47, 0xbc, 0x31, 0x08, 0xbb, 0x72, 0x0e, 0xee, 0xbe, 0xa7,
-            0xb4, 0xad, 0x04, 0x33, 0xef, 0xde, 0x9d, 0x73, 0xa3, 0x2f, 0xfd, 0xa1, 0x05, 0xad,
-            0x2c, 0xbc, 0x20, 0x48,
+            0x4a, 0x68, 0xab, 0x73, 0x8b, 0x59, 0xf2, 0x8e, 0x4c, 0xff, 0xb5, 0x6b, 0x8d, 0x3e,
+            0x69, 0x38, 0x33, 0x9c, 0xc1, 0x10, 0x3f, 0xcf, 0xd0, 0x6d, 0xe1, 0xa2, 0x3a, 0x81,
+            0xd3, 0x62, 0xea, 0x8c,
         ];
         let (circuit, _) = join_split_fixture();
         let circuit = circuit.with_blake2b::<true>().without_witnesses();

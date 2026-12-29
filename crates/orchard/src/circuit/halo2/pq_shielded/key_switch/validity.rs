@@ -278,6 +278,9 @@ fn columns(instance: &KeySwitchInstance, commitment: &KeyCommitment) -> Vec<Vec<
     columns
 }
 
+#[cfg(all(test, feature = "test-rigidity"))]
+mod statement_tests;
+
 #[cfg(test)]
 mod tests {
     use std::fs;
@@ -571,6 +574,8 @@ mod tests {
         let foreign = authorize(&stranger, &extra, SIGHASH);
         assert!(!verify(&foreign, &[&first], &[&recovery]));
     }
+
+    mod combined;
 
     /// The circuit and hash inputs of a key switch, and its public inputs.
     struct Honest {

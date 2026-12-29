@@ -42,7 +42,12 @@
 //! - The statement does not check the authentication tag of the ciphertext, the memo, or
 //!   that the ephemeral key derives from `rseed`.
 //! - The notes under `sinsemilla_commit` are those that Orchard's own circuit accepted. A
-//!   hash that is undefined has no witness.
+//!   hash that is undefined has no witness. Nor has a commitment whose hash is its
+//!   blinding point or the negative of it, or whose blinding point is the identity.
+//!   Orchard's circuit accepted those three. Meeting one of the first two needs a
+//!   discrete logarithm relation, which nobody could find while the pool took notes.
+//!   The third needs an `rcm` of zero, and this statement derives `rcm` by hashing
+//!   `rseed` and `rho`.
 //!
 //! The rest of what [`super`] leaves open applies here too.
 //!
@@ -85,6 +90,13 @@ use super::{
         viewing_keys,
     },
 };
+
+#[cfg(all(test, feature = "test-rigidity"))]
+mod statement_tests;
+#[cfg(not(all(test, feature = "test-rigidity")))]
+use core::convert::identity as diversified_base;
+#[cfg(all(test, feature = "test-rigidity"))]
+use statement_tests::diversified_base;
 
 pub(super) mod binary;
 pub(super) mod proof;
@@ -329,8 +341,10 @@ impl InputNote {
             &first.into(),
             &second.into(),
         )?;
-        let g_d =
-            curve.nonidentity_point(layouter.namespace(|| "diversified base"), sum.point())?;
+        let g_d = curve.nonidentity_point(
+            layouter.namespace(|| "diversified base"),
+            diversified_base(sum.point()),
+        )?;
         layouter.assign_region(
             || "gd is the group hash",
             |mut region| {

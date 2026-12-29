@@ -30,50 +30,130 @@ enum Given<F> {
     Fill(usize, F),
 }
 
+/// A fixed column of a synthesized circuit, as far as it was given: its
+/// values, and for each row the place of the row's value among them.
+///
+/// A circuit of thousands of rows is given a few values in most of its fixed
+/// columns, and most rows of a column are zero. A row is a small number
+/// here, in place of a field element, so the columns of a circuit are a
+/// fraction of the memory, and whether a row is zero is read from the row
+/// alone: it is zero exactly if its place is 0.
+///
+/// The rows after the last one of the column are zero.
+#[derive(Clone, Debug)]
+pub struct FixedColumn<F> {
+    /// The first value is zero. No row refers to another value that is
+    /// zero. A value may be held more than once, and a value that no row
+    /// refers to is left from a cell that was given another value later.
+    values: Vec<F>,
+    places: Vec<u32>,
+}
+
+impl<F: Field> FixedColumn<F> {
+    /// Whether the first value is zero and every row refers to it or to a
+    /// value that is not zero.
+    fn zero_is_first_alone(&self) -> bool {
+        let held = |place: &u32| {
+            (self.values.get(*place as usize)).is_some_and(|value| !bool::from(value.is_zero()))
+        };
+        (self.values.first()).is_some_and(|zero| bool::from(zero.is_zero()))
+            && self.places.iter().all(|place| *place == 0 || held(place))
+    }
+
+    /// The number of rows that the column was given. The rows after them
+    /// are zero.
+    pub fn len(&self) -> usize {
+        self.places.len()
+    }
+
+    /// Whether the column was given no row.
+    pub fn is_empty(&self) -> bool {
+        self.places.is_empty()
+    }
+
+    /// The value of a row, which is zero on the rows after those that the
+    /// column was given.
+    #[inline]
+    pub fn cell(&self, row: usize) -> F {
+        match self.places.get(row) {
+            Some(&place) => self.values[place as usize],
+            None => F::ZERO,
+        }
+    }
+
+    /// The values that the rows refer to. The first is zero.
+    pub fn values(&self) -> &[F] {
+        &self.values
+    }
+
+    /// For each row that the column was given, the place of its value in
+    /// [`Self::values`]. A row is zero exactly if its place is 0.
+    pub fn places(&self) -> &[u32] {
+        &self.places
+    }
+}
+
 /// A fixed column as far as it was given, from what it was given in order,
 /// with the numerator and denominator of each row that holds a fraction.
-/// Such a row is zero in the column. `end` is the row after the last that a
-/// fill reaches.
+/// Such a row is zero in the column, until its fraction is worked out.
+/// `end` is the row after the last that a fill reaches.
 ///
 /// The rows after the last given one are zero and are not written. The
 /// last value given to a cell is the one it holds.
-fn fixed_column<F: Field>(given: &[Given<F>], end: usize) -> (Vec<F>, BTreeMap<usize, (F, F)>) {
+fn fixed_column<F: Field>(
+    given: &[Given<F>],
+    end: usize,
+) -> (FixedColumn<F>, BTreeMap<usize, (F, F)>) {
     // The length the column ends with, so that it is asked for once.
     let rows = given.iter().fold(0, |rows: usize, given| match *given {
         Given::Cell(row, _) | Given::Fraction(row, ..) => rows.max(row + 1),
         Given::Fill(from, _) => from.max(end),
     });
-    let mut column = Vec::with_capacity(rows);
+    let mut places: Vec<u32> = Vec::with_capacity(rows);
+    // A value for each thing given, at most, and zero.
+    let mut values = Vec::with_capacity(given.len() + 1);
+    values.push(F::ZERO);
+    // The place of a value that is held from now on. Zero has one place.
+    let held = |values: &mut Vec<F>, value: F| -> u32 {
+        if bool::from(value.is_zero()) {
+            return 0;
+        }
+        values.push(value);
+        u32::try_from(values.len() - 1).expect("a column is given fewer than 2^32 values")
+    };
     let mut fractions = BTreeMap::new();
     for given in given {
         match *given {
             Given::Cell(row, value) => {
-                if column.len() <= row {
-                    column.resize(row + 1, F::ZERO);
+                if places.len() <= row {
+                    places.resize(row + 1, 0);
                 }
-                column[row] = value;
+                places[row] = held(&mut values, value);
                 // The cell may have held a fraction before.
                 if !fractions.is_empty() {
                     fractions.remove(&row);
                 }
             }
             Given::Fraction(row, numerator, denominator) => {
-                if column.len() <= row {
-                    column.resize(row + 1, F::ZERO);
+                if places.len() <= row {
+                    places.resize(row + 1, 0);
                 }
-                column[row] = F::ZERO;
+                // Zero until the fraction is worked out, and the row is
+                // given the place then if the fraction is not zero.
+                places[row] = 0;
                 fractions.insert(row, (numerator, denominator));
             }
             Given::Fill(from, filler) => {
-                column.truncate(from);
-                column.resize(from, F::ZERO);
-                column.resize(from.max(end), filler);
+                places.truncate(from);
+                places.resize(from, 0);
+                let filler = held(&mut values, filler);
+                places.resize(from.max(end), filler);
                 fractions.retain(|&row, _| row < from);
             }
         }
     }
-    debug_assert_eq!(column.len(), rows);
-    (column, fractions)
+    debug_assert_eq!(places.len(), rows);
+    (FixedColumn { values, places }, fractions)
 }
 
 /// The copies of a circuit, whose cycles are joined on another worker while
@@ -213,7 +293,7 @@ pub struct Assembled<F: Field> {
     /// enabled on, and every row after that is zero. A circuit has many
     /// fixed columns, and most are zero from early on. [`Self::fixed_cell`]
     /// gives the value of any row.
-    pub fixed: Vec<Vec<F>>,
+    pub fixed: Vec<FixedColumn<F>>,
     /// The rows available for assignments and copies.
     pub usable_rows: Range<usize>,
     /// The number of rows.
@@ -231,7 +311,7 @@ impl<F: Field> Assembled<F> {
     ///
     /// Panics if there is no such column.
     pub fn fixed_cell(&self, column: usize, row: usize) -> F {
-        self.fixed[column].get(row).copied().unwrap_or(F::ZERO)
+        self.fixed[column].cell(row)
     }
 
     /// Returns the number of advice columns.
@@ -370,7 +450,7 @@ impl<F: Field> Assembly<F> {
             let columns: Vec<_> = (given.iter())
                 .map(|given| fixed_column(given, end))
                 .collect();
-            let (mut fixed, fractions): (Vec<Vec<F>>, Vec<_>) = columns.into_iter().unzip();
+            let (mut fixed, fractions): (Vec<FixedColumn<F>>, Vec<_>) = columns.into_iter().unzip();
             // A fraction needs its denominator inverted, which is done for
             // all of them at once. A zero denominator gives zero. Fixed
             // columns seldom hold a fraction.
@@ -385,7 +465,12 @@ impl<F: Field> Assembly<F> {
                     cells().map(|(.., &(_, denominator))| denominator).collect();
                 denominators.iter_mut().batch_invert();
                 for ((column, row, &(numerator, _)), inverse) in cells().zip(denominators) {
-                    fixed[column][row] = numerator * inverse;
+                    let (value, column) = (numerator * inverse, &mut fixed[column]);
+                    if !bool::from(value.is_zero()) {
+                        column.values.push(value);
+                        column.places[row] = u32::try_from(column.values.len() - 1)
+                            .expect("a column is given fewer than 2^32 values");
+                    }
                 }
             }
             fixed
@@ -395,10 +480,14 @@ impl<F: Field> Assembly<F> {
             // A column is kept as far as it was assigned, and a selector's
             // as far as it is enabled. The rows after that are zero, and
             // nothing is written for them.
-            || cs.compress_selectors_to_last_row(selectors),
+            || cs.compress_selectors_as_places(selectors),
         );
         debug_assert!(fixed.iter().all(|column| column.len() <= rows));
-        fixed.extend(selector_polys);
+        // A selector's column has zero first and no other zero.
+        let selector_columns =
+            (selector_polys.into_iter()).map(|(values, places)| FixedColumn { values, places });
+        fixed.extend(selector_columns);
+        debug_assert!(fixed.iter().all(FixedColumn::zero_is_first_alone));
         let binary_bound_cells = {
             let mut cells = self.binary_bound_cells;
             cells.sort_unstable();
@@ -577,6 +666,15 @@ mod tests {
         let done = assembly.finish(cs);
         assert!(done.fixed[0].len() <= 16);
         let whole: Vec<Fp> = (0..16).map(|row| done.fixed_cell(0, row)).collect();
+        // A row says by its place alone whether it is zero, and the value
+        // of a row is the one in its place.
+        let column = &done.fixed[0];
+        assert!(column.zero_is_first_alone());
+        assert_eq!(column.is_empty(), column.len() == 0);
+        for (row, &place) in column.places().iter().enumerate() {
+            assert_eq!(column.values()[place as usize], whole[row]);
+            assert_eq!(place == 0, whole[row] == Fp::ZERO, "row {row}");
+        }
         let zero = whole[rows..].iter().all(|value| *value == Fp::ZERO);
         assert!(zero || !rest);
         whole[..rows].to_vec()
@@ -641,6 +739,56 @@ mod tests {
             false,
         );
         assert_eq!(values, [3, 0, 2, 2, 2].map(Fp::from));
+    }
+
+    /// A selector's column says where the selector is enabled by the places
+    /// of its rows, and ends with the last row that it is enabled on.
+    #[test]
+    fn a_selector_column_has_a_place_for_each_row_to_its_last_enabled_one() {
+        let mut cs = ConstraintSystem::<Fp>::default();
+        let advice = cs.advice_column();
+        let (first, second) = (cs.selector(), cs.selector());
+        // Two gates of one degree, on rows that they do not share, are
+        // combined in one column. A selector outside any gate has its own.
+        for selector in [first, second] {
+            cs.create_gate("on", |meta| {
+                let on = meta.query_selector(selector);
+                [on * meta.query_advice(advice, crate::poly::Rotation::cur())]
+            });
+        }
+        // A gate of a higher degree leaves room for the two in one column.
+        cs.create_gate("high", |meta| {
+            let advice = meta.query_advice(advice, crate::poly::Rotation::cur());
+            let square = advice.clone() * advice.clone();
+            [square.clone() * square * advice]
+        });
+        let third = cs.complex_selector();
+        let mut assembly = Assembly::new(4, &cs).unwrap();
+        for (selector, rows) in [(first, [1, 4]), (second, [2, 7]), (third, [0, 3])] {
+            for row in rows {
+                assembly.enable_selector(|| "", &selector, row).unwrap();
+            }
+        }
+        let done = assembly.finish(cs);
+        assert_eq!(done.fixed.len(), 2);
+        let rows = |column: usize| -> Vec<u64> {
+            let column = &done.fixed[column];
+            assert!(column.zero_is_first_alone());
+            (0..column.len())
+                .map(|row| {
+                    let value = column.cell(row);
+                    (0..4u64)
+                        .find(|n| Fp::from(*n) == value)
+                        .expect("a small number")
+                })
+                .collect()
+        };
+        // The selector by itself comes first, and is one where it is enabled.
+        assert_eq!(rows(0), [1, 0, 0, 1]);
+        // The combined column has the number of each selector on its rows.
+        assert_eq!(rows(1), [0, 1, 2, 0, 1, 0, 0, 2]);
+        assert_eq!(done.fixed_cell(1, 8), Fp::ZERO);
+        assert_eq!(done.fixed_cell(1, 15), Fp::ZERO);
     }
 
     /// Copies are handed over to be joined while more are made. The cycles

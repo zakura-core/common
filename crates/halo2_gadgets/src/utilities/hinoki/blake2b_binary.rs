@@ -409,9 +409,15 @@ fn compress<const W: usize>(
     last: bool,
     layout: CompressionLayout<'_>,
 ) -> Result<(), &'static str> {
-    let mut block: [Word<W>; BLOCK_WORDS] = array::from_fn(|word| {
-        array::from_fn(|bit| bits.get(word * W + bit).cloned().unwrap_or_default())
-    });
+    // The message and the state are each written once, where they stay: a
+    // wire is too large to build somewhere else and then move a word, and
+    // again a block, at a time.
+    let mut block = Vec::with_capacity(BLOCK_WORDS * W);
+    block.extend_from_slice(bits.get(..BLOCK_WORDS * W).unwrap_or(bits));
+    block.resize(BLOCK_WORDS * W, BinaryWire::default());
+    let block: &mut [Word<W>; BLOCK_WORDS] = (block.as_chunks_mut::<W>().0)
+        .try_into()
+        .expect("the block has sixteen words");
     let iv = if W == 32 {
         let mut iv = IV_S;
         iv[COUNTER_WORD] ^= count as u32;
@@ -423,13 +429,14 @@ fn compress<const W: usize>(
     } else {
         compression_iv(count, last)
     };
-    let mut state: [Word<W>; BLOCK_WORDS] = array::from_fn(|i| {
-        if i < DIGEST_WORDS {
-            h[i].clone()
-        } else {
-            constant_word(iv[i - DIGEST_WORDS])
-        }
-    });
+    let mut state = Vec::with_capacity(BLOCK_WORDS * W);
+    state.extend_from_slice(h.as_flattened());
+    for word in iv {
+        state.extend((0..W).map(|bit| BinaryWire::constant(word >> bit & 1 != 0)));
+    }
+    let state: &mut [Word<W>; BLOCK_WORDS] = (state.as_chunks_mut::<W>().0)
+        .try_into()
+        .expect("the state has sixteen words");
     let words = match layout {
         CompressionLayout::Recovery(full) => {
             // Ironwood leaves always include rho. Reuse its wires directly when
@@ -458,9 +465,7 @@ fn compress<const W: usize>(
             BLOCK_WORDS
         }
         #[cfg(feature = "unstable-hinoki-temporary-products")]
-        CompressionLayout::Temporary(plan) => {
-            plan.prepare(circuit, &mut block, &mut state, h, bits.len())?
-        }
+        CompressionLayout::Temporary(plan) => plan.prepare(circuit, block, state, h, bits.len())?,
         _ => BLOCK_WORDS,
     };
     let all = DIGEST_WORDS * W;
@@ -474,8 +479,8 @@ fn compress<const W: usize>(
     };
     let parameters = [derived, committed, temporary];
     let inputs = [&block[..words], &h[..], &state[..]].map(<[Word<W>]>::as_flattened);
-    let mut next = array::from_fn(|_| constant_word(0));
-    let outputs = next.as_flattened_mut();
+    let mut next = vec![BinaryWire::constant(false); DIGEST_WORDS * W];
+    let outputs = &mut next[..];
     let standard = matches!(layout, CompressionLayout::Standard);
     if standard && !circuit.compression_blocks() {
         mix_and_feed_forward::<W>(circuit, &parameters, &inputs, outputs)?;
@@ -487,7 +492,8 @@ fn compress<const W: usize>(
         }
         circuit.repeated_block(&parameters, &inputs, outputs, compression_body(W))?;
     }
-    *h = next;
+    // The next chaining value takes the place of this one, a bit at a time.
+    h.as_flattened_mut().swap_with_slice(&mut next);
     Ok(())
 }
 
@@ -583,9 +589,9 @@ fn mix_and_feed_forward<const W: usize>(
     // A standard mix differs from the one before it in its wires and in
     // little else, so each kind of mix is built once and then repeated.
     // A mix that may get a word addition is not, since a part that gets
-    // one is built every time. With temporary products the words of the
-    // state keep the sums they are, which gain wires with every mix, so no
-    // two mixes are alike.
+    // one is built every time. With temporary products a mix is repeated
+    // too: the word it keeps XORing is named, so its inputs have the forms
+    // that an earlier mix of its place had.
     let mut mixed = vec![BinaryWire::default(); MIX_COLUMNS[0].len() * W];
     for round in 0..rounds {
         let order = SIGMA[round % SIGMA.len()];
@@ -601,7 +607,7 @@ fn mix_and_feed_forward<const W: usize>(
             let message = pair.map(|i| block.get(i).map_or(&[][..], |word| &word[..]));
             let [a, b, c, d] = positions.map(|word| &state[word][..]);
             let inputs = [a, b, c, d, message[0], message[1]];
-            if mixing == STANDARD_MIX && circuit.word_additions_left() == [0; 2] {
+            if mixing != STANDARD_MIX || circuit.word_additions_left() == [0; 2] {
                 circuit.repeated_part(&[mixing], &inputs, &mut mixed, mix::<W>)?;
             } else {
                 mix::<W>(circuit, &[mixing], &inputs, &mut mixed)?;

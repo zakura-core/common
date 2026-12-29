@@ -29,7 +29,7 @@ use super::{
     native::SpendAuthority,
     proof::{KEY_DIGEST, SaplingRecoveryKey},
     testing::{
-        FIXTURE_INPUTS, child_keys, fixture, fixture_with, parent, recipient, sent,
+        FIXTURE_INPUTS, FIXTURE_LIMIT, child_keys, fixture, fixture_with, parent, recipient, sent,
         spending_key_keys,
     },
 };
@@ -252,7 +252,8 @@ fn the_verifier_refuses_one_note_in_both_slots() {
     let key = recovery_key();
     let public = instance.to_halo2_instance();
     let columns = instance_refs(&public);
-    let bits = key.witness_bits(&circuit).unwrap();
+    let limit = instance.pre_quantum_spend_limit;
+    let bits = key.witness_bits(&circuit, limit).unwrap();
     let proof = key
         .key
         .prove_circuit_with_binary(&circuit, &columns, &bits)
@@ -270,9 +271,9 @@ fn recovers_sapling_notes_under_a_spending_key() {
     assert!(proves(&circuit, &instance));
 
     // A spending key adds nothing of a parent's to the hash: with a parent's `ask` of
-    // one in the witness, after the flag, the selector and the spending key, the key is
-    // the same.
-    let mut bits = key.witness_bits(&circuit).unwrap();
+    // one in the witness, after the two selectors and the spending key, the key is the
+    // same.
+    let mut bits = key.witness_bits(&circuit, FIXTURE_LIMIT).unwrap();
     bits[2 + KEY_BYTES * 8] = true;
     assert!(proves_with_bits(key, &circuit, &instance, &bits));
 }
@@ -292,26 +293,53 @@ fn the_conditions_of_the_binary_relation_have_to_hold() {
     assert!(pallas_refuses_a_lie("hold", 0));
 }
 
+/// The total of the inputs of the fixture.
+const TOTAL: u64 = FIXTURE_INPUTS[0] + FIXTURE_INPUTS[1];
+
 #[test]
-fn only_a_pre_quantum_statement_takes_a_key_without_its_derivation() {
+fn a_key_without_its_derivation_is_held_to_the_limit() {
     // The holder of an exported key has the child's `ask`, and not its parent's key.
     let mut keys = child_keys();
     keys.authority = SpendAuthority::Underived(keys.authority.ask().1);
-    let (mut circuit, mut instance) = fixture_with(keys, FIXTURE_INPUTS, |_| {}, |_| {});
-    assert!(instance.pre_quantum);
+    let (circuit, mut instance) = fixture_with(keys, FIXTURE_INPUTS, |_| {}, |_| {});
     let key = recovery_key();
+    let largest = i64::MAX as u64;
+    for (limit, accepted) in [
+        (TOTAL, true),
+        (TOTAL - 1, false),
+        (0, false),
+        (largest, true),
+        (largest + 1, false),
+    ] {
+        instance.pre_quantum_spend_limit = limit;
+        // The Pallas relation passes the limit on and does not compare it.
+        assert!(pallas_accepts(&circuit, &instance));
+        assert_eq!(proves(&circuit, &instance), accepted, "{limit}");
+    }
+
+    // One zatoshi over the limit, the prover cannot claim that the key was derived, with
+    // the first bit of the witness, nor a limit other than the public one.
+    instance.pre_quantum_spend_limit = TOTAL - 1;
+    let mut derived = key.witness_bits(&circuit, TOTAL - 1).unwrap();
+    derived[0] = false;
+    let other_limit = key.witness_bits(&circuit, TOTAL).unwrap();
+    for bits in [derived, other_limit] {
+        assert!(!proves_with_bits(key, &circuit, &instance, &bits));
+    }
+}
+
+#[test]
+fn a_derived_key_takes_more_than_the_limit_and_its_proof_binds_it() {
+    let (circuit, mut instance) = fixture(FIXTURE_INPUTS);
+    let key = recovery_key();
+    instance.pre_quantum_spend_limit = 0;
     let proof = key.prove(&circuit, &instance).unwrap().to_bytes();
     assert!(key.decode_and_verify(&instance.to_halo2_instance(), &proof));
-
-    // The proof does not verify as one of a statement without the flag.
-    instance.pre_quantum = false;
-    assert!(!key.decode_and_verify(&instance.to_halo2_instance(), &proof));
-
-    // Claim a derived key instead, in the public input and in the witness.
-    assert!(!pallas_accepts(&circuit, &instance));
-    circuit.pre_quantum = Value::known(false);
-    assert!(pallas_accepts(&circuit, &instance));
-    assert!(!proves(&circuit, &instance));
+    // The statement holds under each of these limits too, but the proof was made under zero.
+    for limit in [1, TOTAL - 1, TOTAL, i64::MAX as u64] {
+        instance.pre_quantum_spend_limit = limit;
+        assert!(!key.decode_and_verify(&instance.to_halo2_instance(), &proof));
+    }
 }
 
 #[test]
@@ -327,38 +355,10 @@ fn a_spend_authorizing_key_of_zero_has_no_proof() {
         let ivk = SaplingIvk(input.open(&ak).unwrap().ivk);
         *address = ivk.to_payment_address(*address.diversifier()).unwrap();
     }
-    let (circuit, instance) = fixture_with(keys, FIXTURE_INPUTS, |_| {}, |_| {});
-    assert!(instance.pre_quantum);
+    let (circuit, mut instance) = fixture_with(keys, FIXTURE_INPUTS, |_| {}, |_| {});
+    instance.pre_quantum_spend_limit = TOTAL;
     assert!(!pallas_accepts(&circuit, &instance));
     assert!(!proves(&circuit, &instance));
-}
-
-#[test]
-fn the_public_flag_is_the_bit_that_selects_the_key() {
-    // The binary relation takes `ask` as it is when the first bit of its witness is set.
-    // That bit is bound to the cell of the public flag, and nothing else refuses a witness
-    // in which the two differ. First, a key as it is without the flag.
-    let mut keys = child_keys();
-    keys.authority = SpendAuthority::Underived(keys.authority.ask().1);
-    let (mut circuit, mut instance) = fixture_with(keys, FIXTURE_INPUTS, |_| {}, |_| {});
-    let key = recovery_key();
-    assert!(proves(&circuit, &instance));
-    instance.pre_quantum = false;
-    circuit.pre_quantum = Value::known(false);
-    assert!(pallas_accepts(&circuit, &instance));
-    let mut bits = key.witness_bits(&circuit).unwrap();
-    bits[0] = true;
-    assert!(!proves_with_bits(key, &circuit, &instance, &bits));
-
-    // Then a derived key with the flag.
-    let (mut circuit, mut instance) = fixture(FIXTURE_INPUTS);
-    assert!(proves(&circuit, &instance));
-    instance.pre_quantum = true;
-    circuit.pre_quantum = Value::known(true);
-    assert!(pallas_accepts(&circuit, &instance));
-    let mut bits = key.witness_bits(&circuit).unwrap();
-    bits[0] = false;
-    assert!(!proves_with_bits(key, &circuit, &instance, &bits));
 }
 
 #[test]
@@ -496,3 +496,6 @@ fn a_note_commitment_randomness_field_must_be_a_scalar() {
     assert!(pallas_accepts(&circuit, &instance));
     assert!(!proves(&circuit, &instance));
 }
+
+#[cfg(feature = "test-rigidity")]
+mod statement_tests;

@@ -200,6 +200,7 @@ fn ordinary_v7_uses_the_same_reader_with_pq_shielded_enabled() {
         let tx =
             Transaction::from_v7_envelope_with_pq_shielded(Envelope::read(&bytes[..]).unwrap())
                 .unwrap();
+        assert_eq!(tx.pq_shielded_heap_bytes(), None);
         assert!(tx.ironwood_joinsplits().is_none());
         assert!(tx.ironwood_opaque_payloads().next().is_none());
         assert_eq!(hex::encode(tx.txid().as_ref()), v.txid);

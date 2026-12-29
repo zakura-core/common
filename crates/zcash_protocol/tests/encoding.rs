@@ -310,3 +310,83 @@ fn read_bytes_reads_in_bounded_chunks() {
     );
     assert_eq!(reader.largest_request, 4096);
 }
+
+#[test]
+fn bounded_bytes_allocate_only_the_declared_payload() {
+    for len in [0, 1, 4096, 4097, 68_352] {
+        let mut encoded = Vec::new();
+        CompactSize::write(&mut encoded, len).unwrap();
+        encoded.resize(encoded.len() + len, 42);
+        encoded.push(99);
+        let mut reader = encoded.as_slice();
+        let bytes = Vector::read_bytes_from_slice(&mut reader).unwrap();
+        assert_eq!(bytes, vec![42; len]);
+        assert_eq!(bytes.capacity(), len);
+        assert_eq!(reader, &[99]);
+    }
+}
+
+#[test]
+fn bounded_bytes_reject_missing_bytes_and_invalid_lengths() {
+    for mut bytes in [&[2, 1][..], &[254, 0, 0, 0, 2]] {
+        assert_eq!(
+            Vector::read_bytes_from_slice(&mut bytes)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::UnexpectedEof
+        );
+    }
+    for mut bytes in [&[253, 1, 0, 1][..], &[254, 1, 0, 0, 2]] {
+        assert_eq!(
+            Vector::read_bytes_from_slice(&mut bytes)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::InvalidInput
+        );
+    }
+}
+
+#[test]
+fn bounded_and_stream_readers_agree_on_byte_vectors() {
+    fn compare(input: &[u8]) {
+        let mut stream = input;
+        let mut slice = input;
+        let expected = outcome(Vector::read_bytes(&mut stream));
+        let actual = outcome(Vector::read_bytes_from_slice(&mut slice));
+        let prefix = &input[..input.len().min(9)];
+        assert_eq!(actual, expected, "prefix {prefix:?}, {} bytes", input.len());
+        // On truncation the stream may already have consumed part of the payload.
+        // Only a successful read leaves a next field to decode.
+        if expected.is_ok() {
+            assert_eq!(slice, stream, "prefix {prefix:?}, {} bytes", input.len());
+        }
+    }
+
+    for pair in 0..=u16::MAX {
+        compare(&pair.to_le_bytes());
+    }
+
+    // CompactSize boundaries, the stream's chunk size and a 2×2 payment proof.
+    for len in [
+        0, 1, 7, 8, 252, 253, 4095, 4096, 4097, 65_535, 65_536, 68_352,
+    ] {
+        let mut encoded = Vec::new();
+        CompactSize::write(&mut encoded, len).unwrap();
+        encoded.extend((0..len).map(|i| i as u8));
+        let end = encoded.len();
+        encoded.push(99);
+        for cut in [0, 1, end.div_ceil(2), end - 1, end, end + 1] {
+            compare(&encoded[..cut]);
+        }
+    }
+
+    // Noncanonical, maximum and oversized lengths with no payload.
+    for input in [
+        &[253, 1, 0][..],
+        &[254, 0, 0, 0, 2],
+        &[254, 1, 0, 0, 2],
+        &[255; 9],
+    ] {
+        compare(input);
+    }
+}

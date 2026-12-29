@@ -134,7 +134,11 @@ macro_rules! with_steps {
 /// The first word of a step: the length of its form, whether it is the
 /// step of a derived wire and not of a gate, and whether it has factors.
 /// `None` if the length does not fit beside the flags.
-pub(super) fn step_header(len: u32, derived: bool, product: bool) -> Option<u32> {
+pub(in crate::circuit::binary_circuit) fn step_header(
+    len: u32,
+    derived: bool,
+    product: bool,
+) -> Option<u32> {
     let derived = if derived { DERIVED } else { 0 };
     let product = if product { PRODUCT } else { 0 };
     (len < 1 << (u32::BITS - FLAGS)).then_some(len << FLAGS | derived | product)
@@ -407,6 +411,38 @@ impl Shape {
     ) -> Option<Words> {
         let settled = self.slots + self.imports + outside.len();
         let places = (&imports[..], settled);
+        let made = with_steps!(self, |steps| self.program(steps, places, &additions));
+        // The tables say the same, and the tests ask them.
+        if cfg!(any(test, debug_assertions)) && !matches!(made, Err(Stop::Long)) {
+            let tables = self.words_by_tables(imports.clone(), additions.clone(), outside.clone());
+            let tables = tables.map(|words| (words.program, words.tail));
+            assert!(tables == made.as_ref().ok().cloned());
+        }
+        match made {
+            Ok((program, tail)) => Some(Words {
+                program,
+                additions,
+                outside,
+                imports,
+                tail,
+            }),
+            Err(Stop::Nothing) => None,
+            // The tables of a circuit say which long forms are alike.
+            Err(Stop::Long) => self.words_by_tables(imports, additions, outside),
+        }
+    }
+
+    /// [`Self::words`] by way of the tables of the shape's own circuit, which
+    /// a program is made from as it is for any circuit. The steps of a shape
+    /// say the same with less work, unless a form is long.
+    fn words_by_tables(
+        &self,
+        imports: Box<[u32]>,
+        additions: Vec<Addition>,
+        outside: Box<[u32]>,
+    ) -> Option<Words> {
+        let settled = self.slots + self.imports + outside.len();
+        let places = (&imports[..], settled);
         let mut builder = BinaryCircuitBuilder::new();
         builder.circuit.bits = settled;
         builder.circuit.additions = additions;
@@ -630,6 +666,590 @@ enum WitnessJob<'a> {
     Batch(&'a [usize]),
 }
 
+/// Why the steps of a shape make no program.
+enum Stop {
+    /// The shape has none: it has a temporary product, or a form reads a
+    /// value before it is evaluated.
+    Nothing,
+    /// A form is longer than the forms that are compared register by
+    /// register, so the tables of a circuit have to say which are alike.
+    Long,
+}
+
+/// What evaluating one gate reads, as the steps of a shape hold it.
+struct Visit<'a, T> {
+    /// The bit the gate writes.
+    output: u32,
+    /// How many derived forms are scheduled before the gate.
+    derived: usize,
+    product: bool,
+    /// The derived forms, the gate's linear form and the factors of its
+    /// product, if it has one.
+    forms: Vec<&'a [T]>,
+}
+
+impl<'a, T: Copy + Into<u32>> Visit<'a, T> {
+    fn new() -> Self {
+        Self {
+            output: 0,
+            derived: 0,
+            product: false,
+            forms: Vec::new(),
+        }
+    }
+
+    /// Read the steps up to the next gate and the gate itself. `false`
+    /// after the last gate, with the forms of the derived wires that follow
+    /// it.
+    fn read(&mut self, steps: &mut Steps<'a, T>) -> Result<bool, Stop> {
+        // The longest form that `Shape::stride` compares.
+        const SHORT: usize = 32;
+        self.forms.clear();
+        let mut long = false;
+        for step in steps {
+            match step {
+                Step::Derived {
+                    factors: Some(_), ..
+                } => return Err(Stop::Nothing),
+                Step::Derived { form, .. } => {
+                    long |= form.len() > SHORT;
+                    self.forms.push(form);
+                }
+                Step::Gate {
+                    output,
+                    form,
+                    factors,
+                } => {
+                    self.output = output - 1;
+                    self.derived = self.forms.len();
+                    self.product = factors.is_some();
+                    long |= form.len() > SHORT;
+                    self.forms.push(form);
+                    for factor in factors.into_iter().flatten() {
+                        long |= factor.len() > SHORT;
+                        self.forms.push(factor);
+                    }
+                    return if long { Err(Stop::Long) } else { Ok(true) };
+                }
+            }
+        }
+        self.derived = self.forms.len();
+        if long { Err(Stop::Long) } else { Ok(false) }
+    }
+}
+
+/// Appends the operations of a shape's program, as `evaluation::Program::new`
+/// appends them for the shape's own circuit, from the steps of the shape.
+struct Operations<'a> {
+    shape: &'a Shape,
+    /// The place of each import among the imports, and the number of
+    /// witness bits.
+    places: (&'a [u32], usize),
+    additions: &'a [Addition],
+    code: Vec<u32>,
+    // The next gate, derived form and addition.
+    gate: usize,
+    derived: usize,
+    addition: usize,
+}
+
+impl Operations<'_> {
+    /// One past the last bit with a value: every form reads below it.
+    fn frontier(&self) -> usize {
+        self.places.1 + self.derived
+    }
+
+    /// The table of a register other than the constant, zero for a witness
+    /// bit and one for a derived value, and its bit.
+    #[inline]
+    fn place(&self, register: usize) -> (usize, usize) {
+        let derived = 1 + self.shape.slots;
+        if register < derived {
+            (0, register - 1)
+        } else if register < derived + self.shape.derived {
+            (1, self.places.1 + register - derived)
+        } else {
+            (0, self.shape.bit(self.places, register))
+        }
+    }
+
+    /// How far each table's bits moved from `before` to `form`, if the two
+    /// are the same form at other bits: the same wires in the same order,
+    /// with every witness bit as far from where `before` has it, and every
+    /// derived value likewise. The tables of a circuit keep one copy of the
+    /// wires of such forms. A table that the forms do not read did not move.
+    #[inline]
+    fn stride<T: Copy + Into<u32>>(&self, before: &[T], form: &[T]) -> Option<[i64; 2]> {
+        if form.len() != before.len() {
+            return None;
+        }
+        let mut by = [None; 2];
+        for (&now, &then) in form.iter().zip(before) {
+            let [now, then] = [now, then].map(|register| register.into() as usize);
+            if now == 0 || then == 0 {
+                // The constant.
+                if now != then {
+                    return None;
+                }
+                continue;
+            }
+            let [(kind, now), (kind_then, then)] = [now, then].map(|register| self.place(register));
+            if kind != kind_then {
+                return None;
+            }
+            let moved = now as i64 - then as i64;
+            if *by[kind].get_or_insert(moved) != moved {
+                return None;
+            }
+        }
+        Some(by.map(|moved| moved.unwrap_or(0)))
+    }
+
+    /// The strides of every form of `next` from the same form of `before`,
+    /// if the two gates read the same forms at other bits.
+    fn strides<T: Copy + Into<u32>>(
+        &self,
+        before: &Visit<'_, T>,
+        next: &Visit<'_, T>,
+        strides: &mut Vec<[i64; 2]>,
+    ) -> bool {
+        strides.clear();
+        before.derived == next.derived
+            && before.product == next.product
+            && before.forms.iter().zip(&next.forms).all(|(before, next)| {
+                let stride = self.stride(before, next);
+                strides.extend(stride);
+                stride.is_some()
+            })
+    }
+
+    /// How far each word of the steps of a gate, `next`, is from the same
+    /// word of the steps of the gate before it, which reads the same forms
+    /// at other bits. A word that is not a register is the same in both.
+    ///
+    /// The bit of an import is not its register moved, so `imports` gets
+    /// each word that is an import's register and moved, with how far its
+    /// bit moved.
+    fn moved<T: Copy + Into<u32>>(
+        &self,
+        before: &[T],
+        next: &[T],
+        moved: &mut Vec<u32>,
+        imports: &mut Vec<(u32, i64)>,
+    ) {
+        let first = 1 + self.shape.slots + self.shape.derived;
+        moved.clear();
+        imports.clear();
+        for (at, (&before, &next)) in before.iter().zip(next).enumerate() {
+            let [before, next]: [u32; 2] = [before.into(), next.into()];
+            moved.push(next.wrapping_sub(before));
+            if before != next && before as usize >= first {
+                let [before, next] = [before, next].map(|import| self.place(import as usize).1);
+                imports.push((at as u32, next as i64 - before as i64));
+            }
+        }
+    }
+
+    /// Whether the gate whose steps are `next` reads the forms of the gate
+    /// before it, whose steps are `last`, each as far from there as that
+    /// gate is from the one before it: `moved` and `imports` are
+    /// [`Self::moved`] of those two.
+    ///
+    /// Then every word that is not a register is the same in both, so the
+    /// two have the same forms of the same lengths, and every register has
+    /// moved as the same register of the gate before did. A register stays
+    /// the constant, a slot, a derived wire or an import, and the bit of an
+    /// import that moved is looked up. Nothing is read form by form, and
+    /// the loop over the words has no branch, so that they are compared
+    /// several at a time.
+    #[inline]
+    fn even<T: Copy + Into<u32>>(
+        &self,
+        last: &[T],
+        next: &[T],
+        moved: &[u32],
+        imports: &[(u32, i64)],
+    ) -> bool {
+        let derived = (1 + self.shape.slots) as u32;
+        let first = derived + self.shape.derived as u32;
+        let mut even = last.len() == next.len() && last.len() == moved.len();
+        for ((&last, &next), &moved) in last.iter().zip(next).zip(moved) {
+            let [last, next]: [u32; 2] = [last.into(), next.into()];
+            even &= (next.wrapping_sub(last) == moved)
+                & ((next >= derived) == (last >= derived))
+                & ((next >= first) == (last >= first))
+                & ((next == 0) == (last == 0));
+        }
+        even && imports.iter().all(|&(at, moved)| {
+            // Both are registers of imports, as the same word of the gate
+            // before is.
+            let place = |register: T| {
+                let import = (register.into() - first) as usize;
+                self.places.0.get(import).map(|&place| i64::from(place))
+            };
+            let [last, next] = [last, next].map(|words| place(words[at as usize]));
+            last.zip(next)
+                .is_some_and(|(last, next)| next - last == moved)
+        })
+    }
+
+    /// Append the additions scheduled before the next gate, or all that
+    /// remain if `rest`.
+    fn additions(&mut self, rest: bool) {
+        while let Some(add) = self.additions.get(self.addition)
+            && (rest || add.before_gate == self.gate)
+        {
+            self.code
+                .extend([evaluation::ADDITION, self.addition as u32]);
+            self.addition += 1;
+        }
+    }
+
+    /// Append a form that is evaluated alone, with room for lags if `lagged`.
+    fn form<T: Copy + Into<u32>>(&mut self, form: &[T], lagged: bool) -> Result<(), Stop> {
+        let head = self.code.len();
+        self.code.push(0);
+        if lagged {
+            self.code.extend([0; 2]);
+        }
+        let (constant, registers) = constant_and_registers(form);
+        let mut wires = 0;
+        for register in registers {
+            let (_, at) = self.place(register);
+            if at >= self.frontier() {
+                return Err(Stop::Nothing);
+            }
+            self.code.extend([at as u32, 0]);
+            wires += 1;
+        }
+        self.code[head] = wires | if constant { evaluation::FLAG } else { 0 };
+        Ok(())
+    }
+
+    /// Append the first form of a group of `count`, each member moved `by`
+    /// from the one before, if every member reads settled wires or, in a
+    /// run of gates, earlier outputs of the run. Those are at `outputs`: the
+    /// first, and how far each is from the one before. Returns the form's
+    /// lags, or `None` with the operations in an unspecified state.
+    fn moving_form<T: Copy + Into<u32>>(
+        &mut self,
+        form: &[T],
+        by: [i64; 2],
+        count: usize,
+        outputs: Option<(usize, i64)>,
+    ) -> Option<u64> {
+        let bits = self.places.1;
+        let last = count as i64 - 1;
+        let reach = |at: usize, by: i64| {
+            let end = at as i64 + by * last;
+            (end.min(at as i64), end.max(at as i64))
+        };
+        let written = outputs.map(|(first, by)| reach(first, by));
+        let head = self.code.len();
+        self.code.push(0);
+        if outputs.is_some() {
+            self.code.extend([0; 2]);
+        }
+        let (constant, registers) = constant_and_registers(form);
+        let mut wires = 0;
+        let mut lags = 0u64;
+        for register in registers {
+            let (kind, at) = self.place(register);
+            let by = by[kind];
+            let (low, high) = reach(at, by);
+            // No member of the group changes what a settled wire reads: a
+            // derived value from before the group, or a witness bit that
+            // is not an output of the group.
+            let settled = low >= 0
+                && if kind == 0 {
+                    high < bits as i64
+                        && written.is_none_or(|written| high < written.0 || low > written.1)
+                } else {
+                    high < self.frontier() as i64
+                };
+            if settled && let Ok(by) = i32::try_from(by) {
+                self.code.extend([at as u32, by as u32]);
+                wires += 1;
+                continue;
+            }
+            // Otherwise it has to read the output of the gate a fixed
+            // number of gates before, at most a word back.
+            let (first, apart) = outputs.filter(|&(_, apart)| kind == 0 && by == apart)?;
+            let behind = first as i64 - at as i64;
+            let lag = if apart == 0 { 0 } else { behind / apart };
+            if !(1..=evaluation::WORD as i64).contains(&lag)
+                || at >= bits
+                || lag * apart != behind
+                || lags >> (lag - 1) & 1 != 0
+            {
+                return None;
+            }
+            lags |= 1 << (lag - 1);
+        }
+        self.code[head] = wires | if constant { evaluation::FLAG } else { 0 };
+        if outputs.is_some() {
+            self.code[head + 1] = lags as u32;
+            self.code[head + 2] = (lags >> u32::BITS) as u32;
+        }
+        Some(lags)
+    }
+
+    /// Append the derived forms scheduled before a gate.
+    fn derive<T: Copy + Into<u32>>(&mut self, forms: &[&[T]]) -> Result<(), Stop> {
+        let mut at = 0;
+        while at < forms.len() {
+            let first = forms[at];
+            // Consecutive forms over the same wires, each moved by a
+            // constant stride from the one before, as the bits of a word
+            // are.
+            let mut len = 1;
+            let mut by = [0; 2];
+            if let Some(next) = forms.get(at + 1)
+                && let Some(stride) = self.stride(first, next)
+            {
+                by = stride;
+                len = 2;
+                while at + len < forms.len()
+                    && self.stride(forms[at + len - 1], forms[at + len]) == Some(by)
+                {
+                    len += 1;
+                }
+            }
+            let start = self.code.len();
+            self.code.extend([evaluation::DERIVED, len as u32]);
+            if len > 1 && self.moving_form(first, by, len, None).is_some() {
+                self.derived += len;
+                at += len;
+                continue;
+            }
+            // A form of the group reads another: append them one by one.
+            self.code.truncate(start);
+            for form in &forms[at..at + len] {
+                self.code.extend([evaluation::DERIVED, 1]);
+                self.form(form, false)?;
+                self.derived += 1;
+            }
+            at += len;
+        }
+        Ok(())
+    }
+
+    /// Append the next gate, after the additions and the derived forms
+    /// scheduled before it.
+    fn single<T: Copy + Into<u32>>(&mut self, visit: &Visit<'_, T>) -> Result<(), Stop> {
+        self.additions(false);
+        let (derived, own) = visit.forms.split_at(visit.derived);
+        self.derive(derived)?;
+        if visit.output as usize >= self.frontier() {
+            return Err(Stop::Nothing);
+        }
+        let flag = if visit.product { evaluation::FLAG } else { 0 };
+        self.code
+            .extend([evaluation::GATES, 1, flag, visit.output, 0]);
+        for form in own {
+            self.form(form, true)?;
+        }
+        self.gate += 1;
+        Ok(())
+    }
+
+    /// Append the next `count` gates, which form a run, as one group: the
+    /// first is `first`, and each form of a gate is `by` from the same form
+    /// of the gate before, as its output is `apart`. Returns `false`, with
+    /// nothing appended, if the run needs its gates evaluated one by one.
+    fn run<T: Copy + Into<u32>>(
+        &mut self,
+        first: &Visit<'_, T>,
+        by: &[[i64; 2]],
+        apart: i64,
+        count: usize,
+    ) -> bool {
+        let bits = self.places.1;
+        let first_output = first.output as usize;
+        let last_output = first_output as i64 + apart * (count as i64 - 1);
+        let (Ok(output_stride), Ok(forms)) = (i32::try_from(apart), u32::try_from(first.derived))
+        else {
+            return false;
+        };
+        // Every output is a witness bit: the first and the last bound the rest.
+        let within = |at: i64| (0..bits as i64).contains(&at);
+        if !within(first_output as i64) || !within(last_output) || forms & evaluation::FLAG != 0 {
+            return false;
+        }
+        let flag = if first.product { evaluation::FLAG } else { 0 };
+        let start = self.code.len();
+        self.code.extend([
+            evaluation::GATES,
+            count as u32,
+            forms | flag,
+            first.output,
+            output_stride as u32,
+        ]);
+        let outputs = Some((first_output, apart));
+        let regular = first
+            .forms
+            .iter()
+            .zip(by)
+            .enumerate()
+            .all(|(i, (form, &by))| {
+                let lags = self.moving_form(form, by, count, outputs);
+                // The gate's own forms may only read the output of the gate
+                // before.
+                lags.is_some_and(|lags| i < first.derived || lags <= 1)
+            });
+        if !regular {
+            self.code.truncate(start);
+            return false;
+        }
+        self.derived += count * first.derived;
+        self.gate += count;
+        true
+    }
+}
+
+impl Shape {
+    /// The program of the shape's own circuit, whose witness bits are as
+    /// `places` and `Self::bit` say, and the derived wires after the last
+    /// gate, which the program leaves out: whether each has a constant, and
+    /// the bits it sums.
+    ///
+    /// A program groups consecutive gates that read the same forms, each
+    /// moved by a constant stride from the gate before, and consecutive
+    /// derived forms likewise. The steps of a shape hold each form as its
+    /// registers, so two forms are compared as they stand, and nothing is
+    /// stored to find the groups.
+    #[allow(clippy::type_complexity)]
+    fn program<T: Copy + Into<u32>>(
+        &self,
+        steps: Steps<'_, T>,
+        places: (&[u32], usize),
+        additions: &[Addition],
+    ) -> Result<(evaluation::Program, Vec<(bool, Box<[u32]>)>), Stop> {
+        // A program addresses a witness bit or a derived value in a word,
+        // and an addition likewise. The tables refuse what does not fit.
+        let fits = (places.1.checked_add(self.derived))
+            .is_some_and(|capacity| i32::try_from(capacity).is_ok());
+        if !fits || u32::try_from(additions.len()).is_err() {
+            return Err(Stop::Long);
+        }
+        let mut operations = Operations {
+            shape: self,
+            places,
+            additions,
+            code: Vec::new(),
+            gate: 0,
+            derived: 0,
+            addition: 0,
+        };
+        let [mut first, mut last, mut next] = [(); 3].map(|()| Visit::new());
+        let [mut by, mut by_next] = [(); 2].map(|()| Vec::new());
+        let mut moved = Vec::new();
+        let mut imports = Vec::new();
+        // The steps of a gate: those from `start` up to `end`.
+        fn between<'a, T>(start: &Steps<'a, T>, end: &Steps<'a, T>) -> &'a [T] {
+            &start.0[..start.0.len() - end.0.len()]
+        }
+        // The steps from the next gate that is not appended, and the steps
+        // after that gate if `next` is that gate, read already.
+        let mut rest = steps;
+        let mut after_next = None;
+        loop {
+            let mut ahead = rest.clone();
+            if let Some(after) = after_next.take() {
+                core::mem::swap(&mut first, &mut next);
+                ahead = after;
+            } else if !first.read(&mut ahead)? {
+                break;
+            }
+            operations.additions(false);
+            // The gates from the next that read the same forms, each moved
+            // by a constant stride from the gate before. `last` is the last
+            // of them after the first, if it is read, and `words` are its
+            // steps.
+            let mut count = 1;
+            let mut apart = 0;
+            let mut end = ahead.clone();
+            let mut words = between(&rest, &ahead);
+            let mut read = true;
+            // Whether the words of the next gate's steps say that it joins
+            // the run, as `moved` and `imports` have them move. Its forms
+            // say so if the words do not.
+            let mut plain = false;
+            loop {
+                // An addition writes its outputs between two gates.
+                let adds = (additions.get(operations.addition))
+                    .is_some_and(|add| add.before_gate == operations.gate + count);
+                if adds {
+                    break;
+                }
+                if plain {
+                    if let Some((after, others)) = ahead.0.split_at_checked(words.len())
+                        && operations.even(words, after, &moved, &imports)
+                    {
+                        words = after;
+                        ahead.0 = others;
+                        end = ahead.clone();
+                        read = false;
+                        count += 1;
+                        continue;
+                    }
+                    // Its forms say whether the gate joins the run.
+                    plain = false;
+                    if !read {
+                        last.read(&mut Steps(words))?;
+                    }
+                }
+                let start = ahead.clone();
+                if !next.read(&mut ahead)? {
+                    break;
+                }
+                let before = if count == 1 { &first } else { &last };
+                let output = evaluation::distance(before.output, next.output);
+                let after = between(&start, &ahead);
+                let joins = operations.strides(before, &next, &mut by_next)
+                    && (count == 1 || (output == apart && by_next == by));
+                if !joins {
+                    // The gate starts what follows the run.
+                    after_next = Some(ahead);
+                    break;
+                }
+                if count == 1 {
+                    core::mem::swap(&mut by, &mut by_next);
+                    apart = output;
+                    operations.moved(words, after, &mut moved, &mut imports);
+                    plain = true;
+                }
+                core::mem::swap(&mut last, &mut next);
+                words = after;
+                read = true;
+                end = ahead.clone();
+                count += 1;
+            }
+            if count == 1 {
+                operations.single(&first)?;
+            } else if !operations.run(&first, &by, apart, count) {
+                let mut again = rest.clone();
+                for _ in 0..count {
+                    last.read(&mut again)?;
+                    operations.single(&last)?;
+                }
+            }
+            rest = end;
+        }
+        operations.additions(true);
+        let tail = (first.forms.iter())
+            .map(|form| {
+                let (constant, registers) = constant_and_registers(form);
+                let bits = registers.map(|register| self.bit(places, register) as u32);
+                (constant, bits.collect())
+            })
+            .collect();
+        let mut code = operations.code;
+        code.shrink_to_fit();
+        Ok((evaluation::Program::of_operations(code), tail))
+    }
+}
+
 /// A program to make: the block to make it from, the block's word additions
 /// over its own bits, the slots outside it that they read, and whether
 /// they write only slots of the block.
@@ -642,6 +1262,26 @@ impl Plan {
     pub(in crate::circuit::binary_circuit) fn prepare_evaluation(&self, additions: &[Addition]) {
         self.words(additions);
         self.witness_batches(additions);
+    }
+
+    /// The blocks with a form too long for the steps of its shape to make
+    /// the program, which the tables of the shape's circuit make then.
+    #[cfg(test)]
+    pub(in crate::circuit::binary_circuit) fn blocks_with_a_long_form(&self) -> usize {
+        let long = |block: &&Block| {
+            with_steps!(block.shape, |steps| {
+                let mut steps = steps;
+                let mut visit = Visit::new();
+                loop {
+                    match visit.read(&mut steps) {
+                        Ok(true) => {}
+                        Ok(false) => break false,
+                        Err(stop) => break matches!(stop, Stop::Long),
+                    }
+                }
+            })
+        };
+        self.blocks.iter().filter(long).count()
     }
 
     /// The blocks, those with a program, those of them with a word

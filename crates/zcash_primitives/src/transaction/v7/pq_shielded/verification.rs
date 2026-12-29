@@ -4,9 +4,12 @@ use crate::transaction::{
     sighash_v7::{SpentOutputs, pq_shielded_digest},
     v7::{BundleId, PqTxOut},
 };
-use orchard::circuit::{
-    KeySwitchAuthKey, KeySwitchOrchardKey, KeySwitchValidityKey, SaplingRecoveryKey,
-    ironwood_joinsplit::BonsaiJoinSplitVerifier,
+use orchard::{
+    PreQuantumSpendLimit,
+    circuit::{
+        KeySwitchAuthKey, KeySwitchOrchardKey, KeySwitchValidityKey, SaplingRecoveryKey,
+        ironwood_joinsplit::BonsaiJoinSplitVerifier,
+    },
 };
 use transparent::bundle::TxOut;
 
@@ -20,6 +23,10 @@ pub enum Verifier<'a> {
         /// The final root of the network's Sapling recovery tree. The Sapling proof holds
         /// for whatever tree its maker built, so a withdrawal that names another root fails.
         frozen_root: [u8; 32],
+        /// The limit that consensus sets for the withdrawal. The transaction does not carry
+        /// it, and its proof holds for the one that its maker used, so a withdrawal made
+        /// under another limit fails.
+        pre_quantum_spend_limit: PreQuantumSpendLimit,
     },
     /// An Ironwood payment, authorized by a spending key or a Bonsai signature. Verification
     /// requires a key for each JoinSplit size in the payment.
@@ -47,7 +54,7 @@ impl Transaction {
     }
 
     /// Verify all proofs against the same transaction. A Sapling withdrawal must also
-    /// name the frozen root that `keys` carries.
+    /// name the frozen root that `keys` carries, and hold under its spend limit.
     ///
     /// The caller checks the rest against chain state: activation, expiry, fee policy,
     /// that any Ironwood anchor is a root of the Ironwood recovery tree, that a key
@@ -103,8 +110,9 @@ impl Transaction {
                 Verifier::SaplingWithdrawal {
                     sapling,
                     frozen_root,
+                    pre_quantum_spend_limit,
                 },
-            ) => withdrawal.verify(self.txid(), sapling, frozen_root),
+            ) => withdrawal.verify(self.txid(), sapling, frozen_root, pre_quantum_spend_limit),
             (
                 Some(Operation::KeySwitch { ironwood, orchard }),
                 Verifier::KeySwitch {
