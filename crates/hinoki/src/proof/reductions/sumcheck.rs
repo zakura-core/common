@@ -95,9 +95,11 @@ fn first_nonce(_: &[u8; 32]) -> Option<u64> {
 pub(in crate::proof) fn grind(transcript: &mut Blake2sTranscript) -> u64 {
     let mut seed = [0; 32];
     transcript.fill_sampling_bytes(&mut seed);
-    let nonce = first_nonce(&seed).unwrap_or_else(|| {
-        let work = work_from(&seed);
-        (0..).find(|&n| valid_work(&work, n)).unwrap()
+    let nonce = transcript.time_nonce_search(|| {
+        first_nonce(&seed).unwrap_or_else(|| {
+            let work = work_from(&seed);
+            (0..).find(|&n| valid_work(&work, n)).unwrap()
+        })
     });
     transcript.absorb_slice(&nonce.to_le_bytes());
     nonce

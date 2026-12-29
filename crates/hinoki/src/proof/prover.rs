@@ -150,8 +150,12 @@ impl HinokiKey {
         let binding = commitment.binding(&self.beep);
         stage("fp64 commit");
         let mut transcript = self.transcript(instance, root, &binding);
+        #[cfg(feature = "std")]
+        transcript.track_nonce_search(std::env::var_os("HALO2_FULL_BITZ_TRACE").is_some());
         transcript.absorb_slice(TRANSCRIPT_TAG);
         let nonce = grind(&mut transcript);
+        #[cfg(feature = "std")]
+        transcript.report_nonce_search("initial");
         let mut batch = self.batch(instance, &mut transcript);
         let (pallas, bridge) = masked_pallas::prove(
             self.pallas,
@@ -163,6 +167,8 @@ impl HinokiKey {
         )
         .ok_or("masked Pallas gate and lookup checks failed")?;
         drop(values);
+        #[cfg(feature = "std")]
+        transcript.report_nonce_search("pallas");
         stage("fp64 Pallas reductions");
         let column_start = self.opening.column_start() / 64;
         let arithmetic_witness =
@@ -183,6 +189,8 @@ impl HinokiKey {
             .ok_or("masked fp64 bit sumcheck failed")?;
         drop(batch);
         drop(arithmetic_witness);
+        #[cfg(feature = "std")]
+        transcript.report_nonce_search("bit_sumcheck");
         stage("fp64 bit sumcheck");
         let mut context = [0; 32];
         transcript.fill_sampling_bytes(&mut context);
