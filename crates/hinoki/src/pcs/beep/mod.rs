@@ -32,7 +32,7 @@ const MAX_SECOND_FOLD_LOG: usize = 4;
 const COMPACT_MASK_FLAGS: u8 = 0b1110_0000;
 const BINDING_SAMPLES: usize = 2;
 const BINDING_BYTES: usize = BINDING_SAMPLES * size_of::<F>();
-const OPENING_DOMAIN: &str = "Halo2 BEEP opening v2";
+const OPENING_DOMAIN: &str = "Halo2 BEEP opening v1";
 pub(crate) struct Binding {
     pub(crate) mixer_seed: Seed,
     pub(crate) values: [u8; BINDING_BYTES],

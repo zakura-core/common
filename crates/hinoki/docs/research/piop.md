@@ -499,7 +499,7 @@ the final weights for the terminal inner product.
 
 ### BEEP messages
 
-The fourth transcript uses `Halo2 BEEP opening v2`. Absorb the first root,
+The fourth transcript uses `Halo2 BEEP opening v1`. Absorb the first root,
 opening frame, `data_words` as 8 bytes, mixer seed, binding evaluations and
 the 32-byte context from the ring switch. Then absorb the occupied witness-word
 count and three field vectors in order:
@@ -516,8 +516,10 @@ gives the logical weights. The bound mixer seed and opening frame determine
 the pad weights and zero padding. Both parties use these same derived
 coefficients in BEEP. Absorb the target as the last statement message.
 
-Version 1 absorbed the entire extended vector. Version 2 changes the
-challenges, so proofs must be generated and verified with the same version.
+The previous encoding began the weights with a 16-byte field message. The
+compact encoding has an 8-byte count as its first weight message. Transcript
+length framing distinguishes the encodings before the first BEEP challenge.
+Proofs must be generated and verified with the same statement encoding.
 
 1. Check the batch nonce and sample three weights for the packed claim and
    the two initial binding evaluations.
