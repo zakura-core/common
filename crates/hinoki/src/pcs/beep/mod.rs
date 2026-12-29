@@ -148,9 +148,7 @@ impl Policy {
             return None;
         }
         let layout = policy.mask_layout();
-        let hidden_pads_per_lane =
-            compact_mask::PAD_WORDS - compact_mask::PAD_WORDS.div_ceil(layout.final_lanes);
-        if data_words.div_ceil(layout.final_lanes) > hidden_pads_per_lane
+        if data_words.div_ceil(layout.final_lanes) > layout.selectable_pads_per_lane()
             || policy.view_count() + policy.closed_row_reserve() > compact_mask::PAD_WORDS
         {
             return None;
@@ -1976,6 +1974,23 @@ mod tests {
             query_budget_units(mantissa, exponent, 0),
             QUERY_BOUND_UNIT / 2
         );
+    }
+
+    #[test]
+    fn mask_budget_excludes_the_private_reserve_from_each_lane() {
+        let limit = 1778 * 128;
+        let narrow = |words| Policy::new(18, [7, 8], 24, 3, words, Some([14, 10]));
+        let wide = |words| Policy::new(18, [7, 8], 24, 4, words, Some([14, 10]));
+        assert_eq!(
+            narrow(limit)
+                .unwrap()
+                .mask_layout()
+                .selectable_pads_per_lane(),
+            1778
+        );
+        assert!(narrow(limit + 1).is_none());
+        let wide = wide((1 << 18) - compact_mask::PAD_WORDS).unwrap();
+        assert_eq!(wide.mask_layout().selectable_pads_per_lane(), 1785);
     }
 
     #[test]

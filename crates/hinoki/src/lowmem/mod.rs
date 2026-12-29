@@ -577,7 +577,8 @@ impl DeviceKey {
     /// but differed elsewhere would reveal their masks.
     #[cfg(feature = "device-prover")]
     fn seed_key(&self, advice: &[Fp], instance: &[&[Fp]], inputs: &[bool]) -> [u8; 32] {
-        let mut hasher = crate::suite::domain("zcash/halo2-hinoki/device-seed/v1");
+        // The pad reserve changes the BEEP transcript for a given witness.
+        let mut hasher = crate::suite::domain("zcash/halo2-hinoki/device-seed/v2");
         hasher.update(&self.key_digest());
         // The count of columns fixes where the advice and the input bits start.
         hasher.update(&(instance.len() as u64).to_le_bytes());

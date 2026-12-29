@@ -1697,9 +1697,9 @@ fn fixed_randomness_proof_matches_reference_build() {
         .expect("fixed-randomness proof");
     assert!(keys.verify(&[&public], &bytes));
     // Every build produces these bytes with FIXED_RANDOMNESS_KEY.
-    assert_eq!(bytes.len(), 55_914);
+    assert_eq!(bytes.len(), 56_362);
     assert_eq!(
         blake3::hash(&bytes).to_hex().as_str(),
-        "1e806638b3f9c33c2784799a2caf6e0ef83e924e82bc8547c9061ed87ddc423d"
+        "0bdc91988e3da8b2909d24607b873bcfb9773926588ae4b29b8f80fb1d78e447"
     );
 }

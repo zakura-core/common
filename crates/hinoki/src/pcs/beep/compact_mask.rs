@@ -10,6 +10,8 @@
 //! combination of each block, and the row at the zero point opens the first
 //! pad of every lane. A data word alone in its block would rest on a single
 //! pad, so the words below the first data word in its block are masked too.
+//! The first 1,280 pads occupy independent coordinates and are never lent to
+//! data words.
 
 use super::{F, Seed, random_fields};
 use alloc::{vec, vec::Vec};
@@ -17,12 +19,17 @@ use alloc::{vec, vec::Vec};
 use std::io::{BufReader, Read};
 
 pub(super) const PAD_WORDS: usize = 3072;
+const RESERVED_PAD_WORDS: usize = 1280;
+const STREAM_DOMAIN: &str = "Halo2 BEEP compact mixer v2";
 
 // The pads fill whole final-fold blocks at the widest second fold. A pad's
 // lane is then its index modulo the lane count, and each level's code
 // dimension divides the occupied prefix.
-const _: () =
-    assert!(PAD_WORDS.is_multiple_of(1 << (super::FIRST_FOLD_LOG + super::MAX_SECOND_FOLD_LOG)));
+const _: () = {
+    let widest_block = 1 << (super::FIRST_FOLD_LOG + super::MAX_SECOND_FOLD_LOG);
+    assert!(PAD_WORDS.is_multiple_of(widest_block));
+    assert!(RESERVED_PAD_WORDS.is_multiple_of(widest_block) && RESERVED_PAD_WORDS < PAD_WORDS);
+};
 
 /// Reads the XOF without a buffer in builds without `std`, for the same bytes.
 #[cfg(not(feature = "std"))]
@@ -104,39 +111,46 @@ pub(super) struct Layout {
 }
 
 impl Layout {
+    /// Eligible pads in one lane after excluding the reserve and its own pads.
+    pub(super) fn selectable_pads_per_lane(&self) -> usize {
+        let candidates = PAD_WORDS - RESERVED_PAD_WORDS;
+        candidates - candidates / self.final_lanes
+    }
+
     /// The mask anchors and occupied final-fold blocks form the message prefix.
     pub(super) fn message_end(&self) -> usize {
         PAD_WORDS + self.active.next_multiple_of(self.final_lanes)
     }
 
-    /// Select distinct pads within each lane and exclude pads in that lane.
-    /// Masking covers full blocks immediately after the pad anchors.
+    /// Select distinct pads outside the lane and the reserve. Masking covers
+    /// full blocks immediately after the pad anchors.
     fn visit(&self, seed: &Seed, mut visit_mask: impl FnMut(usize, usize, F)) -> Option<()> {
         let end = self.message_end();
-        if end > self.words {
+        let selectable = self.selectable_pads_per_lane();
+        if end > self.words || self.active.div_ceil(self.final_lanes) > selectable {
             return None;
         }
         // This domain label is part of the proof protocol.
-        let mut hash = crate::suite::domain("Halo2 BEEP compact mixer v1");
+        let mut hash = crate::suite::domain(STREAM_DOMAIN);
         hash.update(seed);
         // Read the same byte stream in large chunks so the XOF can fill multiple
         // blocks at once. Keep any unused bytes across lanes and scale retries.
         // Each word reads a pad index and a scale. A zero scale requires another read.
         let expected = (end - PAD_WORDS) * (size_of::<u64>() + size_of::<F>());
         let mut stream = Stream::new(crate::suite::expand(&hash), expected);
-        let mut available = Vec::with_capacity(PAD_WORDS);
+        let mut available = Vec::with_capacity(selectable);
         for lane in 0..self.final_lanes {
             available.clear();
             // Keep the eligible pads in index order, skipping this lane.
-            let mut start = 0;
-            for skip in (lane..PAD_WORDS).step_by(self.final_lanes) {
+            let mut start = RESERVED_PAD_WORDS;
+            for skip in (RESERVED_PAD_WORDS + lane..PAD_WORDS).step_by(self.final_lanes) {
                 available.extend(start..skip);
                 start = skip + 1;
             }
             available.extend(start..PAD_WORDS);
             let first = PAD_WORDS + lane;
             for (i, pos) in (first..end).step_by(self.final_lanes).enumerate() {
-                let remaining = available.len().checked_sub(i).filter(|&n| n > 0)?;
+                let remaining = available.len() - i;
                 let mut bytes = [0; 8];
                 stream.read_exact(&mut bytes)?;
                 let j = i + (u64::from_le_bytes(bytes) % remaining as u64) as usize;
@@ -276,16 +290,17 @@ mod tests {
 
         // Replay the original small reads independently of the buffered
         // visitor. Each lane ends partway through a buffer for this layout.
-        let mut hash = crate::suite::domain("Halo2 BEEP compact mixer v1");
+        let mut hash = crate::suite::domain("Halo2 BEEP compact mixer v2");
         hash.update(&seed);
         let mut stream = crate::suite::expand(&hash);
         let mut visits = visits.into_iter();
         let first_block = PAD_WORDS / layout.final_lanes;
         let end_block = first_block + layout.active.div_ceil(layout.final_lanes);
         for lane in 0..layout.final_lanes {
-            let mut pads: Vec<_> = (0..PAD_WORDS)
+            let mut pads: Vec<_> = (RESERVED_PAD_WORDS..PAD_WORDS)
                 .filter(|i| i % layout.final_lanes != lane)
                 .collect();
+            assert_eq!(pads.len(), layout.selectable_pads_per_lane());
             for (i, block) in (first_block..end_block).enumerate() {
                 let pos = block * layout.final_lanes + lane;
                 let mut index = [0; 8];
@@ -335,6 +350,7 @@ mod tests {
         layout
             .visit(&seed, |pos, pad, scale| {
                 let lane = pos % layout.final_lanes;
+                assert!((RESERVED_PAD_WORDS..PAD_WORDS).contains(&pad));
                 assert_ne!(pad % layout.final_lanes, lane);
                 assert_ne!(scale, F::ZERO);
                 assert!(!core::mem::replace(&mut seen[lane][pad], true));
@@ -348,6 +364,7 @@ mod tests {
             .collect();
         let message = layout.mask(&values, &seed).unwrap();
         let physical = layout.extend_weights(&weights, &seed).unwrap();
+        assert!(physical[..RESERVED_PAD_WORDS].iter().all(|&w| w == F::ZERO));
         assert_eq!(dot(&physical, &message), dot(&weights, &values));
     }
 

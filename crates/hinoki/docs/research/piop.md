@@ -578,11 +578,13 @@ the **end** of those blocks. Witness masking adds a scaled secret pad to
 every word in the blocks, including any leading zero fillers. The suffix
 after the last block stays zero.
 
-Hash the public masking seed under `Halo2 BEEP compact mixer v1` and expand it
+Hash the public masking seed under `Halo2 BEEP compact mixer v2` and expand it
 with unkeyed BLAKE2Xs. Use one continuous stream across all lanes.
 
 1. Visit lanes $0$ through $L-1$. For each lane start with the pad indices
-   in ascending order, excluding indices in that lane modulo $L$.
+   from 1,280 through 3,071 in ascending order, excluding indices in that
+   lane modulo $L$. The first 1,280 pad coordinates hold independent pads
+   and never lend them to data words.
 2. Visit the lane's words in increasing order. Read 8 little-endian bytes
    and reduce modulo the number of remaining indices. Select that offset
    in the unused list and swap it to the front of the unused portion.
@@ -591,8 +593,9 @@ with unkeyed BLAKE2Xs. Use one continuous stream across all lanes.
    this scale to the word. The verifier adds the matching scaled weight
    at the pad's position to preserve the inner product.
 
-Pads can recur across lanes. Key generation checks the supply in each lane
-and requires the disclosure count plus 16 to fit within 3,072 words.
+Pads can recur across lanes. Key generation allows up to 1,778 eligible
+pads per lane at $L=128$ and 1,785 at $L=256$. It also requires the disclosure
+count plus 16 to fit within 3,072 words.
 The 16-word allowance is for one closed row of the unsalted first tree.
 The count includes binding and DEEP evaluations, fold coefficients, the
 transmitted row values and the final prefix. A joint hiding argument also
