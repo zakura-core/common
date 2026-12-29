@@ -197,15 +197,20 @@ pub(super) fn integer_folds_prefix<const N: usize>(
         const NIBBLE_BITS: usize = 4;
         const NIBBLES: usize = u64::BITS as usize / NIBBLE_BITS;
         const ENTRIES: usize = 1 << NIBBLE_BITS;
-        // The words of a column that a task sums, for every column.
-        const TASK_WORDS: usize = 64;
+        // The words of a column that a task sums, for every column. One
+        // worker takes them all in one task.
+        let task_words = if crate::multicore::current_num_threads() == 1 {
+            words.max(1)
+        } else {
+            64
+        };
         let zero = || vec![[0; N]; columns];
         // The sixty-four rows of a word are the same for every column, so
         // their weights are summed once for each pattern of four rows.
         let sum_words = |task: usize| {
             let mut sums = zero();
             let mut tables = [[[0; N]; ENTRIES]; NIBBLES];
-            for word in task * TASK_WORDS..words.min((task + 1) * TASK_WORDS) {
+            for word in task * task_words..words.min((task + 1) * task_words) {
                 for (nibble, table) in tables.iter_mut().enumerate() {
                     let first_row = word * u64::BITS as usize + nibble * NIBBLE_BITS;
                     for i in 0..NIBBLE_BITS {
@@ -229,7 +234,7 @@ pub(super) fn integer_folds_prefix<const N: usize>(
             }
             sums
         };
-        return (0..words.div_ceil(TASK_WORDS))
+        return (0..words.div_ceil(task_words))
             .into_par_iter()
             .map(sum_words)
             .the_best_reduce(zero, |mut sums, other| {
