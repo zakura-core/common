@@ -11,19 +11,70 @@ use crate::{
         rules::{Rule, TransactionRule},
     },
 };
-/// Where production and the model differ. One of them is wrong.
+/// Identifies the failed comparison independently of its diagnostic text.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Disagreement(pub String);
+pub enum Check {
+    Shape,
+    UnexpectedRefusal,
+    UnexpectedAcceptance(BTreeSet<Rule>),
+    TransactionRules,
+    WalletBuild,
+    EnvelopeHash,
+    MalformedInput,
+    Encoding,
+    ModelEncoding,
+    TxId,
+    EnvelopeTxId,
+    AuthDigest,
+    EnvelopeAuthDigest,
+    SaplingStatement,
+    SaplingBalance,
+    WithdrawnCoin,
+    OrchardSpends,
+    KeyCommitment,
+    TransparentCoins,
+    Kind,
+    Anchor,
+    Nullifiers,
+    Outputs,
+    MinimumFee,
+    PaymentPreparation,
+    PaymentDigest,
+    RejectionReason,
+    TransactionRejectionReason,
+    IllegalBuild,
+    BuiltEncoding,
+    BuiltTxId,
+    WithdrawalDigest,
+    FeeQuote,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Disagreement {
+    pub check: Check,
+    message: String,
+}
+
+impl Disagreement {
+    pub(crate) fn new(check: Check, message: String) -> Self {
+        Self { check, message }
+    }
+
+    pub(crate) fn with_context(self, context: String) -> Self {
+        Self::new(self.check, format!("{} ({context})", self.message))
+    }
+}
 
 impl fmt::Display for Disagreement {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
+        f.write_str(&self.message)
     }
 }
 
 /// What both of them say about a transaction.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Outcome {
+    OutOfScope,
     Malformed(Malformed),
     Refused(BTreeSet<Rule>),
     /// It reads. It may break rules that a node checks next, or lack the coins that it
@@ -36,16 +87,15 @@ pub enum Outcome {
 }
 
 pub(crate) fn compare_results<T: PartialEq + fmt::Debug>(
-    what: &str,
+    check: Check,
     production: T,
     model: T,
 ) -> Result<(), Disagreement> {
     if production == model {
         return Ok(());
     }
-    Err(Disagreement(format!(
-        "{what}: production has {production:?}, the model {model:?}"
-    )))
+    let message = format!("{check:?}: production has {production:?}, the model {model:?}");
+    Err(Disagreement::new(check, message))
 }
 
 /// A case on which production and the model differ.

@@ -1,6 +1,6 @@
 use super::errors::{check_reason, check_transaction_rules};
 use crate::{
-    comparison::{Disagreement, Outcome, compare_results},
+    comparison::{Check, Disagreement, Outcome, compare_results},
     reference::{Coins, Kind, Transaction, decode::Malformed},
 };
 use std::fmt;
@@ -16,19 +16,20 @@ pub(crate) fn compare_reader(bytes: &[u8], coins: &Coins) -> Result<Outcome, Dis
     let tx = match Transaction::decode(bytes) {
         Ok(tx) => tx,
         // Its rules are not in the model.
-        Err(Malformed::OutOfScope) => return Ok(Outcome::Malformed(Malformed::OutOfScope)),
+        Err(Malformed::OutOfScope) => return Ok(Outcome::OutOfScope),
         Err(reason) => {
-            compare_results("reads malformed bytes", production.is_ok(), false)
-                .map_err(|e| Disagreement(format!("{e} ({reason:?})")))?;
+            compare_results(Check::MalformedInput, production.is_ok(), false)
+                .map_err(|e| e.with_context(format!("{reason:?}")))?;
             return Ok(Outcome::Malformed(reason));
         }
     };
     let broken = tx.broken_rules();
     let (envelope, transaction) = match production {
         Err(error) if broken.is_empty() => {
-            return Err(Disagreement(format!(
-                "production refuses a transaction that breaks no rule: {error}"
-            )));
+            return Err(Disagreement::new(
+                Check::UnexpectedRefusal,
+                format!("production refuses a transaction that breaks no rule: {error}"),
+            ));
         }
         Err(error) => {
             // With several broken rules, the order of the checks is production's choice.
@@ -38,24 +39,27 @@ pub(crate) fn compare_reader(bytes: &[u8], coins: &Coins) -> Result<Outcome, Dis
             return Ok(Outcome::Refused(broken));
         }
         Ok(_) if !broken.is_empty() => {
-            return Err(Disagreement(format!("production accepts {broken:?}")));
+            return Err(Disagreement::new(
+                Check::UnexpectedAcceptance(broken.clone()),
+                format!("production accepts {broken:?}"),
+            ));
         }
         Ok(read) => read,
     };
 
-    compare_results("encoding", super::write(&transaction) == bytes, true)?;
-    compare_results("model encoding", tx.encode() == bytes, true)?;
-    compare_results("txid", *transaction.txid().as_ref(), tx.txid())?;
+    compare_results(Check::Encoding, super::write(&transaction) == bytes, true)?;
+    compare_results(Check::ModelEncoding, tx.encode() == bytes, true)?;
+    compare_results(Check::TxId, *transaction.txid().as_ref(), tx.txid())?;
     let id = envelope.txid(|_| None).map_err(unhashed)?;
-    compare_results("envelope txid", *id.as_ref(), tx.txid())?;
+    compare_results(Check::EnvelopeTxId, *id.as_ref(), tx.txid())?;
     let auth = tx.auth_commitment();
     compare_results(
-        "auth digest",
+        Check::AuthDigest,
         transaction.auth_commitment().as_bytes(),
         &auth,
     )?;
     let envelope_auth = envelope.auth_digest(|_| None).map_err(unhashed)?;
-    compare_results("envelope auth digest", envelope_auth.as_bytes(), &auth)?;
+    compare_results(Check::EnvelopeAuthDigest, envelope_auth.as_bytes(), &auth)?;
     check_operation(&transaction, &tx)?;
     let broken = check_transaction_rules(&transaction, &tx)?;
     let funded = check_coins(transaction, &tx, coins)?;
@@ -67,7 +71,10 @@ pub(crate) fn compare_reader(bytes: &[u8], coins: &Coins) -> Result<Outcome, Dis
 }
 
 fn unhashed(error: impl fmt::Debug) -> Disagreement {
-    Disagreement(format!("production cannot hash the envelope: {error:?}"))
+    Disagreement::new(
+        Check::EnvelopeHash,
+        format!("production cannot hash the envelope: {error:?}"),
+    )
 }
 
 fn check_operation(
@@ -75,7 +82,8 @@ fn check_operation(
     tx: &Transaction,
 ) -> Result<(), Disagreement> {
     let Some(operation) = transaction.pq_shielded() else {
-        return Err(Disagreement(
+        return Err(Disagreement::new(
+            Check::Kind,
             "production sees an ordinary transaction".into(),
         ));
     };
@@ -86,19 +94,23 @@ fn check_operation(
             let sapling = tx.sapling.as_ref();
             let model = sapling.map(|b| (b.root, b.nullifiers, b.proof.as_slice()));
             let production = (statement.root, statement.nullifiers, withdrawal.proof());
-            compare_results("Sapling statement", Some(production), model)?;
-            compare_results("Sapling balance", statement.balance, tx.delta(2))?;
+            compare_results(Check::SaplingStatement, Some(production), model)?;
+            compare_results(Check::SaplingBalance, statement.balance, tx.delta(2))?;
             let coin = (bundle.pq_outputs.first()).map(|coin| (coin.value, coin.commitment));
             let paid = (output.value().into_u64() as i64, *output.commitment());
-            compare_results("withdrawn coin", Some(paid), coin)?;
+            compare_results(Check::WithdrawnCoin, Some(paid), coin)?;
             Kind::Withdrawal
         }
         Operation::KeySwitch { ironwood, orchard } => {
             let spends = tx.orchard.as_ref().map(|b| (b.spends.len(), b.anchor));
             let production = orchard.map(|b| (b.spends().len(), b.anchor()));
-            compare_results("Orchard spends", production, spends)?;
+            compare_results(Check::OrchardSpends, production, spends)?;
             let commitment = tx.ironwood.as_ref().and_then(|b| b.commitment);
-            compare_results("key commitment", ironwood.commitment(), commitment.as_ref())?;
+            compare_results(
+                Check::KeyCommitment,
+                ironwood.commitment(),
+                commitment.as_ref(),
+            )?;
             Kind::KeySwitch
         }
         Operation::Payment { legacy, pq, .. } => {
@@ -110,17 +122,17 @@ fn check_operation(
                 (bundle.inputs.len(), bundle.outputs.len()),
                 (bundle.pq_inputs.len(), bundle.pq_outputs.len()),
             );
-            compare_results("transparent coins", production, model)?;
+            compare_results(Check::TransparentCoins, production, model)?;
             Kind::Payment
         }
     };
-    compare_results("kind", kind, tx.kind())?;
+    compare_results(Check::Kind, kind, tx.kind())?;
     if let (Some(production), Some(model)) = (transaction.ironwood_joinsplits(), &tx.ironwood) {
-        compare_results("anchor", production.anchor(), model.anchor)?;
+        compare_results(Check::Anchor, production.anchor(), model.anchor)?;
         // The scanner of a wallet and the node's trees take these lists.
         let nullifiers = production.nullifiers().map(|nf| nf.to_bytes());
         let expected = model.joinsplits.iter().flat_map(|js| js.nullifiers.clone());
-        compare_results("nullifiers", nullifiers.eq(expected), true)?;
+        compare_results(Check::Nullifiers, nullifiers.eq(expected), true)?;
         let outputs = (production.outputs()).map(|o| {
             (
                 o.output.cmx().to_bytes(),
@@ -131,10 +143,14 @@ fn check_operation(
         let expected = (model.joinsplits.iter()).flat_map(|js| {
             (js.outputs.iter().zip(&js.nullifiers)).map(|(o, nf)| (o.cmx, *nf, o.payload.clone()))
         });
-        compare_results("outputs", outputs.eq(expected), true)?;
+        compare_results(Check::Outputs, outputs.eq(expected), true)?;
     }
     let quote = operation.fee_inputs().and_then(FeeInputs::minimum_fee);
-    compare_results("minimum fee", quote.map(u64::from), Some(tx.minimum_fee()))
+    compare_results(
+        Check::MinimumFee,
+        quote.map(u64::from),
+        Some(tx.minimum_fee()),
+    )
 }
 
 /// Compares whether these coins fund the transaction, and what its proofs then cover.
@@ -146,10 +162,14 @@ fn check_coins(
     let funded = tx.is_funded_by(coins);
     let prepared = super::prepare(transaction, coins);
     if tx.kind() != Kind::Payment {
-        compare_results("prepares as a payment", prepared.is_some(), false)?;
+        compare_results(Check::PaymentPreparation, prepared.is_some(), false)?;
         return Ok(funded);
     }
     let sighash = prepared.map(|prepared| prepared.sighash());
-    compare_results("digest", sighash, funded.then(|| tx.sighash(coins)))?;
+    compare_results(
+        Check::PaymentDigest,
+        sighash,
+        funded.then(|| tx.sighash(coins)),
+    )?;
     Ok(funded)
 }

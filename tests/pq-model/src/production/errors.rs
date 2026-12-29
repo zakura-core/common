@@ -1,6 +1,6 @@
 //! Match node errors to the rule that failed when the cause is unambiguous.
 use crate::{
-    comparison::{Disagreement, compare_results},
+    comparison::{Check, Disagreement, compare_results},
     reference::{
         Transaction,
         rules::{Rule, TransactionRule},
@@ -38,8 +38,8 @@ pub(crate) fn check_reason(
         | (Rule::Proofs, Some(Error::Proofs)) => true,
         _ => false,
     };
-    compare_results("names the broken rule", expected, true)
-        .map_err(|e| Disagreement(format!("{e} ({rule:?}, but the error is {error})")))
+    compare_results(Check::RejectionReason, expected, true)
+        .map_err(|e| e.with_context(format!("{rule:?}, but the error is {error}")))
 }
 
 pub(crate) fn check_transaction_rules(
@@ -70,14 +70,15 @@ pub(crate) fn check_transaction_rules(
                     | (TransactionRule::ScriptSize, E::PqInputScriptTooLarge(_))
                     | (TransactionRule::Shared, E::SharedPqAuthorization(_))
             );
-            compare_results("names the broken transaction rule", expected, true)
-                .map_err(|e| Disagreement(format!("{e} ({rule:?}, but the error is {error})")))?;
+            compare_results(Check::TransactionRejectionReason, expected, true)
+                .map_err(|e| e.with_context(format!("{rule:?}, but the error is {error}")))?;
         }
         (Some(_), Some(_)) => {}
         (error, _) => {
-            return Err(Disagreement(format!(
-                "transaction rules: production says {error:?}, the model {broken:?}"
-            )));
+            return Err(Disagreement::new(
+                Check::TransactionRules,
+                format!("transaction rules: production says {error:?}, the model {broken:?}"),
+            ));
         }
     }
     Ok(broken)

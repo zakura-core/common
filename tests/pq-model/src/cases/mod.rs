@@ -4,7 +4,6 @@
 //! generator, and the bytes replay a case.
 
 mod bundle_shapes;
-pub(crate) use bundle_shapes::SPENDS;
 pub use bundle_shapes::{BundleShape, BundleShapes, Makes, Spends};
 mod input_changes;
 

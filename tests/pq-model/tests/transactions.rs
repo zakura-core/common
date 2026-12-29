@@ -55,7 +55,7 @@ fn every_combination_agrees() {
         let bytes = hex::decode(bytes).expect("the bytes are hexadecimal");
         let mut report = CoverageReport::default();
         let checked = report.check_bytes(&bytes, &BundleShapes::default());
-        println!("{:#?}", passed(checked.map(|()| report)).requirements);
+        println!("{:#?}", passed(checked.map(|()| report)));
         return;
     }
     let cases = std::env::var(CASES_VARIABLE).map_or(40_000, |n| n.parse().expect("a number"));
@@ -74,9 +74,12 @@ fn every_combination_agrees() {
     });
     let missed = report.missed();
     assert!(missed.is_empty(), "never reached: {missed:#?}");
+    assert!(report.skipped > 0, "no out-of-scope inputs generated");
     println!(
-        "{} cases reached all {} required combinations",
+        "{} cases, {} compared, {} skipped as out of scope, all {} required comparisons reached",
         report.cases,
+        report.cases - report.skipped,
+        report.skipped,
         CoverageRequirement::required().len()
     );
 }

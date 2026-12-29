@@ -34,7 +34,7 @@ pub struct BundleShape {
     pub switch: bool,
 }
 
-pub(crate) const SPENDS: [Spends; 5] = [
+const SPENDS: [Spends; 5] = [
     Spends::None,
     Spends::Legacy,
     Spends::Pq,

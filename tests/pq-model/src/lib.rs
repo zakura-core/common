@@ -17,16 +17,22 @@ use coverage::CoverageRequirement;
 #[derive(Clone, Debug, Default)]
 pub struct CoverageReport {
     pub requirements: BTreeMap<CoverageRequirement, u64>,
+    /// All generated cases, including those outside the reference model.
     pub cases: u64,
+    /// Inputs for which the model cannot predict the reader's response.
+    pub skipped: u64,
 }
 
-pub use comparison::Failure;
+pub use comparison::{Check, Failure};
 
 impl CoverageReport {
     /// Checks one case through both the node's reader and the wallet's API.
     pub fn check(&mut self, case: &TransactionCase) -> Result<(), Failure> {
         let outcome = comparison::compare(case)?;
         self.cases += 1;
+        if matches!(outcome, comparison::Outcome::OutOfScope) {
+            self.skipped += 1;
+        }
         for requirement in CoverageRequirement::reached(&outcome) {
             *self.requirements.entry(requirement).or_default() += 1;
         }
@@ -41,6 +47,7 @@ impl CoverageReport {
     /// Adds what another run reached.
     pub fn merge(&mut self, other: Self) {
         self.cases += other.cases;
+        self.skipped += other.skipped;
         for (requirement, count) in other.requirements {
             *self.requirements.entry(requirement).or_default() += count;
         }
@@ -80,7 +87,7 @@ pub fn every_shape(seed: u64) -> Result<CoverageReport, Failure> {
         if accepted != shape.is_legal() {
             let reason = format!("the rules accept it: {accepted}, but the list says otherwise");
             return Err(Failure {
-                disagreement: comparison::Disagreement(reason),
+                disagreement: comparison::Disagreement::new(Check::Shape, reason),
                 case: Box::new(case),
             });
         }

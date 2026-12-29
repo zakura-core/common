@@ -6,14 +6,68 @@
 use std::collections::BTreeSet;
 
 use crate::{
-    cases::{BundleShape, SPENDS, Spends},
+    cases::{BundleShape, Makes, Spends},
     comparison::Outcome,
     reference::{
-        FEE, Kind, MAX_EXPIRY, MAX_MONEY, TRANSPARENT,
+        FEE, Kind, MAX_EXPIRY, MAX_MONEY, NU9, TRANSPARENT,
         decode::Malformed,
         rules::{Rule, TransactionRule},
     },
 };
+
+// Keep these expectations independent of the generator's menus. A missing case must
+// still be required even when no input can generate it.
+const REQUIRED_SPENDS: [Spends; 5] = [
+    Spends::None,
+    Spends::Legacy,
+    Spends::Pq,
+    Spends::Shared,
+    Spends::LegacyAndPq,
+];
+
+fn required_shapes() -> BTreeSet<BundleShape> {
+    let withdrawal = BundleShape {
+        branch: NU9,
+        spends: Spends::None,
+        makes: Makes::Pq,
+        sapling: true,
+        orchard: 0,
+        joinsplits: vec![],
+        switch: false,
+    };
+    let mut shapes = BTreeSet::from([withdrawal]);
+    for orchard in 0..=3 {
+        for count in 1..=3 {
+            shapes.insert(BundleShape {
+                branch: NU9,
+                spends: Spends::None,
+                makes: Makes::None,
+                sapling: false,
+                orchard,
+                joinsplits: vec![(10, 2); count],
+                switch: true,
+            });
+        }
+    }
+    for spends in REQUIRED_SPENDS {
+        for makes in [Makes::None, Makes::Legacy, Makes::Pq, Makes::LegacyAndPq] {
+            for first in [(2, 2), (5, 5)] {
+                for second in [None, Some((2, 2)), Some((5, 5))] {
+                    shapes.insert(BundleShape {
+                        branch: NU9,
+                        spends,
+                        makes,
+                        sapling: false,
+                        orchard: 0,
+                        joinsplits: std::iter::once(first).chain(second).collect(),
+                        switch: false,
+                    });
+                }
+            }
+        }
+    }
+    shapes
+}
 
 /// An amount at the edge of what is allowed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -48,6 +102,7 @@ impl CoverageRequirement {
     /// What a checked transaction reached.
     pub(crate) fn reached(outcome: &Outcome) -> Vec<Self> {
         let (tx, broken, funded) = match outcome {
+            Outcome::OutOfScope => return vec![],
             Outcome::Malformed(reason) => return vec![Self::Malformed(*reason)],
             Outcome::Refused(rules) => {
                 return match (rules.first(), rules.len()) {
@@ -99,10 +154,8 @@ impl CoverageRequirement {
 
     /// What every full run must reach.
     pub fn required() -> BTreeSet<Self> {
-        let mut requirements: BTreeSet<_> = (BundleShape::all().into_iter())
-            .filter(BundleShape::is_legal)
-            .map(Self::Accepted)
-            .collect();
+        let mut requirements: BTreeSet<_> =
+            required_shapes().into_iter().map(Self::Accepted).collect();
         requirements.extend(
             [
                 Rule::Branch,
@@ -131,7 +184,6 @@ impl CoverageRequirement {
         );
         requirements.extend(
             [
-                Malformed::OutOfScope,
                 Malformed::Version,
                 Malformed::Truncated,
                 Malformed::TrailingBytes,
@@ -147,7 +199,7 @@ impl CoverageRequirement {
             ]
             .map(Self::Malformed),
         );
-        requirements.extend(SPENDS.map(Self::Unfunded));
+        requirements.extend(REQUIRED_SPENDS.map(Self::Unfunded));
         requirements.extend([0, 1, MAX_MONEY].map(|n| Self::Edge(Amount::Fee(n))));
         requirements.extend([0, 1, MAX_MONEY].map(|n| Self::Edge(Amount::Orchard(n))));
         for n in [-MAX_MONEY, -1, 0, 1, MAX_MONEY] {
@@ -157,5 +209,36 @@ impl CoverageRequirement {
         requirements.extend([1, MAX_MONEY - 1].map(|n| Self::Edge(Amount::Withdrawn(n))));
         requirements.extend([Self::LastExpiry, Self::NullifierInBothPools]);
         requirements
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cases::BundleShapes;
+
+    #[test]
+    fn generator_covers_the_required_shapes() {
+        let shapes = BundleShapes::default();
+        let legal: BTreeSet<_> = shapes.legal.into_iter().collect();
+        let required = required_shapes();
+        assert_eq!(required.len(), 133);
+        assert_eq!(
+            required.difference(&legal).next(),
+            None,
+            "missing legal shape"
+        );
+        assert_eq!(
+            legal.difference(&required).next(),
+            None,
+            "unexpected legal shape"
+        );
+        // Include invalid combinations, even those that break several rules.
+        assert_eq!(shapes.all.into_iter().collect::<BTreeSet<_>>().len(), 9_600);
+    }
+
+    #[test]
+    fn out_of_scope_is_never_a_verified_rejection() {
+        assert!(CoverageRequirement::reached(&Outcome::OutOfScope).is_empty());
     }
 }
