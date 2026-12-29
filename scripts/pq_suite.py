@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Run and judge the test suite of the PQ shielded transactions.
 
+    pq_suite.py shards                print the two nightly job matrices as JSON
     pq_suite.py mutants OUTCOMES...   judge a full set of nightly mutation artifacts
 """
 
@@ -17,8 +18,27 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 ACCEPTED = "tests/pq-model/mutants-accepted.toml"
-# The two matrices in pq-nightly.yml upload one directory per shard.
-SHARDS = {f"mutants-{i}" for i in range(10)} | {f"mutants-verifiers-{i}" for i in range(4)}
+
+
+def matrix(prefix: str, count: int) -> dict:
+    """Use the same shard indices for cargo-mutants and the uploaded report names."""
+    jobs = [
+        {"index": i, "shard": f"{i}/{count}", "artifact": f"{prefix}-{i}"}
+        for i in range(count)
+    ]
+    return {"include": jobs}
+
+
+MATRICES = {
+    "transactions": matrix("mutants", 10),
+    "verifiers": matrix("mutants-verifiers", 4),
+}
+SHARDS = {job["artifact"] for group in MATRICES.values() for job in group["include"]}
+
+
+def shards(_: argparse.Namespace) -> int:
+    print(json.dumps(MATRICES))
+    return 0
 
 
 class SuiteError(Exception):
@@ -114,6 +134,9 @@ def mutants(arguments: argparse.Namespace) -> int:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n", 1)[0])
     commands = parser.add_subparsers(dest="command", required=True)
+    command = commands.add_parser("shards", help="print the nightly job matrices")
+    command.set_defaults(run=shards)
+
     command = commands.add_parser("mutants", help="judge the outcomes of cargo-mutants")
     command.add_argument("outcomes", nargs="+", type=Path)
     command.set_defaults(run=mutants)

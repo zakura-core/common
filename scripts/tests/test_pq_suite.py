@@ -31,9 +31,8 @@ class Mutants(unittest.TestCase):
         self.directory = Path(directory.name)
 
     def reports(self, *shards):
-        names = [f"mutants-{i}" for i in range(10)] + [f"mutants-verifiers-{i}" for i in range(4)]
         paths = []
-        for index, name in enumerate(names):
+        for index, name in enumerate(sorted(pq_suite.SHARDS)):
             outcomes = shards[index] if index < len(shards) else [outcome("CaughtMutant")]
             path = self.directory / name / "outcomes.json"
             path.parent.mkdir(exist_ok=True)
@@ -44,12 +43,24 @@ class Mutants(unittest.TestCase):
     def score(self, *shards):
         return pq_suite.read_outcomes(self.reports(*shards))
 
+    def test_matrix_partitions_each_suite_and_uploads_unique_reports(self):
+        names = []
+        for suite in ("transactions", "verifiers"):
+            jobs = pq_suite.MATRICES[suite]["include"]
+            self.assertTrue(jobs)
+            for index, job in enumerate(jobs):
+                self.assertEqual(job["index"], index)
+                self.assertEqual(job["shard"], f"{index}/{len(jobs)}")
+                self.assertTrue(job["artifact"].startswith("mutants-"))
+                names.append(job["artifact"])
+        self.assertCountEqual(names, pq_suite.SHARDS)
+
     def test_adds_the_shards_up(self):
         score = self.score(
             [BASELINE, outcome("CaughtMutant"), outcome("MissedMutant")],
             [BASELINE, outcome("Unviable")],
         )
-        self.assertEqual((score.caught, score.unviable), (13, 1))
+        self.assertEqual((score.caught, score.unviable), (len(pq_suite.SHARDS) - 1, 1))
         self.assertEqual(score.survivors, [SURVIVOR])
 
     def test_requires_each_transaction_and_verifier_report_exactly_once(self):
@@ -72,7 +83,7 @@ class Mutants(unittest.TestCase):
             with self.subTest(outcomes=outcomes), self.assertRaises(pq_suite.SuiteError):
                 self.score(outcomes)
         with self.assertRaisesRegex(pq_suite.SuiteError, "no mutant was caught"):
-            self.score(*[[outcome("Unviable")]] * 14)
+            self.score(*[[outcome("Unviable")]] * len(pq_suite.SHARDS))
 
     def test_a_reason_holds_for_one_survivor_wherever_it_moves(self):
         score = self.score(

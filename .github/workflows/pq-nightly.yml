@@ -121,14 +121,29 @@ jobs:
           path: crates/zcash_primitives/fuzz/artifacts
           if-no-files-found: ignore
 
+  plan:
+    name: Plan mutation jobs
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      matrices: ${{ steps.plan.outputs.matrices }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: plan
+        run: |
+          matrices=$(python3 scripts/pq_suite.py shards)
+          echo "matrices=$matrices" >> "$GITHUB_OUTPUT"
+
   mutants:
-    name: Mutants / ${{ matrix.shard }}
+    needs: plan
+    name: Mutants / ${{ matrix.index }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
     strategy:
       fail-fast: false
-      matrix:
-        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
+      matrix: ${{ fromJSON(needs.plan.outputs.matrices).transactions }}
     env:
       # What cargo-mutants runs too, so that it does not build everything again.
       RUSTUP_TOOLCHAIN: stable
@@ -144,7 +159,7 @@ jobs:
         run: cargo +stable test --locked --release -p zakura-pq-model --tests -- --skip mutation
       - name: Change production and see whether the model notices
         env:
-          SHARD: ${{ matrix.shard }}/10
+          SHARD: ${{ matrix.shard }}
           # A failure is enough. Shrinking it would run into the time limit.
           PROPTEST_MAX_SHRINK_ITERS: 0
         # Survivors and timeouts are judged below, over all the shards.
@@ -158,18 +173,18 @@ jobs:
           esac
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: mutants-${{ matrix.shard }}
+          name: ${{ matrix.artifact }}
           path: mutants.out/outcomes.json
           if-no-files-found: error
 
   verifier-mutants:
-    name: Verifier mutants / ${{ matrix.shard }}
+    needs: plan
+    name: Verifier mutants / ${{ matrix.index }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
     strategy:
       fail-fast: false
-      matrix:
-        shard: [0, 1, 2, 3]
+      matrix: ${{ fromJSON(needs.plan.outputs.matrices).verifiers }}
     env:
       # What cargo-mutants runs too, so that it does not build everything again.
       RUSTUP_TOOLCHAIN: stable
@@ -189,7 +204,7 @@ jobs:
           sapling_withdrawal::proofs verify_signed_sapling_withdrawal
       - name: Change the verifiers and see whether those tests notice
         env:
-          SHARD: ${{ matrix.shard }}/4
+          SHARD: ${{ matrix.shard }}
         # Survivors and timeouts are judged below, over all the shards.
         run: |
           status=0
@@ -201,7 +216,7 @@ jobs:
           esac
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: mutants-verifiers-${{ matrix.shard }}
+          name: ${{ matrix.artifact }}
           path: mutants.out/outcomes.json
           if-no-files-found: error
 
