@@ -1,3 +1,4 @@
+pub(in crate::pq_shielded) mod joinsplit;
 use proptest::{
     prelude::*,
     test_runner::{RngAlgorithm, TestRng, TestRunner},
@@ -44,16 +45,16 @@ pub(in super::super) fn arb_closed_value() -> impl Strategy<Value = u64> {
 }
 
 /// Fails unless the constraints take a witness exactly if what it claims is true.
-pub(in super::super) fn agree<E: Debug>(
-    verdict: &Result<(), E>,
-    claim: &Result<(), String>,
+pub(in super::super) fn assert_agreement<E: Debug>(
+    expected: &Result<(), String>,
+    actual: &Result<(), E>,
 ) -> Result<(), TestCaseError> {
     prop_assert_eq!(
-        verdict.is_ok(),
-        claim.is_ok(),
+        actual.is_ok(),
+        expected.is_ok(),
         "the constraints: {:?}, the claim: {:?}",
-        verdict,
-        claim
+        actual,
+        expected
     );
     Ok(())
 }

@@ -1,9 +1,11 @@
 //! Check both the compiled Hinoki relation and the original Halo2 assignments.
 //! After a mutation, update dependent inputs so a stale copy cannot hide a missing rule.
 pub(super) mod coverage;
-mod generators;
+pub(super) mod generators;
+pub(super) mod mutations;
+pub(super) mod reference;
 use coverage::MutationReport;
-pub(super) use generators::{agree, arb_closed_value, on_random_claims};
+pub(super) use generators::{arb_closed_value, assert_agreement, on_random_claims};
 
 use crate::backend::{
     halo2_gadgets::utilities::hinoki::{blake2b::binary::CapturedHash, rigidity},
@@ -290,10 +292,10 @@ fn a_misconfigured_check_fails_the_test() {
 fn a_claim_and_its_verdict_must_agree_in_both_directions() {
     let rejected = Err(String::from("rejected"));
     let accepted = Ok(());
-    assert!(agree(&accepted, &rejected).is_err());
-    assert!(agree(&rejected, &accepted).is_err());
-    assert!(agree(&accepted, &accepted).is_ok());
-    assert!(agree(&rejected, &rejected).is_ok());
+    assert!(assert_agreement(&accepted, &rejected).is_err());
+    assert!(assert_agreement(&rejected, &accepted).is_err());
+    assert!(assert_agreement(&accepted, &accepted).is_ok());
+    assert!(assert_agreement(&rejected, &rejected).is_ok());
 }
 
 #[test]

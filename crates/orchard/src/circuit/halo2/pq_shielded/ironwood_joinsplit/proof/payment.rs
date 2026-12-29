@@ -429,6 +429,9 @@ impl<const N: usize> BonsaiJoinSplitVerifier<N> {
     }
 }
 
+#[cfg(all(test, feature = "test-rigidity"))]
+mod statement_tests;
+
 #[cfg(test)]
 mod tests {
     use std::{fs, sync::OnceLock};
@@ -738,7 +741,7 @@ mod tests {
         check::<5>("_grouped", GROUPED_BLOCKS);
     }
 
-    fn two_note_key() -> &'static BonsaiJoinSplitKey<2> {
+    pub(super) fn two_note_key() -> &'static BonsaiJoinSplitKey<2> {
         static KEY: OnceLock<BonsaiJoinSplitKey<2>> = OnceLock::new();
         KEY.get_or_init(|| {
             let _guard = keygen_test_guard();
@@ -746,7 +749,7 @@ mod tests {
         })
     }
 
-    fn five_note_key() -> &'static BonsaiJoinSplitKey<5> {
+    pub(super) fn five_note_key() -> &'static BonsaiJoinSplitKey<5> {
         static KEY: OnceLock<BonsaiJoinSplitKey<5>> = OnceLock::new();
         KEY.get_or_init(|| {
             let _guard = keygen_test_guard();

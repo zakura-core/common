@@ -28,7 +28,35 @@ use super::{
     },
 };
 
+#[cfg(feature = "test-rigidity")]
+pub(in super::super) mod claims;
 mod fixtures;
+#[cfg(feature = "test-rigidity")]
+pub(in super::super) mod mutations;
+// Keep access to private circuit layout and path fields in the fixture module.
+#[cfg(feature = "test-rigidity")]
+pub(in super::super) mod layout {
+    use crate::pq_shielded::ironwood_joinsplit::{self as joinsplit, FIELD_BYTES, RecoveryPath};
+    pub(in crate::pq_shielded) const ROOT_ROW: usize = joinsplit::ROOT_ROW;
+    pub(in crate::pq_shielded) const BALANCE_COLUMN: usize = joinsplit::BALANCE_COLUMN;
+    pub(in crate::pq_shielded) const SIGHASH_WORD_BYTES: usize = joinsplit::SIGHASH_WORD_BYTES;
+    pub(in crate::pq_shielded) const SIGHASH_WORDS: usize = joinsplit::SIGHASH_WORDS;
+
+    pub(in crate::pq_shielded) fn commitment_row(inputs: usize) -> usize {
+        joinsplit::commitment_row(inputs)
+    }
+
+    pub(in crate::pq_shielded) fn with_leaf(
+        path: &RecoveryPath,
+        cmx: &[u8],
+        rho: &[u8],
+    ) -> RecoveryPath {
+        let mut path = path.clone();
+        path.leaf[..FIELD_BYTES].copy_from_slice(cmx);
+        path.leaf[FIELD_BYTES..].copy_from_slice(rho);
+        path
+    }
+}
 mod roots;
 pub(crate) mod wallet;
 

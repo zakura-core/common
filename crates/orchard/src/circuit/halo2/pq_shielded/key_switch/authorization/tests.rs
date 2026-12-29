@@ -406,3 +406,6 @@ fn decoded_frames(file: &[u8]) -> Vec<Vec<u8>> {
     assert_eq!(start, file.len(), "bytes follow the last frame");
     frames
 }
+
+#[cfg(feature = "test-rigidity")]
+mod statement_tests;
