@@ -1,0 +1,42 @@
+# Changes to production that the model need not notice, each with its reason. FROZEN: the
+# nightly job fails on a survivor that is not here, and `scripts/pq_suite.py guard` on an entry
+# that a change adds together with a generator.
+#
+# `mutant` is what cargo-mutants prints, without the line and column:
+#
+# [[accepted]]
+# mutant = "crates/…/fees.rs: replace > with >= in …"
+# reason = "Why no transaction can show the difference."
+
+[[accepted]]
+mutant = "crates/zcash_primitives/src/transaction/sighash_v7.rs: replace || with && in SpentOutputs::checked"
+reason = """
+The first of its two `||`. Both lists come from one list of coins, so they have the same length.
+"""
+
+[[accepted]]
+mutant = "crates/zcash_primitives/src/transaction/v7/pq_shielded/fees.rs: delete match arm (0, 0, 0) in FeeInputs::from_shapes"
+reason = """
+Without a JoinSplit the next arms give a payment or a key switch of none, and
+`logical_actions` has no fee for either.
+"""
+
+[[accepted]]
+mutant = "crates/zcash_primitives/src/transaction/v7/pq_shielded/fees.rs: replace match guard ironwood.commitment().is_none() with true in Operation<'_>::fee_inputs"
+reason = """
+JoinSplits with a commitment have the shape of a key switch, and `payment_inputs` refuses
+to quote that as a payment.
+"""
+
+[[accepted]]
+mutant = "crates/zcash_primitives/src/transaction/v7/pq_shielded/transaction.rs: replace match guard joinsplits.bundle == BundleId::IRONWOOD_JOINSPLIT with true in split_bundles"
+reason = """
+The reader comes here only if one of the bundles is of JoinSplits, so a single one is.
+"""
+
+[[accepted]]
+mutant = "crates/zcash_primitives/src/transaction/v7/ironwood_joinsplit/verify.rs: replace || with && in IronwoodJoinSplits::verify_payment"
+reason = """
+The second of its two `||`. A bundle with a key switch's commitment or approval has JoinSplits
+of its shape, for which no payment has a key.
+"""

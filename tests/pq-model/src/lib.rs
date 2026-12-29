@@ -78,6 +78,11 @@ impl CoverageReport {
     }
 }
 
+/// The seed of a run of random cases: `PQ_MODEL_SEED`, or else always the same one.
+pub fn seed() -> u64 {
+    std::env::var("PQ_MODEL_SEED").map_or(1, |seed| seed.parse().expect("the seed is a number"))
+}
+
 /// Bytes for a generator that depend only on `seed` and `index`.
 pub fn random_bytes(seed: u64, index: u64) -> Vec<u8> {
     const BLOCK: usize = 64;

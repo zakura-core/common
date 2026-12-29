@@ -1,0 +1,55 @@
+# Mutation testing of the PQ shielded transactions: does the model notice a change to them?
+# See tests/pq-model/mutants-accepted.toml for the changes that it need not notice.
+#
+# The circuits are not here. Their keys have pinned digests, so any change to a gate fails at
+# once and says nothing of the tests. The tests of the statements lie about every assigned
+# value instead.
+examine_globs = [
+    "crates/zcash_primitives/src/transaction/sighash_v7.rs",
+    "crates/zcash_primitives/src/transaction/v7/bundle_digests.rs",
+    "crates/zcash_primitives/src/transaction/v7/ironwood_joinsplit.rs",
+    "crates/zcash_primitives/src/transaction/v7/ironwood_joinsplit/*.rs",
+    "crates/zcash_primitives/src/transaction/v7/orchard_key_switch.rs",
+    "crates/zcash_primitives/src/transaction/v7/pq_shielded.rs",
+    "crates/zcash_primitives/src/transaction/v7/pq_shielded/*.rs",
+    "crates/zcash_primitives/src/transaction/v7/sapling_withdrawal.rs",
+]
+exclude_re = [
+    # The signatures of ordinary Sapling and Orchard spends, which no PQ shielded transaction has.
+    "in shielded_context",
+    "replace shielded_context",
+    "shielded_signature_count",
+    "V7ShieldedSighashes",
+    "V7SignatureHashes<'a, A>::shielded_sighashes",
+    # The digests of ordinary bundles.
+    "BundleId::(COINBASE|SAPLING|ORCHARD|IRONWOOD) in",
+    "orchard_effects",
+    "orchard_auth_digest",
+    # The coins of an ordinary transaction, whose digests other tests compare.
+    "SpentOutputs::of ",
+    # What a transaction takes in memory. It is no rule, and unit tests compare it exactly.
+    "heap_bytes",
+    "vec_bytes",
+    "script_bytes",
+    "proof_bytes",
+    # The checks of real proofs. The model's proofs are names, so .cargo/mutants-verifiers.toml
+    # runs the tests that make real ones.
+    "::verify",
+    "has_all_proofs",
+    "JoinSplit::instance",
+    "OrchardKeySwitch::proofs",
+    # The text of an error.
+    "fmt::Display",
+    # Counts calls, and only for a unit test.
+    "with [-*] in SighashCommitments::v0_prefix",
+]
+test_package = ["zakura-pq-model"]
+profile = "release"
+# The tests of the deliberate mistakes change the model, so they say nothing of production.
+additional_cargo_test_args = ["--tests", "--", "--skip", "mutation"]
+# Run it as pq-nightly.yml does:
+# - The tests of the model must pass first, and then `--baseline skip`. The baseline of
+#   cargo-mutants runs the tests of the changed crate and not these, so if these always failed,
+#   every mutant would look caught. It also takes its time limit from those faster tests.
+# - PROPTEST_MAX_SHRINK_ITERS=0, since shrinking a failure takes longer than finding it, and a
+#   caught mutant must not look like one that never ends.

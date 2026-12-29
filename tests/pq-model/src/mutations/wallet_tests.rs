@@ -18,6 +18,7 @@ fn wallet_expectation(change: RuleMutation) -> Option<(Option<InputChange>, Chec
         AnyOddTag | AuthDropsAnchor | AuthDropsApproval | SighashDropsCoins => return None,
         IdDropsMemos | IdIgnoresPayloadOrder => (None, Check::BuiltTxId),
         SighashNamesOldBundle => (None, Check::WithdrawalDigest),
+        SignatureOmitsPosition | SharedSignsAlone => (None, Check::InputDigests),
         FeeRoundsEachPool => (Some(Edit::AddCoins), Check::FeeQuote),
         LaterSharedScript => (Some(Edit::ShareLaterScript), Check::FeeQuote),
         OneNullifierSet => (Some(Edit::AddOrchard), Check::IllegalBuild),

@@ -6,7 +6,8 @@ use proptest::{
 use std::{cell::Cell, fmt::Debug, string::String, vec::Vec};
 
 /// Runs `check` on random values of each kind, the same ones each time, and on as many of
-/// one kind as of another. Set `PQ_STATEMENT_CASES` for more cases of each kind.
+/// one kind as of another. Set `PQ_STATEMENT_CASES` for more cases of each kind, and
+/// `PQ_STATEMENT_SEED` for other ones.
 pub(in super::super) fn on_random_claims<T: Debug>(
     cases: u32,
     kinds: Vec<BoxedStrategy<T>>,
@@ -14,6 +15,9 @@ pub(in super::super) fn on_random_claims<T: Debug>(
 ) {
     let cases = std::env::var("PQ_STATEMENT_CASES").map_or(cases, |cases| {
         cases.parse().expect("PQ_STATEMENT_CASES is a number")
+    });
+    let seed = std::env::var("PQ_STATEMENT_SEED").map_or(0, |seed| {
+        seed.parse::<u64>().expect("PQ_STATEMENT_SEED is a number")
     });
     let config = ProptestConfig {
         cases,
@@ -24,15 +28,19 @@ pub(in super::super) fn on_random_claims<T: Debug>(
     };
     for (index, kind) in (0u8..).zip(kinds) {
         // A runner counts the cases of all its runs, so each kind needs its own.
-        let seed = TestRng::from_seed(RngAlgorithm::ChaCha, &[index; 32]);
-        let mut runner = TestRunner::new_with_rng(config.clone(), seed);
+        let mut bytes = [index; 32];
+        for (byte, seed) in bytes.iter_mut().zip(seed.to_le_bytes()) {
+            *byte ^= seed;
+        }
+        let rng = TestRng::from_seed(RngAlgorithm::ChaCha, &bytes);
+        let mut runner = TestRunner::new_with_rng(config.clone(), rng);
         let ran = Cell::new(0);
         let result = runner.run(&kind, |claim| {
             ran.set(ran.get() + 1);
             check(claim)
         });
         if let Err(error) = result {
-            panic!("{error}");
+            panic!("PQ_STATEMENT_SEED={seed}: {error}");
         }
         assert_eq!(ran.get(), cases);
     }

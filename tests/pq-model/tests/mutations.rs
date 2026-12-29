@@ -30,7 +30,7 @@ fn first_disagreement(change: RuleMutation) -> Option<Failure> {
 #[test]
 fn every_mutation_changes_the_expected_result() {
     use RuleMutation::*;
-    assert_eq!(RuleMutation::ALL.len(), 23);
+    assert_eq!(RuleMutation::ALL.len(), 25);
     for &change in RuleMutation::ALL {
         let failure = first_disagreement(change).unwrap_or_else(|| panic!("missed {change:?}"));
         let case = &failure.case;
@@ -72,6 +72,7 @@ fn every_mutation_changes_the_expected_result() {
             IdDropsMemos | IdIgnoresPayloadOrder => Check::TxId,
             AuthDropsAnchor | AuthDropsApproval => Check::AuthDigest,
             SighashDropsCoins | SighashNamesOldBundle | UnfundedDelta => Check::PaymentDigest,
+            SignatureOmitsPosition | SharedSignsAlone => Check::InputDigests,
             FeeRoundsEachPool => Check::MinimumFee,
             LaterSharedScript => Check::TransactionRules,
             OneNullifierSet => Check::UnexpectedAcceptance([Rule::DuplicateNullifier].into()),

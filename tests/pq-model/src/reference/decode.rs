@@ -26,6 +26,8 @@ pub enum Malformed {
     SighashInfo,
     PqScheme,
     EmptyTransparent,
+    /// A withdrawal is not a root and two nullifiers.
+    WithdrawalLength,
 }
 
 use Malformed::*;
@@ -238,13 +240,14 @@ fn transparent(mut r: Reader<'_>, auth: Option<Reader<'_>>) -> Result<Transparen
 }
 
 fn sapling(mut r: Reader<'_>, auth: Reader<'_>) -> Result<Sapling, Malformed> {
-    let bundle = Sapling {
+    if r.0.len() != 3 * 32 {
+        return Err(WithdrawalLength);
+    }
+    Ok(Sapling {
         root: r.array()?,
         nullifiers: [r.array()?, r.array()?],
         proof: auth.0.to_vec(),
-    };
-    r.end()?;
-    Ok(bundle)
+    })
 }
 
 fn proofs(r: &mut Reader<'_>, count: usize) -> Result<Vec<Vec<u8>>, Malformed> {

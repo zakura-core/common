@@ -47,13 +47,14 @@ fn verify_signed_sapling_withdrawal() {
     // The node still uses the original reader, import and method together.
     use zcash_primitives::transaction::v7::ironwood_joinsplit::RecoveryVerifier;
     let node_tx = Transaction::from_v7_envelope_with_recovery(envelope.clone()).unwrap();
-    assert!(
-        node_tx.verify_recovery(RecoveryVerifier::SaplingWithdrawal {
+    for (frozen_root, holds) in [(root, true), ([0; 32], false)] {
+        let keys = RecoveryVerifier::SaplingWithdrawal {
             sapling: &sapling,
-            frozen_root: root,
+            frozen_root,
             pre_quantum_spend_limit: limit,
-        })
-    );
+        };
+        assert_eq!(node_tx.verify_recovery(keys), holds);
+    }
     assert!(!verify_at(&tx, [0; 32]));
     assert!(!tx.verify_pq_shielded(Verifier::IronwoodPayment {
         two: None,

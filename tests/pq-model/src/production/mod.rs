@@ -2,6 +2,8 @@
 mod builder;
 mod errors;
 mod reader;
+#[cfg(test)]
+mod tests;
 pub(crate) use builder::compare_builder;
 pub(crate) use reader::compare_reader;
 
@@ -18,11 +20,12 @@ use transparent::{
     address::Script,
     bundle::{self as legacy, Bundle, OutPoint, TxIn, TxOut},
     pq::ParameterSet,
-    sighash::TransparentAuthorizingContext,
+    sighash::{SighashType, SignableInput as TransparentInput, TransparentAuthorizingContext},
 };
 use zcash_note_encryption::EphemeralKeyBytes;
 use zcash_primitives::transaction::{
     Transaction as ProductionTransaction,
+    sighash::{SignableInput, V7SignatureHashes},
     v7::{
         Envelope, Header, PqParts, PqSighashVariant, PqTxIn, PqTxOut,
         ironwood_joinsplit::{
@@ -37,6 +40,14 @@ use zcash_protocol::value::{ZatBalance, Zatoshis};
 use zcash_script::script::Code;
 
 use crate::reference::{self, Coins, Kind, Transaction};
+
+/// Whether an envelope has a transaction identifier, and a commitment to its authorizing
+/// data. `None` if these bytes are no envelope.
+pub(crate) fn envelope_hashes(mut bytes: &[u8]) -> Option<(bool, bool)> {
+    let envelope = Envelope::read(&mut bytes).ok()?;
+    let id = envelope.txid(|_| None).is_ok();
+    Some((id, envelope.auth_digest(|_| None).is_ok()))
+}
 
 /// Reads a whole transaction as a node does.
 pub(crate) fn read(mut bytes: &[u8]) -> io::Result<(Envelope, ProductionTransaction)> {
@@ -117,8 +128,15 @@ struct Built {
     txid: [u8; 32],
     /// The digest for the Sapling proof. Production shows no other before proving.
     sighash: Option<[u8; 32]>,
+    /// What each transparent input signs, the legacy ones first, with `None` for an input
+    /// without a digest. `None` if production signs no inputs of this kind of transaction.
+    input_sighashes: Option<Vec<Option<[u8; 32]>>>,
+    /// Whether production gave a legacy input a digest for a wrong coin or sighash type.
+    signs_lies: bool,
     /// The quote for the fee of a payment with a transparent bundle.
     quote: Option<FeeInputs>,
+    /// Whether production quotes a fee for scripts of more inputs than there are.
+    quotes_other_inputs: bool,
     transaction: ProductionTransaction,
 }
 
@@ -153,7 +171,10 @@ fn build_withdrawal(tx: &Transaction, header: Header, fee: Zatoshis) -> Option<B
     Some(Built {
         txid: *effects.txid().as_ref(),
         sighash: Some(effects.sighash()),
+        input_sighashes: None,
+        signs_lies: false,
         quote: None,
+        quotes_other_inputs: false,
         transaction: effects.authorize(bundle.proof.clone()).ok()?,
     })
 }
@@ -173,6 +194,7 @@ fn build_joinsplits(
         .map(orchard_spend)
         .collect::<Option<Vec<_>>>()?;
     let mut quote = None;
+    let mut quotes_other_inputs = false;
     let mut scripts = vec![];
     let effects = match (bundle.commitment, &tx.transparent) {
         (Some(commitment), _) => {
@@ -198,13 +220,27 @@ fn build_joinsplits(
                     .count()
             };
             let (legacy, pq) = (lengths(&coins.inputs), lengths(&coins.pq_inputs));
-            quote = unsigned.payment_fee_inputs(of_inputs(2), of_inputs(5), &legacy, &pq);
+            let of_scripts = |legacy: &[usize], pq: &[usize]| {
+                unsigned.payment_fee_inputs(of_inputs(2), of_inputs(5), legacy, pq)
+            };
+            quote = of_scripts(&legacy, &pq);
+            let more = |lengths: &[usize]| [lengths, &[0]].concat();
+            quotes_other_inputs = of_scripts(&more(&legacy), &pq).is_some()
+                || of_scripts(&legacy, &more(&pq)).is_some();
             let inputs = coins.inputs.iter().chain(&coins.pq_inputs);
             scripts = inputs.map(|input| script(&input.script)).collect();
             Effects::with_transparent(header, fee, encrypted, unsigned)
         }
     };
     let effects = effects.ok()?;
+    let (input_sighashes, signs_lies) = match (effects.signature_hashes(), &tx.transparent) {
+        (Err(_), _) => (None, false),
+        (Ok(_), None) => (Some(vec![]), false),
+        (Ok(hashes), Some(bundle)) => {
+            let (digests, signs_lies) = input_sighashes(&hashes, bundle, spent)?;
+            (Some(digests), signs_lies)
+        }
+    };
     let proofs = |proofs: &[Vec<u8>]| proofs.iter().cloned().map(Proof::new).collect();
     let authorization = Authorization {
         anchor: bundle.anchor,
@@ -217,9 +253,48 @@ fn build_joinsplits(
     Some(Built {
         txid: *effects.txid().as_ref(),
         sighash: None,
+        input_sighashes,
+        signs_lies,
         quote,
+        quotes_other_inputs,
         transaction: (effects.authorize_with_transparent(authorization, scripts)).ok()?,
     })
+}
+
+/// What each transparent input signs, and whether a legacy one also gets a digest when its
+/// signer is wrong about its coin or asks for another sighash type.
+fn input_sighashes(
+    hashes: &V7SignatureHashes<'_, impl zcash_primitives::transaction::Authorization>,
+    bundle: &reference::Transparent,
+    spent: &Coins,
+) -> Option<(Vec<Option<[u8; 32]>>, bool)> {
+    let (coins, _) = coins(spent)?;
+    let legacy = legacy_bundle(bundle, coins.clone())?;
+    let digest = |index, kind, script: &Script, value| {
+        let input = TransparentInput::from_parts(&legacy, kind, index, script, script, value);
+        let input = SignableInput::Transparent(input.expect("the bundle has this input"));
+        let digest = hashes.signature_hash(&input).ok()?;
+        Some(*digest.as_ref())
+    };
+    let mut digests = vec![];
+    let mut signs_lies = false;
+    for (index, coin) in coins.iter().enumerate() {
+        let (script, value) = (coin.script_pubkey(), coin.value());
+        digests.push(digest(index, SighashType::ALL, script, value));
+        let mut other_script = script.0.0.clone();
+        other_script.push(0);
+        let other_script = self::script(&other_script);
+        let other_value = self::value(i64::from(value == Zatoshis::ZERO))?;
+        signs_lies |= digest(index, SighashType::ALL, &other_script, value).is_some()
+            || digest(index, SighashType::ALL, script, other_value).is_some()
+            || digest(index, SighashType::NONE, script, value).is_some();
+    }
+    let pq = (0..bundle.pq_inputs.len()).map(|index| {
+        let digest = hashes.pq_signature_hash(index).ok()?;
+        Some(*digest.as_ref())
+    });
+    digests.extend(pq);
+    Some((digests, signs_lies))
 }
 
 fn nullifier(bytes: &[u8; 32]) -> Option<Nullifier> {
@@ -244,7 +319,14 @@ fn joinsplit(joinsplit: &reference::JoinSplit) -> Option<EncryptedJoinSplit> {
         value_balance: ZatBalance::from_i64(joinsplit.balance).ok()?,
         outputs: outputs.collect::<Option<_>>()?,
     };
-    EncryptedJoinSplit::new(encrypted, payloads.collect::<Option<_>>()?).ok()
+    let encrypted = EncryptedJoinSplit::new(encrypted, payloads.collect::<Option<_>>()?).ok()?;
+    // Without its payloads the wallet cannot build the transaction, which the check notices.
+    let kept = encrypted
+        .payloads()
+        .iter()
+        .map(|payload| payload.as_bytes());
+    let given = joinsplit.outputs.iter().map(|o| o.payload.as_slice());
+    kept.eq(given).then_some(encrypted)
 }
 
 fn orchard_spend(spend: &reference::Spend) -> Option<OrchardSpend> {
@@ -255,21 +337,24 @@ fn orchard_spend(spend: &reference::Spend) -> Option<OrchardSpend> {
     })
 }
 
+/// The legacy side before it is signed. `None` if there is not one coin for each input.
+fn legacy_bundle(bundle: &reference::Transparent, coins: Vec<TxOut>) -> Option<Bundle<Spent>> {
+    (coins.len() == bundle.inputs.len()).then_some(())?;
+    Some(Bundle {
+        vin: (bundle.inputs.iter())
+            .map(|i| TxIn::from_parts(outpoint(&i.prevout), Script::default(), i.sequence))
+            .collect(),
+        vout: bundle.outputs.iter().map(output).collect::<Option<_>>()?,
+        authorization: Spent(coins),
+    })
+}
+
 pub(crate) fn unsigned(
     bundle: &reference::Transparent,
     spent: &Coins,
 ) -> Option<UnsignedTransparent> {
     let (legacy_coins, pq_coins) = coins(spent)?;
-    if legacy_coins.len() != bundle.inputs.len() {
-        return None;
-    }
-    let legacy = Bundle {
-        vin: (bundle.inputs.iter())
-            .map(|i| TxIn::from_parts(outpoint(&i.prevout), Script::default(), i.sequence))
-            .collect(),
-        vout: bundle.outputs.iter().map(output).collect::<Option<_>>()?,
-        authorization: Spent(legacy_coins),
-    };
+    let legacy = legacy_bundle(bundle, legacy_coins)?;
     let inputs = (bundle.pq_inputs.iter())
         .map(|i| PqTxIn::from_parts(outpoint(&i.prevout), Script::default(), i.sequence))
         .collect();

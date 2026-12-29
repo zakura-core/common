@@ -1463,10 +1463,19 @@ mod proofs {
             )
             .unwrap();
             prepared.pq_inputs().unwrap().verify_all().unwrap();
-            assert!(prepared.verify_proofs(Verifier::IronwoodPayment {
-                two: Some(&verifier),
-                five: None
-            }));
+            let keys = |two| Verifier::IronwoodPayment { two, five: None };
+            assert!(prepared.verify_proofs(keys(Some(&verifier))));
+            assert!(!prepared.verify_proofs(keys(None)));
+            // A coin of the same value with another script funds the payment too, but the
+            // proof does not cover it.
+            let other = [TxOut::new(coins[0].value(), script(0x53))];
+            let prepared = crate::transaction::v7::pq_shielded::PreparedPayment::new(
+                shield.clone(),
+                &other,
+                &pq_coins,
+            )
+            .unwrap();
+            assert!(!prepared.verify_proofs(keys(Some(&verifier))));
         }
         // Its proof holds for the coins it spends, but they do not fund the delta it states.
         let digest = crate::transaction::sighash_v7::pq_shielded_digest(
