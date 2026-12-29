@@ -39,7 +39,7 @@ pub const PQ_INPUT_BYTES_PER_ACTION: usize = 800;
 /// [ZIP 317]: https//zips.z.cash/zip-0317
 pub const P2PKH_STANDARD_OUTPUT_SIZE: usize = 34;
 
-/// Charges one logical action plus four for each fixed 1,600-byte payload.
+/// Charges one logical action plus four for each historical 1,600-byte Action payload.
 /// Returns `None` if the logical action count would overflow `usize`.
 pub fn ironwood_logical_actions(ironwood: IronwoodFeeInputs) -> Option<usize> {
     ironwood
