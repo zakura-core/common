@@ -2518,7 +2518,9 @@ mod query_tests {
                 }
                 // A range check of an advice cell is the width of the cell.
                 let mut cells = BTreeSet::new();
-                expr.visit_cells(&mut |cell| drop(cells.insert(cell)));
+                expr.visit_cells(&mut |cell| {
+                    cells.insert(cell);
+                });
                 if let (Some((cell, mask)), 1) = (expr.range(), cells.len())
                     && discharged_by_width(mask)
                     && (cell as usize) < advice_len
