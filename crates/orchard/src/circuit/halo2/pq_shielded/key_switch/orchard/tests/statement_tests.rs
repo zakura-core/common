@@ -180,9 +180,41 @@ fn accepts_only_mutations_that_leave_the_spend_true() {
     });
     // A zero has no inverse, so any will do. The trapdoor and the extra of the commitment
     // are the prover's to choose.
-    // These point mutations stop synthesis. The curve gadget tests cover them separately.
     report.assert_coverage(Coverage {
+        rejected_sites: &[
+            "SWU zero",
+            "Sinsemilla generator",
+            "ak",
+            "binary BLAKE2b digest word",
+            "bound word",
+            "canonical limb",
+            "complement limb",
+            "computed root limb",
+            "decomposition bit",
+            "diversified base",
+            "encoded nibble",
+            "field element",
+            "inverse",
+            "limb carry",
+            "nk",
+            "no value",
+            "offset signed balance",
+            "packed word",
+            "quotient limb",
+            "remainder limb",
+            "rivk_ext",
+            "running sum",
+            "selected fixed point",
+            "symbol",
+        ],
+        // Some candidate points stop synthesis. Preserve the completed checks from the 16-sample sweep.
+        partially_rejected_sites: &[
+            ("SWU candidate", 9),
+            ("SWU first candidate", 9),
+            ("SWU ratio", 7),
+        ],
         accepted_sites: &["inverse of a value", "preimage nibble"],
+        // These mutations always stop synthesis. The curve gadget tests cover them separately.
         untested_sites: &["SWU choice", "SWU root", "isogeny x", "isogeny y"],
     });
 }

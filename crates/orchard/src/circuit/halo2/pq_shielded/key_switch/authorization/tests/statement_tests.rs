@@ -40,6 +40,20 @@ fn accepts_only_mutations_that_leave_the_statement_true() {
         );
     });
     report.assert_coverage(Coverage {
+        rejected_sites: &[
+            "binary BLAKE2b digest word",
+            "canonical limb",
+            "complement limb",
+            "decomposition bit",
+            "encoded nibble",
+            "inverse",
+            "limb carry",
+            "packed word",
+            "quotient limb",
+            "remainder limb",
+            "selected fixed point",
+        ],
+        partially_rejected_sites: &[],
         accepted_sites: &["preimage nibble"],
         untested_sites: &[],
     });

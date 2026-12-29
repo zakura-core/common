@@ -214,6 +214,30 @@ fn a_key_switch_accepts_only_mutations_that_leave_it_true() {
             }
         });
     report.assert_coverage(Coverage {
+        rejected_sites: &[
+            "Sinsemilla generator",
+            "ak",
+            "binary BLAKE2b digest word",
+            "canonical limb",
+            "complement limb",
+            "computed root limb",
+            "decomposition bit",
+            "diversified base",
+            "encoded nibble",
+            "field element",
+            "inverse",
+            "limb carry",
+            "nk",
+            "offset signed balance",
+            "packed word",
+            "quotient limb",
+            "remainder limb",
+            "rivk_ext",
+            "running sum",
+            "selected fixed point",
+            "symbol",
+        ],
+        partially_rejected_sites: &[],
         accepted_sites: &["preimage nibble"],
         untested_sites: &[],
     });

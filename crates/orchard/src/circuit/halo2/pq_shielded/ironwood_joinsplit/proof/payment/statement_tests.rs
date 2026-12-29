@@ -425,22 +425,45 @@ fn check_payment_mutations<const N: usize>(
         })
 }
 
+const PAYMENT_COVERAGE: Coverage<'static> = Coverage {
+    rejected_sites: &[
+        "Sinsemilla generator",
+        "ak",
+        "authorized by sk",
+        "binary BLAKE2b digest word",
+        "canonical limb",
+        "complement limb",
+        "computed root limb",
+        "decomposition bit",
+        "diversified base",
+        "encoded nibble",
+        "field element",
+        "inverse",
+        "limb carry",
+        "nk",
+        "offset signed balance",
+        "packed word",
+        "qk",
+        "quotient limb",
+        "remainder limb",
+        "running sum",
+        "selected fixed point",
+        "symbol",
+    ],
+    partially_rejected_sites: &[],
+    // The seed of a note that is not in the tree, and the recipient of an output.
+    accepted_sites: &["preimage nibble"],
+    untested_sites: &[],
+};
+
 #[test]
 fn a_signed_payment_accepts_only_mutations_that_leave_it_true() {
     let report = check_payment_mutations(two_note_key(), &Authority::Signature(0..u16::MAX), 16);
-    // The seed of a note that is not in the tree, and the recipient of an output.
-    report.assert_coverage(Coverage {
-        accepted_sites: &["preimage nibble"],
-        untested_sites: &[],
-    });
+    report.assert_coverage(PAYMENT_COVERAGE);
 }
 
 #[test]
 fn a_payment_by_a_spending_key_accepts_only_mutations_that_leave_it_true() {
     let report = check_payment_mutations(two_note_key(), &Authority::SpendingKey, 16);
-    // The seed of a note that is not in the tree, and the recipient of an output.
-    report.assert_coverage(Coverage {
-        accepted_sites: &["preimage nibble"],
-        untested_sites: &[],
-    });
+    report.assert_coverage(PAYMENT_COVERAGE);
 }

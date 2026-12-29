@@ -90,5 +90,26 @@ fn rejects_every_sampled_assignment_mutation() {
         adapter: (),
     };
     let report = statement.check_mutations(16, |_, _, _| {});
-    report.assert_coverage(Coverage::default());
+    report.assert_coverage(Coverage {
+        rejected_sites: &[
+            "bound word",
+            "complement limb",
+            "computed root limb",
+            "decomposition bit",
+            "digit",
+            "foreign carry",
+            "foreign limb",
+            "hold",
+            "limb carry",
+            "nullifier limb",
+            "offset signed balance",
+            "quotient limb",
+            "remainder limb",
+            "running sum",
+            "selects this point",
+        ],
+        partially_rejected_sites: &[],
+        accepted_sites: &[],
+        untested_sites: &[],
+    });
 }
