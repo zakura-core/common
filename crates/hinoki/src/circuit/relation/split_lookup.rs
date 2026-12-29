@@ -92,7 +92,7 @@ impl SplitSelection {
         }
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-check"))]
     pub(super) fn evaluate(&self, equations: &mut [Fp], witness: &[Fp]) {
         let value = |slot: Option<Var>| slot.map_or(Fp::ZERO, |slot| witness[slot as usize]);
         // Each Boolean-index indicator is a linear form in subset monomials.
