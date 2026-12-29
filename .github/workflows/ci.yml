@@ -750,9 +750,13 @@ jobs:
   # minutes in a debug build. They are feature-gated out of `cargo test` and run here in
   # release mode, where they take a few minutes.
   orchard-recovery-test:
-    name: orchard / PQ shielded circuit tests
+    name: orchard / PQ shielded ${{ matrix.suite }} tests
     needs: changes
     if: needs.changes.outputs.orchard == 'true' || needs.changes.outputs.hinoki == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [circuit, statement]
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -769,12 +773,25 @@ jobs:
           # A recovery worker can exhaust Rust's default stack on Linux.
           # Give each test and worker thread 8 MiB for this suite.
           RUST_MIN_STACK: '8388608'
-        run: >-
-          cargo +stable test --verbose --release
-          -p zakura-orchard
-          --features recovery-circuit,test-rigidity,test-device-key
-          --lib pq_shielded::
+          SUITE: ${{ matrix.suite }}
+        shell: bash
+        run: |
+          # Use the same filters for inclusion and exclusion so new PQ tests
+          # outside these modules stay in the circuit job.
+          statements=(::statement_tests:: pq_shielded::testing:: pq_shielded::key_switch::validity::tests::combined::)
+          if [[ "$SUITE" == statement ]]; then
+            filters=("${statements[@]}")
+          else
+            filters=(pq_shielded::)
+            for module in "${statements[@]}"; do
+              filters+=(--skip "$module")
+            done
+          fi
+          cargo +stable test --verbose --release -p zakura-orchard \
+            --features recovery-circuit,test-rigidity,test-device-key \
+            --lib -- "${filters[@]}"
       - name: Exercise the public JoinSplit interface
+        if: matrix.suite == 'circuit'
         run: >-
           cargo +stable test --verbose --release
           -p zakura-orchard
@@ -785,12 +802,14 @@ jobs:
       # verifies it as a phone does, and the second makes it in the device's feature
       # set, where Hinoki builds without std.
       - name: Verify the key switch device prover's pinned proof
+        if: matrix.suite == 'circuit'
         run: >-
           cargo +stable test --verbose --release
           -p zakura-orchard
           --features recovery-circuit,test-rigidity,test-device-key
           --test key_switch_device
       - name: Run the key switch device prover in a device's feature set
+        if: matrix.suite == 'circuit'
         run: >-
           cargo +stable test --verbose --release
           -p zakura-orchard
