@@ -11,7 +11,7 @@ use super::{
 };
 use crate::multicore::{TheBestReduce, prelude::*};
 #[cfg(feature = "std")]
-use crate::proof::reductions::binary_sumcheck::BinaryWeights;
+use crate::proof::reductions::binary_sumcheck::{BinaryWeights, ProjectedColumns};
 
 pub(super) use self::trace_packing::MASK_WORDS;
 
@@ -138,12 +138,18 @@ fn bit_sumcheck_dense(
     #[cfg(not(feature = "std"))]
     let _ = binary;
     #[cfg(feature = "std")]
-    let mut prepared = if let Some(binary) = binary {
-        let (scale, patterns) = projected_patterns(&binary, shape, witness)?;
-        Some((binary, scale, patterns))
-    } else {
-        None
+    let projected = match &binary {
+        Some(binary) => Some(binary.columns(shape)?),
+        None => None,
     };
+    #[cfg(feature = "std")]
+    let mut prepared = projected
+        .as_ref()
+        .zip(binary.as_ref())
+        .map(|(columns, binary)| {
+            let (scale, patterns) = projected_patterns(binary, columns, shape, witness);
+            (columns, scale, patterns)
+        });
     #[allow(unused_mut)]
     let (mut rows, mut columns): (Vec<_>, Vec<_>) = terms.into_iter().unzip();
     let mut combined: Vec<_> = columns
@@ -300,11 +306,11 @@ fn bit_sumcheck_dense(
         }
         #[cfg(feature = "std")]
         if point.len() == PACKED_ROW_ROUNDS
-            && let Some((binary, _, _)) = prepared.take()
+            && let Some((projection, _, _)) = prepared.take()
         {
             let low = equality_table(&point);
             let lookup = BitLinearMap::new(&low).into_first_table();
-            let folded = binary.with_columns(shape, &low, |range, scale, write| {
+            let folded = projection.with(&low, |range, scale, write| {
                 let lookup = lookup.map(|value| value * scale);
                 range
                     .into_par_iter()
@@ -321,7 +327,7 @@ fn bit_sumcheck_dense(
                         (row_weights, columns, RowWitness::Dense(values))
                     })
                     .collect::<Vec<_>>()
-            })?;
+            });
             for (row_weights, column_weights, values) in folded {
                 rows.push(row_weights);
                 columns.push(column_weights);
@@ -373,11 +379,12 @@ fn column_words(shape: Shape, witness: &Packed, column: usize) -> &[u64] {
 #[cfg(feature = "std")]
 fn projected_patterns(
     binary: &BinaryWeights<'_>,
+    columns: &ProjectedColumns<'_>,
     shape: Shape,
     witness: &Packed,
-) -> Option<(F, Vec<[F; PACKED_ROW_BLOCK]>)> {
+) -> (F, Vec<[F; PACKED_ROW_BLOCK]>) {
     const COLUMNS_PER_TASK: usize = 4;
-    binary.with_columns(shape, &[F::ONE], |range, scale, write| {
+    columns.with(&[F::ONE], |range, scale, write| {
         let mut patterns = (0..range.len().div_ceil(COLUMNS_PER_TASK))
             .into_par_iter()
             .map(|block| {
