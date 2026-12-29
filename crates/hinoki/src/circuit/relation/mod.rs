@@ -959,30 +959,55 @@ impl Relation {
         binary.check_alignment()?;
         // Check physical addresses before copy aliases can merge them. Layout
         // compilation checks the other direction, including any missing cells.
-        let mut bound = BTreeSet::new();
-        for binding in &binary.bindings {
-            let first = bound.insert(binding.cell);
-            let context = data
-                .binary_binding_context(binding.cell.0)
-                .unwrap_or_default();
-            if binding.context.as_ref() != context {
-                return Err("binary binding context differs from the configured advice column");
-            }
-            if let Some(width) = data.binary_binding_exact_width(binding.cell.0) {
-                if binding.bits != width {
-                    return Err("binary binding width differs from the configured advice column");
+        //
+        // The check reads the circuit and the bindings and nothing of the
+        // field side, so it runs beside the binding. Its error is still the
+        // first to be reported.
+        let check = || {
+            let mut bound = BTreeSet::new();
+            for binding in &binary.bindings {
+                let first = bound.insert(binding.cell);
+                let context = data
+                    .binary_binding_context(binding.cell.0)
+                    .unwrap_or_default();
+                if binding.context.as_ref() != context {
+                    return Err("binary binding context differs from the configured advice column");
                 }
-                if !first
-                    || data
-                        .binary_bound_cells
-                        .binary_search(&binding.cell)
-                        .is_err()
-                {
-                    return Err("unexpected binary binding for an advice column");
+                if let Some(width) = data.binary_binding_exact_width(binding.cell.0) {
+                    if binding.bits != width {
+                        return Err(
+                            "binary binding width differs from the configured advice column",
+                        );
+                    }
+                    if !first
+                        || data
+                            .binary_bound_cells
+                            .binary_search(&binding.cell)
+                            .is_err()
+                    {
+                        return Err("unexpected binary binding for an advice column");
+                    }
                 }
             }
-        }
-        drop(bound);
+            Ok(())
+        };
+        let bind = || Self::bind_checked(data, instance_shape, binary, options, separate_at, early);
+        let (checked, bound) = crate::multicore::join(check, bind);
+        checked?;
+        Self::finish_compile(bound?)
+    }
+
+    /// What [`Self::compile_bound`] does once the bindings are checked,
+    /// short of finishing the relation.
+    #[cfg(feature = "std")]
+    fn bind_checked(
+        data: &Assembled<Fp>,
+        instance_shape: InstanceShape,
+        binary: &BinaryCircuit,
+        options: Option<crate::KeygenOptions>,
+        separate_at: Option<usize>,
+        early: Option<FieldSide>,
+    ) -> Result<Compiler, &'static str> {
         let widths: Vec<_> = binary.bindings.iter().map(|b| (b.cell, b.bits)).collect();
         let field = match early {
             Some(field) if field.is_for(&widths) => field,
@@ -1021,7 +1046,7 @@ impl Relation {
                 c.materialized.len(),
             );
         }
-        Self::finish_compile(c)
+        Ok(c)
     }
 }
 

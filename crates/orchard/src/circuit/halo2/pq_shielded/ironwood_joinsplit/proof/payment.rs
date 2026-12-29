@@ -191,7 +191,12 @@ impl<const N: usize> BonsaiJoinSplitKey<N> {
         {
             let list = if grouped == 0 { BLOCKS } else { GROUPED_BLOCKS };
             let blocks = PrebuiltBlocks::new();
-            Self::compile_ahead_grouping([&blocks, &blocks], list, grouped)
+            let key = Self::compile_ahead_grouping([&blocks, &blocks], list, grouped);
+            // The key's circuit has its copies of the blocks. Freeing the
+            // blocks takes a part of a millisecond, on a worker that has
+            // nothing else to do, and the key is not kept for it.
+            maybe_rayon::spawn(move || drop(blocks));
+            key
         }
         #[cfg(not(feature = "multicore"))]
         Self::compile_with(

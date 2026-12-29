@@ -315,11 +315,15 @@ impl HinokiKey {
                 || relation.binary.prepare_evaluation(),
             ),
         };
-        let (layouts, (digest, prepared)) = crate::multicore::join(layouts, digest);
+        // Which cells are advice reads the relation alone too, and is made
+        // beside the other two.
+        let advice =
+            || AdviceSelection::new(relation.rows, relation.advice_len, relation.advice_cells());
+        let layouts = || crate::multicore::join(layouts, advice);
+        let ((layouts, advice_selection), (digest, prepared)) =
+            crate::multicore::join(layouts, digest);
         let (shape, pallas, bits, opening, binary_masks, beep) = layouts?;
         prepared?;
-        let advice_selection =
-            AdviceSelection::new(relation.rows, relation.advice_len, relation.advice_cells());
         Ok(Self {
             relation,
             advice_selection,
