@@ -570,47 +570,105 @@ impl<O: ProductOperands, I: Fn(usize) -> (usize, usize) + Sync> ProductSource<'_
     /// The right factors of each pair of products, bound at `at`.
     fn bound_right(&self, at: Gf) -> Vec<Gf> {
         // A table of bound entries pays for itself when the products outnumber it.
-        let tables = (4 * self.low.len() <= self.len).then(|| {
-            let hi: Vec<Gf> = self.low.iter().map(|&entry| entry * at).collect();
-            let lo: Vec<Gf> = self
-                .low
-                .iter()
-                .zip(&hi)
-                .map(|(&entry, &hi)| entry + hi)
-                .collect();
-            [lo, hi]
-        });
-        (0..self.len.div_ceil(2))
-            .into_par_iter()
-            .map(|pair| {
-                let (_, right) = self.pair(pair);
-                match (&tables, right) {
-                    (_, [None, None]) => Gf::ZERO,
-                    (Some([lo, _]), [Some((entry, row)), None]) => lo[entry] * self.high[row],
-                    (Some([_, hi]), [None, Some((entry, row))]) => hi[entry] * self.high[row],
-                    (Some([lo, hi]), [Some((e0, r0)), Some((e1, r1))]) => {
-                        if r0 == r1 {
-                            (lo[e0] + hi[e1]) * self.high[r0]
-                        } else {
-                            lo[e0] * self.high[r0] + hi[e1] * self.high[r1]
-                        }
+        if 4 * self.low.len() <= self.len {
+            return self.bound_right_by_rows(at);
+        }
+        // A pair is `b0 * h0 * (1 + at) + b1 * h1 * at` for its entries
+        // `b` and row factors `h`. The two scalars change only with the
+        // row, and the right bits select the entries without a branch.
+        let fill = |first: usize, out: &mut [Gf]| {
+            let mut rows = [usize::MAX; 2];
+            let mut scales = [Gf::ZERO; 2];
+            for (k, out) in out.iter_mut().enumerate() {
+                let i = 2 * (first + k);
+                let mut term = |lane: usize| {
+                    let [_, bit] = self.operands.pair(i + lane);
+                    let (entry, row) = (self.index)(i + lane);
+                    if row != rows[lane] {
+                        rows[lane] = row;
+                        scales[lane] = self.high[row] * if lane == 0 { Gf::ONE + at } else { at };
                     }
-                    (None, right) => {
-                        let [b0, b1] = right
-                            .map(|product| product.map_or(Gf::ZERO, |(entry, _)| self.low[entry]));
-                        match right.map(|product| product.map(|(_, row)| row)) {
-                            [Some(r0), Some(r1)] if r0 != r1 => {
-                                interpolate(b0 * self.high[r0], b1 * self.high[r1], at)
-                            }
-                            [Some(row), _] | [None, Some(row)] => {
-                                interpolate(b0, b1, at) * self.high[row]
-                            }
-                            [None, None] => Gf::ZERO,
-                        }
+                    Self::select(self.low[entry], bit) * scales[lane]
+                };
+                *out = term(0);
+                if i + 1 < self.len {
+                    *out += term(1);
+                }
+            }
+        };
+        self.fill_pairs(fill)
+    }
+
+    /// `value` if `bit` is set, without a branch on it.
+    #[inline(always)]
+    fn select(value: Gf, bit: bool) -> Gf {
+        Gf::from_bits(value.bits() & 0u128.wrapping_sub(u128::from(bit)))
+    }
+
+    /// A value for each pair of products, from `fill`, which is given the
+    /// first pair of a run of them and writes the run.
+    fn fill_pairs(&self, fill: impl Fn(usize, &mut [Gf]) + Sync) -> Vec<Gf> {
+        let mut right = vec![Gf::ZERO; self.len.div_ceil(2)];
+        #[cfg(feature = "multicore")]
+        right
+            .par_chunks_mut(Self::PAIRS_PER_TASK)
+            .enumerate()
+            .for_each(|(task, out)| fill(task * Self::PAIRS_PER_TASK, out));
+        #[cfg(not(feature = "multicore"))]
+        fill(0, &mut right);
+        right
+    }
+
+    /// [`Self::bound_right`] from tables of the bound entries. A pair whose
+    /// products share a row is the sum of the entries its right bits select,
+    /// times the row's factor. The entries are selected without a branch on
+    /// the bits, and a run of pairs in one row is multiplied by its factor
+    /// as a slice.
+    fn bound_right_by_rows(&self, at: Gf) -> Vec<Gf> {
+        let hi: Vec<Gf> = self.low.iter().map(|&entry| entry * at).collect();
+        let lo: Vec<Gf> = self
+            .low
+            .iter()
+            .zip(&hi)
+            .map(|(&entry, &hi)| entry + hi)
+            .collect();
+        let select = Self::select;
+        let fill = |first: usize, out: &mut [Gf]| {
+            // The pairs from `start` are in `row` and not yet multiplied.
+            let mut start = 0;
+            let mut row = usize::MAX;
+            for k in 0..out.len() {
+                let i = 2 * (first + k);
+                let [_, b0] = self.operands.pair(i);
+                let (e0, r0) = (self.index)(i);
+                let mut value = select(lo[e0], b0);
+                let mut next = r0;
+                if i + 1 < self.len {
+                    let [_, b1] = self.operands.pair(i + 1);
+                    let (e1, r1) = (self.index)(i + 1);
+                    if r1 == r0 {
+                        value += select(hi[e1], b1);
+                    } else {
+                        // The pair spans two rows: end the run before it
+                        // and start the next one after it.
+                        value = value * self.high[r0] + select(hi[e1], b1) * self.high[r1];
+                        next = usize::MAX;
                     }
                 }
-            })
-            .collect()
+                if next != row {
+                    if row != usize::MAX {
+                        binary_field::mul_scalar_in_place(&mut out[start..k], self.high[row]);
+                    }
+                    start = k + usize::from(next == usize::MAX);
+                    row = next;
+                }
+                out[k] = value;
+            }
+            if row != usize::MAX {
+                binary_field::mul_scalar_in_place(&mut out[start..], self.high[row]);
+            }
+        };
+        self.fill_pairs(fill)
     }
 }
 
