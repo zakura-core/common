@@ -106,3 +106,39 @@ where
         self.fold(identity(), op)
     }
 }
+
+/// Fills `values` with `len` copies of `value`, written by all workers when
+/// there are enough of them to matter. The table keeps its allocation if
+/// that holds `len`, so that a table as large as one just finished touches
+/// no fresh memory.
+///
+/// `vec![value; len]` writes on the calling thread, or leaves the pages of a
+/// zeroed table to whichever thread reads them first, which for a table that
+/// a serial walk fills is the calling thread again. On Linux the first
+/// touch of each fresh page is most of the cost of such a table.
+#[cfg(feature = "std")]
+#[allow(unsafe_code)]
+pub(crate) fn refill<T: Copy + Send + Sync>(values: &mut alloc::vec::Vec<T>, value: T, len: usize) {
+    values.clear();
+    values.reserve_exact(len);
+    #[cfg(feature = "multicore")]
+    {
+        use maybe_rayon::prelude::*;
+        // A worker's share is a few pages at least.
+        const PER_TASK: usize = 1 << 12;
+        if len >= 16 * PER_TASK && current_num_threads() > 1 {
+            values.spare_capacity_mut()[..len]
+                .par_chunks_mut(PER_TASK)
+                .for_each(|chunk| {
+                    for slot in chunk {
+                        slot.write(value);
+                    }
+                });
+            // SAFETY: the loop above wrote each of the first `len` elements,
+            // which the capacity holds.
+            unsafe { values.set_len(len) };
+            return;
+        }
+    }
+    values.resize(len, value);
+}

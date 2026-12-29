@@ -95,7 +95,9 @@ pub(crate) fn masked_circuit<'a>(
             .as_ref()
             .map_or_else(|| source.single(), |tables| tables.terminal(&point))
     });
-    drop(tables);
+    // The temporary product layer writes its weights where the right
+    // factors were, a table of half the products.
+    let spare = tables.map_or_else(Vec::new, |tables| tables.right);
     drop(positions);
     let [left, right] = masks.children(exchange, 0, clear)?;
     masks.product(exchange, 0, &left, &right, &claim)?;
@@ -108,6 +110,7 @@ pub(crate) fn masked_circuit<'a>(
             linear,
             operands: prover.map(|(operands, _)| operands),
             eta,
+            spare,
         };
         return project_layers(exchange, circuit, shape, weights, &point, reduction);
     }
@@ -136,6 +139,8 @@ struct LayerReduction<'a> {
     eta: Gf,
     // Those of the temporary products follow the others.
     operands: Option<&'a Operands>,
+    // A finished table of the gate sumcheck, for its allocation.
+    spare: Vec<Gf>,
 }
 
 fn project_layers<'a>(
@@ -152,6 +157,7 @@ fn project_layers<'a>(
         mut linear,
         operands,
         eta,
+        spare,
     } = reduction;
     let mut product_weights = GateWeights::factored(point);
     for weight in &mut product_weights.hi {
@@ -173,6 +179,7 @@ fn project_layers<'a>(
             Some(_) => Some(plan.temporary_weights(
                 (&gates.lo, &gates.hi),
                 (&product_weights.lo, &product_weights.hi),
+                spare,
             )?),
             None => None,
         };
@@ -2456,7 +2463,9 @@ mod tests {
             let gates = (&g.lo[..], &g.hi[..]);
             let products = (&l.lo[..], &l.hi[..]);
             assert!(plan.aligned_project(gates, products, None).is_none());
-            let weights = || plan.temporary_weights(gates, products).unwrap();
+            // A table that held other values must not show through.
+            let spare = vec![Gf::ONE; usize::from(seed % 2 == 1) << 10];
+            let weights = || plan.temporary_weights(gates, products, spare).unwrap();
             #[cfg(feature = "multicore")]
             let weights = if seed == 11 {
                 maybe_rayon::ThreadPoolBuilder::new()

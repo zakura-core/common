@@ -314,10 +314,17 @@ impl Plan {
     }
 
     /// The weight that the gates give each temporary product, in the order of
-    /// their sumcheck.
-    pub(crate) fn temporary_weights(&self, g: (&[F], &[F]), l: (&[F], &[F])) -> Option<Vec<F>> {
+    /// their sumcheck. They are written to `spare`, a finished table whose
+    /// allocation is used again if it holds them.
+    pub(crate) fn temporary_weights(
+        &self,
+        g: (&[F], &[F]),
+        l: (&[F], &[F]),
+        spare: Vec<F>,
+    ) -> Option<Vec<F>> {
         let layout = self.alignment.as_ref()?;
-        let mut weights = vec![F::ZERO; self.temporaries];
+        let mut weights = spare;
+        crate::multicore::refill(&mut weights, F::ZERO, self.temporaries);
         if weights.is_empty() {
             return Some(weights);
         }
