@@ -781,3 +781,15 @@ fn pq_signatures_commit_to_the_wallet_replay_domain() {
             .is_err()
     );
 }
+
+#[test]
+fn transparent_delta_does_not_wrap_at_64_bits() {
+    use crate::transaction::pq::check_transparent_delta;
+
+    // Each coin is within the money range, but together they sum to exactly 2^64.
+    let coins = || core::iter::repeat_n(1u64 << 50, 1 << 14);
+    let mismatch = Err(PqInputError::TransparentDeltaMismatch);
+    assert_eq!(check_transparent_delta(0, coins(), []), mismatch);
+    assert_eq!(check_transparent_delta(0, [], coins()), mismatch);
+    assert_eq!(check_transparent_delta(-1, [2], [3]), Ok(()));
+}
