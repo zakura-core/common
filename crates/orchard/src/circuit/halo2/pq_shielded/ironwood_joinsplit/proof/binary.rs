@@ -9,7 +9,7 @@ use core::array;
 
 use crate::backend::ff::PrimeField;
 use crate::backend::halo2_gadgets::utilities::hinoki::blake2b::binary::{
-    CapturedHash, PreparedNode, TreeDomain, hash_256s_node_at, message_bits,
+    CapturedHash, TreeDomain, hash_256s_node_at, hash_256s_path_level, message_bits,
 };
 use hinoki::{BinaryCircuit, BinaryCircuitBuilder, BinaryWire, CellAddress};
 #[cfg(feature = "multicore")]
@@ -383,11 +383,6 @@ struct Builder {
     circuit: BinaryCircuitBuilder,
 }
 
-// Every nonconstant wire in these routines comes from the same checked builder.
-fn xor(left: BinaryWire, right: &BinaryWire) -> BinaryWire {
-    left.xor(right).expect("hash wires belong to one builder")
-}
-
 impl Builder {
     fn input(&mut self) -> BinaryWire {
         self.circuit
@@ -448,91 +443,16 @@ impl Builder {
         )?;
         for level in 0..DEPTH {
             let direction = core::mem::take(&mut position[level]);
-            // The gates of a level before its compression are the same in
-            // the path of every note, so they are a block that the first
-            // path builds and the others copy. The compression that follows
-            // is a block of its own, the same at every level.
-            let mut node = alloc::vec![BinaryWire::default(); PreparedNode::WIRES];
-            let inputs = [
-                digest.as_flattened(),
-                &position[..],
-                core::slice::from_ref(&direction),
-            ];
-            (self.circuit).repeated_block_with_inputs(&[level], &inputs, &mut node, level_node)?;
-            let node = PreparedNode::from_wires(&node).expect("the node has its wires");
-            digest = node.compress(&mut self.circuit)?;
+            digest = hash_256s_path_level(
+                &mut self.circuit,
+                domain(level as u8),
+                &position,
+                &direction,
+                &digest,
+            )?;
         }
         Ok(digest)
     }
-}
-
-/// The left and the right child of a level, for one bit of the digest and
-/// the same bit of its sibling: the two in their order, or exchanged if
-/// `direction` is set.
-fn children(
-    circuit: &mut BinaryCircuitBuilder,
-    direction: &BinaryWire,
-    digest: &BinaryWire,
-    sibling: &BinaryWire,
-) -> Result<(BinaryWire, BinaryWire), &'static str> {
-    let difference = xor(digest.clone(), sibling);
-    let swap = circuit.assign(BinaryWire::default(), Some([difference, direction.clone()]))?;
-    Ok((xor(digest.clone(), &swap), xor(sibling.clone(), &swap)))
-}
-
-/// The gates of the level `parameters[0]` of a membership path before its
-/// compression, as a block for
-/// [`BinaryCircuitBuilder::repeated_block_with_inputs`]: the node that the
-/// level hashes, for [`PreparedNode::from_wires`].
-///
-/// Its inputs are the digest of the level below, the position with the
-/// bits of the levels so far cleared, and the bit of this level, which is
-/// the direction. It makes the inputs of the circuit that say whether the
-/// level has a sibling, and then the sibling.
-fn level_node(
-    circuit: &mut BinaryCircuitBuilder,
-    parameters: &[usize],
-    inputs: &[&[BinaryWire]],
-    outputs: &mut [BinaryWire],
-) -> Result<(), &'static str> {
-    let (&[level], &[digest, position, [direction]]) = (parameters, inputs) else {
-        return Err("a level of a path takes its digest, position and direction");
-    };
-    let layer = u8::try_from(level).map_err(|_| "a path has fewer levels")?;
-    let position: &[BinaryWire; WORD_BITS] =
-        (position.try_into()).map_err(|_| "a position is one word")?;
-    let present = circuit.input()?;
-    // A right child always hashes both halves, even if a dishonest
-    // witness clears the presence flag. In bits, full = direction OR present.
-    let full = circuit.assign(
-        xor(direction.clone(), &present),
-        Some([direction.clone(), present]),
-    )?;
-    // Each child is written once, where the hash reads it: a wire
-    // is too large to build in one place and move to another.
-    let bits = CV_WORDS * WORD_BITS;
-    if digest.len() != bits {
-        return Err("a digest of a path has eight words");
-    }
-    let mut both: Vec<BinaryWire> = Vec::with_capacity(2 * bits);
-    for _ in 0..bits {
-        both.push(circuit.input()?);
-    }
-    for (i, digest) in digest.iter().enumerate() {
-        let (left, right) = children(circuit, direction, digest, &both[i])?;
-        both[i] = left;
-        both.push(right);
-    }
-    let (left, right) = both.split_at(bits);
-    let domain = TreeDomain {
-        personalization: PERSONALIZATION,
-        layer,
-    };
-    let node = PreparedNode::new(circuit, domain, position, [left, right], &full)?;
-    for (output, wire) in outputs.iter_mut().zip(node.wires()) {
-        output.clone_from(wire);
-    }
-    Ok(())
 }
 
 fn byte_bits(byte: u8) -> impl Iterator<Item = bool> {
