@@ -9,15 +9,39 @@ license.workspace = true
 repository.workspace = true
 publish = false
 
+[features]
+default = ["histories"]
+# Many transactions on one chain, from production's wallets. The fuzz targets do without
+# them, since they need the proving code of the wallets.
+histories = [
+    "zcash_primitives/pq-shielded-transaction",
+    "dep:blake2s_simd",
+    "dep:jubjub",
+    "dep:rand",
+    "dep:sapling",
+    "dep:serde_json",
+    "dep:zip32",
+]
+
 [dependencies]
 blake2b_simd = { version = "1", default-features = false }
+blake2s_simd = { version = "1", default-features = false, optional = true }
 corez = { version = "0.1.1", features = ["std"], default-features = false }
+jubjub = { workspace = true, optional = true }
 orchard = { workspace = true, features = ["std"] }
+rand = { version = "0.10", default-features = false, features = ["std_rng"], optional = true }
+sapling = { workspace = true, features = ["std"], optional = true }
+serde_json = { version = "1", optional = true }
 transparent = { workspace = true, features = ["std"] }
 zcash_note_encryption.workspace = true
 zcash_primitives = { workspace = true, features = ["std", "pq-shielded-verification"] }
 zcash_protocol = { workspace = true, features = ["std"] }
 zcash_script.workspace = true
+zip32 = { version = "0.2", default-features = false, optional = true }
+
+[[test]]
+name = "histories"
+required-features = ["histories"]
 
 [dev-dependencies]
 hex = "0.4"

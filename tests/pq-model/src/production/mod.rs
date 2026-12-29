@@ -39,7 +39,7 @@ use zcash_script::script::Code;
 use crate::reference::{self, Coins, Kind, Transaction};
 
 /// Reads a whole transaction as a node does.
-fn read(mut bytes: &[u8]) -> io::Result<(Envelope, ProductionTransaction)> {
+pub(crate) fn read(mut bytes: &[u8]) -> io::Result<(Envelope, ProductionTransaction)> {
     let envelope = Envelope::read(&mut bytes)?;
     if !bytes.is_empty() {
         return Err(io::Error::new(
@@ -51,7 +51,7 @@ fn read(mut bytes: &[u8]) -> io::Result<(Envelope, ProductionTransaction)> {
     Ok((envelope, tx))
 }
 
-fn write(tx: &ProductionTransaction) -> Vec<u8> {
+pub(crate) fn write(tx: &ProductionTransaction) -> Vec<u8> {
     let mut bytes = vec![];
     tx.write(&mut bytes).expect("a vector takes every write");
     bytes
@@ -64,11 +64,11 @@ fn coins(coins: &Coins) -> Option<(Vec<TxOut>, Vec<PqTxOut>)> {
     Some((legacy, pq))
 }
 
-fn script(bytes: &[u8]) -> Script {
+pub(crate) fn script(bytes: &[u8]) -> Script {
     Script(Code(bytes.to_vec()))
 }
 
-fn value(value: i64) -> Option<Zatoshis> {
+pub(crate) fn value(value: i64) -> Option<Zatoshis> {
     Zatoshis::from_nonnegative_i64(value).ok()
 }
 
@@ -76,7 +76,7 @@ fn output(output: &reference::LegacyOutput) -> Option<TxOut> {
     Some(TxOut::new(value(output.value)?, script(&output.script)))
 }
 
-fn pq_output(coin: &reference::PqCoin) -> Option<PqTxOut> {
+pub(crate) fn pq_output(coin: &reference::PqCoin) -> Option<PqTxOut> {
     let value = value(coin.value)?;
     Some(PqTxOut::new(value, ParameterSet::Bonsai, coin.commitment))
 }
@@ -255,7 +255,10 @@ fn orchard_spend(spend: &reference::Spend) -> Option<OrchardSpend> {
     })
 }
 
-fn unsigned(bundle: &reference::Transparent, spent: &Coins) -> Option<UnsignedTransparent> {
+pub(crate) fn unsigned(
+    bundle: &reference::Transparent,
+    spent: &Coins,
+) -> Option<UnsignedTransparent> {
     let (legacy_coins, pq_coins) = coins(spent)?;
     if legacy_coins.len() != bundle.inputs.len() {
         return None;

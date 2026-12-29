@@ -47,6 +47,8 @@ pub enum Check {
     BuiltTxId,
     WithdrawalDigest,
     FeeQuote,
+    /// Something that must hold of every history.
+    History,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
