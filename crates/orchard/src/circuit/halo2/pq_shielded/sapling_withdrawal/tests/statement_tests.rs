@@ -83,6 +83,12 @@ fn rejects_every_sampled_assignment_mutation() {
     };
     let report = statement.check_mutations(16, |_, _, _| {});
     report.assert_coverage(Coverage {
+        required_hinoki_sites: &[
+            "computed root limb",
+            "foreign limb",
+            "nullifier limb",
+            "offset signed balance",
+        ],
         rejected_sites: &[
             "bound word",
             "complement limb",

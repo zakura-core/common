@@ -193,6 +193,12 @@ fn a_key_switch_accepts_only_mutations_that_leave_it_true() {
             }
         });
     report.assert_coverage(Coverage {
+        required_hinoki_sites: &[
+            "binary BLAKE2b digest word",
+            "computed root limb",
+            "offset signed balance",
+            "rivk_ext",
+        ],
         rejected_sites: &[
             "Sinsemilla generator",
             "ak",

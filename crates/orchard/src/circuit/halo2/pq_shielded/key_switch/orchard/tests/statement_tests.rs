@@ -162,6 +162,13 @@ fn accepts_only_mutations_that_leave_the_spend_true() {
     // A zero has no inverse, so any will do. The trapdoor and the extra of the commitment
     // are the prover's to choose.
     report.assert_coverage(Coverage {
+        required_hinoki_sites: &[
+            "binary BLAKE2b digest word",
+            "bound word",
+            "computed root limb",
+            "offset signed balance",
+            "rivk_ext",
+        ],
         rejected_sites: &[
             "SWU zero",
             "Sinsemilla generator",

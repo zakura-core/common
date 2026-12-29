@@ -27,6 +27,11 @@ fn accepts_only_mutations_that_leave_the_statement_true() {
         }
     });
     report.assert_coverage(Coverage {
+        required_hinoki_sites: &[
+            "binary BLAKE2b digest word",
+            "canonical limb",
+            "encoded nibble",
+        ],
         rejected_sites: &[
             "binary BLAKE2b digest word",
             "canonical limb",

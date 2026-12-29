@@ -359,6 +359,13 @@ fn check_payment_mutations<const N: usize>(
 }
 
 const PAYMENT_COVERAGE: Coverage<'static> = Coverage {
+    required_hinoki_sites: &[
+        "authorized by sk",
+        "binary BLAKE2b digest word",
+        "computed root limb",
+        "offset signed balance",
+        "qk",
+    ],
     rejected_sites: &[
         "Sinsemilla generator",
         "ak",
