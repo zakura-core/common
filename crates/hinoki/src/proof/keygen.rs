@@ -446,7 +446,7 @@ fn relation_digest(relation: &Relation, binary: Option<Vec<u8>>) -> [u8; 32] {
         h.update(b"shared Pallas point selection v2");
         number(&mut h, relation.selections.len());
         for selection in &relation.selections {
-            selection.absorb(h.hasher());
+            selection.absorb(&mut h);
         }
     }
     drop(h);

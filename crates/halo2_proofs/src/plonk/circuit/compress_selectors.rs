@@ -72,11 +72,99 @@ fn enabled_span(activations: &[bool]) -> core::ops::Range<usize> {
 ///
 /// This function is completely deterministic.
 pub fn process<F: Field, E>(
+    selectors: Vec<SelectorDescription>,
+    max_degree: usize,
+    whole_columns: bool,
+    allocate_fixed_column: E,
+) -> (Vec<Vec<F>>, Vec<SelectorAssignment<F>>)
+where
+    E: FnMut() -> Expression<F>,
+{
+    process_with(
+        selectors,
+        max_degree,
+        whole_columns,
+        allocate_fixed_column,
+        |made: Made<'_, F>| {
+            let mut column = vec![F::ZERO; made.end];
+            for (span, activations, root) in made.of {
+                for (cell, enabled) in column[span].iter_mut().zip(activations) {
+                    // This will not overwrite another selector's activations because
+                    // we have ensured that selectors are disjoint.
+                    if *enabled {
+                        *cell = root;
+                    }
+                }
+            }
+            column
+        },
+    )
+}
+
+/// [`process`] without `whole_columns`, with each new column as its values
+/// and the place among them of the value of each row.
+///
+/// The first value is zero, and each selector of the column has the next:
+/// the value that the column has on the rows the selector is enabled on. A
+/// column of [`process`] holds a field element for each row, where this
+/// holds a small number. The elements of a row are equal:
+/// `values[places[row]]` is what [`process`] gives for the row.
+#[cfg(any(test, feature = "unstable-hinoki"))]
+pub(super) fn process_as_places<F: Field, E>(
+    selectors: Vec<SelectorDescription>,
+    max_degree: usize,
+    allocate_fixed_column: E,
+) -> (Vec<ValuesAndPlaces<F>>, Vec<SelectorAssignment<F>>)
+where
+    E: FnMut() -> Expression<F>,
+{
+    process_with(
+        selectors,
+        max_degree,
+        false,
+        allocate_fixed_column,
+        |made: Made<'_, F>| {
+            // Asked for as zeros, so that the rows no selector is enabled
+            // on are not written.
+            let mut places = vec![0u32; made.end];
+            let mut values = Vec::with_capacity(made.of.len() + 1);
+            values.push(F::ZERO);
+            for (span, activations, root) in made.of {
+                let place = values.len() as u32;
+                values.push(root);
+                for (cell, enabled) in places[span].iter_mut().zip(activations) {
+                    if *enabled {
+                        *cell = place;
+                    }
+                }
+            }
+            (values, places)
+        },
+    )
+}
+
+/// The values of a column, and for each of its rows the place of its value
+/// among them.
+#[cfg(any(test, feature = "unstable-hinoki"))]
+pub(super) type ValuesAndPlaces<F> = (Vec<F>, Vec<u32>);
+
+/// What a new column is made of: how many rows it has and, for each of its
+/// selectors, the rows from the first to the last that the selector is
+/// enabled on, which of them it is enabled on, and the value that the
+/// column has there. A row is enabled for at most one of the selectors.
+struct Made<'a, F> {
+    end: usize,
+    of: Vec<(core::ops::Range<usize>, &'a [bool], F)>,
+}
+
+/// [`process`], with each new column written by `write`.
+fn process_with<F: Field, E, C: Send>(
     mut selectors: Vec<SelectorDescription>,
     max_degree: usize,
     whole_columns: bool,
     mut allocate_fixed_column: E,
-) -> (Vec<Vec<F>>, Vec<SelectorAssignment<F>>)
+    write: impl Fn(Made<'_, F>) -> C + Sync,
+) -> (Vec<C>, Vec<SelectorAssignment<F>>)
 where
     E: FnMut() -> Expression<F>,
 {
@@ -276,28 +364,25 @@ where
     }
 
     // The column of a selector by itself, then the column of each combination.
-    let alone = |activations: &Vec<bool>| -> Vec<F> {
-        (activations.iter())
-            .map(|b| if *b { F::ONE } else { F::ZERO })
-            .collect()
+    let alone = |activations: &Vec<bool>| -> C {
+        write(Made {
+            end: activations.len(),
+            of: vec![(0..activations.len(), &activations[..], F::ONE)],
+        })
     };
-    let together = |(end, of): &(usize, Vec<(usize, F)>)| -> Vec<F> {
-        let mut column = vec![F::ZERO; *end];
-        for &(index, root) in of {
+    let together = |(end, of): &(usize, Vec<(usize, F)>)| -> C {
+        let of = of.iter().map(|&(index, root)| {
             let span = spans[index].clone();
             let activations = &selectors[index].activations[span.clone()];
-            for (cell, enabled) in column[span].iter_mut().zip(activations) {
-                // This will not overwrite another selector's activations because
-                // we have ensured that selectors are disjoint.
-                if *enabled {
-                    *cell = root;
-                }
-            }
-        }
-        column
+            (span, activations, root)
+        });
+        write(Made {
+            end: *end,
+            of: of.collect(),
+        })
     };
     #[cfg(feature = "multicore")]
-    let combination_assignments: Vec<Vec<F>> = {
+    let combination_assignments: Vec<C> = {
         use crate::multicore::{IntoParallelIterator, ParallelIterator};
         let (alone, together): (Vec<_>, Vec<_>) = crate::multicore::join(
             || {
@@ -316,7 +401,7 @@ where
         alone.into_iter().chain(together).collect()
     };
     #[cfg(not(feature = "multicore"))]
-    let combination_assignments: Vec<Vec<F>> = (combinations.iter().map(alone))
+    let combination_assignments: Vec<C> = (combinations.iter().map(alone))
         .chain(combined.iter().map(together))
         .collect();
 
@@ -443,6 +528,65 @@ mod tests {
             selector(2, &[13, 41]),
         ];
         assert_eq!(combinations(three), [0, 1, 0]);
+    }
+
+    /// The columns as values and places hold what the columns of field
+    /// elements hold, row for row, and give the selectors the same columns.
+    #[test]
+    fn columns_as_places_hold_the_values_of_the_columns() {
+        let mut state = 0x2545_F491_4F6C_DD1Du64;
+        let mut next = |below: u64| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state % below
+        };
+        let query = |index: usize| {
+            Expression::Fixed(FixedQuery {
+                index,
+                column_index: index,
+                rotation: Rotation::cur(),
+            })
+        };
+        for case in 0..200 {
+            let rows = 1 + next(70) as usize;
+            let selectors: Vec<SelectorDescription> = (0..1 + next(9) as usize)
+                .map(|selector| SelectorDescription {
+                    selector,
+                    // Some selectors are enabled nowhere, some on few rows.
+                    activations: {
+                        let sparse = 1 + next(12);
+                        (0..rows)
+                            .map(|_| next(sparse) == 0 && sparse != 12)
+                            .collect()
+                    },
+                    max_degree: next(4) as usize,
+                })
+                .collect();
+            let (mut dense_columns, mut placed_columns) = (0, 0);
+            let (dense, dense_assignments) = process::<Fp, _>(selectors.clone(), 5, false, || {
+                dense_columns += 1;
+                query(dense_columns - 1)
+            });
+            let (placed, placed_assignments) = process_as_places::<Fp, _>(selectors, 5, || {
+                placed_columns += 1;
+                query(placed_columns - 1)
+            });
+            assert_eq!(dense.len(), placed.len(), "case {case}");
+            for (dense, (values, places)) in dense.iter().zip(&placed) {
+                assert_eq!(values[0], Fp::ZERO);
+                assert!(values[1..].iter().all(|value| *value != Fp::ZERO));
+                let held: Vec<Fp> = places.iter().map(|&place| values[place as usize]).collect();
+                assert_eq!(&held, dense, "case {case}");
+            }
+            assert_eq!(dense_assignments.len(), placed_assignments.len());
+            for (dense, placed) in dense_assignments.iter().zip(&placed_assignments) {
+                assert_eq!(dense.selector, placed.selector);
+                assert_eq!(dense.combination_index, placed.combination_index);
+                assert_eq!(dense.combination_len, placed.combination_len);
+                assert_eq!(dense.assigned_root, placed.assigned_root);
+            }
+        }
     }
 
     proptest! {

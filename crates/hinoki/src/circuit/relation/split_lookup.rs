@@ -69,7 +69,12 @@ pub(crate) struct SelectionRow {
 }
 
 impl SplitSelection {
-    pub(crate) fn absorb(&self, h: &mut blake2s_simd::State) {
+    /// Write what the key digest reads of the selection.
+    ///
+    /// A row is some thirty slots of a byte and a number each, and a
+    /// relation has thousands of rows. The writer gathers them, where a
+    /// hasher would be called for each byte.
+    pub(crate) fn absorb(&self, h: &mut crate::transcript::BufferedHasher<'_>) {
         h.update(&(self.rows.len() as u64).to_le_bytes());
         for coordinates in self.coefficients.iter() {
             for coefficient in coordinates.iter().flatten() {
