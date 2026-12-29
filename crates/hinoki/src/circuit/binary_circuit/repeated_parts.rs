@@ -12,9 +12,8 @@
 //! the steps of a part are the same words wherever it is repeated, but for
 //! where its own wires start and for its inputs. A part that is repeated
 //! keeps those words, its [`Template`], and the block is compiled from them.
-//! The tables of the block then get room for what the part added and no
-//! more, until something reads them, see
-//! [`BinaryCircuitBuilder::fill_parts`].
+//! The tables of the block then hold nothing for what the part added,
+//! until something reads them, see [`BinaryCircuitBuilder::fill_parts`].
 //!
 //! A repeated part ends no block and starts none, unlike
 //! [`BinaryCircuitBuilder::repeated_block`]. The circuit is the one that
@@ -380,7 +379,7 @@ impl Template {
 }
 
 /// A part that was repeated in the block that is being built: which part,
-/// where the tables of the block hold what it added, the first slot and
+/// the indices in the block of what it added, the first slot and
 /// derived wire that it made, and where [`Replays::wires`] holds its inputs.
 #[derive(Clone, Copy, Debug)]
 pub(in crate::circuit::binary_circuit) struct Instance {
@@ -393,8 +392,9 @@ pub(in crate::circuit::binary_circuit) struct Instance {
     hidden: u32,
     pub(in crate::circuit::binary_circuit) bases: [u32; 2],
     pub(in crate::circuit::binary_circuit) wires: (u32, u32),
-    /// Whether the tables have no more than room for what the part added.
-    /// Then the steps of the part are all that says what it added, until
+    /// Whether the tables hold nothing for what the part added, see
+    /// [`Replays::holes`]. Then the steps of the part are all that says
+    /// what it added, until
     /// [`BinaryCircuitBuilder::fill_parts`] writes the tables.
     pub(in crate::circuit::binary_circuit) unwritten: bool,
 }
@@ -414,12 +414,19 @@ impl Instance {
 pub(in crate::circuit::binary_circuit) struct Replays {
     pub(in crate::circuit::binary_circuit) instances: Vec<Instance>,
     pub(in crate::circuit::binary_circuit) wires: Vec<Wire>,
+    /// How many gates, derived wires, products and temporary products the
+    /// parts made that left their steps unwritten. The tables hold nothing
+    /// for these, so an entry of a table lies as many places before its
+    /// index as the unwritten parts before it made. Everything names a
+    /// gate, a derived wire or a product by its index.
+    pub(in crate::circuit::binary_circuit) holes: [usize; 4],
 }
 
 impl Replays {
     pub(in crate::circuit::binary_circuit) fn clear(&mut self) {
         self.instances.clear();
         self.wires.clear();
+        self.holes = [0; 4];
     }
 }
 
@@ -627,10 +634,10 @@ impl BinaryCircuitBuilder {
             bits: circuit.bits,
             derived: self.derived_count(),
             tables: [
-                circuit.gates.len(),
-                circuit.derived.len(),
-                circuit.hidden.len(),
-                circuit.products.len(),
+                self.gates_len(),
+                self.derived_len(),
+                self.hidden_len(),
+                circuit.products.len() + self.replays.holes[2],
             ],
             outside: [
                 circuit.inputs.len(),
@@ -927,6 +934,10 @@ impl BinaryCircuitBuilder {
             })
         };
         let [mut gate, mut wire, mut temporary, mut product] = [gates, derived, hidden, products];
+        // No part leaves its steps unwritten inside one that is being
+        // built, so every entry that this part added lies as far before
+        // its index.
+        let holes = self.replays.holes;
         let mut steps = Vec::with_capacity(log.len());
         let mut marks = vec![0u64; (end.tables[1] - derived).div_ceil(64)];
         for &tag in log {
@@ -940,34 +951,35 @@ impl BinaryCircuitBuilder {
             steps.push(match tag {
                 DERIVE => {
                     wire += 1;
-                    Step::Derive(form(&circuit.derived[wire - 1])?)
+                    Step::Derive(form(&circuit.derived[wire - 1 - holes[1]])?)
                 }
                 TRANSIENT => {
                     let TemporaryProduct {
                         derived_index,
                         factors: [left, right],
-                    } = &circuit.hidden[temporary];
+                    } = &circuit.hidden[temporary - holes[3]];
                     if *derived_index as usize != wire {
                         return None;
                     }
                     wire += 1;
                     temporary += 1;
-                    let linear = form(&circuit.derived[wire - 1])?;
+                    let linear = form(&circuit.derived[wire - 1 - holes[1]])?;
                     Step::Transient(linear, [form(left)?, form(right)?])
                 }
                 _ => {
-                    let Gate { output, linear } = &circuit.gates[gate];
+                    let Gate { output, linear } = &circuit.gates[gate - holes[0]];
                     if *output as usize != start.bits + (gate - gates) {
                         return None;
                     }
                     let linear = form(linear)?;
-                    let factors = if circuit.products.get(product) == Some(&(gate as u32)) {
-                        product += 1;
-                        let [left, right] = &circuit.product_factors[product - 1];
-                        Some([form(left)?, form(right)?])
-                    } else {
-                        None
-                    };
+                    let factors =
+                        if circuit.products.get(product - holes[2]) == Some(&(gate as u32)) {
+                            product += 1;
+                            let [left, right] = &circuit.product_factors[product - 1 - holes[2]];
+                            Some([form(left)?, form(right)?])
+                        } else {
+                            None
+                        };
                     gate += 1;
                     Step::Gate(linear, factors)
                 }
@@ -1030,7 +1042,7 @@ impl BinaryCircuitBuilder {
         }
         *repeated = true;
         let template = template.as_ref().and_then(Option::as_ref);
-        let tables = [self.circuit.gates.len(), self.circuit.derived.len()];
+        let tables = [self.gates_len(), self.derived_len()];
         if outputs.len() != part.outputs.len() {
             return Err("a part returns as many wires as the one it repeats");
         }
@@ -1049,7 +1061,7 @@ impl BinaryCircuitBuilder {
         }
         self.mark_nonlinear_from(bases[1], &part.marks);
         // A part with a template leaves its steps to the template, and the
-        // tables get room for them. A part that is being built reads the
+        // tables hold nothing for them. A part that is being built reads the
         // tables of what it added, so inside one the tables are written.
         // A builder that has ended no block may never end one, and then
         // its circuit is its tables.
@@ -1062,8 +1074,8 @@ impl BinaryCircuitBuilder {
                         part: table(index)?,
                         gate: table(tables[0])?,
                         derived: table(tables[1])?,
-                        product: table(self.circuit.products.len())?,
-                        hidden: table(self.circuit.hidden.len())?,
+                        product: table(self.circuit.products.len() + replays.holes[2])?,
+                        hidden: table(self.circuit.hidden.len() + replays.holes[3])?,
                         bases,
                         wires: (table(replays.wires.len())?, table(inputs.len())?),
                         unwritten: self.part_log.is_none() && !written_parts(),
@@ -1077,30 +1089,12 @@ impl BinaryCircuitBuilder {
         {
             replays.wires.extend_from_slice(inputs);
             replays.instances.push(instance);
+            // The tables hold nothing for the part.
+            replays.holes[0] += gates;
+            replays.holes[1] += derived;
+            replays.holes[2] += template.products.len();
+            replays.holes[3] += template.temporaries.len();
             let circuit = &mut self.circuit;
-            let empty = Affine {
-                span: Span::empty(false),
-                bases: [0; 2],
-            };
-            let gate = Gate {
-                output: 0,
-                linear: empty.clone(),
-            };
-            circuit.gates.resize(tables[0] + gates, gate);
-            circuit.derived.resize(tables[1] + derived, empty.clone());
-            // A gate of the part has an index, as its slot has.
-            (circuit.products).extend(template.products.iter().map(|gate| instance.gate + gate));
-            let factors = circuit.product_factors.len() + products;
-            circuit
-                .product_factors
-                .resize(factors, [empty.clone(), empty.clone()]);
-            // A temporary product of the part has the index of its wire.
-            (circuit.hidden).extend(template.temporaries.iter().map(|&[wire, ..]| {
-                TemporaryProduct {
-                    derived_index: instance.derived + wire,
-                    factors: [empty.clone(), empty.clone()],
-                }
-            }));
             circuit.bits += gates;
             if let Some(closed) = template.closed {
                 self.open_temporary = !closed;
@@ -1131,7 +1125,7 @@ impl BinaryCircuitBuilder {
                         self.repeated_form(right, locals, alike, bases, inputs)?,
                     ];
                     self.circuit.hidden.push(TemporaryProduct {
-                        derived_index: self.circuit.derived.len() as u32,
+                        derived_index: self.derived_len() as u32,
                         factors,
                     });
                     self.circuit.derived.push(value);
@@ -1214,10 +1208,80 @@ impl BinaryCircuitBuilder {
         if !self.has_unwritten_parts() {
             return Ok(());
         }
+        self.make_room();
         let mut replays = core::mem::take(&mut self.replays);
         let result = self.fill_parts_of(&mut replays);
         self.replays = replays;
         result
+    }
+
+    /// Give the tables room for what the unwritten parts made, so that
+    /// every entry lies at its index.
+    fn make_room(&mut self) {
+        let holes = core::mem::take(&mut self.replays.holes);
+        if holes == [0; 4] {
+            return;
+        }
+        let empty = Affine {
+            span: Span::empty(false),
+            bases: [0; 2],
+        };
+        let room = Gate {
+            output: 0,
+            linear: empty.clone(),
+        };
+        let circuit = &mut self.circuit;
+        let mut gates = Vec::with_capacity(circuit.gates.len() + holes[0]);
+        let mut derived = Vec::with_capacity(circuit.derived.len() + holes[1]);
+        let mut products = Vec::with_capacity(circuit.products.len() + holes[2]);
+        let mut factors = Vec::with_capacity(circuit.product_factors.len() + holes[2]);
+        let mut hidden = Vec::with_capacity(circuit.hidden.len() + holes[3]);
+        let mut from_gates = core::mem::take(&mut circuit.gates).into_iter();
+        let mut from_derived = core::mem::take(&mut circuit.derived).into_iter();
+        let mut from_products = core::mem::take(&mut circuit.products).into_iter();
+        let mut from_factors = core::mem::take(&mut circuit.product_factors).into_iter();
+        let mut from_hidden = core::mem::take(&mut circuit.hidden).into_iter();
+        for instance in &self.replays.instances {
+            if !instance.unwritten {
+                continue;
+            }
+            let template = self.parts.template(instance);
+            let before = instance.gate as usize - gates.len();
+            gates.extend(from_gates.by_ref().take(before));
+            gates.resize(gates.len() + template.gates.len(), room.clone());
+            let before = instance.derived as usize - derived.len();
+            derived.extend(from_derived.by_ref().take(before));
+            derived.resize(derived.len() + template.derived.len(), empty.clone());
+            // A gate of the part has an index, as its slot has.
+            let before = instance.product as usize - products.len();
+            products.extend(from_products.by_ref().take(before));
+            products.extend(template.products.iter().map(|gate| instance.gate + gate));
+            factors.extend(from_factors.by_ref().take(before));
+            let pair = [empty.clone(), empty.clone()];
+            factors.resize(factors.len() + template.products.len(), pair);
+            // A temporary product of the part has the index of its wire.
+            let before = instance.hidden as usize - hidden.len();
+            hidden.extend(from_hidden.by_ref().take(before));
+            hidden.extend(
+                template
+                    .temporaries
+                    .iter()
+                    .map(|&[wire, ..]| TemporaryProduct {
+                        derived_index: instance.derived + wire,
+                        factors: [empty.clone(), empty.clone()],
+                    }),
+            );
+        }
+        gates.extend(from_gates);
+        derived.extend(from_derived);
+        products.extend(from_products);
+        factors.extend(from_factors);
+        hidden.extend(from_hidden);
+        circuit.gates = gates;
+        circuit.derived = derived;
+        circuit.products = products;
+        circuit.product_factors = factors;
+        circuit.hidden = hidden;
     }
 
     fn fill_parts_of(&mut self, replays: &mut Replays) -> Result<(), &'static str> {
@@ -1715,7 +1779,15 @@ mod tests {
         });
         assert_eq!(tables(&filled), tables(&written));
         assert!(!written.circuit.derivation_steps.is_empty());
-        let unfilled = ripples(|_| ());
+        // Until they are filled they hold nothing for such a part, and the
+        // gates and the wires are counted as they are with it.
+        let unfilled = ripples(|g| {
+            assert!(g.circuit.gates.len() < written.circuit.gates.len());
+            assert!(g.circuit.derived.len() < written.circuit.derived.len());
+            assert!(g.circuit.products.len() < written.circuit.products.len());
+            assert_eq!(g.gates_len(), written.circuit.gates.len());
+            assert_eq!(g.derived_len(), written.circuit.derived.len());
+        });
         assert_eq!(
             digest(&unfilled.build().unwrap()),
             digest(&written.build().unwrap())

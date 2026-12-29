@@ -96,9 +96,9 @@ impl BinaryCircuitBuilder {
     fn at_boundary(&self) -> bool {
         let circuit = &self.circuit;
         circuit.bits == self.blocks.end.bits
-            && circuit.gates.is_empty()
-            && circuit.derived.is_empty()
-            && circuit.hidden.is_empty()
+            && self.gates_len() == 0
+            && self.derived_len() == 0
+            && self.hidden_len() == 0
     }
 
     /// Add the blocks that `body` builds: a run of them, from a

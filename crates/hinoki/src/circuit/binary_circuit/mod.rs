@@ -1821,12 +1821,34 @@ impl BinaryCircuitBuilder {
 
     /// Number of derived wires, including those in finished blocks.
     fn derived_count(&self) -> usize {
-        self.blocks.end.derived + self.circuit.derived.len()
+        self.blocks.end.derived + self.derived_len()
+    }
+
+    /// How many gates the current block has. The table of the gates holds
+    /// none for a part that left its steps unwritten, see
+    /// [`repeated_parts::Replays::holes`].
+    #[inline]
+    fn gates_len(&self) -> usize {
+        self.circuit.gates.len() + self.replays.holes[0]
+    }
+
+    /// How many derived wires the current block has, as [`Self::gates_len`]
+    /// counts its gates.
+    #[inline]
+    fn derived_len(&self) -> usize {
+        self.circuit.derived.len() + self.replays.holes[1]
+    }
+
+    /// How many temporary products the current block has, as
+    /// [`Self::gates_len`] counts its gates.
+    #[inline]
+    fn hidden_len(&self) -> usize {
+        self.circuit.hidden.len() + self.replays.holes[3]
     }
 
     /// Number of gates, including those in finished blocks.
     fn gate_count(&self) -> usize {
-        self.blocks.end.gates + self.circuit.gates.len()
+        self.blocks.end.gates + self.gates_len()
     }
 
     /// Whether a form reads a temporary product, directly or not.
@@ -1904,12 +1926,12 @@ impl BinaryCircuitBuilder {
     fn push_gate(&mut self, gate: Gate, factors: Option<[Affine; 2]>) {
         // Each gate allocates a slot, so the gate index also fits u32, and
         // `derive` checks each derived wire's index before adding it.
-        let index = self.circuit.gates.len() as u32;
+        let index = self.gates_len() as u32;
         if let Some(factors) = factors {
             self.circuit.products.push(index);
             self.circuit.product_factors.push(factors);
         }
-        if let Some(last) = self.circuit.derived.len().checked_sub(1) {
+        if let Some(last) = self.derived_len().checked_sub(1) {
             let last = last as u32;
             let schedule = &mut self.circuit.derivation_steps;
             if schedule
@@ -2018,7 +2040,7 @@ impl BinaryCircuitBuilder {
         let value = self.store_affine(linear.value)?;
         let factors = [self.store_affine(a.value)?, self.store_affine(b.value)?];
         self.circuit.hidden.push(TemporaryProduct {
-            derived_index: self.circuit.derived.len() as u32,
+            derived_index: self.derived_len() as u32,
             factors,
         });
         self.circuit.derived.push(value);
@@ -2232,7 +2254,7 @@ impl BinaryCircuitBuilder {
                         )?,
                     ];
                     self.circuit.hidden.push(TemporaryProduct {
-                        derived_index: self.circuit.derived.len() as u32,
+                        derived_index: self.derived_len() as u32,
                         factors,
                     });
                     self.circuit.derived.push(value);
@@ -2736,8 +2758,8 @@ impl BinaryCircuitBuilder {
     pub fn append(&mut self, mut other: Self) -> Result<(), &'static str> {
         let end = self.blocks.end;
         if self.circuit.bits != end.bits
-            || !self.circuit.gates.is_empty()
-            || !self.circuit.derived.is_empty()
+            || self.gates_len() != 0
+            || self.derived_len() != 0
             || self.open_temporary
             || self.operand_log.is_some()
         {

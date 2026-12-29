@@ -733,9 +733,9 @@ impl BinaryCircuitBuilder {
             || (self.circuit.inputs.len().checked_sub(leading))
                 .is_some_and(|first| self.circuit.inputs[first] as usize == start.bits);
         let open = !all_inputs
-            || !self.circuit.gates.is_empty()
-            || !self.circuit.derived.is_empty()
-            || !self.circuit.hidden.is_empty();
+            || self.gates_len() != 0
+            || self.derived_len() != 0
+            || self.hidden_len() != 0;
         if open {
             for wire in inputs.iter().copied().flatten() {
                 self.validate(wire)?;

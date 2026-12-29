@@ -772,8 +772,8 @@ impl Compiler {
     ///
     /// `replays` holds the parts of `parts` that were repeated in the block.
     /// Their steps are written from the parts, and are the steps that the
-    /// tables give once they are written: the tables may have no more than
-    /// room for what such a part added.
+    /// tables give once they are written: the tables may hold nothing for
+    /// what such a part added.
     pub(in crate::circuit::binary_circuit) fn push(
         &mut self,
         c: &BinaryCircuit,
@@ -782,11 +782,20 @@ impl Compiler {
     ) -> Option<()> {
         let from = self.end;
         let hidden_start = self.hidden_end();
+        // How many gates, derived wires, products and temporary products the
+        // block has. The tables hold none for a part that left its steps
+        // unwritten, and hold the rest in their order.
+        let lens = [
+            c.gates.len() + replays.holes[0],
+            c.derived.len() + replays.holes[1],
+            c.products.len() + replays.holes[2],
+            c.hidden.len() + replays.holes[3],
+        ];
         let to = Boundary {
             bits: c.bits,
-            gates: from.gates + c.gates.len(),
-            derived: from.derived + c.derived.len(),
-            products: from.products + c.products.len(),
+            gates: from.gates + lens[0],
+            derived: from.derived + lens[1],
+            products: from.products + lens[2],
         };
         if to == from {
             return Some(());
@@ -816,7 +825,7 @@ impl Compiler {
         // `starts[i]`.
         let form_words = |f: &Affine| c.wires(f).len() + usize::from(f.constant());
         let mut raw = Vec::new();
-        let mut starts = Vec::with_capacity(c.derived.len() + 1);
+        let mut starts = Vec::with_capacity(lens[1] + 1);
         // The parts that were repeated in the block, unless a register of
         // the block may not fit a word.
         let fits = u32::try_from(1 + to.bits + to.derived).is_ok();
@@ -839,10 +848,13 @@ impl Compiler {
                 }
             ],
             instances,
+            lens,
         };
         let mut instances = instances.iter().peekable();
         let mut next = 0;
-        'derived: while next < c.derived.len() {
+        // How many of the wires before `next` the table does not hold.
+        let mut absent = 0;
+        'derived: while next < lens[1] {
             // The parts come in their order. One that made no derived wire
             // has no steps here.
             while let Some(instance) = instances.next_if(|at| at.derived as usize <= next) {
@@ -862,11 +874,14 @@ impl Compiler {
                 write_part(&mut raw, &template.derived_words, bases, inputs);
                 registers.lengths |= template.lengths[0];
                 next += template.derived.len();
+                if instance.unwritten {
+                    absent += template.derived.len();
+                }
                 continue 'derived;
             }
             let start = raw.len();
             starts.push(u32::try_from(start).ok()?);
-            let len = registers.form(&mut raw, &c.derived[next], 0)?;
+            let len = registers.form(&mut raw, &c.derived[next - absent], 0)?;
             raw[start] = step_header(len, true, false)?;
             next += 1;
         }
@@ -878,15 +893,15 @@ impl Compiler {
         // wire has factors.
         let mut factors = Vec::new();
         let mut temporary_factor_words = 0;
-        if !c.hidden.is_empty() {
-            factors = vec![0..0; c.derived.len()];
+        if lens[3] != 0 {
+            factors = vec![0..0; lens[1]];
             let mut hidden = c.hidden.iter().rev().peekable();
             // The parts from the last to the first, and how many temporary
             // products of the part at hand are still to come.
             let instances = repeated.instances;
             let mut instances = instances.iter().rev().peekable();
             let mut left = None;
-            for i in (0..c.derived.len()).rev() {
+            for i in (0..lens[1]).rev() {
                 let product = hidden.next_if(|product| product.derived_index as usize == i);
                 // The part that made the wire, if one did, wrote its factors
                 // as its steps have them.
@@ -905,10 +920,23 @@ impl Compiler {
                 // The form as `raw` has it, where every wire that it
                 // imports got its register, under its length with the flag.
                 let words = words(i);
-                let flag = if product.is_some() { PRODUCT } else { 0 };
+                // A part that left its steps unwritten has its temporary
+                // products in its steps alone.
+                let unwritten = matches!(
+                    (part, left),
+                    (Some((instance, template)), Some(left))
+                        if instance.unwritten
+                            && left != 0
+                            && instance.derived + template.temporaries[left - 1][0] == i as u32
+                );
+                let flag = if product.is_some() || unwritten {
+                    PRODUCT
+                } else {
+                    0
+                };
                 extra.push(words.len() as u32 | flag);
                 extra.extend_from_slice(&raw[words]);
-                if let Some(product) = product {
+                if product.is_some() || unwritten {
                     let start = extra.len();
                     if let (Some((instance, template)), Some(left)) = (part, &mut left) {
                         *left -= 1;
@@ -920,7 +948,7 @@ impl Compiler {
                             registers.bases(instance),
                             repeated.registers_of(instance),
                         );
-                    } else {
+                    } else if let Some(product) = product {
                         for f in &product.factors {
                             registers.form(&mut extra, f, 0)?;
                         }
@@ -936,7 +964,7 @@ impl Compiler {
         let derived_words = raw.len().checked_add(temporary_factor_words)?;
         // A part keeps how many words the steps of its gates have, and the
         // tables say it for the gates between the parts. Where a part left
-        // its steps unwritten, the tables have no more than room for them.
+        // its steps unwritten, the tables hold nothing for them.
         let gates_between = |words: usize, gates: core::ops::Range<usize>| {
             (c.gates[gates].iter()).try_fold(words, |words, gate| {
                 words.checked_add(2 + form_words(&gate.linear))
@@ -948,17 +976,27 @@ impl Compiler {
         };
         let mut schedule_words = derived_words;
         let (mut gate, mut product) = (0, 0);
+        // How many of the gates before `gate` and of the products before
+        // `product` the tables do not hold.
+        let mut absent = [0; 2];
         for instance in repeated.instances {
             let template = parts.template(instance);
             let products = instance.products();
-            schedule_words = gates_between(schedule_words, gate..instance.gate as usize)?;
-            schedule_words = factors_between(schedule_words, product..products)?;
+            let before = gate - absent[0]..instance.gate as usize - absent[0];
+            schedule_words = gates_between(schedule_words, before)?;
+            let before = product - absent[1]..products - absent[1];
+            schedule_words = factors_between(schedule_words, before)?;
             schedule_words = schedule_words.checked_add(template.gate_words)?;
             gate = instance.gate as usize + template.gates.len();
             product = products + template.products.len();
+            if instance.unwritten {
+                absent[0] += template.gates.len();
+                absent[1] += template.products.len();
+            }
         }
-        schedule_words = gates_between(schedule_words, gate..c.gates.len())?;
-        schedule_words = factors_between(schedule_words, product..c.product_factors.len())?;
+        schedule_words = gates_between(schedule_words, gate - absent[0]..c.gates.len())?;
+        let after = product - absent[1]..c.product_factors.len();
+        schedule_words = factors_between(schedule_words, after)?;
         // A step is found again by a word of its place.
         u32::try_from(schedule_words).ok()?;
         let derived_steps = DerivedSteps {
@@ -970,7 +1008,7 @@ impl Compiler {
         // Write the steps in the words that the shape stores them in, which
         // are the short ones for nearly every block. Most blocks repeat a
         // shape, and for those the steps are all that is needed.
-        let mut steps = Vec::with_capacity(c.gates.len());
+        let mut steps = Vec::with_capacity(lens[0]);
         let short = if registers.short() && !long_first() {
             let schedule = registers.schedule::<u16>(
                 &derived_steps,
@@ -1002,12 +1040,8 @@ impl Compiler {
             starts: &starts,
             extra: &mut extra,
             base,
-            hidden_len: c.hidden.len(),
-            defined: if c.hidden.is_empty() {
-                derived.len()
-            } else {
-                0
-            },
+            hidden_len: lens[3],
+            defined: if lens[3] == 0 { derived.len() } else { 0 },
         };
         let counts = [slots.len(), derived.len(), imports.len()];
         // Whether a word of the steps is long is known only when the block
@@ -1212,11 +1246,16 @@ impl Registers<'_> {
         let mut instances = (instances.iter())
             .filter(|instance| !parts.template(instance).gates.is_empty())
             .peekable();
-        let mut skip = 0;
-        for (index, (g, product, through)) in c.scheduled_gates().enumerate() {
-            if index < skip {
-                continue;
-            }
+        // The table of the gates holds none for a part that left its steps
+        // unwritten, so a gate is at `at` there and has the index `index`.
+        // The products and the steps of the derived wires name a gate by
+        // its index.
+        let mut products = (c.products.iter().copied())
+            .zip(&c.product_factors)
+            .peekable();
+        let mut noted = c.derivation_steps.iter().copied().peekable();
+        let (mut index, mut at, mut through) = (0, 0, 0);
+        while index < repeated.lens[0] {
             if let Some(instance) = instances.next_if(|instance| instance.gate as usize == index) {
                 // The steps of the part follow those of the derived wires
                 // before it, and hold those of its own.
@@ -1236,9 +1275,28 @@ impl Registers<'_> {
                 steps.extend((template.gates.iter()).map(|&[from, to]| [start + from, start + to]));
                 self.lengths |= template.lengths[1];
                 next = made + template.derived.len();
-                skip = index + template.gates.len();
+                let end = index + template.gates.len();
+                while let Some((_, last)) = noted.next_if(|&(gate, _)| (gate as usize) < end) {
+                    through = last as usize + 1;
+                }
+                while products
+                    .next_if(|&(gate, _)| (gate as usize) < end)
+                    .is_some()
+                {}
+                if !instance.unwritten {
+                    at += template.gates.len();
+                }
+                index = end;
                 continue;
             }
+            if let Some((_, last)) = noted.next_if(|&(gate, _)| gate as usize == index) {
+                through = last as usize + 1;
+            }
+            let product =
+                (products.next_if(|&(gate, _)| gate as usize == index)).map(|(_, factors)| factors);
+            let g = &c.gates[at];
+            at += 1;
+            index += 1;
             if next < through {
                 derived.write(&mut schedule, next..through)?;
                 next = through;
@@ -1258,7 +1316,7 @@ impl Registers<'_> {
             }
             steps.push([start, schedule.len()].map(|at| at as u32));
         }
-        derived.write(&mut schedule, next..c.derived.len())?;
+        derived.write(&mut schedule, next..repeated.lens[1])?;
         debug_assert_eq!(schedule.len(), words);
         Some(schedule)
     }
@@ -1273,6 +1331,9 @@ struct Repeated<'a> {
     wires: &'a [Wire],
     /// The register of each wire of `wires` that a step has read.
     registers: Vec<u32>,
+    /// How many gates, derived wires, products and temporary products the
+    /// block has.
+    lens: [usize; 4],
 }
 
 impl Repeated<'_> {
