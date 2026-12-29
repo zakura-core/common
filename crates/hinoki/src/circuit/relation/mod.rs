@@ -885,7 +885,8 @@ struct Compiler {
     widths: layout::cells::Widths,
     // The slot of each cell that has one.
     sources: layout::cells::Numbered,
-    views: BTreeMap<usize, Var>,
+    // The view of each bit that has one. Only looked up by its bit.
+    views: HashMap<usize, Var, FormBuild>,
     materialized: BTreeMap<Vec<u8>, Var>,
     // The keys are the compiler's own coefficients, so a plain hash serves.
     coefficient_indices: HashMap<<Fp as PrimeField>::Repr, Coefficient, FormBuild>,
@@ -999,8 +1000,13 @@ impl Relation {
             compiler: mut c,
             atoms,
             active,
+            spent,
             ..
         } = field;
+        // A caller that frees them later has taken them.
+        if let Some(spent) = spent {
+            spent.free();
+        }
         let bindings = binary
             .bindings
             .iter()
@@ -1047,6 +1053,47 @@ fn free_on_all_workers(shapes: CompiledShapes) {
     shapes.into_par_iter().for_each(drop);
 }
 
+/// What compiling the field side made that nothing reads again: the
+/// compiled shapes, which hold the expression of every shape of the layout.
+///
+/// Freeing them takes the thread that binds the binary circuit several
+/// milliseconds, even with every worker's help, and nothing that follows
+/// needs the memory. So a caller that has more to make takes them from the
+/// field side, and has them freed when it is done.
+#[cfg(feature = "std")]
+pub(crate) struct Spent {
+    shapes: CompiledShapes,
+    /// Whether the shapes were compiled on all workers.
+    ahead: bool,
+}
+
+#[cfg(feature = "std")]
+impl Spent {
+    /// Free them now: on all workers if there are any, as the field side
+    /// did at its end before a caller could take them.
+    fn free(self) {
+        let Self { shapes, ahead } = self;
+        #[cfg(feature = "multicore")]
+        if ahead {
+            return free_on_all_workers(shapes);
+        }
+        let _ = ahead;
+        drop(shapes);
+    }
+
+    /// Free them without waiting for it, where there is a worker to do it:
+    /// one frees them when it has nothing else to do, which may be after
+    /// this returns. Nothing waits for that, and it waits for nothing. With
+    /// one worker they are freed here.
+    pub(crate) fn free_later(self) {
+        #[cfg(feature = "multicore")]
+        if self.ahead {
+            return maybe_rayon::spawn(move || drop(self));
+        }
+        drop(self);
+    }
+}
+
 /// The part of a relation that the field circuit decides, together with the
 /// cells that the binary circuit binds and the width of each binding. It
 /// reads nothing else of the binary circuit, so it can be compiled while
@@ -1059,10 +1106,18 @@ pub(crate) struct FieldSide {
     // The bindings this was compiled for, in order of cell and width.
     widths: Vec<(CellAddress, usize)>,
     active: usize,
+    // What is left to free, unless a caller took it.
+    spent: Option<Spent>,
 }
 
 #[cfg(feature = "std")]
 impl FieldSide {
+    /// Take what is left to free, to free it later. Otherwise it is freed
+    /// when the field side is bound.
+    pub(crate) fn take_spent(&mut self) -> Option<Spent> {
+        self.spent.take()
+    }
+
     /// Whether this was compiled for bindings of exactly these cells and
     /// widths, in any order.
     fn is_for(&self, widths: &[(CellAddress, usize)]) -> bool {
@@ -1112,7 +1167,7 @@ impl FieldSide {
         }
         let mut c = Compiler {
             sources: layout::cells::Numbered::new(layout.widths.len()),
-            views: BTreeMap::new(),
+            views: HashMap::default(),
             materialized: BTreeMap::new(),
             coefficient_indices: HashMap::default(),
             step_slots: Vec::new(),
@@ -1289,10 +1344,6 @@ impl FieldSide {
             c.lookup(lookup, table)?;
         }
         c.bind_packed_public()?;
-        #[cfg(feature = "multicore")]
-        if ahead {
-            free_on_all_workers(shapes);
-        }
         let mut widths = widths.to_vec();
         widths.sort_unstable();
         Ok(Self {
@@ -1300,6 +1351,7 @@ impl FieldSide {
             atoms,
             widths,
             active: layout.active,
+            spent: Some(Spent { shapes, ahead }),
         })
     }
 }
@@ -2814,7 +2866,7 @@ mod tests {
         Compiler {
             widths: vec![width; relation.advice_len].into(),
             sources: layout::cells::Numbered::new(relation.advice_len),
-            views: BTreeMap::new(),
+            views: HashMap::default(),
             materialized: BTreeMap::new(),
             coefficient_indices: HashMap::default(),
             step_slots: Vec::new(),
