@@ -353,6 +353,49 @@ pub(super) fn encode_runs(mut page: &[u32], mut end: usize, code: &mut Vec<u32>)
     }
 }
 
+/// What [`encode_runs`] writes for a page that holds the forms of the derived
+/// wires `wires` from the last to the first, each under its length: `raw`
+/// holds the step of wire `i` from `starts[i]` on, a header and the form.
+/// The forms are read where they are.
+fn encode_form_runs(
+    raw: &[u32],
+    starts: &[u32],
+    wires: core::ops::Range<usize>,
+    mut end: usize,
+    code: &mut Vec<u32>,
+) {
+    let form = |wire: usize| &raw[starts[wire] as usize + 1..starts[wire + 1] as usize];
+    let mut next = wires.end;
+    while next > wires.start {
+        let first = form(next - 1);
+        let mut count = 1;
+        while next - count > wires.start {
+            let row = form(next - 1 - count);
+            if row.len() != first.len()
+                || !first.iter().zip(row).all(|(&high, &low)| {
+                    high.checked_sub(count as u32) == Some(low)
+                        && ((high as usize) < end - count - 1 || low as usize >= end)
+                })
+            {
+                break;
+            }
+            count += 1;
+        }
+        if count >= 4 && !first.is_empty() {
+            code.extend([RUN | first.len() as u32, count as u32]);
+            code.extend_from_slice(first);
+        } else {
+            for wire in (next - count..next).rev() {
+                let row = form(wire);
+                code.push(row.len() as u32);
+                code.extend_from_slice(row);
+            }
+        }
+        end -= count;
+        next -= count;
+    }
+}
+
 // Preserve all four words of each compact gate implicitly. The output
 // advances by one, and the feedback register is always output minus one.
 fn run_step([out, a, sum, c]: [u32; 4]) -> Option<[u32; 4]> {
@@ -1445,18 +1488,27 @@ impl NewShape<'_> {
                 }
             }
         }
-        let mut definitions = Vec::new();
+        // A page defines its wires from the last to the first, and the
+        // pages go the same way.
+        let mut definitions = Vec::with_capacity(defined.div_ceil(PAGE));
         let mut page = Vec::new();
-        let mut end = base + defined;
-        for (i, wire) in (0..defined).rev().enumerate() {
-            let register = (base + wire) as u32;
-            shorten(&mut page, &raw[words(wire)], register, &shared);
-            if (i + 1) % PAGE == 0 || i + 1 == defined {
-                encode_runs(&page, end, &mut code);
+        let mut last = defined;
+        while last != 0 {
+            let first = last.saturating_sub(PAGE);
+            if shared.is_empty() {
+                // No form is shortened, so the page is the forms as `raw`
+                // has them.
+                encode_form_runs(raw, starts, first..last, base + last, &mut code);
+            } else {
+                for wire in (first..last).rev() {
+                    let register = (base + wire) as u32;
+                    shorten(&mut page, &raw[words(wire)], register, &shared);
+                }
+                encode_runs(&page, base + last, &mut code);
                 page.clear();
-                end = register as usize;
-                definitions.push(intern(pool, hashes, &mut code));
             }
+            definitions.push(intern(pool, hashes, &mut code));
+            last = first;
         }
         let compiled = Compiled {
             gates: programs.intern(pages),
