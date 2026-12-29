@@ -346,6 +346,16 @@ impl TableColumn {
     }
 }
 
+/// Where a floor planner put a region.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PlacedRegion {
+    /// The row at which the region starts.
+    pub start: usize,
+    /// The next free row of the planner's constants column once the region
+    /// is placed, before the region's own constants are assigned.
+    pub constants: usize,
+}
+
 /// This trait allows a [`Circuit`] to direct some backend to assign a witness
 /// for a constraint system.
 pub trait Assignment<F: Field> {
@@ -384,6 +394,30 @@ pub trait Assignment<F: Field> {
     /// The default is `false`.
     fn skips_advice(&self) -> bool {
         false
+    }
+
+    /// Where a planner put the region with this index when the same circuit
+    /// was last synthesized, if this assignment remembers.
+    ///
+    /// A floor planner runs the assignment of a region once to find the
+    /// shape of the region, which places it, and again to assign its cells.
+    /// A circuit's layout does not depend on its witness, so a planner that
+    /// is told where a region went may place it there and run it once. An
+    /// assignment answers for every region of a circuit or for none.
+    ///
+    /// The default is `None`.
+    fn placed_region(&self, index: usize) -> Option<PlacedRegion> {
+        let _ = index;
+        None
+    }
+
+    /// Tells the assignment where a planner put the region with this index,
+    /// for [`Assignment::placed_region`] to answer the next time. A planner
+    /// calls it for each region that it places itself, in order.
+    ///
+    /// The default does nothing.
+    fn region_placed(&mut self, index: usize, placed: PlacedRegion) {
+        let _ = (index, placed);
     }
 
     /// Enables a selector at the given row.

@@ -13,7 +13,7 @@ use crate::{
     },
     plonk::{
         Advice, Any, Assigned, Assignment, Circuit, Column, Error, Fixed, FloorPlanner, Instance,
-        Selector, TableColumn,
+        PlacedRegion, Selector, TableColumn,
     },
 };
 
@@ -49,6 +49,9 @@ pub struct SingleChipLayouter<'a, F: Field, CS: Assignment<F> + 'a> {
     table_columns: Vec<TableColumn>,
     /// What the last region that was run once asked for, kept for its room.
     asked: AskedOf<F>,
+    /// Whether the assignment said where a region goes. Release builds
+    /// then keep only the constants column's next free row in `columns`.
+    placed: bool,
     _marker: PhantomData<F>,
 }
 
@@ -71,6 +74,7 @@ impl<'a, F: Field, CS: Assignment<F>> SingleChipLayouter<'a, F, CS> {
             columns: ColumnRows::default(),
             table_columns: vec![],
             asked: AskedOf::default(),
+            placed: false,
             _marker: PhantomData,
         };
         Ok(ret)
@@ -87,6 +91,23 @@ impl<'a, F: Field, CS: Assignment<F> + 'a> Layouter<F> for SingleChipLayouter<'a
         NR: Into<String>,
     {
         let region_index = self.regions.len();
+
+        // An assignment that remembers where this region went has it run
+        // once. Debug builds find its shape as well, and compare.
+        match self.cs.placed_region(region_index) {
+            Some(placed) => {
+                if cfg!(debug_assertions) {
+                    let mut shape = RegionShape::new(region_index.into());
+                    let region: &mut dyn RegionLayouter<F> = &mut shape;
+                    assignment(region.into())?;
+                    assert_eq!(self.place(shape), placed, "a region moved");
+                }
+                return self.assign_placed_region(name, assignment, placed);
+            }
+            // The assignment answers for every region or for none.
+            None if self.placed => return Err(Error::Synthesis),
+            None => {}
+        }
 
         // Get shape of the region. An assignment that skips advice gets
         // nothing from a second run that the first cannot write down, so
@@ -114,18 +135,10 @@ impl<'a, F: Field, CS: Assignment<F> + 'a> Layouter<F> for SingleChipLayouter<'a
             assignment(region.into())?;
         }
 
-        // Lay out this region. We implement the simplest approach here: position the
-        // region starting at the earliest row for which none of the columns are in use.
-        let mut region_start = 0;
-        for &column in &shape.distinct {
-            region_start = cmp::max(region_start, self.columns.get(column));
-        }
+        let placed = self.place(shape);
+        let region_start = placed.start;
         self.regions.push(region_start.into());
-
-        // Update column usage information.
-        for column in shape.distinct {
-            *self.columns.row_mut(column) = region_start + shape.row_count;
-        }
+        self.cs.region_placed(region_index, placed);
 
         // Assign region cells.
         self.cs.enter_region(name);
@@ -148,35 +161,7 @@ impl<'a, F: Field, CS: Assignment<F> + 'a> Layouter<F> for SingleChipLayouter<'a
             }
         };
         self.cs.exit_region();
-
-        // Assign constants. For the simple floor planner, we assign constants in order in
-        // the first `constants` column.
-        if self.constants.is_empty() {
-            if !constants_to_assign.is_empty() {
-                return Err(Error::NotEnoughColumnsForConstants);
-            }
-        } else {
-            let constants_column = self.constants[0];
-            let next_constant_row = self
-                .columns
-                .row_mut(Column::<Any>::from(constants_column).into());
-            for (constant, advice) in constants_to_assign {
-                self.cs.assign_fixed(
-                    || format!("Constant({:?})", constant.evaluate()),
-                    constants_column,
-                    *next_constant_row,
-                    || Value::known(constant),
-                )?;
-                self.cs.copy(
-                    constants_column.into(),
-                    *next_constant_row,
-                    advice.column,
-                    *self.regions[*advice.region_index] + advice.row_offset,
-                )?;
-                *next_constant_row += 1;
-            }
-        }
-
+        self.assign_constants(constants_to_assign)?;
         Ok(result)
     }
 
@@ -245,6 +230,91 @@ impl<'a, F: Field, CS: Assignment<F> + 'a> Layouter<F> for SingleChipLayouter<'a
 
     fn pop_namespace(&mut self, gadget_name: Option<String>) {
         self.cs.pop_namespace(gadget_name)
+    }
+}
+
+impl<'a, F: Field, CS: Assignment<F> + 'a> SingleChipLayouter<'a, F, CS> {
+    /// Lay out a region of this shape. We implement the simplest approach
+    /// here: position the region starting at the earliest row for which none
+    /// of the columns are in use.
+    fn place(&mut self, shape: RegionShape) -> PlacedRegion {
+        let mut start = 0;
+        for &column in &shape.distinct {
+            start = cmp::max(start, self.columns.get(column));
+        }
+
+        // Update column usage information.
+        for column in shape.distinct {
+            *self.columns.row_mut(column) = start + shape.row_count;
+        }
+        let constants = (self.constants.first()).map_or(0, |&column| {
+            self.columns.get(Column::<Any>::from(column).into())
+        });
+        PlacedRegion { start, constants }
+    }
+
+    /// Run a region once, at the place that the assignment remembers.
+    fn assign_placed_region<A, AR, N, NR>(
+        &mut self,
+        name: N,
+        mut assignment: A,
+        placed: PlacedRegion,
+    ) -> Result<AR, Error>
+    where
+        A: FnMut(Region<'_, F>) -> Result<AR, Error>,
+        N: Fn() -> NR,
+        NR: Into<String>,
+    {
+        let region_index = self.regions.len();
+        self.placed = true;
+        self.regions.push(placed.start.into());
+        self.cs.enter_region(name);
+        let mut region = SingleChipLayouterRegion::new(self, region_index.into());
+        let result = {
+            let region: &mut dyn RegionLayouter<F> = &mut region;
+            assignment(region.into())
+        }?;
+        let constants = region.constants;
+        self.cs.exit_region();
+        if let Some(&column) = self.constants.first() {
+            *self.columns.row_mut(Column::<Any>::from(column).into()) = placed.constants;
+        }
+        self.assign_constants(constants)?;
+        Ok(result)
+    }
+
+    /// Assign a region's constants. For the simple floor planner, we assign
+    /// constants in order in the first `constants` column.
+    fn assign_constants(
+        &mut self,
+        constants_to_assign: Vec<(Assigned<F>, Cell)>,
+    ) -> Result<(), Error> {
+        if self.constants.is_empty() {
+            if !constants_to_assign.is_empty() {
+                return Err(Error::NotEnoughColumnsForConstants);
+            }
+        } else {
+            let constants_column = self.constants[0];
+            let next_constant_row = self
+                .columns
+                .row_mut(Column::<Any>::from(constants_column).into());
+            for (constant, advice) in constants_to_assign {
+                self.cs.assign_fixed(
+                    || format!("Constant({:?})", constant.evaluate()),
+                    constants_column,
+                    *next_constant_row,
+                    || Value::known(constant),
+                )?;
+                self.cs.copy(
+                    constants_column.into(),
+                    *next_constant_row,
+                    advice.column,
+                    *self.regions[*advice.region_index] + advice.row_offset,
+                )?;
+                *next_constant_row += 1;
+            }
+        }
+        Ok(())
     }
 }
 
@@ -746,7 +816,7 @@ mod tests {
         dev::MockProver,
         plonk::{
             Advice, Any, Assigned, Assignment, Circuit, Column, ConstraintSystem, Error, Fixed,
-            FloorPlanner, Instance, Selector,
+            FloorPlanner, Instance, PlacedRegion, Selector,
         },
     };
 
@@ -798,6 +868,9 @@ mod tests {
     struct Seen {
         once: bool,
         asked: Vec<String>,
+        /// Where the planner put the regions, or where they went before.
+        placed: Vec<PlacedRegion>,
+        remembers: bool,
     }
 
     impl Assignment<Fp> for Seen {
@@ -811,6 +884,15 @@ mod tests {
 
         fn skips_advice(&self) -> bool {
             self.once
+        }
+
+        fn placed_region(&self, index: usize) -> Option<PlacedRegion> {
+            self.placed.get(index).copied().filter(|_| self.remembers)
+        }
+
+        fn region_placed(&mut self, index: usize, placed: PlacedRegion) {
+            assert_eq!(index, self.placed.len());
+            self.placed.push(placed);
         }
 
         fn enable_selector<A: FnOnce() -> AR, AR: Into<String>>(
@@ -999,6 +1081,8 @@ mod tests {
             let mut seen = Seen {
                 once,
                 asked: vec![],
+                placed: vec![],
+                remembers: false,
             };
             let constants = vec![columns.constants];
             SimpleFloorPlanner::synthesize(&mut seen, &circuit, columns, constants).unwrap();
@@ -1017,5 +1101,45 @@ mod tests {
                 .any(|asked| asked.starts_with("copy") && asked.ends_with(" 0"))
         );
         assert!(twice.len() > 20, "{twice:?}");
+    }
+
+    /// An assignment that remembers where the regions went is asked for the
+    /// same things, in the same order and on the same rows, as one that has
+    /// the planner place them, and release builds run each region once.
+    #[test]
+    fn a_region_put_where_it_went_before_asks_for_what_it_asked_for_there() {
+        let asked = |once: bool, placed: Option<Vec<PlacedRegion>>| {
+            let circuit = Everything {
+                runs: Default::default(),
+            };
+            let mut cs = ConstraintSystem::default();
+            let columns = Everything::configure(&mut cs);
+            let mut seen = Seen {
+                once,
+                asked: vec![],
+                remembers: placed.is_some(),
+                placed: placed.unwrap_or_default(),
+            };
+            let constants = vec![columns.constants];
+            SimpleFloorPlanner::synthesize(&mut seen, &circuit, columns, constants)
+                .map(|()| (seen.asked, seen.placed, circuit.runs.get()))
+        };
+        let (found, placed, runs) = asked(false, None).unwrap();
+        assert_eq!(runs, 4);
+        assert_eq!(placed.len(), 2);
+        // The second region is below the first, and so are its constants.
+        assert!(placed[1].start > placed[0].start && placed[1].constants > placed[0].constants);
+        let debug = cfg!(debug_assertions);
+        for once in [false, true] {
+            let (remembered, kept, runs) = asked(once, Some(placed.clone())).unwrap();
+            assert_eq!(remembered, found);
+            assert_eq!(kept, placed);
+            assert_eq!(runs, if debug { 4 } else { 2 });
+        }
+        // One that remembers fewer regions than the circuit has is refused.
+        assert!(matches!(
+            asked(false, Some(placed[..1].to_vec())),
+            Err(Error::Synthesis)
+        ));
     }
 }
