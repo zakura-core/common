@@ -671,19 +671,52 @@ impl ProductTables {
         let lookup = Self::lookup(point);
         // On the heap, to keep this frame small on a device.
         let patterns = 1 << (1 << rounds);
-        let mut constant = vec![Gf::ZERO; patterns];
-        let mut quadratic = vec![Gf::ZERO; patterns];
-        for (pair, right) in self.right.chunks(2).enumerate() {
-            let a0 = self.left_pattern(2 * pair, rounds);
-            let (a1, b1) = if let Some(&b1) = right.get(1) {
-                (self.left_pattern(2 * pair + 1, rounds), b1)
-            } else {
-                (0, Gf::ZERO)
-            };
-            constant[a0] += right[0];
-            quadratic[a0 ^ a1] += right[0] + b1;
-        }
-        [constant, quadratic].map(|sums| {
+        // The sums for the pairs of `right`, whose first value is at `first`.
+        let sums = |first: usize, right: &[Gf]| {
+            let mut constant = vec![Gf::ZERO; patterns];
+            let mut quadratic = vec![Gf::ZERO; patterns];
+            for (pair, right) in right.chunks(2).enumerate() {
+                let index = first + 2 * pair;
+                let a0 = self.left_pattern(index, rounds);
+                let (a1, b1) = if let Some(&b1) = right.get(1) {
+                    (self.left_pattern(index + 1, rounds), b1)
+                } else {
+                    (0, Gf::ZERO)
+                };
+                constant[a0] += right[0];
+                quadratic[a0 ^ a1] += right[0] + b1;
+            }
+            [constant, quadratic]
+        };
+        let sums = 'sums: {
+            #[cfg(feature = "multicore")]
+            {
+                // An even number, so that a task takes whole pairs.
+                const ENTRIES_PER_TASK: usize = 1 << 14;
+                if self.right.len() >= 2 * ENTRIES_PER_TASK
+                    && crate::multicore::current_num_threads() > 1
+                {
+                    break 'sums self
+                        .right
+                        .par_chunks(ENTRIES_PER_TASK)
+                        .enumerate()
+                        .map(|(task, right)| sums(task * ENTRIES_PER_TASK, right))
+                        .reduce(
+                            || [vec![Gf::ZERO; patterns], vec![Gf::ZERO; patterns]],
+                            |mut a, b| {
+                                for (a, b) in a.iter_mut().zip(&b) {
+                                    for (a, &b) in a.iter_mut().zip(b) {
+                                        *a += b;
+                                    }
+                                }
+                                a
+                            },
+                        );
+                }
+            }
+            sums(0, &self.right)
+        };
+        sums.map(|sums| {
             let mut total = ProductSum::default();
             total.add_pairs(&lookup[1..patterns], &sums[1..]);
             total.sum()
@@ -700,6 +733,7 @@ impl ProductTables {
         if point.len() == Self::PACKED_ROUNDS {
             let lookup = Self::lookup(point);
             self.left = (0..self.right.len())
+                .into_par_iter()
                 .map(|i| self.packed_left(i, point.len(), &lookup))
                 .collect();
             self.left_bits = Vec::new();
