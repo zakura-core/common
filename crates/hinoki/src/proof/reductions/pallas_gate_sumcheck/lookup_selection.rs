@@ -91,7 +91,6 @@ impl Prover {
         let queries = selection.rows.len();
         let mut low = Vec::with_capacity(queries);
         let mut middle = Vec::with_capacity(queries);
-        let mut high = Vec::with_capacity(queries << SELECTION_LOG);
         let mut weights = Vec::with_capacity(queries);
         let mut addresses = Vec::with_capacity(queries);
         let coefficients = mix_coordinates(selection, batch.coordinate_mix);
@@ -105,13 +104,33 @@ impl Prover {
                     value(row.middle[1 << (i - SIDE_BITS)])
                 }
             }));
-            high_values(
-                &coefficients,
-                core::array::from_fn(|i| value(row.high[1 << i])),
-                &mut high,
-            );
             weights.push(batch.equations[row.equation] + batch.equations[row.equation + 1]);
         }
+        // Most of the work is the high values: a selection from every row
+        // of the table for every query.
+        let bits: Vec<[Fp; HIGH_BITS]> = (selection.rows.iter())
+            .map(|row| core::array::from_fn(|i| value(row.high[1 << i])))
+            .collect();
+        let high_of = |bits: &[[Fp; HIGH_BITS]]| {
+            let mut high = Vec::with_capacity(bits.len() << SELECTION_LOG);
+            for &bits in bits {
+                high_values(&coefficients, bits, &mut high);
+            }
+            high
+        };
+        #[cfg(feature = "multicore")]
+        let high = {
+            use crate::multicore::prelude::*;
+            const QUERIES_PER_PIECE: usize = 1 << 5;
+            if queries >= 4 * QUERIES_PER_PIECE && crate::multicore::current_num_threads() > 1 {
+                let pieces: Vec<_> = bits.par_chunks(QUERIES_PER_PIECE).map(high_of).collect();
+                pieces.concat()
+            } else {
+                high_of(&bits)
+            }
+        };
+        #[cfg(not(feature = "multicore"))]
+        let high = high_of(&bits);
         Self {
             factors: [low, middle, high],
             weights,
@@ -124,16 +143,35 @@ impl Prover {
         let [low, middle, high] = &self.factors;
         if self.round < 2 * SIDE_BITS {
             let width = 1 << (2 * SIDE_BITS - self.round);
-            for (query, (&weight, address)) in self.weights.iter().zip(&self.addresses).enumerate()
-            {
+            let query = |query: usize| {
+                let address = &self.addresses[query];
                 let form = &high[query * width..][..width];
                 let suffix = &address[self.round + 1..];
                 let pair = select_pair(form, suffix);
                 let [constant, quadratic] = indicator_round(pair, address[self.round]);
-                let prefix = low[query] * middle[query] * weight;
-                coefficients[0] += prefix * constant;
-                coefficients[1] += prefix * quadratic;
-            }
+                let prefix = low[query] * middle[query] * self.weights[query];
+                [prefix * constant, prefix * quadratic]
+            };
+            let add = |[a, b]: [Fp; 2], [c, d]: [Fp; 2]| [a + c, b + d];
+            let queries = self.weights.len();
+            #[cfg(feature = "multicore")]
+            let sums = {
+                use crate::multicore::prelude::*;
+                const QUERIES_PER_PIECE: usize = 1 << 5;
+                if queries >= 4 * QUERIES_PER_PIECE && crate::multicore::current_num_threads() > 1 {
+                    (0..queries)
+                        .into_par_iter()
+                        .with_min_len(QUERIES_PER_PIECE)
+                        .map(query)
+                        .reduce(|| [Fp::ZERO; 2], add)
+                } else {
+                    (0..queries).map(query).fold([Fp::ZERO; 2], add)
+                }
+            };
+            #[cfg(not(feature = "multicore"))]
+            let sums = (0..queries).map(query).fold([Fp::ZERO; 2], add);
+            coefficients[0] += sums[0];
+            coefficients[1] += sums[1];
         } else {
             add_coefficients(&self.factors, coefficients);
         }

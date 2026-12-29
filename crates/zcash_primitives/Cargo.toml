@@ -65,7 +65,7 @@ pprof = { version = "0.15", features = ["criterion", "flamegraph"] }
 [features]
 # Verify all PQ shielded operations without proving. Only construction needs wallet keys and encryption.
 pq-shielded-verification = ["backend-halo2", "orchard/closed-pool-verification"]
-pq-shielded-transaction = ["pq-shielded-verification", "circuits", "wallet", "orchard/mlkem1024", "orchard/closed-pool-recovery"]
+pq-shielded-transaction = ["pq-shielded-verification", "circuits", "wallet", "orchard/closed-pool-recovery"]
 # Existing node and wallet builds still select these feature names.
 recovery-verification = ["pq-shielded-verification"]
 recovery-transaction = ["pq-shielded-transaction"]

@@ -43,6 +43,22 @@ impl CircuitLayout {
     ) -> Result<Self, Error> {
         let mut cs = ConstraintSystem::default();
         let config = C::configure(&mut cs);
+        Self::from_configured(k, circuit, cs, config, visit)
+    }
+
+    /// [`Self::from_circuit`], for a circuit that is configured already:
+    /// `config` is what [`Circuit::configure`] returned for `cs`.
+    ///
+    /// A caller that reads the configuration to know which cells to look
+    /// for has configured the circuit, and hands that over here in place of
+    /// configuring it a second time.
+    pub fn from_configured<C: Circuit<Fp>>(
+        k: u32,
+        circuit: &C,
+        cs: ConstraintSystem<Fp>,
+        config: C::Config,
+        visit: impl FnMut(usize, &str, CellAddress),
+    ) -> Result<Self, Error> {
         let mut assignment = CircuitAssignment {
             assembly: Assembly::new(k, &cs)?,
             visit,

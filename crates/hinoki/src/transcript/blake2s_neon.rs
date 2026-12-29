@@ -370,30 +370,35 @@ impl Work {
         }
     }
 
-    /// Split the nonces across the workers in windows of fixed chunks. Each
-    /// window finishes before its smallest valid nonce is read.
+    /// Split the nonces across the workers in chunks, which the workers
+    /// claim in order until one starts past the smallest valid nonce found.
+    /// Every chunk below that nonce has then been claimed, and the worker
+    /// that claimed it searches it to its end or to a smaller valid nonce.
     fn search_across_workers(&self, bits: u32, threads: usize) -> Option<u64> {
-        // A chunk of 4,096 nonces outlasts the cost of scheduling it, and a
-        // window of them bounds the work past the first valid nonce.
+        // A chunk of 4,096 nonces outlasts the cost of claiming it and bounds
+        // what each worker searches past the first valid nonce.
         const CHUNK: u64 = 4_096;
-        let chunks = threads as u64 * 2;
-        let mut window = 0u64;
-        loop {
-            let best = AtomicU64::new(u64::MAX);
-            (0..chunks).into_par_iter().for_each(|chunk| {
-                // The last window can run past the final group of four.
-                let Some(start) = window.checked_add(chunk * CHUNK) else {
+        let best = AtomicU64::new(u64::MAX);
+        let next = AtomicU64::new(0);
+        (0..threads).into_par_iter().for_each(|_| {
+            loop {
+                let chunk = next.fetch_add(1, Ordering::Relaxed);
+                let Some(start) = chunk.checked_mul(CHUNK) else {
                     return;
                 };
+                if start >= best.load(Ordering::Relaxed) {
+                    return;
+                }
+                // The last chunk can run past the final group of four.
                 let last = start.saturating_add(CHUNK - 4).min(LAST_GROUP);
                 if let Some(found) = self.search(start, last, bits, Some(&best)) {
                     best.fetch_min(found, Ordering::Relaxed);
                 }
-            });
-            match best.load(Ordering::Relaxed) {
-                u64::MAX => window = window.checked_add(chunks * CHUNK)?,
-                found => return Some(found),
             }
+        });
+        match best.load(Ordering::Relaxed) {
+            u64::MAX => None,
+            found => Some(found),
         }
     }
 }

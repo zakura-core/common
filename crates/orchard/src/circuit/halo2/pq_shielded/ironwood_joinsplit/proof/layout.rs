@@ -47,9 +47,25 @@ impl<const N: usize> Layout<N> {
 
     /// Find the cells of a circuit over `2^k` rows that is built on `config`. If it
     /// delegates its hashes, they must have `hash_lengths`.
-    pub(crate) fn discover<const M: usize>(
+    pub(crate) fn discover<C: Circuit<Fp>, const M: usize>(
         k: u32,
-        circuit: &impl Circuit<Fp>,
+        circuit: &C,
+        config: &Config<N, M>,
+        hash_lengths: Option<&[usize]>,
+    ) -> Result<Self, String> {
+        let mut cs = ConstraintSystem::default();
+        let configured = C::configure(&mut cs);
+        Self::discover_configured(k, circuit, (cs, configured), config, hash_lengths)
+    }
+
+    /// [`Self::discover`], for a circuit that is configured already:
+    /// `configured` is a constraint system and what the circuit's
+    /// `configure` returned for it, of which `config` is a part or a copy.
+    /// The circuit is then configured once for its key.
+    pub(crate) fn discover_configured<C: Circuit<Fp>, const M: usize>(
+        k: u32,
+        circuit: &C,
+        (cs, configured): (ConstraintSystem<Fp>, C::Config),
         config: &Config<N, M>,
         hash_lengths: Option<&[usize]>,
     ) -> Result<Self, String> {
@@ -60,7 +76,7 @@ impl<const N: usize> Layout<N> {
         let mut leaves = BTreeMap::<_, Vec<CellAddress>>::new();
         let mut roots = BTreeMap::<_, Vec<CellAddress>>::new();
         let mut signature = Vec::new();
-        let synthesized = CircuitLayout::from_circuit(k, circuit, |region, name, cell| {
+        let visit = |region: usize, name: &str, cell: CellAddress| {
             if name == LEAF_REGION {
                 leaves.entry(region).or_default().push(cell);
             } else if name == ROOT_REGION {
@@ -71,8 +87,9 @@ impl<const N: usize> Layout<N> {
             if let Some(hashes) = &mut hashes {
                 hashes.visit(region, cell);
             }
-        })
-        .map_err(|error| format!("recovery layout synthesis: {error:?}"))?;
+        };
+        let synthesized = CircuitLayout::from_configured(k, circuit, cs, configured, visit)
+            .map_err(|error| format!("recovery layout synthesis: {error:?}"))?;
         // Key generation looks for missing bindings only where the circuit requires them.
         if synthesized
             .binary_binding_context(config.membership)

@@ -65,9 +65,17 @@ struct FixedWindow {
     coefficients: [[pallas::Base; 2]; FIXED_WINDOW_VALUES],
 }
 
+#[cfg(feature = "std")]
+std::thread_local! {
+    /// How many times this thread has run [`compute_fixed_windows`].
+    static WINDOWS_COMPUTED: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+}
+
 /// The windows of a multiplication of `generator` by a scalar of
 /// `num_windows` windows. They depend on nothing else.
 fn compute_fixed_windows(generator: pallas::Affine, num_windows: usize) -> Vec<FixedWindow> {
+    #[cfg(feature = "std")]
+    WINDOWS_COMPUTED.with(|count| count.set(count.get() + 1));
     let use_offsets = num_windows <= FULL_WIDTH_WINDOWS;
     let mut power = pallas::Point::from(generator);
     let mut correction = pallas::Point::identity();
@@ -121,6 +129,11 @@ fn compute_fixed_windows(generator: pallas::Affine, num_windows: usize) -> Vec<F
 /// synthesizes every region twice, and a prover synthesizes the circuit for
 /// every proof. Each window costs a run of point additions and an inversion,
 /// and none of it depends on the witness.
+///
+/// The windows of a generator are worked out once, by whoever asks for them
+/// first, and anyone who asks meanwhile waits for them. So a thread that
+/// [`CompleteCurveConfig::prepare_multiply`] runs on works them out for a
+/// synthesis that has not come to the generator yet.
 fn fixed_windows(
     generator: pallas::Affine,
     num_windows: usize,
@@ -128,31 +141,39 @@ fn fixed_windows(
     #[cfg(feature = "std")]
     {
         use group::GroupEncoding;
-        use std::{collections::HashMap, sync::Mutex};
+        use std::{
+            collections::HashMap,
+            sync::{Mutex, OnceLock},
+        };
         // A circuit has a handful of fixed generators. The bound only keeps
         // a caller that passes ever new points from growing the table.
         const KEPT: usize = 64;
-        type Tables = HashMap<([u8; 32], usize), alloc::sync::Arc<Vec<FixedWindow>>>;
+        type Windows = alloc::sync::Arc<OnceLock<alloc::sync::Arc<Vec<FixedWindow>>>>;
+        type Tables = HashMap<([u8; 32], usize), Windows>;
         static TABLES: Mutex<Option<Tables>> = Mutex::new(None);
         let key = (generator.to_bytes(), num_windows);
-        let known = |tables: &Option<Tables>| tables.as_ref()?.get(&key).cloned();
-        if let Some(windows) = known(
-            &TABLES
+        // The lock is held to find the place of the windows, and not while
+        // they are worked out, so that other generators are not held up.
+        let kept = {
+            let mut tables = TABLES
                 .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner()),
-        ) {
-            return windows;
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let tables = tables.get_or_insert_with(HashMap::new);
+            match tables.get(&key) {
+                Some(windows) => Some(windows.clone()),
+                None if tables.len() < KEPT => {
+                    let windows = Windows::default();
+                    tables.insert(key, windows.clone());
+                    Some(windows)
+                }
+                None => None,
+            }
+        };
+        let compute = || alloc::sync::Arc::new(compute_fixed_windows(generator, num_windows));
+        match kept {
+            Some(windows) => windows.get_or_init(compute).clone(),
+            None => compute(),
         }
-        // Computed without the lock, so that other circuits are not held up.
-        let windows = alloc::sync::Arc::new(compute_fixed_windows(generator, num_windows));
-        let mut tables = TABLES
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let tables = tables.get_or_insert_with(HashMap::new);
-        if tables.len() < KEPT {
-            tables.insert(key, windows.clone());
-        }
-        windows
     }
     #[cfg(not(feature = "std"))]
     alloc::sync::Arc::new(compute_fixed_windows(generator, num_windows))
@@ -693,6 +714,31 @@ impl CompleteCurveConfig {
             Some(acc) => Ok(acc),
             None => self.identity(layouter.namespace(|| "identity")),
         }
+    }
+
+    /// Work out what [`Self::multiply`] needs of `generator` for a scalar
+    /// of `bits` bits, and keep it for the multiplications that follow.
+    ///
+    /// It depends on the generator and the length alone, and the first
+    /// multiplication of a process works it out otherwise, in the middle of
+    /// synthesizing its circuit. A caller that knows which generators its
+    /// circuit multiplies calls this on another thread, from before the
+    /// synthesis: a multiplication that comes to a generator meanwhile
+    /// waits for it. Without `std` nothing is kept, and this does nothing.
+    pub fn prepare_multiply(generator: pallas::Affine, bits: usize) {
+        if cfg!(feature = "std") && generator != pallas::Affine::identity() {
+            fixed_windows(generator, bits.div_ceil(FIXED_WINDOW_BITS));
+        }
+    }
+
+    /// How many times this thread has worked out what a multiplication
+    /// needs of a generator, by a multiplication or by
+    /// [`Self::prepare_multiply`]. A test of a caller's list of generators
+    /// reads this before and after it synthesizes its circuit.
+    #[cfg(feature = "std")]
+    #[doc(hidden)]
+    pub fn multiplications_prepared_here() -> usize {
+        WINDOWS_COMPUTED.with(core::cell::Cell::get)
     }
 
     /// Multiply a fixed generator by checked little-endian scalar bits.

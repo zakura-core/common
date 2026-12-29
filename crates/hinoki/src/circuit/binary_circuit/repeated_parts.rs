@@ -1492,7 +1492,6 @@ mod tests {
     }
 
     /// A part with temporary products.
-    #[cfg(any(test, feature = "unstable-temporary-products"))]
     fn temporary(
         g: &mut BinaryCircuitBuilder,
         _: &[usize],
