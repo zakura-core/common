@@ -399,6 +399,13 @@ pub(in crate::circuit::binary_circuit) struct Instance {
     pub(in crate::circuit::binary_circuit) unwritten: bool,
 }
 
+impl Instance {
+    /// Where the table of the factors holds those of the part.
+    pub(in crate::circuit::binary_circuit) fn products(&self) -> usize {
+        self.product as usize
+    }
+}
+
 /// The parts that were repeated in the block that is being built, in their
 /// order. A block is compiled from the steps of these parts and from the
 /// tables for everything else, and is the block that the tables alone give

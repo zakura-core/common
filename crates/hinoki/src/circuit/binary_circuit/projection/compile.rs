@@ -934,22 +934,31 @@ impl Compiler {
         // `raw` already includes the header for each derived wire. A gate
         // adds a header and output, and a factor adds its own length word.
         let derived_words = raw.len().checked_add(temporary_factor_words)?;
-        let gate_words = c.gates.iter().try_fold(derived_words, |words, gate| {
-            words.checked_add(2 + form_words(&gate.linear))
-        })?;
-        let schedule_words = c
-            .product_factors
-            .iter()
-            .flatten()
-            .try_fold(gate_words, |words, f| words.checked_add(1 + form_words(f)))?;
-        // The tables have a gate with no wire, and two such factors, where a
-        // part left its steps unwritten.
-        let mut unwritten = (repeated.instances.iter()).filter(|instance| instance.unwritten);
-        let schedule_words = unwritten.try_fold(schedule_words, |words, instance| {
+        // A part keeps how many words the steps of its gates have, and the
+        // tables say it for the gates between the parts. Where a part left
+        // its steps unwritten, the tables have no more than room for them.
+        let gates_between = |words: usize, gates: core::ops::Range<usize>| {
+            (c.gates[gates].iter()).try_fold(words, |words, gate| {
+                words.checked_add(2 + form_words(&gate.linear))
+            })
+        };
+        let factors_between = |words: usize, products: core::ops::Range<usize>| {
+            (c.product_factors[products].iter().flatten())
+                .try_fold(words, |words, f| words.checked_add(1 + form_words(f)))
+        };
+        let mut schedule_words = derived_words;
+        let (mut gate, mut product) = (0, 0);
+        for instance in repeated.instances {
             let template = parts.template(instance);
-            let counted = 2 * (template.gates.len() + template.products.len());
-            words.checked_add(template.gate_words - counted)
-        })?;
+            let products = instance.products();
+            schedule_words = gates_between(schedule_words, gate..instance.gate as usize)?;
+            schedule_words = factors_between(schedule_words, product..products)?;
+            schedule_words = schedule_words.checked_add(template.gate_words)?;
+            gate = instance.gate as usize + template.gates.len();
+            product = products + template.products.len();
+        }
+        schedule_words = gates_between(schedule_words, gate..c.gates.len())?;
+        schedule_words = factors_between(schedule_words, product..c.product_factors.len())?;
         // A step is found again by a word of its place.
         u32::try_from(schedule_words).ok()?;
         let derived_steps = DerivedSteps {
