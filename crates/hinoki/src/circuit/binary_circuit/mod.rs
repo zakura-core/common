@@ -24,6 +24,8 @@ pub(crate) mod projection;
 pub(crate) mod repeated_blocks;
 #[cfg(feature = "std")]
 mod repeated_parts;
+#[cfg(feature = "std")]
+mod repeated_runs;
 mod span;
 pub(crate) mod word_additions;
 use span::Span;
@@ -1489,6 +1491,13 @@ pub struct BinaryCircuitBuilder {
     // What `repeated_block` finds the distinct wires of a block's inputs
     // with, kept from one block to the next.
     wire_indices: repeated_blocks::WireIndices,
+    // The runs of blocks that `repeated_run` can copy.
+    runs: repeated_runs::Runs,
+    // What the run being built reads of this builder, while `repeated_run`
+    // builds one that it may copy later.
+    run_log: Option<repeated_runs::RunLog>,
+    // The slots that `shared_slot` has made.
+    shared_slots: repeated_runs::SharedSlots,
     // The block of each template in `templates` that this builder's
     // compiler holds, by the template's address: the one this builder
     // built, or its first copy of another builder's.
@@ -1828,6 +1837,31 @@ impl BinaryCircuitBuilder {
     fn is_marked(&self, index: u32) -> bool {
         let word = self.nonlinear.get(index as usize / 64);
         word.is_some_and(|word| word >> (index % 64) & 1 != 0)
+    }
+
+    /// Which of the derived wires `derived` depend on a temporary product:
+    /// a bit for each, from the first, as [`Self::mark_nonlinear_from`]
+    /// takes them.
+    fn marks(&self, derived: Range<usize>) -> Vec<u64> {
+        let (first, shift) = (derived.start / 64, derived.start % 64);
+        let word = |index: usize| self.nonlinear.get(index).copied().unwrap_or(0);
+        let mut marks: Vec<u64> = (0..derived.len().div_ceil(64))
+            .map(|i| {
+                let low = word(first + i) >> shift;
+                // The bits that the shift leaves free are of the next word.
+                let high = if shift == 0 {
+                    0
+                } else {
+                    word(first + i + 1) << (64 - shift)
+                };
+                low | high
+            })
+            .collect();
+        // The last word ends where the wires do.
+        if let (Some(last), true) = (marks.last_mut(), !derived.len().is_multiple_of(64)) {
+            *last &= (1 << (derived.len() % 64)) - 1;
+        }
+        marks
     }
 
     /// Record that a derived wire depends on a temporary product.

@@ -441,7 +441,7 @@ enum CompressionLayout<'a> {
     /// reads these compressions only through committed slots.
     Committed,
     #[cfg(feature = "unstable-hinoki-temporary-products")]
-    Temporary(temporary::Block<'a>),
+    Temporary(temporary::Block),
 }
 
 fn hash_blocks<const W: usize>(

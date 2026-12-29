@@ -432,7 +432,7 @@ impl Builder {
         }
         // Use the very same position bits for the leaf address, sibling
         // routing, and every parent address. Clear each routed bit in turn.
-        let mut position = self.input_word();
+        let position = self.input_word();
         // A leaf always hashes both 32-byte fields in the same layout as a full node.
         let (cmx, rho) = leaf.split_at(FIELD_BITS);
         let domain = |layer| TreeDomain {
@@ -446,24 +446,59 @@ impl Builder {
             [cmx, rho],
             &BinaryWire::constant(true),
         )?;
-        for level in 0..DEPTH {
-            let direction = core::mem::take(&mut position[level]);
-            // The gates of a level before its compression are the same in
-            // the path of every note, so they are a block that the first
-            // path builds and the others copy. The compression that follows
-            // is a block of its own, the same at every level.
-            let mut node = alloc::vec![BinaryWire::default(); PreparedNode::WIRES];
-            let inputs = [
-                digest.as_flattened(),
-                &position[..],
-                core::slice::from_ref(&direction),
-            ];
-            (self.circuit).repeated_block_with_inputs(&[level], &inputs, &mut node, level_node)?;
-            let node = PreparedNode::from_wires(&node).expect("the node has its wires");
-            digest = node.compress(&mut self.circuit)?;
+        // The levels of a path are the same blocks in the path of every
+        // note, each reading the ones before it in the same places. So they
+        // are a run, which the first path builds and the others copy.
+        let mut root = alloc::vec![BinaryWire::default(); CV_WORDS * WORD_BITS];
+        let inputs = [digest.as_flattened(), &position[..]];
+        (self.circuit).repeated_run(&[], &inputs, &mut root, path_levels)?;
+        for (word, bits) in digest.iter_mut().zip(root.as_chunks_mut::<WORD_BITS>().0) {
+            word.swap_with_slice(bits);
         }
         Ok(digest)
     }
+}
+
+/// The levels of a membership path above its leaf, as a run for
+/// [`BinaryCircuitBuilder::repeated_run`]: the root, from the digest of the
+/// leaf and the position.
+fn path_levels(
+    circuit: &mut BinaryCircuitBuilder,
+    parameters: &[usize],
+    inputs: &[&[BinaryWire]],
+    outputs: &mut [BinaryWire],
+) -> Result<(), &'static str> {
+    let (&[], &[digest, position]) = (parameters, inputs) else {
+        return Err("the levels of a path take a digest and a position");
+    };
+    if digest.len() != CV_WORDS * WORD_BITS || position.len() != WORD_BITS {
+        return Err("a digest of a path has eight words, and a position one");
+    }
+    let mut digest = digest.to_vec();
+    let mut position = position.to_vec();
+    for level in 0..DEPTH {
+        let direction = core::mem::take(&mut position[level]);
+        // The gates of a level before its compression are the same in
+        // the path of every note, so they are a block that the first
+        // path builds and the others copy. The compression that follows
+        // is a block of its own, the same at every level.
+        let mut node = alloc::vec![BinaryWire::default(); PreparedNode::WIRES];
+        let inputs = [
+            &digest[..],
+            &position[..],
+            core::slice::from_ref(&direction),
+        ];
+        circuit.repeated_block_with_inputs(&[level], &inputs, &mut node, level_node)?;
+        let node = PreparedNode::from_wires(&node).expect("the node has its wires");
+        let next = node.compress(circuit)?;
+        for (bit, next) in digest.iter_mut().zip(next.into_iter().flatten()) {
+            *bit = next;
+        }
+    }
+    for (output, bit) in outputs.iter_mut().zip(digest) {
+        *output = bit;
+    }
+    Ok(())
 }
 
 /// The left and the right child of a level, for one bit of the digest and
