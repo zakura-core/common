@@ -2158,7 +2158,13 @@ impl UnifiedIncomingViewingKey {
             pq = map
                 .position(u128::from_le_bytes(index))
                 .map(|i| unified::PqReceiver::from_bytes(rows[i]));
-            if pq.is_none() && request.p2pkh == Require {
+            // ZIP 273 excludes Sapling from an address with a PQ receiver.
+            if pq.is_some() {
+                if request.sapling == Require {
+                    return Err(unavailable);
+                }
+                request.sapling = Omit;
+            } else if request.p2pkh == Require {
                 return Err(unavailable);
             }
             request.p2pkh = Omit;
@@ -2409,7 +2415,8 @@ impl UnifiedIncomingViewingKey {
         self.unknown.iter().any(|(t, _)| *t != 4) || !self.unconverted_typecodes.is_empty()
     }
 
-    /// Constructs the [`ReceiverRequirements`] that requires a receiver for each data item of this UIVK.
+    /// Select the receivers for the default address. With a PQ item, retain Sapling
+    /// for scanning and explicit shielded requests but omit it from this address.
     ///
     /// A key that has nothing but a transparent item describes a transparent-only account, and
     /// yields [`ReceiverRequirements::TRANSPARENT_ONLY`]; addresses generated from it are
@@ -2424,7 +2431,15 @@ impl UnifiedIncomingViewingKey {
         &self,
     ) -> Result<ReceiverRequirements, ReceiverRequirementError> {
         let orchard = if self.has_orchard() { Require } else { Omit };
-        let sapling = if self.has_sapling() { Require } else { Omit };
+        let has_pq = self
+            .unknown
+            .iter()
+            .any(|(t, _)| *t == unified::PQ_FORMAT_0_TYPECODE);
+        let sapling = if self.has_sapling() && !has_pq {
+            Require
+        } else {
+            Omit
+        };
         let p2pkh = if self.has_transparent() {
             Require
         } else {
@@ -2432,16 +2447,8 @@ impl UnifiedIncomingViewingKey {
         };
 
         match (orchard, sapling, p2pkh) {
-            // Omitting the shielded receivers is the honest description of a key that has
-            // nothing but a transparent item, so `ReceiverRequirements::new`'s
-            // shielded-receiver requirement, which guards against callers discarding a key's
-            // shielded capability, does not apply here.
-            //
-            // `TRANSPARENT_ONLY` silently omits receivers, so it is sound only for a key that
-            // provably has nothing but transparent. A data item that this build cannot
-            // interpret defeats that proof: the item may be a shielded receiver, and a
-            // transparent-only address would discard the recipient's shielded receiving
-            // capability. Fall through instead, and let the ordinary error surface.
+            // Sapling cannot accompany PQ even when it is available. Keep the
+            // guard against discarding a shielded item this build cannot read.
             (Omit, Omit, Require) if !self.has_uninterpretable_data_item() => {
                 Ok(ReceiverRequirements::TRANSPARENT_ONLY)
             }
@@ -2933,6 +2940,49 @@ mod tests {
                 .encode(&MAIN_NETWORK)
                 .is_err()
         );
+    }
+
+    #[test]
+    #[cfg(all(feature = "sapling", feature = "zip32-addresses"))]
+    fn sapling_and_pq_are_issued_separately() {
+        use super::{
+            ReceiverRequirement::{Omit, Require},
+            UnifiedAddressRequest as Request,
+        };
+        use zcash_address::unified::{Encoding, Fvk, Revision, Ufvk, Uitem, pq_viewing::Full};
+
+        let sapling = super::sapling::spending_key(&[1; 32], 1, zip32::AccountId::ZERO)
+            .to_diversifiable_full_viewing_key();
+        let key = Ufvk::try_from_items(
+            Revision::R2,
+            vec![
+                Uitem::Data(Fvk::Sapling(sapling.to_bytes())),
+                Uitem::Data(Fvk::Unknown {
+                    typecode: 4,
+                    data: Full::Single(&[[7; 40]]).encode().unwrap(),
+                }),
+            ],
+        )
+        .unwrap();
+        let incoming = super::UnifiedFullViewingKey::parse(&key)
+            .unwrap()
+            .try_to_unified_incoming_viewing_key()
+            .unwrap();
+        let encoded = incoming.encode(&MAIN_NETWORK).unwrap();
+        let incoming = super::UnifiedIncomingViewingKey::decode(&MAIN_NETWORK, &encoded).unwrap();
+        assert!(incoming.has_sapling());
+        for request in [Request::AllAvailableKeys, Request::ALLOW_ALL] {
+            let (address, _) = incoming.default_address(request).unwrap();
+            assert!(address.has_pq_transparent());
+            assert!(!address.has_sapling());
+        }
+        let (shielded, _) = incoming
+            .default_address(Request::custom(Omit, Require, Omit).unwrap())
+            .unwrap();
+        assert!(shielded.has_sapling());
+        assert!(!shielded.has_pq_transparent());
+        let both = Request::custom(Omit, Require, Require).unwrap();
+        assert!(incoming.default_address(both).is_err());
     }
 
     #[test]
