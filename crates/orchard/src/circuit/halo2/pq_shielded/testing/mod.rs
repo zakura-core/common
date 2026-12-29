@@ -237,7 +237,7 @@ impl<C: Circuit<Fp> + Sync, F: MutationAdapter<C>> Statement<'_, C, F> {
                         if let CheckOutcome::Accepted(assignment) = &outcome {
                             accepted(site, &assignment.trace, &assignment.instance);
                         }
-                        results.lock().unwrap().record(site, &outcome);
+                        results.lock().unwrap().record(site, index, outcome);
                     }
                 });
             }
