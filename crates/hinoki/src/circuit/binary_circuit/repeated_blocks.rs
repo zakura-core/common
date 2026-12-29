@@ -513,6 +513,20 @@ struct Inputs {
 }
 
 impl BinaryCircuitBuilder {
+    /// Run the body of a block, which ends when the body returns.
+    fn block_body(
+        &mut self,
+        body: BlockBody,
+        parameters: &[usize],
+        inputs: &[&[BinaryWire]],
+        outputs: &mut [BinaryWire],
+    ) -> Result<(), &'static str> {
+        let ends = core::mem::replace(&mut self.block_ends, true);
+        let result = body(self, parameters, inputs, outputs);
+        self.block_ends = ends;
+        result
+    }
+
     /// Add the block that `body` builds, followed by a
     /// [`Self::projection_boundary`].
     ///
@@ -564,7 +578,7 @@ impl BinaryCircuitBuilder {
             || !self.circuit.derived.is_empty()
             || !self.circuit.hidden.is_empty();
         if open {
-            body(self, parameters, inputs, outputs)?;
+            self.block_body(body, parameters, inputs, outputs)?;
             self.projection_boundary();
             return Ok(());
         }
@@ -592,7 +606,7 @@ impl BinaryCircuitBuilder {
                 return Ok(());
             }
             // This copy would not be the block built again. Build it.
-            body(self, parameters, inputs, outputs)?;
+            self.block_body(body, parameters, inputs, outputs)?;
             self.projection_boundary();
             return Ok(());
         }
@@ -611,7 +625,7 @@ impl BinaryCircuitBuilder {
             earlier: false,
         };
         let enclosing = self.operand_log.replace(log);
-        let result = body(self, parameters, inputs, outputs);
+        let result = self.block_body(body, parameters, inputs, outputs);
         let log = core::mem::replace(&mut self.operand_log, enclosing);
         // A block that builds another inside it is not copied, and neither
         // is the one around it.

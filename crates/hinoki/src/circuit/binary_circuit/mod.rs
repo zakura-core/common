@@ -1511,6 +1511,11 @@ pub struct BinaryCircuitBuilder {
     operand_log: Option<repeated_blocks::OperandLog>,
     // The parts that `repeated_part` can repeat.
     parts: repeated_parts::Parts,
+    /// The parts that were repeated in the current block.
+    replays: repeated_parts::Replays,
+    /// Whether the current block is sure to end: it is the block of
+    /// [`Self::repeated_block`].
+    block_ends: bool,
     // The derived wires, temporary products and gates that the part being
     // built adds, in their order, while `repeated_part` builds one.
     part_log: Option<Vec<u8>>,
@@ -2718,6 +2723,8 @@ impl BinaryCircuitBuilder {
         if !fits(end.bits, other.circuit.bits) || !fits(end.derived, other.derived_count()) {
             return Err("too many binary slots or derivations");
         }
+        // The tables of `other` are read here.
+        other.fill_parts()?;
         let [slot, derived] = [end.bits as u32, end.derived as u32];
         // A form names its wires from the first of each kind, and has no
         // first of a kind that it has no wire of.
@@ -2761,6 +2768,7 @@ impl BinaryCircuitBuilder {
         self.recent_forms = core::mem::take(&mut other.recent_forms);
         // And so were the forms of the parts that it could repeat.
         self.parts.clear();
+        self.replays.clear();
         circuit.bits = end.bits + part.bits;
         circuit
             .inputs
@@ -2799,9 +2807,16 @@ impl BinaryCircuitBuilder {
     /// fit, return an error and leave the tables as they are.
     fn end_block(&mut self) -> Result<(), &'static str> {
         self.bounded = true;
+        // The block is compiled from the steps of its repeated parts where
+        // every register of it fits a word of them.
+        let registers = 1 + self.circuit.bits + self.derived_count();
+        if u32::try_from(registers).is_err() || projection::without_parts() {
+            self.fill_parts()?;
+        }
         self.blocks
-            .push(&self.circuit)
+            .push(&self.circuit, &self.replays, &self.parts)
             .ok_or("too many wires between projection boundaries")?;
+        self.replays.clear();
         self.circuit.gates.clear();
         self.circuit.products.clear();
         self.circuit.product_factors.clear();
@@ -2820,12 +2835,18 @@ impl BinaryCircuitBuilder {
         }
         self.circuit.alignment = self.alignment;
         if !self.bounded {
+            // The circuit is its tables.
+            self.fill_parts()?;
             let mut circuit = self.circuit;
             circuit.finish_tables();
             return Ok(circuit);
         }
         // The pieces of the final block need its tables, which `end_block`
         // clears.
+        #[cfg(feature = "parallel-projection")]
+        if self.alignment != Alignment::Off && !self.nested {
+            self.fill_parts()?;
+        }
         #[cfg(feature = "parallel-projection")]
         let tail = (self.alignment != Alignment::Off && !self.nested)
             .then(|| projection::Tail::compile(&mut self.circuit, self.blocks.end))

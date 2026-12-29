@@ -1,6 +1,9 @@
 //! Translate the checked circuit into shared pages of block-local instructions.
 
-use super::super::{Affine, BinaryCircuit, FormBuild, Wire};
+use super::super::{
+    Affine, BinaryCircuit, FormBuild, Wire,
+    repeated_parts::{Instance, Parts, Replays, Template},
+};
 use super::{
     Block, Boundary, COMPACT_FEEDBACK, LEFT_FEEDBACK, LEFT_SUM, PRODUCT, Plan, RIGHT_FEEDBACK, RUN,
     blocks::{SHORT_LENGTHS, Shape, StepWord, gate_header_parts, hash_page, step_header},
@@ -651,7 +654,17 @@ impl Compiler {
     /// Take the block whose tables `c` holds, which starts where the previous
     /// one ended. Returns `None` if a local register or a form's length does
     /// not fit the instructions.
-    pub(in crate::circuit::binary_circuit) fn push(&mut self, c: &BinaryCircuit) -> Option<()> {
+    ///
+    /// `replays` holds the parts of `parts` that were repeated in the block.
+    /// Their steps are written from the parts, and are the steps that the
+    /// tables give once they are written: the tables may have no more than
+    /// room for what such a part added.
+    pub(in crate::circuit::binary_circuit) fn push(
+        &mut self,
+        c: &BinaryCircuit,
+        replays: &Replays,
+        parts: &Parts,
+    ) -> Option<()> {
         let from = self.end;
         let hidden_start = self.hidden_end();
         let to = Boundary {
@@ -689,11 +702,56 @@ impl Compiler {
         let form_words = |f: &Affine| c.wires(f).len() + usize::from(f.constant());
         let mut raw = Vec::new();
         let mut starts = Vec::with_capacity(c.derived.len() + 1);
-        for f in &c.derived {
+        // The parts that were repeated in the block, unless a register of
+        // the block may not fit a word.
+        let fits = u32::try_from(1 + to.bits + to.derived).is_ok();
+        let instances = if fits && !without_parts() {
+            replays.instances.as_slice()
+        } else {
+            // The builder has written the tables for these.
+            assert!(replays.instances.iter().all(|instance| !instance.unwritten));
+            &[]
+        };
+        let mut repeated = Repeated {
+            parts,
+            wires: &replays.wires,
+            registers: vec![
+                0;
+                if instances.is_empty() {
+                    0
+                } else {
+                    replays.wires.len()
+                }
+            ],
+            instances,
+        };
+        let mut instances = instances.iter().peekable();
+        let mut next = 0;
+        'derived: while next < c.derived.len() {
+            // The parts come in their order. One that made no derived wire
+            // has no steps here.
+            while let Some(instance) = instances.next_if(|at| at.derived as usize <= next) {
+                let template = parts.template(instance);
+                if instance.derived as usize != next || template.derived.is_empty() {
+                    continue;
+                }
+                registers.resolve(&mut repeated, instance, &template.derived_inputs)?;
+                let bases = registers.bases(instance);
+                let inputs = repeated.registers_of(instance);
+                for &[start, end] in &template.derived {
+                    starts.push(u32::try_from(raw.len()).ok()?);
+                    let words = &template.words[start as usize..end as usize];
+                    write_part(&mut raw, words, bases, inputs);
+                }
+                registers.lengths |= template.lengths[0];
+                next += template.derived.len();
+                continue 'derived;
+            }
             let start = raw.len();
             starts.push(u32::try_from(start).ok()?);
-            let len = registers.form(&mut raw, f, 0)?;
+            let len = registers.form(&mut raw, &c.derived[next], 0)?;
             raw[start] = step_header(len, true, false)?;
+            next += 1;
         }
         starts.push(u32::try_from(raw.len()).ok()?);
         // The words of form `i` without its header.
@@ -736,6 +794,14 @@ impl Compiler {
             .iter()
             .flatten()
             .try_fold(gate_words, |words, f| words.checked_add(1 + form_words(f)))?;
+        // The tables have a gate with no wire, and two such factors, where a
+        // part left its steps unwritten.
+        let mut unwritten = (repeated.instances.iter()).filter(|instance| instance.unwritten);
+        let schedule_words = unwritten.try_fold(schedule_words, |words, instance| {
+            let template = parts.template(instance);
+            let counted = 2 * (template.gates.len() + template.products.len());
+            words.checked_add(template.gate_words - counted)
+        })?;
         // A step is found again by a word of its place.
         u32::try_from(schedule_words).ok()?;
         let derived_steps = DerivedSteps {
@@ -749,14 +815,24 @@ impl Compiler {
         // shape, and for those the steps are all that is needed.
         let mut steps = Vec::with_capacity(c.gates.len());
         let short = if registers.short() && !long_first() {
-            let schedule = registers.schedule::<u16>(&derived_steps, schedule_words, &mut steps)?;
+            let schedule = registers.schedule::<u16>(
+                &derived_steps,
+                schedule_words,
+                &mut steps,
+                &mut repeated,
+            )?;
             // The gates may have imported a wire too many.
             registers.short().then_some(schedule)
         } else {
             None
         };
         let long = if short.is_none() {
-            let schedule = registers.schedule::<u32>(&derived_steps, schedule_words, &mut steps)?;
+            let schedule = registers.schedule::<u32>(
+                &derived_steps,
+                schedule_words,
+                &mut steps,
+                &mut repeated,
+            )?;
             Some(schedule)
         } else {
             None
@@ -824,6 +900,23 @@ std::thread_local! {
     static LONG_FIRST: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
 }
 
+#[cfg(test)]
+std::thread_local! {
+    /// Whether [`Compiler::push`] on this thread writes every step from
+    /// the tables, and none from the parts that were repeated.
+    pub(in crate::circuit::binary_circuit) static WITHOUT_PARTS: core::cell::Cell<bool> =
+        const { core::cell::Cell::new(false) };
+}
+
+/// Whether the steps of repeated parts are to be written from the tables.
+/// Only a test asks for that.
+pub(in crate::circuit::binary_circuit) fn without_parts() -> bool {
+    #[cfg(test)]
+    return WITHOUT_PARTS.get();
+    #[cfg(not(test))]
+    false
+}
+
 /// Whether the steps are to be written in the long words also where the
 /// short ones are sure to hold them. Only a test asks for that.
 fn long_first() -> bool {
@@ -882,6 +975,43 @@ impl Registers<'_> {
         Some(len)
     }
 
+    /// Give the inputs `inputs` of the part of `instance` their registers,
+    /// in their order.
+    fn resolve(
+        &mut self,
+        repeated: &mut Repeated<'_>,
+        instance: &Instance,
+        inputs: &[u32],
+    ) -> Option<()> {
+        let (slots, derived) = (self.slots.clone(), self.derived.clone());
+        let base = 1 + slots.len();
+        let first = instance.wires.0 as usize;
+        for &input in inputs {
+            let at = first + input as usize;
+            let register = match repeated.wires[at] {
+                Wire::Witness(i) if slots.contains(&(i as usize)) => 1 + (i as usize - slots.start),
+                Wire::Derived(i) if derived.contains(&(i as usize)) => {
+                    base + (i as usize - derived.start)
+                }
+                wire => self.import(wire),
+            };
+            repeated.registers[at] = u32::try_from(register).ok()?;
+        }
+        Some(())
+    }
+
+    /// The registers of the first slot and the first derived wire that the
+    /// part of `instance` made.
+    fn bases(&self, instance: &Instance) -> [u32; 2] {
+        let [slot, derived] = instance.bases.map(|base| base as usize);
+        let base = 1 + self.slots.len();
+        // The block has fewer registers than a word counts.
+        [
+            (1 + (slot - self.slots.start)) as u32,
+            (base + (derived - self.derived.start)) as u32,
+        ]
+    }
+
     /// The register of `wire`, a wire of an earlier block.
     #[cold]
     #[inline(never)]
@@ -911,13 +1041,47 @@ impl Registers<'_> {
         derived: &DerivedSteps<'_>,
         words: usize,
         steps: &mut Vec<[u32; 2]>,
+        repeated: &mut Repeated<'_>,
     ) -> Option<Vec<W>> {
         let c = self.c;
         let first = self.slots.start as u32;
         let mut schedule = Vec::with_capacity(words);
         steps.clear();
         let mut next = 0;
-        for (g, product, through) in c.scheduled_gates() {
+        let parts = repeated.parts;
+        // The parts that made a gate, which are the ones whose steps are
+        // not all steps of derived wires.
+        let instances = repeated.instances;
+        let mut instances = (instances.iter())
+            .filter(|instance| !parts.template(instance).gates.is_empty())
+            .peekable();
+        let mut skip = 0;
+        for (index, (g, product, through)) in c.scheduled_gates().enumerate() {
+            if index < skip {
+                continue;
+            }
+            if let Some(instance) = instances.next_if(|instance| instance.gate as usize == index) {
+                // The steps of the part follow those of the derived wires
+                // before it, and hold those of its own.
+                let template = parts.template(instance);
+                let made = instance.derived as usize;
+                if next < made {
+                    derived.write(&mut schedule, next..made)?;
+                }
+                self.resolve(repeated, instance, &template.gate_inputs)?;
+                let start = u32::try_from(schedule.len()).ok()?;
+                write_part(
+                    &mut schedule,
+                    &template.words,
+                    self.bases(instance),
+                    repeated.registers_of(instance),
+                );
+                steps.extend((template.gates.iter()).map(|&[from, to]| [start + from, start + to]));
+                self.lengths |= template.lengths[1];
+                next = made + template.derived.len();
+                skip = index + template.gates.len();
+                continue;
+            }
             if next < through {
                 derived.write(&mut schedule, next..through)?;
                 next = through;
@@ -941,6 +1105,39 @@ impl Registers<'_> {
         debug_assert_eq!(schedule.len(), words);
         Some(schedule)
     }
+}
+
+/// The parts that were repeated in a block, and the registers of their
+/// inputs.
+struct Repeated<'a> {
+    parts: &'a Parts,
+    instances: &'a [Instance],
+    /// The inputs of every instance, see [`Instance::wires`].
+    wires: &'a [Wire],
+    /// The register of each wire of `wires` that a step has read.
+    registers: Vec<u32>,
+}
+
+impl Repeated<'_> {
+    fn registers_of(&self, instance: &Instance) -> &[u32] {
+        let (first, count) = instance.wires;
+        &self.registers[first as usize..][..count as usize]
+    }
+}
+
+/// Append the steps `words` of a part whose own slots and derived wires have
+/// the registers from `bases` on, and whose inputs have `inputs`.
+#[inline(always)]
+fn write_part<W: StepWord>(code: &mut Vec<W>, words: &[u64], bases: [u32; 2], inputs: &[u32]) {
+    let add = [0, bases[0], bases[1], 0];
+    code.extend(words.iter().map(|&word| {
+        let (kind, low) = ((word >> 32) as usize, word as u32);
+        W::low(if kind == Template::INPUT as usize {
+            inputs[low as usize]
+        } else {
+            low.wrapping_add(add[kind & 3])
+        })
+    }));
 }
 
 /// The steps of the derived wires of a block.

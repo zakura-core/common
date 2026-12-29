@@ -15,7 +15,10 @@ mod witness_batches;
 #[cfg(feature = "parallel-projection")]
 pub(super) use aligned::parallel::Tail;
 pub(crate) use aligned::slots::SlotOrder;
-pub(super) use compile::{Compiler, locate, locate_near};
+pub(super) use blocks::step_header;
+#[cfg(test)]
+pub(super) use compile::WITHOUT_PARTS;
+pub(super) use compile::{Compiler, locate, locate_near, without_parts};
 pub use compile::{is_off_the_pool, off_the_pool};
 pub(crate) use execute::ProjectedSlots;
 
@@ -101,6 +104,12 @@ pub(super) struct Block {
 type Program = Arc<[Arc<[u32]>]>;
 
 impl Plan {
+    /// The blocks with all that they hold, to compare two plans by.
+    #[cfg(test)]
+    pub(super) fn blocks_as_text(&self) -> alloc::string::String {
+        alloc::format!("{:?}", self.blocks)
+    }
+
     // In reverse projection, a weight sent to a block that is not earlier
     // would arrive after that block has finished. The compiler only creates
     // backward imports. Check this once, while the circuit is built.
