@@ -672,8 +672,8 @@ pub(super) fn reduce(
         _ => Vec::new(),
     };
     let aux = prover.as_ref().map(|p| {
-        let trees = (&trees)
-            .into_par_iter()
+        let trees = trees
+            .iter()
             .enumerate()
             .map(|(i, tree)| {
                 if lowmem {
