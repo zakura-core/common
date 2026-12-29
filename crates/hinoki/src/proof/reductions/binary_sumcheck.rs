@@ -2281,7 +2281,10 @@ mod tests {
             let mut builder = BinaryCircuitBuilder::new().require_aligned_projection();
             let mut x = builder.input().unwrap();
             let y = builder.input().unwrap();
-            let flags: Vec<bool> = (0..65).map(|_| rng.r#gen()).collect();
+            // The final seed gives its sixteen-lane group enough rows to
+            // split the temporary weight expansion across worker tasks.
+            let flags = if seed == 11 { 1041 } else { 65 };
+            let flags: Vec<bool> = (0..flags).map(|_| rng.r#gen()).collect();
             // Odd seeds form a group of sixteen lanes.
             let blocks = if seed % 2 == 0 { 10 } else { 18 };
             let mut last = None;
@@ -2397,7 +2400,19 @@ mod tests {
             let gates = (&g.lo[..], &g.hi[..]);
             let products = (&l.lo[..], &l.hi[..]);
             assert!(plan.aligned_project(gates, products, None).is_none());
-            let weights = plan.temporary_weights(gates, products).unwrap();
+            let weights = || plan.temporary_weights(gates, products).unwrap();
+            #[cfg(feature = "multicore")]
+            let weights = if seed == 11 {
+                maybe_rayon::ThreadPoolBuilder::new()
+                    .num_threads(4)
+                    .build()
+                    .unwrap()
+                    .install(weights)
+            } else {
+                weights()
+            };
+            #[cfg(not(feature = "multicore"))]
+            let weights = weights();
             for (&i, expected) in orders[2].iter().zip(temporaries) {
                 assert_eq!(weights[i as usize], expected * scale, "seed {seed}");
             }
