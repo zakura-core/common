@@ -1,0 +1,16 @@
+[package]
+name = "zakura-pq-model"
+version = "0.0.0"
+description = "Independent model for PQ shielded transactions"
+authors.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+blake2b_simd = { version = "1", default-features = false }
+
+[dev-dependencies]
+hex = "0.4"

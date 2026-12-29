@@ -40,6 +40,8 @@
 #   coherent family of types.
 # - zcash_script: transparent script parsing, building, and interpretation.
 #   Its script types appear in zcash_transparent's public API.
+# - pq-model: unpublished test crate that compares the PQ shielded transaction code
+#   with an independent model of its rules.
 # - hinoki: experimental proof system, versioned independently of the
 #   coordinated Common release and not yet published.
 
@@ -78,6 +80,7 @@ members = [
     "crates/zcash_script",
     "crates/zcash_transparent",
     "crates/zip321",
+    "tests/pq-model",
 ]
 
 [workspace.package]
