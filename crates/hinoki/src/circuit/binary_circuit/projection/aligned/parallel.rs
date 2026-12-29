@@ -111,7 +111,7 @@ impl Tail {
                     .map(|&(gate, last)| (gate - gates.start as u32, last - derived.start as u32)),
             );
             piece.bits = w[1].bits;
-            compiler.push(&piece)
+            compiler.push(&piece, &Default::default(), &Default::default())
         });
         c.wire_offsets = piece.wire_offsets;
         c.wide_wire_offsets = piece.wide_wire_offsets;
