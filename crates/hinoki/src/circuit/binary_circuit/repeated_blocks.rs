@@ -6,7 +6,7 @@
 
 use super::{
     AffineBuilder, BinaryCircuitBuilder, BinaryWire, FormBuild, Wire, Wires,
-    projection::{Block, Boundary, locate, locate_near},
+    projection::{Block, Boundary, import, locate, locate_near},
     word_additions::{Addition, Bit},
 };
 use std::{
@@ -1029,7 +1029,7 @@ impl BinaryCircuitBuilder {
             imports: blocks[block]
                 .imports
                 .iter()
-                .map(|place| places.get(place).copied())
+                .map(|&(owner, register)| places.get(&(owner as usize, register as usize)).copied())
                 .collect::<Option<_>>()?,
             outputs: output_ends,
             output_wires,
@@ -1100,7 +1100,7 @@ impl BinaryCircuitBuilder {
             .map(|&input| {
                 let place = locate_near(blocks, inputs[input], near);
                 near = place.0;
-                place
+                import(place)
             })
             .collect();
         // The block is in this builder's compiler if this builder built it

@@ -49,7 +49,7 @@ impl Plan {
             let wave = block
                 .imports
                 .iter()
-                .map(|&(owner, _)| ready[owner])
+                .map(|&(owner, _)| ready[owner as usize])
                 .max()
                 .unwrap_or(0);
             ready.push(wave + 1);

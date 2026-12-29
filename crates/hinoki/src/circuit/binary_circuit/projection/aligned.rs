@@ -94,6 +94,7 @@ impl Plan {
         for block in &self.blocks {
             let mut needed = block.hidden_len != 0;
             for &(owner, register) in &block.imports {
+                let (owner, register) = (owner as usize, register as usize);
                 if !self.is_slot(owner, register) {
                     receives_derived[owner] = true;
                     needed |= temporary_dependencies[owner];
@@ -405,6 +406,7 @@ impl Plan {
         weight: impl Fn(usize) -> F,
     ) {
         for (i, &(owner, register)) in block.imports.iter().enumerate() {
+            let (owner, register) = (owner as usize, register as usize);
             if layout.temporary_dependencies[owner] && !self.is_slot(owner, register) {
                 pending[owner].push((register, weight(i)));
             }
@@ -504,7 +506,7 @@ impl Plan {
                             [q * left, q * right * w]
                         });
                         for (&(owner, r), &w) in b.imports.iter().zip(&work[b.imports_start()..]) {
-                            pending[owner].push((r, w));
+                            pending[owner as usize].push((r as usize, w));
                         }
                         constant += work[0];
                     }
@@ -564,10 +566,10 @@ impl Plan {
             // Extend by the whole run so its buffer can grow in one allocation.
             let mut first = 1 + n;
             for run in b.imports.chunk_by(|a, b| a.0 == b.0) {
-                pending[run[0].0].extend(
+                pending[run[0].0 as usize].extend(
                     run.iter()
                         .enumerate()
-                        .map(|(j, &(_, r))| (r, combine(first + j))),
+                        .map(|(j, &(_, r))| (r as usize, combine(first + j))),
                 );
                 first += run.len();
             }

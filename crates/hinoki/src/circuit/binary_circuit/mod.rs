@@ -2898,6 +2898,10 @@ impl BinaryCircuitBuilder {
             .then(|| projection::Tail::compile(&mut self.circuit, self.blocks.end))
             .flatten();
         self.end_block()?;
+        // A block names each block that it imports from in 32 bits.
+        if u32::try_from(self.blocks.blocks().len()).is_err() {
+            return Err("too many binary blocks");
+        }
         let mut plan = self.blocks.finish();
         plan.block_digest = self.block_digest;
         if self.alignment != Alignment::Off && !self.nested {

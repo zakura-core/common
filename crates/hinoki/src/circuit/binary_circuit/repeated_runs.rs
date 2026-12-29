@@ -9,7 +9,7 @@
 
 use super::{
     AffineBuilder, BinaryCircuitBuilder, BinaryWire, FormBuild, Wire, Wires,
-    projection::{Boundary, locate_near},
+    projection::{Boundary, import, locate_near},
     repeated_blocks::{BlockBody, BlockKey},
 };
 use std::{collections::HashMap, sync::Arc};
@@ -232,9 +232,9 @@ impl BinaryCircuitBuilder {
         let mut import_ends = Vec::with_capacity(blocks.len() - first);
         for block in &blocks[first..] {
             for &(owner, register) in &block.imports {
-                imports.push(match owner.checked_sub(first) {
-                    Some(block) => (u32::try_from(block).ok()?, u32::try_from(register).ok()?),
-                    None => (OUTSIDE, *places.get(&(owner, register))?),
+                imports.push(match (owner as usize).checked_sub(first) {
+                    Some(block) => (u32::try_from(block).ok()?, register),
+                    None => (OUTSIDE, *places.get(&(owner as usize, register as usize))?),
                 });
             }
             import_ends.push(u32::try_from(imports.len()).ok()?);
@@ -308,7 +308,7 @@ impl BinaryCircuitBuilder {
         for &wire in inputs {
             let place = locate_near(blocks, wire, near);
             near = place.0;
-            outside.push(place);
+            outside.push(import(place));
         }
         for key in &run.shared {
             let Some(&slot) = self.shared_slots.get(key) else {
@@ -316,7 +316,7 @@ impl BinaryCircuitBuilder {
             };
             let place = locate_near(blocks, Wire::Witness(slot), near);
             near = place.0;
-            outside.push(place);
+            outside.push(import(place));
         }
         self.blocks.copy_run(
             run.blocks.clone(),
