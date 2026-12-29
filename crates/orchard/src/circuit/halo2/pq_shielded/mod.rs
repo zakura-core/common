@@ -13,6 +13,9 @@ pub(super) mod key_switch;
 mod orchard_recovery;
 #[cfg(feature = "closed-pool-verification")]
 mod sapling_withdrawal;
+#[cfg(all(test, feature = "pq-shielded-proofs", feature = "test-rigidity"))]
+#[allow(dead_code)] // Individual statement suites are added separately.
+mod testing;
 
 #[cfg(feature = "recovery-circuit")]
 pub use ironwood_joinsplit::RecoveryBenchmarkFixture;

@@ -93,8 +93,9 @@ orbits = ["orchard-legacy?/orbits"]
 portable = ["orchard-legacy?/portable"]
 std = ["corez/std", "orchard-legacy?/std"]
 test-dependencies = ["wallet", "orchard-legacy?/test-dependencies", "proptest", "rand/std", "rand/std_rng"]
-# Enables witness replacement in the Recovery circuit tests.
-test-rigidity = ["orchard-legacy?/test-rigidity"]
+# Enables witness replacement in the Recovery circuit tests, and checks of a witness
+# against the compiled relation without a proof.
+test-rigidity = ["orchard-legacy?/test-rigidity", "hinoki?/test-check"]
 # Lets the key switch authorization tests check the shipped device key, and write the
 # device prover's data again.
 test-device-key = ["hinoki/device-key", "key-switch-device"]
