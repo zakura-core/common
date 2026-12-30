@@ -657,92 +657,77 @@ impl Piece<'_> {
     }
 }
 
-/// Words of slots that sums are added to.
-pub(crate) trait Words {
-    /// Adds `value` to the word of `slot`. It is not asked for if these
-    /// words do not hold the slot.
-    fn add(&mut self, slot: Var, value: impl FnOnce() -> Fp);
+#[cfg(feature = "multicore")]
+pub(crate) type ScatterBuckets = Vec<Vec<(Var, Fp)>>;
 
-    /// Subtracts `value` from the word of `slot`.
-    fn sub(&mut self, slot: Var, value: Fp);
-}
-
-impl Words for Piece<'_> {
-    #[inline]
-    fn add(&mut self, slot: Var, value: impl FnOnce() -> Fp) {
-        if let Some(word) = self.word(slot) {
-            *word += value();
+/// Reusable per-worker bucket storage for parallel scatter, avoiding repeated
+/// multi-megabyte allocations and XNU VM page-fault lock contention across
+/// `batch()` and `project_factors()`.
+#[cfg(feature = "multicore")]
+pub(crate) fn with_scatter_buckets<R>(
+    workers: usize,
+    num_buckets: usize,
+    f: impl FnOnce(&mut [ScatterBuckets]) -> R,
+) -> R {
+    use std::cell::RefCell;
+    thread_local! {
+        static POOL: RefCell<Vec<ScatterBuckets>> = const { RefCell::new(Vec::new()) };
+    }
+    let prepare = |pool: &mut Vec<ScatterBuckets>| {
+        if pool.len() < workers {
+            pool.resize_with(workers, Vec::new);
         }
-    }
-
-    #[inline]
-    fn sub(&mut self, slot: Var, value: Fp) {
-        if let Some(word) = self.word(slot) {
-            *word -= value;
+        for worker in &mut pool[..workers] {
+            if worker.len() < num_buckets {
+                worker.resize_with(num_buckets, Vec::new);
+            }
+            for bucket in worker.iter_mut() {
+                bucket.clear();
+            }
         }
+    };
+    if crate::lowmem::active() {
+        let mut fresh = Vec::new();
+        prepare(&mut fresh);
+        return f(&mut fresh[..workers]);
     }
+    POOL.with(|cell| {
+        if let Ok(mut pool) = cell.try_borrow_mut() {
+            prepare(&mut pool);
+            f(&mut pool[..workers])
+        } else {
+            let mut fresh = Vec::new();
+            prepare(&mut fresh);
+            f(&mut fresh[..workers])
+        }
+    })
 }
 
-/// What a job of [`scatter_jobs`] adds to the words of slots, kept apart
-/// for each piece of the words.
+/// Choose a power-of-two bucket stride for parallel bucketed scatter into
+/// `words_len` slots across `workers` threads.
 #[cfg(feature = "multicore")]
-pub(crate) struct Sorted {
-    pieces: Vec<Vec<(Var, Fp)>>,
-    /// A piece has two to this power of slots.
-    shift: u32,
+pub(crate) fn bucket_shift(words_len: usize, workers: usize) -> (u32, usize) {
+    let target_buckets = workers.max(8);
+    let raw = (words_len / target_buckets).max(1024);
+    let shift = raw.ilog2();
+    let bucket_size = 1usize << shift;
+    let num_buckets = words_len.div_ceil(bucket_size);
+    (shift, num_buckets)
 }
 
+/// Accumulate per-task bucketed `(slot, delta)` lists into disjoint slices of `words`.
 #[cfg(feature = "multicore")]
-impl Words for Sorted {
-    #[inline]
-    fn add(&mut self, slot: Var, value: impl FnOnce() -> Fp) {
-        self.pieces[(slot >> self.shift) as usize].push((slot, value()));
-    }
-
-    #[inline]
-    fn sub(&mut self, slot: Var, value: Fp) {
-        self.add(slot, || -value);
-    }
-}
-
-/// Adds to `words` what `fill` adds for each of the `jobs`.
-///
-/// [`scatter`] has every worker go through all that is added, which suits
-/// sums that cost little to read. Here a worker runs each job once: what the
-/// job adds is kept by the piece of the words it falls in, and the pieces
-/// are then added up, one to a worker. That suits sums whose values take
-/// work, such as the weights of the factors of a product.
-#[cfg(feature = "multicore")]
-pub(crate) fn scatter_jobs(
-    words: &mut [Fp],
-    jobs: usize,
-    fill: impl Fn(usize, &mut Sorted) + Sync,
-) {
-    use crate::multicore::{current_num_threads, prelude::*};
-    // Fewer slots than this are not worth a piece of their own.
-    const MIN_SLOTS: usize = 1 << 12;
-    let len = (words.len().div_ceil(current_num_threads()))
-        .max(MIN_SLOTS)
-        .next_power_of_two();
-    let pieces = words.len().div_ceil(len);
-    let sorted: Vec<_> = (0..jobs)
-        .into_par_iter()
-        .map(|job| {
-            let mut sorted = Sorted {
-                pieces: vec![Vec::new(); pieces],
-                shift: len.ilog2(),
-            };
-            fill(job, &mut sorted);
-            sorted.pieces
-        })
-        .collect();
+pub(crate) fn reduce_buckets(words: &mut [Fp], shift: u32, task_buckets: &[Vec<Vec<(Var, Fp)>>]) {
+    use crate::multicore::prelude::*;
+    let bucket_size = 1usize << shift;
     words
-        .par_chunks_mut(len)
+        .par_chunks_mut(bucket_size)
         .enumerate()
-        .for_each(|(piece, words)| {
-            for job in &sorted {
-                for &(slot, value) in &job[piece] {
-                    words[slot as usize - piece * len] += value;
+        .for_each(|(bucket_idx, chunk)| {
+            let base = bucket_idx << shift;
+            for task in task_buckets {
+                for &(slot, delta) in &task[bucket_idx] {
+                    chunk[slot as usize - base] += delta;
                 }
             }
         });
@@ -757,6 +742,7 @@ pub(crate) fn scatter_jobs(
 /// neighbouring terms are anywhere. Every worker goes through all the terms
 /// and adds those of its own slots: reading a term costs little beside the
 /// multiplication, and field sums do not depend on their order.
+#[allow(dead_code)]
 pub(crate) fn scatter(words: &mut [Fp], fill: impl Fn(&mut Piece<'_>) + Sync) {
     #[cfg(feature = "multicore")]
     {
@@ -793,6 +779,17 @@ pub(crate) struct ProductRun<'a> {
 impl<'a> ProductRun<'a> {
     pub(crate) fn len(self) -> usize {
         self.products.len()
+    }
+
+    /// A sub-run covering products in `range`.
+    #[cfg(feature = "multicore")]
+    pub(crate) fn slice(self, range: Range<usize>) -> Self {
+        let stride = self.degree + 1;
+        Self {
+            degree: self.degree,
+            products: &self.products[range.clone()],
+            bounds: &self.bounds[range.start * stride..range.end * stride],
+        }
     }
 
     /// The run in consecutive pieces of at most `len` products.
@@ -1525,6 +1522,7 @@ impl Relation {
             .unwrap_or(Fp::ZERO)
     }
 
+    #[inline]
     pub(crate) fn coefficient(&self, index: Coefficient) -> Fp {
         self.coefficients[index.0 as usize]
     }
@@ -1562,6 +1560,7 @@ impl Relation {
         }
     }
 
+    #[inline]
     pub(crate) fn scaled_coefficient(&self, index: Coefficient, value: Fp) -> Fp {
         match index {
             Coefficient::ZERO => Fp::ZERO,
@@ -1573,35 +1572,89 @@ impl Relation {
 
     /// Evaluate a stored form using the coefficient indices to handle zero,
     /// one and minus one without field multiplication.
+    #[inline]
     pub(crate) fn evaluate_form(&self, range: &Span, values: &[Fp]) -> Fp {
-        self.terms[span(range)]
-            .iter()
-            .fold(Fp::ZERO, |sum, &(var, coefficient)| {
-                sum + self.scaled_coefficient(coefficient, values[var as usize])
-            })
+        let terms = &self.terms[span(range)];
+        match terms {
+            [] => Fp::ZERO,
+            &[(var, coefficient)] => self.scaled_coefficient(coefficient, values[var as usize]),
+            &[(v0, c0), (v1, c1)] => {
+                self.scaled_coefficient(c0, values[v0 as usize])
+                    + self.scaled_coefficient(c1, values[v1 as usize])
+            }
+            _ => {
+                let mut sum = Fp::ZERO;
+                let coeffs = &self.coefficients;
+                for &(var, coefficient) in terms {
+                    let v = values[var as usize];
+                    match coefficient {
+                        Coefficient::ZERO => (),
+                        Coefficient::ONE => sum += v,
+                        Coefficient::NEG_ONE => sum -= v,
+                        _ => sum += v * coeffs[coefficient.0 as usize],
+                    }
+                }
+                sum
+            }
+        }
     }
 
-    #[cfg(test)]
-    pub(crate) fn add_scaled_terms(&self, words: &mut [Fp], range: &Span, weight: Fp) {
+    /// Accumulate a scaled form directly into `words` without range filtering.
+    #[inline]
+    pub(crate) fn add_scaled_terms_direct(&self, words: &mut [Fp], range: &Span, weight: Fp) {
+        let coeffs = &self.coefficients;
         for &(slot, coefficient) in &self.terms[span(range)] {
             let word = &mut words[slot as usize];
             match coefficient {
                 Coefficient::ZERO => (),
                 Coefficient::ONE => *word += weight,
                 Coefficient::NEG_ONE => *word -= weight,
-                _ => *word += weight * self.coefficient(coefficient),
+                _ => *word += weight * coeffs[coefficient.0 as usize],
             }
         }
     }
 
-    /// [`Self::add_scaled_terms`] for the slots that `words` holds.
-    pub(crate) fn add_scaled_terms_in(&self, words: &mut impl Words, range: &Span, weight: Fp) {
+    /// Push scaled terms of a form into slot-partitioned buckets for parallel scatter.
+    #[cfg(feature = "multicore")]
+    #[inline]
+    pub(crate) fn push_scaled_terms_bucketed(
+        &self,
+        buckets: &mut [Vec<(Var, Fp)>],
+        shift: u32,
+        range: &Span,
+        weight: Fp,
+    ) {
+        let coeffs = &self.coefficients;
         for &(slot, coefficient) in &self.terms[span(range)] {
+            let delta = match coefficient {
+                Coefficient::ZERO => continue,
+                Coefficient::ONE => weight,
+                Coefficient::NEG_ONE => -weight,
+                _ => weight * coeffs[coefficient.0 as usize],
+            };
+            buckets[(slot >> shift) as usize].push((slot, delta));
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn add_scaled_terms(&self, words: &mut [Fp], range: &Span, weight: Fp) {
+        self.add_scaled_terms_direct(words, range, weight);
+    }
+
+    /// [`Self::add_scaled_terms`] for the slots that `piece` holds.
+    #[allow(dead_code)]
+    #[inline]
+    pub(crate) fn add_scaled_terms_in(&self, piece: &mut Piece<'_>, range: &Span, weight: Fp) {
+        let coeffs = &self.coefficients;
+        for &(slot, coefficient) in &self.terms[span(range)] {
+            let Some(word) = piece.word(slot) else {
+                continue;
+            };
             match coefficient {
                 Coefficient::ZERO => (),
-                Coefficient::ONE => words.add(slot, || weight),
-                Coefficient::NEG_ONE => words.sub(slot, weight),
-                _ => words.add(slot, || weight * self.coefficient(coefficient)),
+                Coefficient::ONE => *word += weight,
+                Coefficient::NEG_ONE => *word -= weight,
+                _ => *word += weight * coeffs[coefficient.0 as usize],
             }
         }
     }
@@ -2899,39 +2952,6 @@ impl Compiler {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// Jobs add to slots anywhere, and the same slot from several jobs.
-    #[cfg(feature = "multicore")]
-    #[test]
-    fn jobs_add_what_they_would_add_one_after_another() {
-        // More slots than a piece holds, and a last piece that is short.
-        for slots in [1usize, 5000, (1 << 14) + 3] {
-            let value = |job: usize, i: usize| Fp::from((job * 1000 + i) as u64 + 1).square();
-            let slot = |job: usize, i: usize| ((job * 7919 + i * 104_729) % slots) as Var;
-            let jobs = 9;
-            let mut expected: Vec<_> = (0..slots as u64).map(Fp::from).collect();
-            let mut words = expected.clone();
-            for job in 0..jobs {
-                for i in 0..2000 + job {
-                    if i % 3 == 0 {
-                        expected[slot(job, i) as usize] -= value(job, i);
-                    } else {
-                        expected[slot(job, i) as usize] += value(job, i);
-                    }
-                }
-            }
-            scatter_jobs(&mut words, jobs, |job, words| {
-                for i in 0..2000 + job {
-                    if i % 3 == 0 {
-                        words.sub(slot(job, i), value(job, i));
-                    } else {
-                        words.add(slot(job, i), || value(job, i));
-                    }
-                }
-            });
-            assert_eq!(words, expected);
-        }
-    }
 
     #[test]
     fn slot_write_checks_the_width_before_packing() {

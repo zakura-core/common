@@ -10,10 +10,7 @@ use super::super::{Batch, proof_encoding::take};
 
 use super::{
     pallas_gate_sumcheck,
-    sumcheck::{
-        SumcheckField, absorb, arity, check_work, dot_round, eq_table, fold_dot_round, grind,
-        sample,
-    },
+    sumcheck::{SumcheckField, absorb, arity, check_work, eq_table, fold_dot_round, grind, sample},
 };
 use crate::{circuit::relation::Relation, transcript::Blake2sTranscript};
 
@@ -327,7 +324,7 @@ impl<'a> Exchange<'a> {
         });
         let batch_start = self.layout.product_start(self.layout.products);
         let mut point = Vec::with_capacity(rounds);
-        let mut coefficients = tables.as_ref().map(|(a, b)| dot_round(a, b));
+        let mut coefficients = tables.as_ref().map(|(a, b)| fp_dot_round_serial(a, b));
         for round in 0..rounds {
             let constant = self.mask_at(batch_start + 2 * round, coefficients.map(|c| c[0]))?;
             let quadratic =
@@ -408,6 +405,22 @@ fn reduce(
     exchange.finish(claim)
 }
 
+/// Serial dot round for the tiny batched-products check (avoids Rayon overhead
+/// on ~16-element tables).
+fn fp_dot_round_serial(left: &[Fp], right: &[Fp]) -> [Fp; 2] {
+    let mut c0 = <Fp as DeferredField>::Accumulator::default();
+    let mut c2 = <Fp as DeferredField>::Accumulator::default();
+    for (a, b) in left.chunks(2).zip(right.chunks(2)) {
+        let a1 = a.get(1).copied().unwrap_or(Fp::ZERO);
+        let b1 = b.get(1).copied().unwrap_or(Fp::ZERO);
+        let da = a1 - a[0];
+        let db = b1 - b[0];
+        Fp::mul_accumulate(&mut c0, &a[0], &b[0]);
+        Fp::mul_accumulate(&mut c2, &da, &db);
+    }
+    [Fp::reduce(c0), Fp::reduce(c2)]
+}
+
 /// The sum of the values, each times its weight. The products of a piece
 /// are reduced once, as their sum.
 fn weighted_sum(weights: &[Fp], values: &[Fp]) -> Fp {
@@ -418,11 +431,12 @@ fn weighted_sum(weights: &[Fp], values: &[Fp]) -> Fp {
     #[cfg(feature = "multicore")]
     {
         use crate::multicore::prelude::*;
-        const VALUES_PER_PIECE: usize = 1 << 12;
+        let workers = crate::multicore::current_num_threads();
         let len = weights.len().min(values.len());
-        if len >= 4 * VALUES_PER_PIECE && crate::multicore::current_num_threads() > 1 {
-            return (weights[..len].par_chunks(VALUES_PER_PIECE))
-                .zip(values[..len].par_chunks(VALUES_PER_PIECE))
+        if len >= (1 << 12) && workers > 1 {
+            let chunk = len.div_ceil(workers).max(1024);
+            return (weights[..len].par_chunks(chunk))
+                .zip(values[..len].par_chunks(chunk))
                 .map(sum)
                 .reduce(|| Fp::ZERO, |a, b| a + b);
         }
