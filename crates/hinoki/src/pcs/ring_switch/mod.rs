@@ -193,8 +193,8 @@ fn bit_sumcheck(
     bit_sumcheck_dense(exchange, shape, claim, witness, masks)
 }
 
-/// Prove the row rounds, materializing prepared binary columns after
-/// the packed rounds.
+/// Prove the row rounds, materializing prepared binary columns a round
+/// after the packed rounds.
 // Not inlined, so a device's small stack does not hold this frame during deeper calls.
 #[inline(never)]
 fn bit_sumcheck_dense(
@@ -221,10 +221,7 @@ fn bit_sumcheck_dense(
     let mut prepared = projected
         .as_ref()
         .zip(binary.as_ref())
-        .map(|(columns, binary)| {
-            let (scale, patterns) = projected_patterns(binary, columns, shape, witness);
-            (columns, scale, patterns)
-        });
+        .map(|(columns, binary)| (columns, projected_patterns(binary, columns, shape, witness)));
     #[allow(unused_mut)]
     let (mut rows, mut columns): (Vec<_>, Vec<_>) = terms.into_iter().unzip();
     let mut combined: Vec<_> = columns
@@ -242,8 +239,50 @@ fn bit_sumcheck_dense(
         tables_len > 1 && row_len >= (1 << 12) && threads > 1 && threads <= 12
     };
     while point.len() < shape.log_rows() {
-        // Prepared binary columns have no row table before the packed
-        // rounds end, so count the rows from the shape.
+        // The prepared binary columns get their row tables a round after the
+        // packed rounds end, bound by every challenge so far. A pass that
+        // bound the other tables has their sums for this round already.
+        #[cfg(feature = "std")]
+        if point.len() == PROJECTED_ROW_ROUNDS
+            && let Some((projection, _)) = prepared.take()
+        {
+            let low = equality_table(&point);
+            // The tables' sums for this round, if the other tables have theirs.
+            let summed = prefetched_coeffs.is_some();
+            let folded = projection.with(&low, |range, scale, write| {
+                let scaled: Vec<_> = low.iter().map(|&weight| weight * scale).collect();
+                let lookup = BitLinearMap::new(&scaled);
+                range
+                    .into_par_iter()
+                    .map(|column| {
+                        let mut row_weights = vec![F::ZERO; shape.rows() / low.len()];
+                        write(column, &mut row_weights);
+                        let mut columns = vec![F::ZERO; shape.columns()];
+                        columns[column] = scale;
+                        let mut values = Vec::with_capacity(row_weights.len());
+                        for word in column_words(shape, witness, column) {
+                            let bytes = word.to_le_bytes();
+                            let (blocks, _) = bytes.as_chunks::<2>();
+                            values.extend(blocks.iter().map(|block| lookup.at(0, block)));
+                        }
+                        let sums =
+                            summed.then(|| binary_field::sumcheck_dot_round(&values, &row_weights));
+                        (row_weights, columns, values, sums)
+                    })
+                    .collect::<Vec<_>>()
+            });
+            for (row_weights, column_weights, values, sums) in folded {
+                if let Some((coefficients, sums)) = prefetched_coeffs.as_mut().zip(sums) {
+                    *coefficients = sum_pair(*coefficients, sums);
+                }
+                let values = RowWitness::Dense(values);
+                rows.push(row_weights);
+                columns.push(column_weights);
+                combined.push(values);
+            }
+        }
+        // Prepared binary columns have no row table before then, so count
+        // the rows from the shape.
         let row_len = shape.rows() >> point.len();
         let coefficients = prefetched_coeffs.take().unwrap_or_else(|| {
             let tables = &combined;
@@ -270,9 +309,13 @@ fn bit_sumcheck_dense(
                 .fold([F::ZERO; 2], sum_pair)
         });
         #[cfg(feature = "std")]
-        let coefficients = if let Some((_, scale, patterns)) = &prepared {
-            let projected = pattern_round(patterns, &point).map(|c| c * *scale);
-            sum_pair(coefficients, projected)
+        let coefficients = if let Some((_, patterns)) = &prepared {
+            let projected = if point.len() < PACKED_ROW_ROUNDS {
+                pattern_round(&patterns.sums, &point)
+            } else {
+                paired_round(patterns, &point)
+            };
+            sum_pair(coefficients, projected.map(|c| c * patterns.scale))
         } else {
             coefficients
         };
@@ -390,36 +433,6 @@ fn bit_sumcheck_dense(
         if point.len() == PACKED_ROW_ROUNDS {
             packed = None;
         }
-        #[cfg(feature = "std")]
-        if point.len() == PACKED_ROW_ROUNDS
-            && let Some((projection, _, _)) = prepared.take()
-        {
-            let low = equality_table(&point);
-            let lookup = BitLinearMap::new(&low).into_first_table();
-            let folded = projection.with(&low, |range, scale, write| {
-                let lookup = lookup.map(|value| value * scale);
-                range
-                    .into_par_iter()
-                    .map(|column| {
-                        let mut row_weights = vec![F::ZERO; shape.rows() / low.len()];
-                        write(column, &mut row_weights);
-                        let mut columns = vec![F::ZERO; shape.columns()];
-                        columns[column] = scale;
-                        let values = column_words(shape, witness, column)
-                            .iter()
-                            .flat_map(|word| word.to_le_bytes())
-                            .map(|byte| lookup[usize::from(byte)])
-                            .collect();
-                        (row_weights, columns, RowWitness::Dense(values))
-                    })
-                    .collect::<Vec<_>>()
-            });
-            for (row_weights, column_weights, values) in folded {
-                rows.push(row_weights);
-                columns.push(column_weights);
-                combined.push(values);
-            }
-        }
     }
 
     let mut weights = vec![F::ZERO; shape.columns()];
@@ -462,97 +475,135 @@ fn column_words(shape: Shape, witness: &Packed, column: usize) -> &[u64] {
     &witness.words[column * words..(column + 1) * words]
 }
 
+/// The rounds in which the prepared binary columns have no row tables.
+#[cfg(feature = "std")]
+const PROJECTED_ROW_ROUNDS: usize = PACKED_ROW_ROUNDS + 1;
+#[cfg(feature = "std")]
+const _: () = assert!(1 << PROJECTED_ROW_ROUNDS == u16::BITS as usize);
+
+/// What the prepared binary columns add to the rounds that come before their
+/// row tables.
+#[cfg(feature = "std")]
+struct ProjectedPatterns<'a> {
+    scale: F,
+    /// For each witness bit of a block of eight rows, the weights of the
+    /// blocks that have the bit, summed by row of the block.
+    sums: Vec<[F; PACKED_ROW_BLOCK]>,
+    /// The same sums by the eight witness bits of a block at once, apart for
+    /// the even blocks and the odd blocks, and then the weights of every
+    /// block by the witness bits of the block it is paired with: the odd
+    /// block after an even one, the even block before an odd one.
+    paired: [Vec<[F; PACKED_ROW_BLOCK]>; 3],
+    /// The shared slots' part of `paired`, before their lane scales.
+    shared: Option<crate::circuit::binary_circuit::projection::BytePatterns<'a>>,
+}
+
 /// Add the weights of the rows from `row` on to the sums of their places in
-/// their blocks of rows, in the sums of each block's witness bits. `bits`
-/// gives the witness bits of the block that has a row.
+/// their blocks of rows. `bits` gives the witness bits of the block that has
+/// a row.
 #[cfg(feature = "std")]
 fn add_run_patterns(
-    patterns: &mut [[F; PACKED_ROW_BLOCK]],
+    paired: &mut [Vec<[F; PACKED_ROW_BLOCK]>; 3],
     bits: impl Fn(usize) -> usize,
     row: usize,
     run: &[F],
 ) {
+    let mut add = |row: usize, lane: usize, weights: &[F]| {
+        let [even, odd, other] = &mut *paired;
+        let own = if (row / PACKED_ROW_BLOCK).is_multiple_of(2) {
+            even
+        } else {
+            odd
+        };
+        for (sum, &weight) in own[bits(row)][lane..].iter_mut().zip(weights) {
+            *sum += weight;
+        }
+        for (sum, &weight) in other[bits(row ^ PACKED_ROW_BLOCK)][lane..]
+            .iter_mut()
+            .zip(weights)
+        {
+            *sum += weight;
+        }
+    };
     // The rows before the first whole block, the whole blocks, and the rows
     // after the last.
     let head = run.len().min(row.wrapping_neg() % PACKED_ROW_BLOCK);
     let (head, rest) = run.split_at(head);
     let (blocks, tail) = rest.as_chunks::<PACKED_ROW_BLOCK>();
-    for (i, &weight) in head.iter().enumerate() {
-        patterns[bits(row)][(row + i) % PACKED_ROW_BLOCK] += weight;
+    if !head.is_empty() {
+        add(row, row % PACKED_ROW_BLOCK, head);
     }
     let first = row + head.len();
     for (i, weights) in blocks.iter().enumerate() {
-        let sums = &mut patterns[bits(first + i * PACKED_ROW_BLOCK)];
-        for (sum, &weight) in sums.iter_mut().zip(weights) {
-            *sum += weight;
-        }
+        add(first + i * PACKED_ROW_BLOCK, 0, weights);
     }
-    let last = first + blocks.len() * PACKED_ROW_BLOCK;
-    for (i, &weight) in tail.iter().enumerate() {
-        patterns[bits(last)][i] += weight;
+    if !tail.is_empty() {
+        add(first + blocks.len() * PACKED_ROW_BLOCK, 0, tail);
     }
 }
 
 #[cfg(feature = "std")]
-fn projected_patterns(
-    binary: &BinaryWeights<'_>,
+fn projected_patterns<'a>(
+    binary: &'a BinaryWeights<'_>,
     columns: &ProjectedColumns<'_>,
     shape: Shape,
     witness: &Packed,
-) -> (F, Vec<[F; PACKED_ROW_BLOCK]>) {
+) -> ProjectedPatterns<'a> {
     const COLUMNS_PER_TASK: usize = 4;
     let (range, scale) = columns.range();
-    {
-        // The sums read the weights where the projection keeps them. A
-        // column of them is not written out first.
-        let mut patterns = (0..range.len().div_ceil(COLUMNS_PER_TASK))
-            .into_par_iter()
-            .map(|block| {
-                let first = range.start + block * COLUMNS_PER_TASK;
-                let mut patterns = vec![[F::ZERO; PACKED_ROW_BLOCK]; BYTE_PATTERNS];
-                for column in first..(first + COLUMNS_PER_TASK).min(range.end) {
-                    let words = column_words(shape, witness, column);
-                    let bits = |row: usize| {
-                        let shift = row % 64 / PACKED_ROW_BLOCK * PACKED_ROW_BLOCK;
-                        usize::from((words[row / 64] >> shift) as u8)
-                    };
-                    columns.for_each_run(column, |row, run| {
-                        add_run_patterns(&mut patterns, bits, row, run);
-                    });
-                }
-                patterns
-            })
-            .the_best_reduce(
-                || vec![[F::ZERO; PACKED_ROW_BLOCK]; BYTE_PATTERNS],
-                |mut a, b| {
-                    for (out, pattern) in a.iter_mut().zip(b) {
-                        for (sum, weight) in out.iter_mut().zip(pattern) {
-                            *sum += weight;
-                        }
-                    }
-                    a
-                },
-            );
-        if let Some(shared) = binary.shared_patterns(&|byte| {
-            let bytes_per_word = size_of::<u64>();
-            let word = witness.words[byte / bytes_per_word];
-            (word >> (u8::BITS as usize * (byte % bytes_per_word))) as u8
-        }) {
-            for (out, row) in patterns.iter_mut().zip(shared) {
-                for (out, weight) in out.iter_mut().zip(row) {
-                    *out += weight;
-                }
-            }
-        }
-        let mut sums = vec![[F::ZERO; PACKED_ROW_BLOCK]; PACKED_ROW_BLOCK];
-        for (bits, weights) in patterns.into_iter().enumerate() {
-            for bit in set_bits(bits as u128) {
-                for (sum, weight) in sums[bit].iter_mut().zip(weights) {
+    let empty = || core::array::from_fn(|_| vec![[F::ZERO; PACKED_ROW_BLOCK]; BYTE_PATTERNS]);
+    let add = |mut a: [Vec<[F; PACKED_ROW_BLOCK]>; 3], b: [Vec<[F; PACKED_ROW_BLOCK]>; 3]| {
+        for (a, b) in a.iter_mut().zip(b) {
+            for (out, pattern) in a.iter_mut().zip(b) {
+                for (sum, weight) in out.iter_mut().zip(pattern) {
                     *sum += weight;
                 }
             }
         }
-        (scale, sums)
+        a
+    };
+    // The sums read the weights where the projection keeps them. A column
+    // of them is not written out first.
+    let paired = (0..range.len().div_ceil(COLUMNS_PER_TASK))
+        .into_par_iter()
+        .map(|block| {
+            let first = range.start + block * COLUMNS_PER_TASK;
+            let mut paired = empty();
+            for column in first..(first + COLUMNS_PER_TASK).min(range.end) {
+                let words = column_words(shape, witness, column);
+                let bits = |row: usize| {
+                    let shift = row % 64 / PACKED_ROW_BLOCK * PACKED_ROW_BLOCK;
+                    usize::from((words[row / 64] >> shift) as u8)
+                };
+                columns.for_each_run(column, |row, run| {
+                    add_run_patterns(&mut paired, bits, row, run);
+                });
+            }
+            paired
+        })
+        .the_best_reduce(empty, add);
+    let shared = binary.shared_patterns(&|byte| {
+        let bytes_per_word = size_of::<u64>();
+        let word = witness.words[byte / bytes_per_word];
+        (word >> (u8::BITS as usize * (byte % bytes_per_word))) as u8
+    });
+    let mut sums = vec![[F::ZERO; PACKED_ROW_BLOCK]; PACKED_ROW_BLOCK];
+    let [even, odd, _] = &paired;
+    for (bits, (even, odd)) in even.iter().zip(odd).enumerate() {
+        for bit in set_bits(bits as u128) {
+            for ((sum, &even), &odd) in sums[bit].iter_mut().zip(even).zip(odd) {
+                *sum += even + odd;
+            }
+        }
+    }
+    if let Some(shared) = &shared {
+        shared.add_bit_sums(&mut sums);
+    }
+    ProjectedPatterns {
+        scale,
+        sums,
+        paired,
+        shared,
     }
 }
 
@@ -575,6 +626,35 @@ fn pattern_round(sums: &[[F; PACKED_ROW_BLOCK]], point: &[F]) -> [F; 2] {
         }
     }
     [endpoint, quadratic]
+}
+
+/// The round after the packed rounds, which pairs the blocks of eight rows.
+/// The challenges in `point` have bound each block to one value, which its
+/// eight witness bits choose, and one weight. A block's weight meets its own
+/// value and the value of the block it is paired with.
+#[cfg(feature = "std")]
+fn paired_round(patterns: &ProjectedPatterns<'_>, point: &[F]) -> [F; 2] {
+    let eq: [F; PACKED_ROW_BLOCK] = equality_table(point)
+        .try_into()
+        .unwrap_or_else(|_| unreachable!("a challenge for each packed round"));
+    let values = BitLinearMap::new(&eq).into_first_table();
+    let mut bound = match &patterns.shared {
+        Some(shared) => shared.bound(&eq),
+        None => core::array::from_fn(|_| vec![F::ZERO; BYTE_PATTERNS]),
+    };
+    for (bound, sums) in bound.iter_mut().zip(&patterns.paired) {
+        for (bound, sums) in bound.iter_mut().zip(sums) {
+            *bound += dot(sums, &eq);
+        }
+    }
+    let [even, odd, other] = &bound;
+    let mut endpoint = ProductSum::default();
+    let mut quadratic = ProductSum::default();
+    for (((&value, &even), &odd), &other) in values.iter().zip(even).zip(odd).zip(other) {
+        endpoint.add(value, even);
+        quadratic.add(value, even + odd + other);
+    }
+    [endpoint.sum(), quadratic.sum()]
 }
 
 /// Rounds proved from accumulated witness patterns before folding the weights.
@@ -1315,6 +1395,11 @@ mod tests {
     }
 
     #[cfg(feature = "std")]
+    fn empty_patterns() -> [Vec<[F; PACKED_ROW_BLOCK]>; 3] {
+        core::array::from_fn(|_| vec![[F::ZERO; PACKED_ROW_BLOCK]; BYTE_PATTERNS])
+    }
+
+    #[cfg(feature = "std")]
     #[test]
     fn run_patterns_match_the_sum_over_single_rows() {
         let rows = 96;
@@ -1334,15 +1419,57 @@ mod tests {
             (95, 1),
         ] {
             let run: Vec<_> = (row..row + len).map(weight).collect();
-            let mut expected = vec![[F::ZERO; PACKED_ROW_BLOCK]; BYTE_PATTERNS];
+            let mut expected = empty_patterns();
             for row in row..row + len {
-                expected[bits(row)][row % PACKED_ROW_BLOCK] += weight(row);
+                let lane = row % PACKED_ROW_BLOCK;
+                let block = row / PACKED_ROW_BLOCK;
+                expected[block % 2][bits(row)][lane] += weight(row);
+                expected[2][bits((block ^ 1) * PACKED_ROW_BLOCK)][lane] += weight(row);
             }
-            let mut patterns = vec![[F::ZERO; PACKED_ROW_BLOCK]; BYTE_PATTERNS];
+            let mut patterns = empty_patterns();
             add_run_patterns(&mut patterns, bits, row, &run);
             assert!(row + len <= rows);
             assert_eq!(patterns, expected);
         }
+    }
+
+    #[cfg(feature = "std")]
+    #[test]
+    fn paired_round_matches_the_round_of_the_bound_tables() {
+        let rows = 1 << 7;
+        let bits = |row: usize| (row / PACKED_ROW_BLOCK * 151 + 9) % BYTE_PATTERNS;
+        let weights: Vec<_> = (0..rows)
+            .map(|row| F::from_bits(0xc2b2_ae3d_27d4_eb4fu128.rotate_left(3 * row as u32) | 1))
+            .collect();
+        let mut paired = empty_patterns();
+        // Two runs, so that a pair of blocks lies across them.
+        add_run_patterns(&mut paired, bits, 0, &weights[..24]);
+        add_run_patterns(&mut paired, bits, 24, &weights[24..]);
+        let point = [
+            F::from_bits(3),
+            F::from_bits(1 << 77 | 5),
+            F::from_bits(1 << 120 | 1 << 9),
+        ];
+        let eq = equality_table(&point);
+        // Each block of rows bound by the packed rounds.
+        let (blocks, _) = weights.as_chunks::<PACKED_ROW_BLOCK>();
+        let bound_weights: Vec<_> = blocks.iter().map(|block| dot(block, &eq)).collect();
+        let bound_values: Vec<_> = (0..blocks.len())
+            .map(|block| {
+                set_bits(bits(block * PACKED_ROW_BLOCK) as u128)
+                    .fold(F::ZERO, |sum, bit| sum + eq[bit])
+            })
+            .collect();
+        let patterns = ProjectedPatterns {
+            scale: F::ONE,
+            sums: Vec::new(),
+            paired,
+            shared: None,
+        };
+        assert_eq!(
+            paired_round(&patterns, &point),
+            round(&bound_values, &bound_weights)
+        );
     }
 
     #[test]

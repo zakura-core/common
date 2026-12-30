@@ -1500,11 +1500,12 @@ impl<'a> BinaryWeights<'a> {
         })
     }
 
-    /// Sum the factored shared projection by witness-byte pattern.
+    /// Sum the components of the factored shared projection by
+    /// witness-byte pattern.
     pub(crate) fn shared_patterns(
         &self,
         witness: &(impl Fn(usize) -> u8 + Sync),
-    ) -> Option<Vec<[Gf; u8::BITS as usize]>> {
+    ) -> Option<crate::circuit::binary_circuit::projection::BytePatterns<'_>> {
         let BinaryProjection::Prepared { slots, .. } = &self.projection else {
             return None;
         };

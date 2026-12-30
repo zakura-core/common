@@ -14,7 +14,7 @@ mod witness_batches;
 
 #[cfg(feature = "parallel-projection")]
 pub(super) use aligned::parallel::Tail;
-pub(crate) use aligned::slots::SlotOrder;
+pub(crate) use aligned::slots::{BytePatterns, SlotOrder};
 pub(crate) use aligned::{RegionWeights, TemporaryWeights};
 pub(super) use blocks::step_header;
 pub(crate) use blocks::{ProductRuns, RunCursor};
