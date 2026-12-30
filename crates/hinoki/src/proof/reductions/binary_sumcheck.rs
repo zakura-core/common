@@ -1058,7 +1058,7 @@ impl Products for LayerSource<'_> {
             if let RegionWeights::Rows { rows, scales } = weights
                 && count == WORD
                 && first + WORD <= end(*region)
-                && (first - start) % scales.len().min(WORD) == 0
+                && (first - start).is_multiple_of(scales.len().min(WORD))
             {
                 // A stretch starts at an even product and a row has an even
                 // number of lanes, so a pair is two lanes of one row. The
@@ -1073,7 +1073,7 @@ impl Products for LayerSource<'_> {
                     let bound = &bound[lane..lane + together];
                     let from = part * together;
                     for (j, (value, bound)) in
-                        values.iter_mut().zip(bound.chunks_exact(2)).enumerate()
+                        values.iter_mut().zip(bound.as_chunks::<2>().0).enumerate()
                     {
                         let (first, second) = (bit(from + 2 * j), bit(from + 2 * j + 1));
                         let mut sum = ProductSum::default();
