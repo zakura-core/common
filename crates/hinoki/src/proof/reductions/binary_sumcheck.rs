@@ -205,7 +205,6 @@ fn project_layers<'a>(
             });
         let count = relation.temporary_count();
         let layer = reduce_layer(exchange, &mut masks, &mut linear, 1, count, witness)?;
-        drop(hidden);
         let (target, mask_weights) = masks.finish(exchange, linear)?;
         let bindings = circuit
             .separated
@@ -218,6 +217,7 @@ fn project_layers<'a>(
             layer,
             bindings,
             target,
+            hidden.as_ref(),
         )?;
         let mut claim = SumClaimGf::deferred(binary, target);
         claim.mask_weights = mask_weights;
@@ -360,6 +360,7 @@ fn grouped_claim<'a>(
     layer: LayerChallenge,
     bindings: Option<BindingWeights<'a>>,
     mut target: Gf,
+    weights: Option<&TemporaryWeights>,
 ) -> Option<(BinaryWeights<'a>, Gf)> {
     let q = GateWeights::factored(&layer.coords);
     let rho = layer.rho;
@@ -368,6 +369,7 @@ fn grouped_claim<'a>(
         (&product_weights.lo, &product_weights.hi),
         circuit.separated.and_then(|p| p.order.as_ref()),
         Some((&q.lo, &q.hi, scale * rho, rho * rho)),
+        weights,
     )?;
     let inverse = scale.inverse();
     target += constant * inverse;
@@ -3098,19 +3100,19 @@ mod tests {
             for (&i, expected) in orders[2].iter().zip(temporaries) {
                 assert_eq!(weights.at(i as usize), expected * scale, "seed {seed}");
             }
-            let (actual, offset) = plan
-                .layer_project(
-                    gates,
-                    products,
-                    None,
-                    Some((&q.lo, &q.hi, scale * rho, rho * rho)),
-                )
-                .unwrap();
-            assert_eq!(offset, constant * scale, "seed {seed}");
-            let actual: Vec<_> = actual.ordered().flatten().copied().collect();
-            assert_eq!(actual.len(), slots.len());
-            for (i, (&value, expected)) in actual.iter().zip(slots).enumerate() {
-                assert_eq!(value, expected * scale, "seed {seed}, slot {i}");
+            // The verifier has no weights of the temporary products, and the
+            // prover starts from the registers that it read them from.
+            for weights in [None, Some(&weights)] {
+                let layer = Some((&q.lo[..], &q.hi[..], scale * rho, rho * rho));
+                let (actual, offset) = plan
+                    .layer_project(gates, products, None, layer, weights)
+                    .unwrap();
+                assert_eq!(offset, constant * scale, "seed {seed}");
+                let actual: Vec<_> = actual.ordered().flatten().copied().collect();
+                assert_eq!(actual.len(), slots.len());
+                for (i, (&value, expected)) in actual.iter().zip(&slots).enumerate() {
+                    assert_eq!(value, *expected * scale, "seed {seed}, slot {i}");
+                }
             }
         }
     }

@@ -288,6 +288,10 @@ impl<const N: usize> Components<N> {
 pub(crate) struct TemporaryWeights {
     len: usize,
     regions: Vec<(usize, RegionWeights)>,
+    /// The registers of each group that the weights were read from, once
+    /// every weight that the group gives itself has arrived: the terms that
+    /// the gates give them. The projection after the layer starts from them.
+    templates: Vec<Option<Vec<Components<3>>>>,
 }
 
 /// The weights of a stretch of temporary products.
@@ -329,7 +333,11 @@ impl TemporaryWeights {
             }
             end += weights.len();
         }
-        (end == len).then_some(Self { len, regions })
+        (end == len).then_some(Self {
+            len,
+            regions,
+            templates: Vec::new(),
+        })
     }
 
     pub(crate) fn len(&self) -> usize {
@@ -367,7 +375,7 @@ impl Plan {
         l: (&[F], &[F]),
         order: Option<&slots::SlotOrder>,
     ) -> Option<(ProjectedSlots<'_>, F)> {
-        self.layer_project(g, l, order, None)
+        self.layer_project(g, l, order, None, None)
     }
 
     pub(crate) fn layer_project(
@@ -376,13 +384,23 @@ impl Plan {
         l: (&[F], &[F]),
         order: Option<&slots::SlotOrder>,
         hidden: Option<(&[F], &[F], F, F)>,
+        weights: Option<&TemporaryWeights>,
     ) -> Option<(ProjectedSlots<'_>, F)> {
+        let shared = order.is_some();
         // Choose the width once per proof. Ordinary circuits never allocate
         // or evaluate the four additional terms for temporary products.
-        match hidden {
-            None => self.project_with(g, l, order.is_some(), None, Templates::Ordinary),
-            Some(hidden) => {
-                self.project_with(g, l, order.is_some(), Some(hidden), Templates::Layered)
+        match (hidden, weights) {
+            (None, _) => {
+                let templates = self.group_templates(g, l, None)?;
+                self.project_with(g, l, shared, None, templates, Templates::Ordinary)
+            }
+            (Some(hidden), None) => {
+                let templates = self.group_templates(g, l, Some(hidden))?;
+                self.project_with(g, l, shared, Some(hidden), templates, Templates::Layered)
+            }
+            (Some(hidden), Some(weights)) => {
+                let templates = self.layer_templates(g, l, hidden, weights)?;
+                self.project_with(g, l, shared, Some(hidden), templates, Templates::Layered)
             }
         }
     }
@@ -427,8 +445,7 @@ impl Plan {
                         [ZERO; 2]
                     });
                 }
-                let imports = template.components[b.imports_start()..].to_vec();
-                Some((imports, template.scales, rows))
+                Some((template, rows))
             })
             .collect();
 
@@ -454,9 +471,10 @@ impl Plan {
             }
             let p = layout.positions[i];
             if p.width > 1 {
-                let (imports, scales, _) = groups[p.group].as_ref().expect("needed group");
+                let (template, _) = groups[p.group].as_ref().expect("needed group");
+                let imports = &template.components[b.imports_start()..];
                 self.route_temporary_imports(layout, b, &mut pending, |j| {
-                    imports[j].scaled(&scales[p.lane])
+                    imports[j].scaled(&template.scales[p.lane])
                 });
                 continue;
             }
@@ -479,18 +497,25 @@ impl Plan {
             }
             self.route_temporary_imports(layout, b, &mut pending, |j| work[b.imports_start() + j]);
         }
+        let mut templates = Vec::with_capacity(groups.len());
         for (&i, group) in layout.groups.iter().zip(groups) {
-            if let Some((_, scales, rows)) = group
-                && !rows.is_empty()
-            {
+            let Some((template, rows)) = group else {
+                templates.push(None);
+                continue;
+            };
+            if !rows.is_empty() {
                 let start = layout.positions[i].hidden;
+                let scales = template.scales;
                 regions.push((start, RegionWeights::Rows { rows, scales }));
             }
+            templates.push(Some(template.components));
         }
         if !each.is_empty() {
             regions.push((grouped, RegionWeights::Each(each)));
         }
-        TemporaryWeights::new(self.temporaries, regions)
+        let mut weights = TemporaryWeights::new(self.temporaries, regions)?;
+        weights.templates = templates;
+        Some(weights)
     }
 
     fn route_temporary_imports(
@@ -507,18 +532,19 @@ impl Plan {
         }
     }
 
-    fn project_with<const N: usize>(
+    /// The template of each group: its registers once every weight that the
+    /// group gives itself has arrived, as the terms that a lane's scales
+    /// multiply, with the slots and then the imports after the constant.
+    fn group_templates<const N: usize>(
         &self,
         g: (&[F], &[F]),
         l: (&[F], &[F]),
-        shared: bool,
         hidden: Option<(&[F], &[F], F, F)>,
-        store: fn(Vec<Template<N>>) -> Templates,
-    ) -> Option<(ProjectedSlots<'_>, F)> {
+    ) -> Option<Vec<Template<N>>> {
         let layout = self.alignment.as_ref()?;
         let gates = Table(g.0, g.1);
         let products = Table(l.0, l.1);
-        let templates: Vec<_> = layout
+        layout
             .groups
             .clone()
             .into_par_iter()
@@ -553,7 +579,95 @@ impl Plan {
                 work.truncate(1 + b.slots.len() + b.imports.len());
                 Some(template)
             })
-            .collect::<Option<_>>()?;
+            .collect()
+    }
+
+    /// [`Self::group_templates`] with a layer of temporary products, for the
+    /// prover, which has `weights` from the same weights of the gates and
+    /// products.
+    ///
+    /// The first three terms of a register are what the gates give it, and
+    /// the layer adds to the other four only. The weights of the temporary
+    /// products were made from the first three, which are kept there, so
+    /// that only the other four are still to send through the group.
+    fn layer_templates(
+        &self,
+        g: (&[F], &[F]),
+        l: (&[F], &[F]),
+        (lo, hi, left, right): (&[F], &[F], F, F),
+        weights: &TemporaryWeights,
+    ) -> Option<Vec<Template<7>>> {
+        let layout = self.alignment.as_ref()?;
+        let gates = Table(g.0, g.1);
+        let products = Table(l.0, l.1);
+        let jobs: Vec<_> = layout.groups.iter().enumerate().collect();
+        jobs.into_par_iter()
+            .map(|(group, &i)| {
+                let b = &self.blocks[i];
+                let p = layout.positions[i];
+                let kept = weights.templates.get(group).and_then(Option::as_ref);
+                // A group that no temporary product depends on has no layer
+                // either, and its template is made here.
+                let made = match kept {
+                    Some(_) => None,
+                    None if b.hidden_len == 0 => {
+                        let (mut template, _) = b.evaluate_template::<3>(p, gates, products, None);
+                        b.propagate(&mut template.components);
+                        Some(template.components)
+                    }
+                    None => return None,
+                };
+                let first = kept.or(made.as_ref())?;
+                if first.len() != b.work_len() {
+                    return None;
+                }
+                let (hs, hl) = if b.hidden_len == 0 {
+                    Default::default()
+                } else {
+                    Table(lo, hi).split(p.width)
+                };
+                let scales = super::Block::lane_scales(p.width, gates, products, &hs);
+                let mut others = Vec::new();
+                if b.hidden_len != 0 {
+                    others.resize(b.work_len(), Components([F::ZERO; 4]));
+                    b.layer_propagate_at(&mut others, |k, j, _| {
+                        let q = Table(&hl, hi).at(p.hidden / p.width + k);
+                        let scale = q * right;
+                        let [x, y, z] = first[j].0.map(|term| term * scale);
+                        [
+                            Components([q * left, F::ZERO, F::ZERO, F::ZERO]),
+                            Components([F::ZERO, x, y, z]),
+                        ]
+                    });
+                }
+                let kept = (0..1 + b.slots.len()).chain(b.imports_start()..b.work_len());
+                let components = kept
+                    .map(|j| {
+                        let mut terms = [F::ZERO; 7];
+                        terms[..3].copy_from_slice(&first[j].0);
+                        if let Some(others) = others.get(j) {
+                            terms[3..].copy_from_slice(&others.0);
+                        }
+                        Components(terms)
+                    })
+                    .collect();
+                Some(Template { components, scales })
+            })
+            .collect()
+    }
+
+    fn project_with<const N: usize>(
+        &self,
+        g: (&[F], &[F]),
+        l: (&[F], &[F]),
+        shared: bool,
+        hidden: Option<(&[F], &[F], F, F)>,
+        templates: Vec<Template<N>>,
+        store: fn(Vec<Template<N>>) -> Templates,
+    ) -> Option<(ProjectedSlots<'_>, F)> {
+        let layout = self.alignment.as_ref()?;
+        let gates = Table(g.0, g.1);
+        let products = Table(l.0, l.1);
 
         // The schedule covers circuits without temporary products only.
         #[cfg(feature = "parallel-projection")]
@@ -698,18 +812,8 @@ impl super::Block {
         let (gs, gl) = gates.split(width);
         let (ls, ll) = products.split(width);
         let (hs, hl) = hidden.map_or_else(Default::default, |table| table.split(width));
-        let scales = gs
-            .into_iter()
-            .zip(ls)
-            .enumerate()
-            .map(|(lane, (x, y))| {
-                let mut scales = [F::ZERO; N];
-                scales[..3].copy_from_slice(&[x, y, x * y]);
-                if let Some(&z) = hs.get(lane) {
-                    scales[3..].copy_from_slice(&[z, z * x, z * y, z * x * y]);
-                }
-                scales
-            })
+        let scales = (gs.into_iter().zip(ls).enumerate())
+            .map(|(lane, (x, y))| Self::scales_of_lane(x, y, hs.get(lane).copied()))
             .collect();
         // Gates seed x, y and x*y. A single layer of products adds
         // z and its products with each of those three scales.
@@ -724,10 +828,47 @@ impl super::Block {
         (Template { components, scales }, hl)
     }
 
+    /// The scales of a lane: `x` for the gates, `y` for the products, and
+    /// `z` for a layer of temporary products if there is one.
+    fn scales_of_lane<const N: usize>(x: F, y: F, z: Option<F>) -> [F; N] {
+        let mut scales = [F::ZERO; N];
+        scales[..3].copy_from_slice(&[x, y, x * y]);
+        if let Some(z) = z {
+            scales[3..].copy_from_slice(&[z, z * x, z * y, z * x * y]);
+        }
+        scales
+    }
+
+    /// The scales of each lane of a group of `width` blocks, with a layer of
+    /// temporary products if `hidden` has its lanes.
+    fn lane_scales<const N: usize>(
+        width: usize,
+        gates: Table<'_>,
+        products: Table<'_>,
+        hidden: &[F],
+    ) -> Vec<[F; N]> {
+        let (gs, _) = gates.split(width);
+        let (ls, _) = products.split(width);
+        (gs.into_iter().zip(ls).enumerate())
+            .map(|(lane, (x, y))| Self::scales_of_lane(x, y, hidden.get(lane).copied()))
+            .collect()
+    }
+
     fn layer_propagate<C: super::execute::Coefficient>(
         &self,
         work: &mut [C],
         mut weights: impl FnMut(usize, C) -> [C; 2],
+    ) {
+        self.layer_propagate_at(work, |k, _, w| weights(k, w))
+    }
+
+    /// Send the weight of each derived register on, from the last one, and
+    /// for a temporary product also the two weights that `weights` gives for
+    /// the product, the register and its weight.
+    fn layer_propagate_at<C: super::execute::Coefficient>(
+        &self,
+        work: &mut [C],
+        mut weights: impl FnMut(usize, usize, C) -> [C; 2],
     ) {
         let mut code = &*self.layered;
         let mut cursor = self.hidden_len;
@@ -744,7 +885,7 @@ impl super::Block {
             send(w);
             if nonlinear {
                 cursor -= 1;
-                for v in weights(cursor, w) {
+                for v in weights(cursor, j, w) {
                     send(v);
                 }
             }
