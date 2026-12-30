@@ -104,7 +104,8 @@ fn check_envelope(raw: &[u8]) {
     let _ = envelope.value_pool_delta(BundleType::FEE);
     let _ = envelope.txid(|_| None);
     let _ = envelope.auth_digest(|_| None);
-    let _ = envelope.recovery_bundles();
+    let _ = envelope.effect_bundles();
+    let _ = envelope.auth_bundles();
 }
 
 pub fn run(data: &[u8]) {
