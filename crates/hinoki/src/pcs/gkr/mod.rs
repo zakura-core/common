@@ -281,7 +281,14 @@ impl<'a> Forest<'a> {
         let width = self.lanes.columns;
         let cases: [[F; CASES]; ARITHMETIC_FOLDS] = core::array::from_fn(|i| {
             if i < self.images.len() {
-                let cases = cases(rows.map(|row| self.images.at(i, row)));
+                // A loop and not `map`, whose call for each row the compiler
+                // has left in this pass when code elsewhere in the crate
+                // changed. The masks below are read the same way.
+                let mut images = [F::ZERO; ROWS];
+                for (image, &row) in images.iter_mut().zip(&rows) {
+                    *image = self.images.at(i, row);
+                }
+                let cases = cases(images);
                 if scale == F::ONE {
                     cases
                 } else {
@@ -292,7 +299,10 @@ impl<'a> Forest<'a> {
             }
         });
         for block in 0..width.div_ceil(64) {
-            let masks = rows.map(|row| self.mask(row, block));
+            let mut masks = [0; ROWS];
+            for (mask, &row) in masks.iter_mut().zip(&rows) {
+                *mask = self.mask(row, block);
+            }
             let cols = 64.min(width - 64 * block);
             for group in (0..cols).step_by(16) {
                 let mut patterns = 0;

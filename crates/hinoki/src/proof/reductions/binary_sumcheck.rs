@@ -83,7 +83,7 @@ pub(crate) fn masked_circuit<'a>(
     let mut tables = None;
     let rounds = arity(products);
     let mut point = Vec::with_capacity(rounds);
-    for round in 0..rounds {
+    for _ in 0..rounds {
         let constant = masks.round_field(exchange, || coefficients.unwrap()[0])?;
         let quadratic = masks.round_field(exchange, || coefficients.unwrap()[1])?;
         let x = exchange.scalar()?;
@@ -91,12 +91,7 @@ pub(crate) fn masked_circuit<'a>(
         claim.add_scaled(&constant, Gf::ONE);
         claim.add_scaled(&quadratic, x * (Gf::ONE + x));
         point.push(x);
-        coefficients = if round == 0 {
-            tables = source.as_ref().map(|source| ProductTables::new(source, x));
-            tables.as_ref().map(|tables| tables.packed_round(&point))
-        } else {
-            tables.as_mut().map(|tables| tables.fold(&point))
-        };
+        coefficients = ProductTables::round(&mut tables, source.as_ref(), &point);
     }
     let clear = source.as_ref().map(|source| {
         tables
@@ -316,7 +311,7 @@ fn reduce_layer(
     let mut coords = Vec::new();
     let mut pair = initial.map(|[_, c0, c2]| [c0, c2]);
     let mut tables = None;
-    for round in 0..arity(count) {
+    for _ in 0..arity(count) {
         let constant = masks.round_field(exchange, || pair.unwrap()[0])?;
         let quadratic = masks.round_field(exchange, || pair.unwrap()[1])?;
         let x = exchange.scalar()?;
@@ -324,12 +319,7 @@ fn reduce_layer(
         child.add_scaled(&constant, Gf::ONE);
         child.add_scaled(&quadratic, x * (Gf::ONE + x));
         coords.push(x);
-        pair = if round == 0 {
-            tables = source.as_ref().map(|source| ProductTables::new(source, x));
-            tables.as_ref().map(|tables| tables.packed_round(&coords))
-        } else {
-            tables.as_mut().map(|tables| tables.fold(&coords))
-        };
+        pair = ProductTables::round(&mut tables, source.as_ref(), &coords);
     }
     let clear = source.as_ref().map(|source| {
         tables.as_ref().map_or_else(
@@ -683,13 +673,11 @@ impl<O: ProductOperands, I: ProductIndex> ProductSource<'_, O, I> {
             )
     }
 
-    /// The right factors of each pair of products, bound at `at`.
-    ///
-    /// The right bits of a pair are witness data, so they select its entries
-    /// with a mask and no branch depends on them.
-    fn bound_right(&self, at: Gf) -> Vec<Gf> {
-        // A table of bound entries pays for itself when the products outnumber it.
-        let tables = (4 * self.low.len() <= self.len).then(|| {
+    /// The entries as the first and the second product of a pair have them
+    /// once bound at `at`, with the factors `1 + at` and `at`. A table of
+    /// bound entries pays for itself when the products outnumber it.
+    fn bound_entries(&self, at: Gf) -> Option<[Vec<Gf>; 2]> {
+        (4 * self.low.len() <= self.len).then(|| {
             let hi: Vec<Gf> = self.low.iter().map(|&entry| entry * at).collect();
             let lo: Vec<Gf> = self
                 .low
@@ -698,41 +686,248 @@ impl<O: ProductOperands, I: ProductIndex> ProductSource<'_, O, I> {
                 .map(|(&entry, &hi)| entry + hi)
                 .collect();
             [lo, hi]
-        });
-        let tables = tables.as_ref();
-        // The value of the pair whose first product is `i`, from the right
-        // bit of each of its products.
-        let pair = |state: &mut PairState<I::Cursor>, i: usize, bits: [bool; 2]| {
-            let (e0, r0) = self.index.at(&mut state.cursor, i);
-            let second = (i + 1 != self.len).then(|| self.index.at(&mut state.cursor, i + 1));
-            if let Some([lo, hi]) = tables {
-                let first = Self::select(lo[e0], bits[0]);
-                let Some((e1, r1)) = second else {
-                    return first * self.high[r0];
-                };
-                let second = Self::select(hi[e1], bits[1]);
-                // The products of a pair are in one row but for the pair
-                // that spans two.
-                return if r0 == r1 {
-                    (first + second) * self.high[r0]
-                } else {
-                    first * self.high[r0] + second * self.high[r1]
-                };
-            }
-            // A pair is `b0 * h0 * (1 + at) + b1 * h1 * at` for its entries
-            // `b` and row factors `h`.
-            let mut sum = ProductSum::default();
+        })
+    }
+
+    /// The right factor, bound at `at`, of the pair whose first product is
+    /// `i`, from the right bit of each of its products. `tables` are the
+    /// bound entries, if they were made.
+    #[inline]
+    fn bound_pair(
+        &self,
+        tables: Option<&[Vec<Gf>; 2]>,
+        state: &mut PairState<I::Cursor>,
+        at: Gf,
+        i: usize,
+        bits: [bool; 2],
+    ) -> Gf {
+        let (e0, r0) = self.index.at(&mut state.cursor, i);
+        let second = (i + 1 != self.len).then(|| self.index.at(&mut state.cursor, i + 1));
+        if let Some([lo, hi]) = tables {
+            let first = Self::select(lo[e0], bits[0]);
+            let Some((e1, r1)) = second else {
+                return first * self.high[r0];
+            };
+            let second = Self::select(hi[e1], bits[1]);
+            // The products of a pair are in one row but for the pair
+            // that spans two.
+            return if r0 == r1 {
+                (first + second) * self.high[r0]
+            } else {
+                first * self.high[r0] + second * self.high[r1]
+            };
+        }
+        // A pair is `b0 * h0 * (1 + at) + b1 * h1 * at` for its entries
+        // `b` and row factors `h`.
+        let mut sum = ProductSum::default();
+        sum.add(
+            Self::select(self.low[e0], bits[0]),
+            state.scales(self.high, r0, at)[0],
+        );
+        if let Some((e1, r1)) = second {
             sum.add(
-                Self::select(self.low[e0], bits[0]),
-                state.scales(self.high, r0, at)[0],
+                Self::select(self.low[e1], bits[1]),
+                state.scales(self.high, r1, at)[1],
             );
-            if let Some((e1, r1)) = second {
-                sum.add(
-                    Self::select(self.low[e1], bits[1]),
-                    state.scales(self.high, r1, at)[1],
-                );
+        }
+        sum.sum()
+    }
+
+    /// The operands, if the two rounds after the first are read from them:
+    /// they are packed, and the products outnumber the entries enough for
+    /// tables of bound entries.
+    fn two_rounds(&self) -> Option<ContiguousOperands<'_>> {
+        (self.len >= 2 * Operands::PAIRS && 4 * self.low.len() <= self.len)
+            .then(|| self.operands.contiguous())
+            .flatten()
+    }
+
+    /// [`Products::second_round`]: what [`ProductTables::packed_round`]
+    /// gives for the table of [`Self::bound_right`], without the table.
+    ///
+    /// The right factor of a pair is a sum of entries times its row's
+    /// factor, and the round adds up the right factors that each pattern of
+    /// left bits multiplies. So a row's sums are of entries, and take its
+    /// factor once for each pattern.
+    fn second_round(&self, at: Gf) -> Option<[Gf; 2]> {
+        const WORD: usize = Operands::PAIRS;
+        const PATTERNS: usize = 4;
+        let packed = self.two_rounds()?;
+        let tables = self.bound_entries(at)?;
+        let [lo, hi] = &tables;
+        let words = self.len.div_ceil(WORD);
+        let words_per_task = 2 * PAIRS_PER_TASK / WORD;
+        let sums = (0..words.div_ceil(words_per_task))
+            .into_par_iter()
+            .map(|task| {
+                let mut state = PairState::default();
+                // The sums for the constant and the quadratic coefficient:
+                // those of the entries of the row in hand, those of the rows
+                // before it with their factors, and those of the pairs that
+                // were bound one at a time.
+                let mut entries = [[Gf::ZERO; PATTERNS]; 2];
+                let mut rows: [[ProductSum; PATTERNS]; 2] = Default::default();
+                let mut pairs = [[Gf::ZERO; PATTERNS]; 2];
+                let mut current = 0;
+                for word in (task * words_per_task..words).take(words_per_task) {
+                    let first = word * WORD;
+                    let count = (self.len - first).min(WORD);
+                    let bits = packed.operands.word_at(packed.start + first)
+                        & (u64::MAX >> (2 * (WORD - count)));
+                    // The left and the right bit of the word's product `j`.
+                    let left = |j: usize| (bits >> (2 * j)) as usize & 1;
+                    let right = |j: usize| (bits >> (2 * j + 1)) & 1 != 0;
+                    // The two left bits of the pair from product `j`.
+                    let pattern = |j: usize| left(j) | (left(j + 1) << 1);
+                    let together = (count == WORD)
+                        .then(|| self.index.consecutive(&mut state.cursor, first, WORD))
+                        .flatten();
+                    if let Some((entry, row)) = together
+                        && let Some(lo) = lo.get(entry..).and_then(<[Gf]>::first_chunk::<WORD>)
+                        && let Some(hi) = hi.get(entry..).and_then(<[Gf]>::first_chunk::<WORD>)
+                    {
+                        if row != current {
+                            for (rows, entries) in rows.iter_mut().zip(&mut entries) {
+                                for (sum, entries) in rows.iter_mut().zip(entries).skip(1) {
+                                    sum.add(core::mem::take(entries), self.high[current]);
+                                }
+                            }
+                            current = row;
+                        }
+                        for j in (0..WORD).step_by(4) {
+                            let first = Self::select(lo[j], right(j))
+                                + Self::select(hi[j + 1], right(j + 1));
+                            let second = Self::select(lo[j + 2], right(j + 2))
+                                + Self::select(hi[j + 3], right(j + 3));
+                            entries[0][pattern(j)] += first;
+                            entries[1][pattern(j) ^ pattern(j + 2)] += first + second;
+                        }
+                        continue;
+                    }
+                    for j in (0..count).step_by(4) {
+                        let mut pair = |j: usize| {
+                            if j >= count {
+                                return Gf::ZERO;
+                            }
+                            let second = j + 1 != count && right(j + 1);
+                            self.bound_pair(
+                                Some(&tables),
+                                &mut state,
+                                at,
+                                first + j,
+                                [right(j), second],
+                            )
+                        };
+                        let (first, second) = (pair(j), pair(j + 2));
+                        // The left bits past the last product are zero.
+                        let second_pattern = if j + 2 < WORD { pattern(j + 2) } else { 0 };
+                        pairs[0][pattern(j)] += first;
+                        pairs[1][pattern(j) ^ second_pattern] += first + second;
+                    }
+                }
+                let mut sums = pairs;
+                for ((sums, rows), entries) in sums.iter_mut().zip(rows).zip(entries) {
+                    for ((sum, mut row), entries) in sums.iter_mut().zip(rows).zip(entries) {
+                        row.add(entries, self.high[current]);
+                        *sum += row.sum();
+                    }
+                }
+                sums
+            })
+            .the_best_reduce(
+                || [[Gf::ZERO; PATTERNS]; 2],
+                |a, b| core::array::from_fn(|i| core::array::from_fn(|j| a[i][j] + b[i][j])),
+            );
+        let lookup = ProductTables::lookup(&[at]);
+        Some(sums.map(|sums| {
+            let mut total = ProductSum::default();
+            total.add_pairs(&lookup[1..PATTERNS], &sums[1..]);
+            total.sum()
+        }))
+    }
+
+    /// [`Products::bound_twice`]: the table of [`Self::bound_right`] at the
+    /// first challenge, bound at the second, from the operands. Four tables
+    /// of entries have both factors, and the four products that a value binds
+    /// take their row's factor once.
+    fn bound_twice(&self, [at, next]: [Gf; 2]) -> Vec<Gf> {
+        const WORD: usize = Operands::PAIRS;
+        const FOURS: usize = WORD / 4;
+        let (Some(packed), Some(tables)) = (self.two_rounds(), self.bound_entries(at)) else {
+            let mut right = self.bound_right(at);
+            ProductTables::bind_right_pairs(&mut right, next);
+            return right;
+        };
+        // The entries as each of four products has them once bound twice.
+        let twice: [Vec<Gf>; 4] = core::array::from_fn(|k| {
+            let factor = if k < 2 { Gf::ONE + next } else { next };
+            tables[k % 2].iter().map(|&entry| entry * factor).collect()
+        });
+        let word = |state: &mut PairState<I::Cursor>, word: usize| {
+            let first = word * WORD;
+            let count = (self.len - first).min(WORD);
+            let bits = packed.operands.word_at(packed.start + first) >> 1;
+            // The right bit of the word's product `j`.
+            let bit = |j: usize| (bits >> (2 * j)) & 1 != 0;
+            let mut values = [Gf::ZERO; FOURS];
+            let together = (count == WORD)
+                .then(|| self.index.consecutive(&mut state.cursor, first, WORD))
+                .flatten();
+            let entries =
+                |k: usize| -> Option<&[Gf; WORD]> { twice[k].get(together?.0..)?.first_chunk() };
+            if let Some((_, row)) = together
+                && let (Some(a), Some(b), Some(c), Some(d)) =
+                    (entries(0), entries(1), entries(2), entries(3))
+            {
+                let entries = [a, b, c, d];
+                let scale = self.high[row];
+                for (four, value) in values.iter_mut().enumerate() {
+                    let mut sum = Gf::ZERO;
+                    for (k, entries) in entries.iter().enumerate() {
+                        sum += Self::select(entries[4 * four + k], bit(4 * four + k));
+                    }
+                    *value = sum * scale;
+                }
+                return values;
             }
-            sum.sum()
+            for (four, value) in values.iter_mut().enumerate().take(count.div_ceil(4)) {
+                let mut pair = |j: usize| {
+                    if j >= count {
+                        return Gf::ZERO;
+                    }
+                    let second = j + 1 != count && bit(j + 1);
+                    self.bound_pair(Some(&tables), state, at, first + j, [bit(j), second])
+                };
+                *value = interpolate(pair(4 * four), pair(4 * four + 2), next);
+            }
+            values
+        };
+        let words = self.len.div_ceil(WORD);
+        #[cfg(feature = "multicore")]
+        let values: Vec<[Gf; FOURS]> = (0..words)
+            .into_par_iter()
+            .with_min_len(2 * PAIRS_PER_TASK / WORD)
+            .map_init(PairState::default, word)
+            .collect();
+        #[cfg(not(feature = "multicore"))]
+        let values: Vec<[Gf; FOURS]> = {
+            let mut state = PairState::default();
+            (0..words).map(|i| word(&mut state, i)).collect()
+        };
+        let mut values = values.into_flattened();
+        values.truncate(self.len.div_ceil(4));
+        values
+    }
+
+    /// The right factors of each pair of products, bound at `at`.
+    ///
+    /// The right bits of a pair are witness data, so they select its entries
+    /// with a mask and no branch depends on them.
+    fn bound_right(&self, at: Gf) -> Vec<Gf> {
+        let tables = self.bound_entries(at);
+        let tables = tables.as_ref();
+        let pair = |state: &mut PairState<I::Cursor>, i: usize, bits: [bool; 2]| {
+            self.bound_pair(tables, state, at, i, bits)
         };
         let Some(packed) = self.operands.contiguous() else {
             return self.for_each_pair(PairState::default, |state, i| {
@@ -852,6 +1047,21 @@ trait Products {
 
     /// The right factors of each pair of products, bound at `at`.
     fn bound_right(&self, at: Gf) -> Vec<Gf>;
+
+    /// The round after the first challenge `at`, if the products give it
+    /// without a table of their bound right factors. The table is then made
+    /// after the second challenge, at half the size, by [`Self::bound_twice`].
+    fn second_round(&self, _at: Gf) -> Option<[Gf; 2]> {
+        None
+    }
+
+    /// The right factors of each four products, bound at the two challenges
+    /// of `point`.
+    fn bound_twice(&self, point: [Gf; 2]) -> Vec<Gf> {
+        let mut right = self.bound_right(point[0]);
+        ProductTables::bind_right_pairs(&mut right, point[1]);
+        right
+    }
 }
 
 impl<O: ProductOperands, I: ProductIndex> Products for ProductSource<'_, O, I> {
@@ -869,6 +1079,14 @@ impl<O: ProductOperands, I: ProductIndex> Products for ProductSource<'_, O, I> {
 
     fn bound_right(&self, at: Gf) -> Vec<Gf> {
         self.bound_right(at)
+    }
+
+    fn second_round(&self, at: Gf) -> Option<[Gf; 2]> {
+        self.second_round(at)
+    }
+
+    fn bound_twice(&self, point: [Gf; 2]) -> Vec<Gf> {
+        self.bound_twice(point)
     }
 }
 
@@ -1161,6 +1379,33 @@ struct ProductTables {
 
 impl ProductTables {
     const PACKED_ROUNDS: usize = 3;
+
+    /// The round after the last challenge of `point`, which is not empty.
+    /// The tables are made when the products no longer give a round without
+    /// them: after the first challenge, or after the second.
+    fn round(
+        tables: &mut Option<Self>,
+        source: Option<&impl Products>,
+        point: &[Gf],
+    ) -> Option<[Gf; 2]> {
+        if let Some(tables) = tables {
+            return Some(tables.fold(point));
+        }
+        let source = source?;
+        let made = match *point {
+            [at] => match source.second_round(at) {
+                Some(round) => return Some(round),
+                None => Self::new(source, at),
+            },
+            [at, next] => Self {
+                left_bits: source.left_bits(),
+                left: Vec::new(),
+                right: source.bound_twice([at, next]),
+            },
+            _ => return None,
+        };
+        Some(tables.insert(made).packed_round(point))
+    }
 
     fn new(source: &impl Products, at: Gf) -> Self {
         let left_bits = source.left_bits();
@@ -2673,6 +2918,8 @@ mod tests {
         let low: Vec<Gf> = (0..16).map(|_| Gf::from_bits(next())).collect();
         let high: Vec<Gf> = (0..1 << 11).map(|_| Gf::from_bits(next())).collect();
         let at = Gf::from_bits(next());
+        let after = Gf::from_bits(next());
+        let mut second_rounds = 0;
         // One more task than a whole number of them, and an odd last pair.
         for len in [1, 2, 3, 64, 65, (2 << 12) + 7, (4 << 12) + 1] {
             let operands: Vec<[bool; 2]> = (0..len)
@@ -2767,6 +3014,28 @@ mod tests {
                         bound,
                         "{len} products at {start}"
                     );
+                    // The round after the first challenge and the table
+                    // after the second, both read from the operands.
+                    let mut twice = bound.clone();
+                    ProductTables::bind_right_pairs(&mut twice, after);
+                    assert_eq!(
+                        packed_source.bound_twice([at, after]),
+                        twice,
+                        "{len} products at {start}"
+                    );
+                    if let Some(round) = packed_source.second_round(at) {
+                        let tables = ProductTables {
+                            left_bits: Products::left_bits(&packed_source),
+                            left: Vec::new(),
+                            right: bound.clone(),
+                        };
+                        assert_eq!(
+                            round,
+                            tables.packed_round(&[at]),
+                            "{len} products at {start}"
+                        );
+                        second_rounds += 1;
+                    }
                 }
                 assert_eq!(source.bound_right(at), bound, "{len} products");
                 let [one, weight0] = source.single();
@@ -2778,6 +3047,7 @@ mod tests {
                 assert_eq!(empty.first_round(), [Gf::ZERO; 3]);
             }
         }
+        assert_ne!(second_rounds, 0);
     }
 
     #[test]

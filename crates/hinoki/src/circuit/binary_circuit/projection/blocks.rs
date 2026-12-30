@@ -75,6 +75,7 @@ pub(super) struct Steps<'a, T>(&'a [T]);
 
 impl<'a, T: Copy + Into<u32>> Steps<'a, T> {
     /// Take the next word.
+    #[inline(always)]
     fn word(&mut self) -> T {
         let (&word, rest) = self.0.split_first().expect("a complete step");
         self.0 = rest;
@@ -82,6 +83,7 @@ impl<'a, T: Copy + Into<u32>> Steps<'a, T> {
     }
 
     /// Take the next `len` registers.
+    #[inline(always)]
     fn form(&mut self, len: u32) -> &'a [T] {
         let (form, rest) = self.0.split_at(len as usize);
         self.0 = rest;
@@ -92,7 +94,10 @@ impl<'a, T: Copy + Into<u32>> Steps<'a, T> {
 impl<'a, T: Copy + Into<u32>> Iterator for Steps<'a, T> {
     type Item = Step<'a, T>;
 
-    #[inline]
+    // A block without a program is evaluated a step at a time, and a call
+    // for each step is a third of that time. Whether the compiler makes one
+    // has depended on code elsewhere in the crate.
+    #[inline(always)]
     fn next(&mut self) -> Option<Step<'a, T>> {
         if self.0.is_empty() {
             return None;
