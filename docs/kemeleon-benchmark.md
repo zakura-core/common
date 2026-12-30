@@ -7,15 +7,15 @@ reduces the share of time spent decoding.
 
 ## Which codec runs
 
-With `hybrid-delivery`, [note delivery](src/hybrid/delivery/encryption.rs)
+With `hybrid-delivery`, [note delivery](../crates/zcash_keys/src/hybrid/delivery/encryption.rs)
 uses `encode_standard` and `decode_standard`. They keep the 1,920-byte encoding
-and the 32-byte tag. The [original implementation](src/hybrid/delivery/kemeleon/benchmark/baseline.rs)
-compiles only for tests. Both new codecs use the same [radix conversion](src/hybrid/delivery/kemeleon/radix.rs).
-The [checked-in tables](src/hybrid/delivery/kemeleon/radix/tables.rs) store
+and the 32-byte tag. The [original implementation](../crates/zcash_keys/src/hybrid/delivery/kemeleon/benchmark/baseline.rs)
+compiles only for tests. Both new codecs use the same [radix conversion](../crates/zcash_keys/src/hybrid/delivery/kemeleon/radix.rs).
+The [checked-in tables](../crates/zcash_keys/src/hybrid/delivery/kemeleon/radix/tables.rs) store
 powers, rounding offsets and reciprocals. A test recomputes every value with
 `num-bigint` and checks each 64-bit word. Only tests need this dependency.
 
-The [core APIs](src/hybrid/delivery/kemeleon.rs) also expose `encode_compact`
+The [core APIs](../crates/zcash_keys/src/hybrid/delivery/kemeleon.rs) also expose `encode_compact`
 and `decode_compact`. Compact uses 1,658 bytes. On rejection, discard the
 ciphertext and shared secret and encapsulate again. Only the benchmark pads
 compact to fit the current delivery path. A shorter wire format would save
@@ -63,7 +63,7 @@ Run from the workspace root with the pinned toolchain.
 cargo test --locked --release -p zakura-keys --features hybrid-delivery --lib kemeleon::benchmark:: -- --include-ignored --test-threads 1 --nocapture
 ```
 
-The [harness](src/hybrid/delivery/kemeleon/benchmark/delivery.rs) rotates the
+The [harness](../crates/zcash_keys/src/hybrid/delivery/kemeleon/benchmark/delivery.rs) rotates the
 three cases through each position over three rounds. Per case and round it
 discards eight warmups, measures 400 outputs and uses the first 50 for each
 miss window. That gives 1,200 outputs and 150 misses per window per case.

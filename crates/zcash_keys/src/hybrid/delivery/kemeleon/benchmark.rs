@@ -1,4 +1,4 @@
-//! Run the ignored test in release mode. See crates/zcash_keys/KEMELEON.md.
+//! Run the ignored test in release mode. See docs/kemeleon-benchmark.md.
 use super::{
     COMPACT_LEN, COMPACT_VECTOR_LEN, DU, ENCODED_LEN, N, Q, RAW_LEN, VECTOR_POLYS, compress,
     decode_compact, decode_standard, encode_compact, encode_standard,
