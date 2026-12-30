@@ -14,8 +14,10 @@ mod witness_batches;
 
 #[cfg(feature = "parallel-projection")]
 pub(super) use aligned::parallel::Tail;
-pub(crate) use aligned::slots::SlotOrder;
+pub(crate) use aligned::slots::{BytePatterns, SlotOrder};
+pub(crate) use aligned::{RegionWeights, TemporaryWeights};
 pub(super) use blocks::step_header;
+pub(crate) use blocks::{ProductRuns, RunCursor};
 #[cfg(test)]
 pub(super) use compile::WITHOUT_PARTS;
 pub(super) use compile::{Compiler, locate, locate_near, without_parts};
@@ -66,6 +68,8 @@ pub(crate) struct Plan {
     // Each block's shape as a program that evaluates it a word at a time.
     words: OnceLock<Vec<Option<Arc<blocks::Words>>>>,
     witness_batches: OnceLock<Option<witness_batches::Schedule>>,
+    // Where the gates of the products are, for the prover's gate sumcheck.
+    product_runs: OnceLock<Option<blocks::ProductRuns>>,
     // The blocks as the jobs that evaluate them on all workers.
     #[cfg(feature = "multicore")]
     witness_jobs: OnceLock<Option<witness_batches::Jobs>>,
@@ -151,6 +155,7 @@ impl Plan {
             incoming: Default::default(),
             words: Default::default(),
             witness_batches: Default::default(),
+            product_runs: Default::default(),
             #[cfg(feature = "multicore")]
             witness_jobs: Default::default(),
         }

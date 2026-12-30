@@ -114,11 +114,10 @@ pub(super) fn add(
     let end = [end, &[BinaryWire::constant(false)]].concat();
     let ends_early = exceeds(circuit, &next, &end)?;
 
-    // The check makes the wires of the signature where it reads them.
-    let signature = circuit.input_bits(SIGNATURE_BYTES * BYTE_BITS)?;
+    let signature = input_bytes(circuit, SIGNATURE_BYTES)?;
     // The bytes of [`payment_message`].
     let message = [sighash, range].concat();
-    let mut rejected = bonsai_lite::signature(circuit, CONTEXT, &message, &public_key, signature);
+    let mut rejected = bonsai_lite::signature(circuit, CONTEXT, &message, &public_key, &signature);
     for outside in [starts_late, ends_early] {
         let differ = circuit.xor(&rejected, &outside)?;
         rejected = circuit.assign(differ, Some([rejected, outside]))?;

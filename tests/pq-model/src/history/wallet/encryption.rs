@@ -103,7 +103,7 @@ fn encrypt_sized<const N: usize, const M: usize>(
         .collect::<Vec<_>>();
     let outputs = <[_; M]>::try_from(outputs).map_err(|_| "another number of outputs")?;
     let witness =
-        JoinSplitWitness::<N, M>::new(keys.clone(), tree.anchor, inputs, outputs, &mut *rng)?;
+        JoinSplitWitness::<N, M>::new(keys.clone(), None, tree.anchor, inputs, outputs, &mut *rng)?;
     let memos: Vec<_> = (plan.outputs.iter())
         .map(|payee| (payee.sender.as_ref(), payee.memo))
         .collect();

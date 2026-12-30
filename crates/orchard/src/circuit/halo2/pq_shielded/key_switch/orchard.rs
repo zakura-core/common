@@ -130,7 +130,7 @@ impl Circuit<Fp> for KeySwitchOrchard {
         shared.input_hashes[0].load_table(&mut layouter)?;
         shared.curve.load(&mut layouter)?;
         let keys = KeyWords::witness(&shared.reduction, layouter.namespace(|| "keys"), self.keys)?;
-        let (nk, ivks) = viewing_keys(shared, layouter.namespace(|| "viewing keys"), &keys)?;
+        let (nk, ivks) = viewing_keys(shared, layouter.namespace(|| "viewing keys"), &keys, None)?;
         config
             .notes
             .spend(layouter.namespace(|| "notes"), &self.inputs, &nk, &ivks)?;
