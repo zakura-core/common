@@ -19,6 +19,8 @@ use crate::{
 };
 
 mod compact_mask;
+#[cfg(test)]
+mod model;
 
 const FIELD_BITS: usize = 128;
 const TARGET: usize = 128;
@@ -1183,6 +1185,13 @@ fn prove_or_verify(
         let security = policy.security(&params, level);
         let mut fold_point = Vec::with_capacity(geometry.lanes_log);
         for fold in 0..geometry.lanes_log {
+            // What a test of the model reads of the prover before a fold.
+            #[cfg(test)]
+            let before = model::tracing(witness.is_some()).then(|| model::State {
+                message: witness.as_ref().unwrap().message.clone(),
+                weights: dense.clone().unwrap(),
+                claim,
+            });
             log -= 1;
             let initial_fold = level == 0 && fold == 0;
             let points = transcript.points(security.fold_samples(log));
@@ -1316,6 +1325,24 @@ fn prove_or_verify(
             if let Some(deferred) = &mut deferred {
                 deferred.batch(&gamma, &points, log, deep_lanes_log);
             }
+            #[cfg(test)]
+            if let Some(before) = before {
+                model::record(model::Event::Fold(model::Fold {
+                    level,
+                    fold,
+                    points: points.clone(),
+                    deep_evaluations: deep_evaluations.clone(),
+                    polynomial: [polynomial[0], polynomial[1]],
+                    x,
+                    gamma: gamma.clone(),
+                    before,
+                    after: model::State {
+                        message: witness.as_ref().unwrap().message.clone(),
+                        weights: dense.clone().unwrap(),
+                        claim,
+                    },
+                }));
+            }
         }
 
         let (next, final_message) = if level + 1 == policy.levels.len() {
@@ -1419,6 +1446,17 @@ fn prove_or_verify(
             .chunks_exact(width)
             .map(|row| dot(row, &fold_basis))
             .collect();
+        #[cfg(test)]
+        if model::tracing(witness.is_some()) {
+            model::record(model::Event::Queries(model::Queries {
+                level,
+                indices: indices.clone(),
+                opened: opened.clone(),
+                challenges: fold_point.clone(),
+                folded: folded_queries.clone(),
+                message: witness.as_ref().unwrap().message.clone(),
+            }));
+        }
         if let Some(message) = final_message {
             return indices
                 .iter()
