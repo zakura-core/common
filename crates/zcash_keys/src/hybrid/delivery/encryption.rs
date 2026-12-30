@@ -14,7 +14,7 @@ use orchard::{
 };
 use orchard::{
     keys::{OutgoingViewingKey, PreparedIncomingViewingKey},
-    note::Rho,
+    note::{NoteVersion, Rho},
     note_encryption::JoinSplitOutput,
 };
 use rand::CryptoRng;
@@ -116,7 +116,34 @@ fn native_key(
     key.as_bytes().try_into().expect("a key has 32 bytes")
 }
 
+/// Why an output could not be encrypted for hybrid Ironwood delivery.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EncryptionError {
+    /// Only V3 notes can be opened by the Ironwood domain.
+    UnsupportedNoteVersion,
+    /// The note and the hybrid receiver have different Ironwood recipients.
+    RecipientMismatch,
+    /// The note did not yield an ephemeral secret key.
+    MissingEphemeralKey,
+    /// The encoded ciphertext and tag did not fit the payload.
+    InvalidPayload,
+}
+
+impl core::fmt::Display for EncryptionError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(match self {
+            Self::UnsupportedNoteVersion => "Hybrid Ironwood delivery requires a V3 note",
+            Self::RecipientMismatch => "The note recipient differs from the hybrid receiver",
+            Self::MissingEphemeralKey => "The note has no ephemeral key",
+            Self::InvalidPayload => "The hybrid payload has the wrong length",
+        })
+    }
+}
+
+impl core::error::Error for EncryptionError {}
+
 /// Encrypts `note` to the holder of both keys of `to`, with `tag` at the end of the payload.
+/// Rejects any note other than a V3 note for this receiver before encapsulation.
 pub fn encrypt(
     note: &orchard::Note,
     memo: &Memo,
@@ -124,18 +151,22 @@ pub fn encrypt(
     ovk: &OutgoingViewingKey,
     tag: Tag,
     rng: &mut impl CryptoRng,
-) -> Option<(JoinSplitOutput, OpaquePayload, NoteKey)> {
-    if note.recipient() != *to.ironwood() {
-        return None;
+) -> Result<(JoinSplitOutput, OpaquePayload, NoteKey), EncryptionError> {
+    if note.version() != NoteVersion::V3 {
+        return Err(EncryptionError::UnsupportedNoteVersion);
     }
-    let esk = IronwoodDomain::derive_esk(note)?;
+    if note.recipient() != *to.ironwood() {
+        return Err(EncryptionError::RecipientMismatch);
+    }
+    let esk = IronwoodDomain::derive_esk(note).ok_or(EncryptionError::MissingEphemeralKey)?;
     let epk = IronwoodDomain::epk_bytes(&IronwoodDomain::ka_derive_public(note, &esk));
     let agreed = IronwoodDomain::ka_agree_enc(&esk, &IronwoodDomain::get_pk_d(note));
 
     let (ciphertext, ss) = mlkem1024::encapsulate(&(*to.encapsulation_key()).into(), rng.random());
     let mut payload = kemeleon::encode(ciphertext.as_slice(), rng);
     payload.extend(tag);
-    let payload = OpaquePayload::from_bytes(payload).ok()?;
+    let payload =
+        OpaquePayload::from_bytes(payload).map_err(|_| EncryptionError::InvalidPayload)?;
 
     let fields = Fields::new(note.commitment().into(), &epk, &payload);
     let note_key = fields.note_key(&native_key(agreed, &epk), &ss);
@@ -151,7 +182,7 @@ pub fn encrypt(
         seal(&note_key, &plaintext.0),
         out_ciphertext,
     );
-    Some((output, payload, note_key))
+    Ok((output, payload, note_key))
 }
 
 /// An output of a transaction, to try with several keys.

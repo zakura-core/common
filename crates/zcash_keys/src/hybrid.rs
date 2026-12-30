@@ -279,6 +279,67 @@ mod tests {
     use zcash_protocol::consensus::{MAIN_NETWORK, NetworkType, TEST_NETWORK};
 
     #[test]
+    fn hybrid_receiver_requirements_agree_with_address_generation() {
+        use crate::keys::{
+            ReceiverRequirement::{Omit, Require},
+            ReceiverRequirements, UnifiedAddressRequest as Request,
+        };
+        let sk = orchard::keys::SpendingKey::from_bytes([7; 32]).unwrap();
+        let full = HybridViewingKey::new(FullViewingKey::from(&sk));
+        let key = full.to_uivk();
+        let index = DiversifierIndex::from(1u64 << 40);
+        let expected = full.receiver_at(index, Scope::External);
+        let hybrid = key.to_receiver_requirements().unwrap();
+        let ordinary = UnifiedIncomingViewingKey::new(
+            #[cfg(feature = "transparent-inputs")]
+            None,
+            #[cfg(feature = "sapling")]
+            None,
+            Some(full.payment_viewing_key().to_ivk(Scope::External)),
+            vec![],
+            None,
+            None,
+            vec![],
+        );
+        assert!(
+            ordinary
+                .address(index, Request::PQ_HYBRID_IRONWOOD)
+                .is_err()
+        );
+        assert!(
+            ordinary
+                .address(index, Request::SHIELDED)
+                .unwrap()
+                .orchard()
+                .is_some()
+        );
+        for request in [
+            Request::AllAvailableKeys,
+            Request::PQ_HYBRID_IRONWOOD,
+            Request::ALLOW_ALL,
+            Request::SHIELDED,
+            Request::Custom(hybrid),
+        ] {
+            let req = key.receiver_requirements(request).unwrap();
+            assert_eq!(req.pq_hybrid_ironwood(), Require);
+            assert_eq!(
+                (req.orchard(), req.sapling(), req.p2pkh()),
+                (Omit, Omit, Omit)
+            );
+            let address = key.address(index, request).unwrap();
+            assert_eq!(address.pq_hybrid_ironwood(), Some(&expected));
+        }
+        for req in [
+            ReceiverRequirements::ORCHARD,
+            ReceiverRequirements::TRANSPARENT_ONLY,
+        ] {
+            assert!(req.intersect(&hybrid).is_err());
+            assert!(key.receiver_requirements(Request::Custom(req)).is_err());
+            assert!(key.address(index, Request::Custom(req)).is_err());
+        }
+    }
+
+    #[test]
     fn a_hybrid_uivk_delegates_the_external_branch() {
         use crate::keys::UnifiedAddressRequest;
         use zcash_address::unified::{Encoding, Ivk, Uitem, Uivk};

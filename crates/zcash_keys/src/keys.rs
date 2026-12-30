@@ -702,6 +702,10 @@ impl UnifiedAddressRequest {
     /// Constructs a new unified address request that requires an Orchard receiver and no others.
     pub const ORCHARD: Self = Self::Custom(ReceiverRequirements::ORCHARD);
 
+    /// Request a standalone Revision 2 hybrid Ironwood receiver.
+    #[cfg(feature = "hybrid-kem")]
+    pub const PQ_HYBRID_IRONWOOD: Self = Self::Custom(ReceiverRequirements::PQ_HYBRID_IRONWOOD);
+
     /// Constructs a new unified address request that requires a transparent P2PKH receiver and
     /// no others.
     ///
@@ -729,6 +733,8 @@ impl UnifiedAddressRequest {
 /// Specification for how a unified address should be generated from a unified viewing key.
 #[derive(Clone, Copy, Debug)]
 pub struct ReceiverRequirements {
+    #[cfg(feature = "hybrid-kem")]
+    hybrid: ReceiverRequirement,
     orchard: ReceiverRequirement,
     sapling: ReceiverRequirement,
     p2pkh: ReceiverRequirement,
@@ -749,11 +755,7 @@ impl ReceiverRequirements {
         if orchard == Omit && sapling == Omit {
             Err(ReceiverRequirementError::NoShieldedReceiver)
         } else {
-            Ok(Self {
-                orchard,
-                sapling,
-                p2pkh,
-            })
+            Ok(Self::unsafe_new(orchard, sapling, p2pkh))
         }
     }
 
@@ -765,6 +767,15 @@ impl ReceiverRequirements {
 
     /// Constructs a new unified address request that requires an Orchard receiver, and no others.
     pub const ORCHARD: ReceiverRequirements = { Self::unsafe_new(Require, Omit, Omit) };
+
+    /// Hybrid receivers must be the only item in their address.
+    #[cfg(feature = "hybrid-kem")]
+    pub const PQ_HYBRID_IRONWOOD: Self = Self {
+        hybrid: Require,
+        orchard: Omit,
+        sapling: Omit,
+        p2pkh: Omit,
+    };
 
     /// Constructs a new unified address request that requires a transparent P2PKH receiver, and
     /// no others.
@@ -778,6 +789,8 @@ impl ReceiverRequirements {
     ///
     /// [ZIP 316]: https://zips.z.cash/zip-0316
     pub const TRANSPARENT_ONLY: ReceiverRequirements = Self {
+        #[cfg(feature = "hybrid-kem")]
+        hybrid: Omit,
         orchard: Omit,
         sapling: Omit,
         p2pkh: Require,
@@ -801,6 +814,12 @@ impl ReceiverRequirements {
         &self,
         other: &ReceiverRequirements,
     ) -> Result<ReceiverRequirements, ReceiverRequirementError> {
+        #[cfg(feature = "hybrid-kem")]
+        if self.hybrid.intersect(other.hybrid)? == Require {
+            // Only the standalone request requires hybrid. The other operand
+            // must either be identical or allow every shielded receiver.
+            return Ok(Self::PQ_HYBRID_IRONWOOD);
+        }
         let orchard = self.orchard.intersect(other.orchard)?;
         let sapling = self.sapling.intersect(other.sapling)?;
         let p2pkh = self.p2pkh.intersect(other.p2pkh)?;
@@ -826,15 +845,28 @@ impl ReceiverRequirements {
         }
 
         Self {
+            // The general all-receiver and shielded requests allow a standalone
+            // hybrid receiver. Pool-specific requests keep their original meaning.
+            #[cfg(feature = "hybrid-kem")]
+            hybrid: match (orchard, sapling, p2pkh) {
+                (Allow, Allow, Allow | Omit) => Allow,
+                _ => Omit,
+            },
             orchard,
             sapling,
             p2pkh,
         }
     }
 
-    /// Returns whether these requirements permit no shielded receiver.
+    /// Returns the requirement for the standalone hybrid Ironwood receiver.
+    #[cfg(feature = "hybrid-kem")]
+    pub fn pq_hybrid_ironwood(&self) -> ReceiverRequirement {
+        self.hybrid
+    }
+
+    /// Returns whether the only required and permitted receiver is transparent.
     fn is_transparent_only(&self) -> bool {
-        self.orchard == Omit && self.sapling == Omit
+        self.p2pkh == Require && self.orchard == Omit && self.sapling == Omit
     }
 
     /// Returns the [`ReceiverRequirement`] for inclusion of an Orchard receiver.
@@ -2110,17 +2142,19 @@ impl UnifiedIncomingViewingKey {
         _j: DiversifierIndex,
         request: UnifiedAddressRequest,
     ) -> Result<UnifiedAddress, AddressGenerationError> {
+        let request = self
+            .receiver_requirements(request)
+            .map_err(|_| AddressGenerationError::NoSatisfiableReceiver)?;
+
         #[cfg(feature = "hybrid-kem")]
-        if let (Some(key), UnifiedAddressRequest::AllAvailableKeys) =
-            (self.pq_hybrid_ironwood(), request)
-        {
+        if request.pq_hybrid_ironwood() == Require {
+            let key = self
+                .pq_hybrid_ironwood()
+                .ok_or(AddressGenerationError::NoSatisfiableReceiver)?;
             return Ok(UnifiedAddress::from_pq_hybrid_ironwood_receiver(
                 key.receiver_at(_j),
             ));
         }
-        let request = self
-            .receiver_requirements(request)
-            .map_err(|_| AddressGenerationError::NoSatisfiableReceiver)?;
 
         // If we need to generate a transparent receiver, check that the user has not
         // specified an invalid transparent child index, from which we can never search to
@@ -2330,6 +2364,17 @@ impl UnifiedIncomingViewingKey {
                 .to_receiver_requirements()
                 .map_err(|_| AddressGenerationError::NoSatisfiableReceiver),
             UnifiedAddressRequest::Custom(req) => {
+                #[cfg(feature = "hybrid-kem")]
+                if self.pq_hybrid_ironwood().is_some() {
+                    return ReceiverRequirements::PQ_HYBRID_IRONWOOD
+                        .intersect(&req)
+                        .map_err(|_| AddressGenerationError::NoSatisfiableReceiver);
+                } else if req.pq_hybrid_ironwood() == Require {
+                    return Err(AddressGenerationError::ReceiverTypeNotSupported(
+                        Typecode::PQ_HYBRID_IRONWOOD,
+                    ));
+                }
+
                 if req.orchard() == Require && !self.has_orchard() {
                     return Err(AddressGenerationError::ReceiverTypeNotSupported(
                         Typecode::ORCHARD,
@@ -2375,6 +2420,11 @@ impl UnifiedIncomingViewingKey {
     pub fn to_receiver_requirements(
         &self,
     ) -> Result<ReceiverRequirements, ReceiverRequirementError> {
+        #[cfg(feature = "hybrid-kem")]
+        if self.pq_hybrid_ironwood().is_some() {
+            return Ok(ReceiverRequirements::PQ_HYBRID_IRONWOOD);
+        }
+
         let orchard = if self.has_orchard() { Require } else { Omit };
         let sapling = if self.has_sapling() { Require } else { Omit };
         let p2pkh = if self.has_transparent() {

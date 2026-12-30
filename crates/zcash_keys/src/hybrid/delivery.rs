@@ -3,7 +3,7 @@
 mod encryption;
 mod kemeleon;
 pub mod tags;
-pub use encryption::{Candidate, Memo, NoteKey, Opened, encrypt};
+pub use encryption::{Candidate, EncryptionError, Memo, NoteKey, Opened, encrypt};
 
 #[cfg(feature = "test-dependencies")]
 pub use encryption::test_outgoing_key;
@@ -48,6 +48,17 @@ mod tests {
         let memo = [3; 512];
         let tag = tags::first_tag(&[4; 32], &to);
         let mut rng = rand_chacha::ChaCha12Rng::seed_from_u64(0);
+        let orchard_note =
+            Note::from_parts(note.recipient(), note.value(), rho, seed, NoteVersion::V2).unwrap();
+        assert!(matches!(
+            encrypt(&orchard_note, &memo, &to, &ovk, tag, &mut rng),
+            Err(EncryptionError::UnsupportedNoteVersion)
+        ));
+        let other = recipient.receiver_at(index + 1, Scope::External);
+        assert!(matches!(
+            encrypt(&note, &memo, &other, &ovk, tag, &mut rng),
+            Err(EncryptionError::RecipientMismatch)
+        ));
         let (output, payload, _) = encrypt(&note, &memo, &to, &ovk, tag, &mut rng).unwrap();
         let candidate = Candidate::new(&output, rho, &payload);
         let (address, kem) = incoming.derive(index);
