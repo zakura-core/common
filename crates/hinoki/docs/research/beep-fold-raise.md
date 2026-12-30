@@ -85,23 +85,35 @@ A stored device key has no field for a raise, and
 
 ## What the rule rests on
 
-`crates/hinoki/docs/research/lean/Fold15.lean` on the branch
-`research/hinoki-fold15` proves, for the fixture's size, the counting
-bound above, the separation of six DEEP samples, the finite list bound,
-the seven-weight batch composed with a fold, and the accounting of one
-fresh 15-bit work check. By its own scope note it does not cover:
+The Lean files under `crates/hinoki/docs/research/lean/` on the branch
+`research/hinoki-fold15-composition` are checked with no `sorry` and no
+axiom beyond the standard three. They prove, at the issue's fixture and
+at this key's size (`Fold15Key.lean`, lane degree 6,304):
 
-- the key's size (the file fixes lane degree 6,384, agreement 57,886 and
-  list 6,340);
+- the counting bound above, the separation of six DEEP samples outside a
+  set of mass 2^-250, the finite list bound, the seven-weight batch
+  composed with a fold, and the accounting of one fresh work check;
+- the same bound when the commitment fixes only some rows, with the
+  candidate lists fixed before the DEEP points for every challenge at
+  once (`Fold15Erasures.lean`);
+- one fold as three verifier messages with a state and a bound each, and
+  the link from the state after a fold to the state before the next
+  (`Fold15Rounds.lean`).
+
+They assume, as stated hypotheses, that an accepted opening is of a row
+defined when the root was fixed, and that each work word and challenge
+are fresh independent draws. They do not cover:
+
 - that the Rust field, normalizers, zero padding, row order and encoders
-  implement the modeled maps, and that each fold's output is the next
-  one's input;
+  implement the modeled maps;
+- chaining the four folds over adaptive Fiat–Shamir queries
+  ([issue #1155](https://github.com/zakura-core/common/issues/1155));
 - carrying the raised thresholds through the switch to the second tree
-  and into the first-tree query check;
-- composition under adaptive Fiat–Shamir queries
-  ([issue #1155](https://github.com/zakura-core/common/issues/1155)).
+  and into the first-tree query check.
 
 The 2×2 payment, the key switch and the Recovery keys keep one threshold
 until their sizes are worked out. By the same inequality the 2×2 key
 would reach 14 bits from 18, and the second levels 12 bits from 17 and
-16; none of these is argued in the file.
+16. None of these is argued in the files, and the 2×2 key is not a
+regeneration: its last fold draws five DEEP samples where the files
+argue six, and its list bound needs a different inequality.
