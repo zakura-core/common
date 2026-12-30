@@ -193,7 +193,13 @@ impl KeySwitchValidityKey {
     ) -> Result<Proof, String> {
         let fvk = witness.viewing_key();
         self.prove_circuit(
-            &KeySwitchValidity::new(fvk, extra, trapdoor, witness.notes()),
+            &KeySwitchValidity::new(
+                fvk,
+                extra,
+                trapdoor,
+                witness.one_time_key(),
+                witness.notes(),
+            ),
             &preimages::capture_validity(witness, commitment_preimage(fvk, extra, trapdoor))?,
             &columns(
                 &witness.instance(sighash),
@@ -328,7 +334,7 @@ mod tests {
         note_encryption::testing::fake_compact_action,
         pq_shielded::{
             KeySwitchOrchardWitness, OrchardRecoveryTree,
-            ironwood_joinsplit::tests::wallet::{SIGHASH, Wallet},
+            ironwood_joinsplit::tests::wallet::{REFUND, SIGHASH, Wallet},
         },
         value::{NoteValue, ValueSum},
     };
@@ -505,11 +511,11 @@ mod tests {
         assert!(!key.verify_validity(&honest.instance, &honest.commitment, &raw));
     }
 
-    /// A wallet with more notes than fit one JoinSplit, and one in the Orchard pool,
-    /// switches them all with one authorization.
+    /// A wallet with more notes than fit one JoinSplit, some of them of a one-time key, and
+    /// one in the Orchard pool, switches them all with one authorization.
     #[test]
     fn one_authorization_covers_every_proof_of_its_transaction() {
-        let mut wallet = Wallet::new();
+        let mut wallet = Wallet::new().with_one_time_key(REFUND);
         let witnesses: [Witness; 2] =
             [0, KEY_SWITCH_INPUTS].map(|first| wallet.witness_from(first));
         let (extra, trapdoor) = opening(&wallet.sk, &witnesses[0]);
@@ -628,7 +634,13 @@ mod tests {
             let (extra, trapdoor) = opening(&wallet.sk, witness);
             let preimage = commitment_preimage(&wallet.fvk, &extra, &trapdoor);
             Self {
-                circuit: KeySwitchValidity::new(&wallet.fvk, &extra, &trapdoor, witness.notes()),
+                circuit: KeySwitchValidity::new(
+                    &wallet.fvk,
+                    &extra,
+                    &trapdoor,
+                    witness.one_time_key(),
+                    witness.notes(),
+                ),
                 preimages: preimages::capture_validity(witness, preimage).unwrap(),
                 instance: witness.instance(SIGHASH),
                 commitment: KeyCommitment::derive(&wallet.fvk, &extra, &trapdoor),

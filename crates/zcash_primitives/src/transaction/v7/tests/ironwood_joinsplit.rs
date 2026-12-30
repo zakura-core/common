@@ -1118,7 +1118,8 @@ mod proofs {
         let inputs = [0, 1].map(|i| (notes[i], tree.path(i as u32, leaves[i]).unwrap()));
         let outputs = [1200, 0].map(|value| (address(&fvk), NoteValue::from_raw(value)));
         let witness =
-            JoinSplitWitness::<2>::new(fvk, tree.anchor(), inputs, outputs, &mut rng).unwrap();
+            JoinSplitWitness::<2>::new(fvk, None, tree.anchor(), inputs, outputs, &mut rng)
+                .unwrap();
 
         let (joinsplit, witness) =
             JoinSplit::encrypt(witness, [(None, [0; 512]); 2], &mut rng).unwrap();
@@ -1174,9 +1175,15 @@ mod proofs {
             });
             let outputs = [5200, 0].map(|value| (address(&new), NoteValue::from_raw(value)));
             let anchor = tree.anchor();
-            let witness =
-                JoinSplitWitness::<10, 2>::new(old.clone(), anchor, inputs, outputs, &mut rng)
-                    .unwrap();
+            let witness = JoinSplitWitness::<10, 2>::new(
+                old.clone(),
+                None,
+                anchor,
+                inputs,
+                outputs,
+                &mut rng,
+            )
+            .unwrap();
             let (joinsplit, witness) = JoinSplit::encrypt(witness, memos, &mut rng).unwrap();
             let extra = KeyCommitmentExtra::for_key_switch(&witness.nullifiers()[0]);
             let trapdoor = secrets.trapdoor_secret.trapdoor(&extra);
@@ -1283,7 +1290,8 @@ mod proofs {
         let inputs = [0, 1].map(|i| (notes[i], tree.path(i as u32, leaves[i]).unwrap()));
         let outputs = [4400, 0].map(|value| (address(&new), NoteValue::from_raw(value)));
         let anchor = tree.anchor();
-        let witness = JoinSplitWitness::<2>::new(new, anchor, inputs, outputs, &mut rng).unwrap();
+        let witness =
+            JoinSplitWitness::<2>::new(new, None, anchor, inputs, outputs, &mut rng).unwrap();
         let (joinsplit, witness) = JoinSplit::encrypt(witness, memos, &mut rng).unwrap();
         let effects = Effects::new(header(), fee, JoinSplitKind::Payment, vec![joinsplit]).unwrap();
         let sighash = effects.sighash();
@@ -1365,7 +1373,7 @@ mod proofs {
             let outputs = [value, 0].map(|value| (address(&fvk), NoteValue::from_raw(value)));
             let anchor = tree.anchor();
             let witness =
-                JoinSplitWitness::<2>::new(fvk.clone(), anchor, inputs, outputs, &mut *rng)
+                JoinSplitWitness::<2>::new(fvk.clone(), None, anchor, inputs, outputs, &mut *rng)
                     .unwrap();
             let (joinsplit, witness) =
                 JoinSplit::encrypt(witness, [(None, [0; 512]); 2], rng).unwrap();
@@ -1547,6 +1555,7 @@ mod proofs {
         let anchor = tree.anchor();
         let five = JoinSplitWitness::<5>::new(
             alice.clone(),
+            None,
             anchor,
             [0, 1, 2, 3, 4].map(input),
             [5000, 0, 0, 0, 0].map(|value| (address(&alice), NoteValue::from_raw(value))),
@@ -1555,6 +1564,7 @@ mod proofs {
         .unwrap();
         let two = JoinSplitWitness::<2>::new(
             bob.clone(),
+            None,
             anchor,
             [5, 6].map(input),
             [1200, 0].map(|value| (address(&bob), NoteValue::from_raw(value))),
