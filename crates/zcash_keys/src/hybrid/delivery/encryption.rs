@@ -155,7 +155,10 @@ pub fn encrypt(
     encrypt_with(note, memo, to, ovk, tag, || {
         let (ciphertext, ss) =
             mlkem1024::encapsulate(&(*to.encapsulation_key()).into(), rng.random());
-        (kemeleon::encode(ciphertext.as_slice(), rng), ss)
+        (
+            kemeleon::encode_standard(ciphertext.as_slice(), rng).to_vec(),
+            ss,
+        )
     })
 }
 
@@ -235,7 +238,7 @@ impl<'a> Candidate<'a> {
         kem: &MlKem1024KeyPair,
         to: &orchard::Address,
     ) -> Option<Opened> {
-        self.receive_with(ivk, kem, to, kemeleon::decode)
+        self.receive_with(ivk, kem, to, kemeleon::decode_standard)
     }
 
     pub(super) fn receive_with(

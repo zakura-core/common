@@ -1,5 +1,5 @@
-//! Time both formats through the same note delivery path.
-use super::Format;
+//! Time the original and both optimized formats through the same note delivery path.
+use super::{Format, baseline, encode_compact, encode_standard};
 use crate::hybrid::{
     HybridViewingKey,
     delivery::{Candidate, encryption::encrypt_with, tags},
@@ -16,15 +16,16 @@ use rand::{RngExt, SeedableRng};
 use rand_chacha::ChaCha12Rng;
 use std::{hint::black_box, println, time::Instant};
 
-const ROUNDS: u64 = 4;
+const ROUNDS: u64 = 3;
 const WARMUP: usize = 8;
-const SENDS_PER_ROUND: usize = 300;
-const MISSES_PER_ROUND: usize = 40;
+const SENDS_PER_ROUND: usize = 400;
+const MISSES_PER_ROUND: usize = 50;
 const WINDOWS: [usize; 3] = [10, 50, 100];
 
 #[derive(Default)]
 struct Samples {
     attempts: u64,
+    encode: Vec<u64>,
     send: Vec<u64>,
     hit: Vec<u64>,
     decode: Vec<u64>,
@@ -44,6 +45,7 @@ impl Samples {
             let mean = values.iter().sum::<u64>() as f64 / n as f64 / 1000.;
             println!("{name} {n} {median:.2} {p95:.2} {mean:.2}");
         };
+        row("encode_attempt", &mut self.encode);
         row("send", &mut self.send);
         row("hit", &mut self.hit);
         row("decode", &mut self.decode);
@@ -68,14 +70,38 @@ fn compare_delivery() {
     let tag = tags::first_tag(&[4; 32], to);
     let rho = Rho::from_bytes(&[1; 32]).unwrap();
     let mut cases = [
+        (Format::Baseline, Samples::default()),
         (Format::Standard, Samples::default()),
         (Format::Compact, Samples::default()),
     ];
     for round in 0..ROUNDS {
-        cases.reverse();
+        cases.rotate_left(1);
         for (format, samples) in &mut cases {
             let mut rng = ChaCha12Rng::seed_from_u64(5000 + round);
+            // Time one raw call separately. Use identical ciphertexts for all three
+            // cases and keep the measurement RNG independent of delivery retries.
+            let mut inputs = ChaCha12Rng::seed_from_u64(6000 + round);
+            let mut encoder = ChaCha12Rng::seed_from_u64(7000 + round);
             for i in 0..WARMUP + SENDS_PER_ROUND {
+                let (ct, _) =
+                    mlkem1024::encapsulate(&(*to.encapsulation_key()).into(), inputs.random());
+                let raw = black_box(ct.as_slice());
+                let start = Instant::now();
+                match format {
+                    Format::Baseline => {
+                        black_box(baseline::encode(raw, &mut encoder));
+                    }
+                    Format::Standard => {
+                        black_box(encode_standard(raw, &mut encoder));
+                    }
+                    Format::Compact => {
+                        black_box(encode_compact(raw, &mut encoder));
+                    }
+                }
+                if i >= WARMUP {
+                    samples.encode.push(start.elapsed().as_nanos() as u64);
+                }
+
                 let seed = RandomSeed::from_bytes(rng.random(), &rho).unwrap();
                 let note = Note::from_parts(
                     *to.ironwood(),
@@ -95,7 +121,9 @@ fn compare_delivery() {
                                 &(*to.encapsulation_key()).into(),
                                 rng.random(),
                             );
-                            if let Some(b) = format.attempt(ct.as_slice(), &mut rng) {
+                            if let Some(mut b) = format.attempt(ct.as_slice(), &mut rng) {
+                                // Only the delivery benchmark pads compact to the current wire length.
+                                b.resize(super::ENCODED_LEN, 0);
                                 break (b, ss);
                             }
                         }

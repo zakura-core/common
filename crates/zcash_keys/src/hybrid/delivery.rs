@@ -4,14 +4,14 @@
 //! The format is specified in `docs/hybrid-delivery.md` of zakura-core/wallet-libraries.
 //! The tests check this module against the vectors of that document.
 mod encryption;
-mod kemeleon;
+pub mod kemeleon;
 pub mod tags;
 pub use encryption::{Candidate, EncryptionError, Memo, NoteKey, Opened, encrypt};
 
 #[cfg(feature = "test-dependencies")]
 pub use encryption::test_outgoing_key;
 #[cfg(feature = "test-dependencies")]
-pub use kemeleon::decode as test_decode;
+pub use kemeleon::decode_standard as test_decode;
 
 #[cfg(test)]
 mod tests {
@@ -151,7 +151,7 @@ mod tests {
             // The input that the specification defines for these vectors.
             let encoded = core::array::from_fn(|i| ((i * i + 7 * i + 3) * (i / 256 + scale)) as u8);
             assert_eq!(
-                sha256(&kemeleon::decode(&encoded)),
+                sha256(&kemeleon::decode_standard(&encoded)),
                 bytes(&case["ciphertext_sha256"])
             );
         }
@@ -188,7 +188,7 @@ mod tests {
 
         // Each secret on the way to the note key.
         let (output, payload) = (published.output(), published.payload());
-        let ciphertext = kemeleon::decode(tags::split(&payload).0);
+        let ciphertext = kemeleon::decode_standard(tags::split(&payload).0);
         let ss = mlkem1024::decapsulate(kem.private_key(), &ciphertext.into());
         assert_eq!(ss, bytes::<32>(&expected["ss"]));
         let epk = output.ephemeral_key();

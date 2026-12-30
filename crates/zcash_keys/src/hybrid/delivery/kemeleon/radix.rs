@@ -1,37 +1,15 @@
 // Experimental fixed-point radix conversion. All limbs are little-endian.
 use super::{
-    BLOCK_LEN, COMPACT_LEN, COMPACT_VECTOR_LEN, DU, ENCODED_LEN, Format, N, Q, RAW_LEN,
-    RAW_VECTOR_LEN, bits, compress,
+    BLOCK_LEN, COMPACT_LEN, COMPACT_VECTOR_LEN, DU, ENCODED_LEN, N, Q, RAW_LEN, RAW_VECTOR_LEN,
+    bits, compress,
 };
-use alloc::vec::Vec;
-use num_bigint::BigUint;
-use std::sync::LazyLock;
 
-// Compute exact little-endian tables once, outside the timed loops.
 struct Split {
-    power: Vec<u64>,
-    quarter: Vec<u64>,
+    power: &'static [u64],
+    quarter: &'static [u64],
 }
 
-static SPLITS: LazyLock<[Split; 8]> = LazyLock::new(|| {
-    core::array::from_fn(|i| {
-        let power = BigUint::from(Q).pow(4 << i);
-        let bits = (power.bits() + 12).next_multiple_of(64);
-        let quarter = (BigUint::from(1u8) << (bits - 2)) / &power;
-        Split {
-            power: power.to_u64_digits(),
-            quarter: quarter.to_u64_digits(),
-        }
-    })
-});
-
-// Round 2^(input bits + fractional precision) / Q^n upward.
-fn reciprocal(n: u32, words: usize) -> Vec<u64> {
-    let den = BigUint::from(Q).pow(n);
-    (((BigUint::from(1u8) << (64 * words)) + &den - 1u8) / den).to_u64_digits()
-}
-static RECIP256: LazyLock<Vec<u64>> = LazyLock::new(|| reciprocal(256, 48 + 47));
-static RECIP1024: LazyLock<Vec<u64>> = LazyLock::new(|| reciprocal(1024, 188 + 188));
+include!(concat!(env!("OUT_DIR"), "/radix.rs"));
 
 // Only compute the requested limb window with two extra low limbs.
 // Omitted low products have total weight < 188^2 / 2^64 ulps.
@@ -104,11 +82,11 @@ fn tree(f: &[u64], out: &mut [u8]) {
         ($index:literal,$n:literal,$w:literal) => {{
             let mut p = [0u64; $w];
             let split = &SPLITS[$index];
-            product(f, &split.power, &mut p, $w - $n);
+            product(f, split.power, &mut p, $w - $n);
             let (lo, hi) = out.split_at_mut(out.len() / 2);
             tree(&upper::<$n>(&p[..$w]), lo);
             let mut h = upper::<$n>(f);
-            center(&mut h, &split.quarter, p[$w - 1] >> 63 != 0);
+            center(&mut h, split.quarter, p[$w - 1] >> 63 != 0);
             tree(&h, hi);
         }};
     }
@@ -156,24 +134,29 @@ fn convert<const W: usize, const P: usize>(input: &[u8], recip: &[u64], out: &mu
     }
 }
 
-pub(super) fn decode(b: &[u8; ENCODED_LEN], format: Format) -> [u8; RAW_LEN] {
+/// Decode an unpadded compact encoding. The three high filler bits are ignored.
+pub fn decode_compact(b: &[u8; COMPACT_LEN]) -> [u8; RAW_LEN] {
     let mut out = [0u8; RAW_LEN];
-    if matches!(format, Format::Compact) {
-        convert::<188, 188>(
-            &b[..COMPACT_VECTOR_LEN],
-            &RECIP1024,
-            &mut out[..RAW_VECTOR_LEN],
-            DU,
-        );
-        out[RAW_VECTOR_LEN..].copy_from_slice(&b[COMPACT_VECTOR_LEN..COMPACT_LEN]);
-    } else {
-        let mut dst = out.as_mut_slice();
-        for (i, block) in b.as_chunks::<BLOCK_LEN>().0.iter().enumerate() {
-            let d = bits(i);
-            let (poly, rest) = dst.split_at_mut(N * d as usize / 8);
-            convert::<48, 47>(block, &RECIP256, poly, d);
-            dst = rest;
-        }
+
+    convert::<188, 188>(
+        &b[..COMPACT_VECTOR_LEN],
+        RECIP1024,
+        &mut out[..RAW_VECTOR_LEN],
+        DU,
+    );
+    out[RAW_VECTOR_LEN..].copy_from_slice(&b[COMPACT_VECTOR_LEN..COMPACT_LEN]);
+    out
+}
+
+/// Decode any standard encoding, including random filler, to an ML-KEM-1024 ciphertext.
+pub fn decode_standard(b: &[u8; ENCODED_LEN]) -> [u8; RAW_LEN] {
+    let mut out = [0u8; RAW_LEN];
+    let mut dst = out.as_mut_slice();
+    for (i, block) in b.as_chunks::<BLOCK_LEN>().0.iter().enumerate() {
+        let d = bits(i);
+        let (poly, rest) = dst.split_at_mut(N * d as usize / 8);
+        convert::<48, 47>(block, RECIP256, poly, d);
+        dst = rest;
     }
     out
 }
@@ -185,7 +168,7 @@ fn join(d: &[u32], out: &mut [u64]) {
         return;
     }
     let half = d.len() / 2;
-    let pow = &SPLITS[half.ilog2() as usize - 2].power;
+    let pow = SPLITS[half.ilog2() as usize - 2].power;
     let mut hi = [0; 94];
     let hi = &mut hi[..pow.len()];
     join(&d[half..], hi);
@@ -193,13 +176,13 @@ fn join(d: &[u32], out: &mut [u64]) {
     product(hi, pow, out, 0);
 }
 
-pub(super) fn encode(digits: &[u32], size: usize, m: u128) -> Option<Vec<u8>> {
+pub(super) fn encode(digits: &[u32], b: &mut [u8], m: u128) -> Option<()> {
     let mut v = [0u64; 188];
-    if size == BLOCK_LEN {
+    if b.len() == BLOCK_LEN {
         join(digits, &mut v[..47]);
         product(
             &[m as u64, (m >> 64) as u64],
-            &SPLITS[6].power,
+            SPLITS[6].power,
             &mut v[..49],
             0,
         );
@@ -209,7 +192,6 @@ pub(super) fn encode(digits: &[u32], size: usize, m: u128) -> Option<Vec<u8>> {
     } else {
         join(digits, &mut v);
     }
-    let mut b = alloc::vec![0u8; size];
     for (w, dst) in v.iter().zip(b.rchunks_mut(8)) {
         let x = w.to_be_bytes();
         if x[..8 - dst.len()].iter().any(|&v| v != 0) {
@@ -217,5 +199,5 @@ pub(super) fn encode(digits: &[u32], size: usize, m: u128) -> Option<Vec<u8>> {
         }
         dst.copy_from_slice(&x[8 - dst.len()..]);
     }
-    Some(b)
+    Some(())
 }

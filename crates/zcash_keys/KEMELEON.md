@@ -1,19 +1,59 @@
 # Kemeleon delivery benchmark
 
-Compact would save **262 bytes per output** with a shorter wire format.
-In one desktop run, it added **16.11 µs** to the median tagged receive.
-The current wallet still sends 1,952 bytes including the tag.
+Optimized standard decoded a ciphertext **150.66× faster** than the original
+byte-at-a-time implementation in one Apple M5 Pro run. A tagged receive was
+**6.11× faster**. A scan decodes once per output, so trying more addresses
+reduces the share of time spent decoding.
 
-This benchmark compares optimized standard and compact ML-KEM-1024 ciphertext encodings
-from [Kemeleon draft 02, sections 4.3 and 5.1](https://www.ietf.org/archive/id/draft-irtf-cfrg-kemeleon-02.html#section-5.1).
-Both use experimental variable-time arithmetic that recursively splits and
-combines base-3329 digits. Only the tests compile these implementations.
-The wallet keeps its original codec.
+## Which codec runs
 
-[The delivery harness](src/hybrid/delivery/kemeleon/benchmark/delivery.rs)
-measures both formats through the same note encryption and receive functions.
-[The codec tests](src/hybrid/delivery/kemeleon/benchmark.rs) check the
-[radix conversion](src/hybrid/delivery/kemeleon/benchmark/radix.rs) separately.
+With `hybrid-delivery`, [note delivery](src/hybrid/delivery/encryption.rs)
+uses `encode_standard` and `decode_standard`. They keep the 1,920-byte encoding
+and the 32-byte tag. The [original implementation](src/hybrid/delivery/kemeleon/benchmark/baseline.rs)
+compiles only for tests. Both new codecs use the same [radix conversion](src/hybrid/delivery/kemeleon/radix.rs).
+The [build script](build.rs) computes its powers and reciprocals on the host.
+Targets need neither a runtime big-integer dependency for these tables nor
+first-use initialization.
+
+The [core APIs](src/hybrid/delivery/kemeleon.rs) also expose `encode_compact`
+and `decode_compact`. Compact uses 1,658 bytes. On rejection, discard the
+ciphertext and shared secret and encapsulate again. Only the benchmark pads
+compact to fit the current delivery path. A shorter wire format would save
+262 bytes per tagged output (13.4%).
+
+Both formats are variable-time experiments following
+[Kemeleon draft 02, sections 4.3 and 5.1](https://www.ietf.org/archive/id/draft-irtf-cfrg-kemeleon-02.html#section-5.1).
+The caller must know which format to decode. Every fixed-length input decodes,
+including random filler. Successful decoding alone does not authenticate a note.
+
+## Results
+
+Rust 1.97.1, release mode. Times are microseconds. Each speedup divides the
+original median by the corresponding optimized median.
+
+| Operation | Original | Standard | Speedup | Compact | Speedup |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Encode one attempt | 279.27 | 33.46 | 8.35× | 37.58 | 7.43× |
+| Decode | 1474.96 | 9.79 | 150.66× | 25.29 | 58.32× |
+| Send including retries | 448.56 | 193.71 | 2.32× | 204.31 | 2.20× |
+| Receive a tagged match | 1756.02 | 287.50 | 6.11× | 302.90 | 5.80× |
+| Miss across 10 addresses | 1881.67 | 413.44 | 4.55× | 427.71 | 4.40× |
+| Miss across 50 addresses | 3585.33 | 2124.29 | 1.69× | 2135.56 | 1.68× |
+| Miss across 100 addresses | 5793.04 | 4333.85 | 1.34× | 4339.85 | 1.33× |
+
+Compact required 2,069 encapsulations for 1,200 sends (58.0% acceptance).
+Original and standard each required 1,200. Mean send times were 463.14 µs
+for original, 195.36 µs for standard and 235.05 µs for compact.
+
+| 95th percentile | Original | Standard | Compact |
+| --- | ---: | ---: | ---: |
+| Encode one attempt | 434.71 | 39.54 | 39.33 |
+| Decode | 1496.67 | 10.04 | 25.67 |
+| Send including retries | 592.38 | 208.54 | 343.38 |
+| Receive a tagged match | 1782.79 | 306.08 | 321.50 |
+| Miss across 10 addresses | 1911.21 | 449.92 | 451.92 |
+| Miss across 50 addresses | 3640.79 | 2194.58 | 2182.83 |
+| Miss across 100 addresses | 5861.21 | 4417.04 | 4399.62 |
 
 ## Reproduction
 
@@ -23,42 +63,21 @@ Run from the workspace root with the pinned toolchain.
 cargo test --locked --release -p zakura-keys --features hybrid-delivery --lib kemeleon::benchmark:: -- --include-ignored --test-threads 1 --nocapture
 ```
 
-## Results
+The [harness](src/hybrid/delivery/kemeleon/benchmark/delivery.rs) rotates the
+three cases through each position over three rounds. Per case and round it
+discards eight warmups, measures 400 outputs and uses the first 50 for each
+miss window. That gives 1,200 outputs and 150 misses per window per case.
+The 95th percentile uses nearest rank.
 
-Apple M5 Pro, Rust 1.97.1, one release run. Times are microseconds per output.
+The standalone encoding measurement uses identical ciphertexts across cases
+and counts a rejected compact call as one attempt. Send measures the full
+delivery path including fresh encapsulations. All cases hash 1,952 bytes.
+Tagged receive includes reading and checking the tag and trying one key.
+Misses use a fresh candidate per window and reuse the decoded ciphertext
+across addresses. Measurements exclude address preparation, tag index search,
+private information retrieval, database access and proof generation.
 
-| Operation | Standard median | Compact median | Standard p95 | Compact p95 |
-| --- | ---: | ---: | ---: | ---: |
-| Send | 191.98 | 202.60 | 202.00 | 339.46 |
-| Receive a tagged match | 288.27 | 304.38 | 300.54 | 317.29 |
-| Decode only | 10.25 | 26.33 | 10.50 | 26.62 |
-| Miss across 10 addresses | 417.69 | 431.17 | 446.46 | 435.86 |
-| Miss across 50 addresses | 2107.08 | 2120.23 | 2164.92 | 2198.25 |
-| Miss across 100 addresses | 4324.44 | 4340.50 | 4378.17 | 4346.93 |
-
-Compact took 2,024 encapsulations for 1,200 sends (59.3% acceptance).
-Standard took 1,200. Fresh encapsulation after rejection raises compact
-send latency, particularly at the 95th percentile. Mean send time was
-231.77 µs for compact and 193.30 µs for standard.
-
-Compact encodes a ciphertext in 1,658 bytes versus 1,920. Including the
-32-byte tag, the potential saving is 262 of 1,952 bytes (13.4%).
-This benchmark pads compact outputs to the existing payload size so both
-paths hash the same number of bytes. Real savings require a wire change.
-
-## Method
-
-The benchmark alternates format order across four rounds. Each round discards
-eight warmup outputs per format, then measures 300 sends, matched receipts
-and decodes. The first 40 measured outputs also exercise each miss window.
-That gives 1,200 outputs and 160 misses per window for each format.
-The p95 uses nearest rank. Each receive prepares a fresh candidate. A tagged
-match reads and checks the tag and tries one key. A miss tries every address
-in the window, decoding the ciphertext once. Address keys are prepared before
-timing. Times exclude searching a tag index, private information retrieval,
-database access and proof generation. These measurements cover one desktop
-CPU and do not predict mobile performance.
-
-Tests compare the standard codec with the existing implementation and check
-compact conversion against exact integer arithmetic at carry boundaries.
-Local round trips do not demonstrate independent interoperability.
+Tests compare standard against the original implementation and existing
+delivery vectors. Compact checks include exact integer comparisons, carry
+boundaries, a locally calculated known answer and round trips. Independent
+compact interoperability and mobile performance remain unverified.
