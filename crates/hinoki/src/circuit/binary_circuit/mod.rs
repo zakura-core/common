@@ -2823,6 +2823,7 @@ impl BinaryCircuitBuilder {
     /// Without any calls the verifier retains its ordinary forward evaluation.
     /// A block of 2^31 wires or more makes [`Self::build`] return an error.
     pub fn projection_boundary(&mut self) {
+        self.log_step(repeated_parts::BOUNDARY);
         // A block that does not fit stays open, so `build` fails on it too.
         let _ = self.end_block();
     }
