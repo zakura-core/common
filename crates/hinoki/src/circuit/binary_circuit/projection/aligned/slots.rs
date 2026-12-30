@@ -3,7 +3,7 @@
 use super::super::transpose;
 use super::{Components, F, Plan, ProductSum, Table, Template, Templates, Weights};
 use crate::circuit::binary_circuit::{Bits, NO_ALIGNED_GROUP};
-use crate::multicore::prelude::*;
+use crate::multicore::{TheBestReduce, prelude::*};
 use std::ops::Range;
 
 const LANES_PER_BYTE: usize = u8::BITS as usize;
@@ -224,7 +224,12 @@ enum Patterns<'a> {
 struct GroupPatterns<'a, const N: usize> {
     // The scales of the lanes of each byte of a slot.
     lanes: &'a [[[F; N]; LANES_PER_BYTE]],
-    // For each of the three sums, a table for each byte of a slot.
+    // Whether each pair of blocks lies in one slot. Then a byte of a slot
+    // has one table: its blocks are all even or all odd, and the components
+    // they have by their own byte are those that the other byte of the pair
+    // has by the byte of its pair. Otherwise there is a table of each of the
+    // three sums for each byte.
+    paired_in_slot: bool,
     buckets: Vec<[Components<N>; BYTE_PATTERNS]>,
 }
 
@@ -238,12 +243,12 @@ impl BytePatterns<'_> {
         }
     }
 
-    /// Add to each of the three `sums`, for each witness byte, the weights
-    /// of its blocks with their rows bound by `low`.
-    pub(crate) fn add_bound(&self, low: &[F; LANES_PER_BYTE], sums: &mut [Vec<F>; 3]) {
+    /// The three sums for each witness byte, with the rows of a block bound
+    /// by `low`.
+    pub(crate) fn bound(&self, low: &[F; LANES_PER_BYTE]) -> [Vec<F>; 3] {
         match &self.0 {
-            Patterns::Ordinary(groups) => groups.iter().for_each(|g| g.add_bound(low, sums)),
-            Patterns::Layered(groups) => groups.iter().for_each(|g| g.add_bound(low, sums)),
+            Patterns::Ordinary(groups) => GroupPatterns::bound(groups, low),
+            Patterns::Layered(groups) => GroupPatterns::bound(groups, low),
         }
     }
 }
@@ -252,7 +257,12 @@ impl<const N: usize> GroupPatterns<'_, N> {
     fn add_bit_sums(&self, sums: &mut [[F; LANES_PER_BYTE]]) {
         let bytes = self.lanes.len();
         // The even and the odd blocks, and not the pairs.
-        for (i, bucket) in self.buckets.iter().take(2 * bytes).enumerate() {
+        let own = if self.paired_in_slot {
+            bytes
+        } else {
+            2 * bytes
+        };
+        for (i, bucket) in self.buckets.iter().take(own).enumerate() {
             let mut by_bit = [Components([F::ZERO; N]); LANES_PER_BYTE];
             for (byte, &component) in bucket.iter().enumerate() {
                 if component.0 != [F::ZERO; N] {
@@ -271,11 +281,27 @@ impl<const N: usize> GroupPatterns<'_, N> {
         }
     }
 
+    fn bound(groups: &[Self], low: &[F; LANES_PER_BYTE]) -> [Vec<F>; 3] {
+        let empty = || std::array::from_fn(|_| vec![F::ZERO; BYTE_PATTERNS]);
+        groups
+            .into_par_iter()
+            .map(|group| {
+                let mut sums = empty();
+                group.add_bound(low, &mut sums);
+                sums
+            })
+            .the_best_reduce(empty, |mut a, b| {
+                for (a, b) in a.iter_mut().zip(b) {
+                    for (a, b) in a.iter_mut().zip(b) {
+                        *a += b;
+                    }
+                }
+                a
+            })
+    }
+
     fn add_bound(&self, low: &[F; LANES_PER_BYTE], sums: &mut [Vec<F>; 3]) {
         let bytes = self.lanes.len();
-        if self.buckets.is_empty() {
-            return;
-        }
         let scales: Vec<[F; N]> = (self.lanes.iter())
             .map(|lanes| {
                 let mut sums: [ProductSum; N] = std::array::from_fn(|_| ProductSum::default());
@@ -287,13 +313,19 @@ impl<const N: usize> GroupPatterns<'_, N> {
                 sums.map(ProductSum::sum)
             })
             .collect();
-        for (sums, buckets) in sums.iter_mut().zip(self.buckets.chunks(bytes)) {
-            for (bucket, scale) in buckets.iter().zip(&scales) {
-                for (sum, component) in sums.iter_mut().zip(bucket) {
-                    if component.0 != [F::ZERO; N] {
-                        *sum += component.scaled(scale);
-                    }
+        let mut add = |sum: usize, bucket: &[Components<N>; BYTE_PATTERNS], scale: &[F; N]| {
+            for (sum, component) in sums[sum].iter_mut().zip(bucket) {
+                if component.0 != [F::ZERO; N] {
+                    *sum += component.scaled(scale);
                 }
+            }
+        };
+        for (i, bucket) in self.buckets.iter().enumerate() {
+            if self.paired_in_slot {
+                add(i % 2, bucket, &scales[i]);
+                add(2, bucket, &scales[i ^ 1]);
+            } else {
+                add(i / bytes, bucket, &scales[i % bytes]);
             }
         }
     }
@@ -442,50 +474,37 @@ impl Shared {
         address: &impl Fn(usize) -> usize,
         witness: &(impl Fn(usize) -> u8 + Sync),
     ) -> Vec<GroupPatterns<'a, N>> {
-        const SLOTS_PER_TASK: usize = 1 << 14;
         let layout = plan.alignment.as_ref().unwrap();
+        // A group is a task: the groups differ less in their work than in
+        // their slots, since the widest have the fewest.
         let tasks: Vec<_> = layout
             .groups
             .iter()
             .zip(templates)
-            .enumerate()
-            .flat_map(|(group, (&id, template))| {
+            .map(|(&id, template)| {
                 let slots = &plan.blocks[id].slots;
                 let first = address(slots.start) / LANES_PER_BYTE;
-                let bytes = template.scales.len() / LANES_PER_BYTE;
-                template.components[1..1 + slots.len()]
-                    .chunks(SLOTS_PER_TASK)
-                    .enumerate()
-                    .map(move |(task, components)| {
-                        (
-                            group,
-                            first + task * SLOTS_PER_TASK * bytes,
-                            bytes,
-                            components,
-                        )
-                    })
+                (first, template, &template.components[1..1 + slots.len()])
             })
             .collect();
         let zero = [Components([F::ZERO; N]); BYTE_PATTERNS];
-        let buckets: Vec<_> = tasks
+        tasks
             .into_par_iter()
-            .map(|(group, first, bytes, components)| {
-                let mut buckets = vec![zero; 3 * bytes];
-                if first.is_multiple_of(2) && bytes.is_multiple_of(2) {
-                    // Each pair of blocks lies in one slot, so the components
-                    // that a block has by its own byte are those the other
-                    // block of its pair has by that byte.
+            .map(|(first, template, components)| {
+                let (lanes, _) = template.scales.as_chunks();
+                let bytes = lanes.len();
+                let paired_in_slot = first.is_multiple_of(2) && bytes.is_multiple_of(2);
+                let buckets = if paired_in_slot {
+                    let mut buckets = vec![zero; bytes];
                     for (slot, &component) in components.iter().enumerate() {
                         let start = first + slot * bytes;
-                        for i in 0..bytes {
-                            buckets[(i % 2) * bytes + i][usize::from(witness(start + i))] +=
-                                component;
+                        for (i, bucket) in buckets.iter_mut().enumerate() {
+                            bucket[usize::from(witness(start + i))] += component;
                         }
                     }
-                    for i in 0..bytes {
-                        buckets[2 * bytes + (i ^ 1)] = buckets[(i % 2) * bytes + i];
-                    }
+                    buckets
                 } else {
+                    let mut buckets = vec![zero; 3 * bytes];
                     for (slot, &component) in components.iter().enumerate() {
                         let start = first + slot * bytes;
                         for i in 0..bytes {
@@ -495,30 +514,15 @@ impl Shared {
                             buckets[2 * bytes + i][usize::from(witness(block ^ 1))] += component;
                         }
                     }
+                    buckets
+                };
+                GroupPatterns {
+                    lanes,
+                    paired_in_slot,
+                    buckets,
                 }
-                (group, buckets)
             })
-            .collect();
-        let mut groups: Vec<_> = templates
-            .iter()
-            .map(|template| GroupPatterns {
-                lanes: template.scales.as_chunks().0,
-                buckets: Vec::new(),
-            })
-            .collect();
-        for (group, buckets) in buckets {
-            let sums = &mut groups[group].buckets;
-            if sums.is_empty() {
-                *sums = buckets;
-            } else {
-                for (sums, bucket) in sums.iter_mut().zip(buckets) {
-                    for (sum, component) in sums.iter_mut().zip(bucket) {
-                        *sum += component;
-                    }
-                }
-            }
-        }
-        groups
+            .collect()
     }
 
     // Packed address = base + width * local_slot + lane. The low row

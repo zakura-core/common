@@ -247,6 +247,8 @@ fn bit_sumcheck_dense(
             && let Some((projection, _)) = prepared.take()
         {
             let low = equality_table(&point);
+            // The tables' sums for this round, if the other tables have theirs.
+            let summed = prefetched_coeffs.is_some();
             let folded = projection.with(&low, |range, scale, write| {
                 let scaled: Vec<_> = low.iter().map(|&weight| weight * scale).collect();
                 let lookup = BitLinearMap::new(&scaled);
@@ -263,14 +265,17 @@ fn bit_sumcheck_dense(
                             let (blocks, _) = bytes.as_chunks::<2>();
                             values.extend(blocks.iter().map(|block| lookup.at(0, block)));
                         }
-                        (row_weights, columns, RowWitness::Dense(values))
+                        let sums =
+                            summed.then(|| binary_field::sumcheck_dot_round(&values, &row_weights));
+                        (row_weights, columns, values, sums)
                     })
                     .collect::<Vec<_>>()
             });
-            for (row_weights, column_weights, values) in folded {
-                if let Some(coefficients) = &mut prefetched_coeffs {
-                    *coefficients = sum_pair(*coefficients, values.round(&row_weights));
+            for (row_weights, column_weights, values, sums) in folded {
+                if let Some((coefficients, sums)) = prefetched_coeffs.as_mut().zip(sums) {
+                    *coefficients = sum_pair(*coefficients, sums);
                 }
+                let values = RowWitness::Dense(values);
                 rows.push(row_weights);
                 columns.push(column_weights);
                 combined.push(values);
@@ -633,12 +638,14 @@ fn paired_round(patterns: &ProjectedPatterns<'_>, point: &[F]) -> [F; 2] {
         .try_into()
         .unwrap_or_else(|_| unreachable!("a challenge for each packed round"));
     let values = BitLinearMap::new(&eq).into_first_table();
-    let mut bound = patterns
-        .paired
-        .each_ref()
-        .map(|sums| sums.iter().map(|sums| dot(sums, &eq)).collect::<Vec<_>>());
-    if let Some(shared) = &patterns.shared {
-        shared.add_bound(&eq, &mut bound);
+    let mut bound = match &patterns.shared {
+        Some(shared) => shared.bound(&eq),
+        None => core::array::from_fn(|_| vec![F::ZERO; BYTE_PATTERNS]),
+    };
+    for (bound, sums) in bound.iter_mut().zip(&patterns.paired) {
+        for (bound, sums) in bound.iter_mut().zip(sums) {
+            *bound += dot(sums, &eq);
+        }
     }
     let [even, odd, other] = &bound;
     let mut endpoint = ProductSum::default();
