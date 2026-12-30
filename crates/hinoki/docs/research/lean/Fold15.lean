@@ -2,7 +2,7 @@
 Fold15 • standalone Lean 4.24.0 • Std only
 Run lean -DwarningAsError=true Fold15.lean
 
-Start with Fold15.scalarFold15. Fix a pre-DEEP history, the received
+Start with Fold15.batchedFold15. Fix a pre-DEEP history, the received
 rows, the input dot product and the evaluation domain. For each possible
 challenge filter all messages by row agreement. The proof constructs one
 exceptional set of six-sample blocks with mass at most 2^-250. Outside
@@ -24,8 +24,8 @@ Scope and external obligations
   of size 2^128, distinct row points, nonzero normalizers, and an exhaustive
   duplicate-free message universe as inputs.
 * Prove the Rust field, normalizer construction, padding and optimized
-  encoders implement these maps. Connect the concrete batched state to
-  the seven residuals, successive inputs and tree switch.
+  encoders implement these maps. Connect the concrete Rust state to
+  the modeled batched equation, successive inputs and tree switch.
 * The work inequalities use independent, fresh trial draws. The abstract
   trials lemma does not prove Fiat-Shamir composition or oracle accounting.
   This file makes no whole-proof soundness or deployment claim.
@@ -1562,4 +1562,199 @@ theorem batchAll (dom : List K) (nd : dom.Nodup) (sz : dom.length = q)
   rw [len] at b
   exact b
 #print axioms batchAll
+end Fold15
+namespace Fold15
+open Lean.Grind Adaptive AgreementLoss
+variable {I K : Type} [Field K] [IsCharP K 2]
+abbrev Equation (I K : Type) := (I → K) × K
+
+def combine : List (Equation I K) → List K → Equation I K
+  | e::es,g::gs =>
+    let rest := combine es gs
+    (lin rest.1 e.1 g, rest.2 + g*e.2)
+  | _,_ => (fun _ => 0,0)
+
+def discrepancy (is : List I) (u : I → K) (e : Equation I K) :=
+  dot u e.1 is - e.2
+
+theorem dotRight (u v w : I → K) (s : K) (is : List I) :
+    dot u (lin v w s) is = dot u v is + s*dot u w is := by
+  induction is with
+  | nil => simp [dot]; grind
+  | cons i is ih =>
+    simp only [dot,ih]
+    unfold lin
+    grind
+
+theorem combineEq (is : List I) (u : I → K) (es : List (Equation I K)) (gs : List K) :
+    discrepancy is u (combine es gs) = inner (es.map (discrepancy is u)) gs := by
+  have zero : dot u (fun _ => 0) is = 0 := by
+    induction is with
+    | nil => rfl
+    | cons i is ih => rw [dot,ih]; grind
+  induction es generalizing gs with
+  | nil => cases gs <;> simp [combine,inner,discrepancy,zero] <;> grind
+  | cons e es ih =>
+    cases gs with
+    | nil => simp [combine,inner,discrepancy,zero]; grind
+    | cons g gs =>
+      have eq := ih gs
+      simp only [List.map_cons,inner,combine,discrepancy,dotRight] at eq ⊢
+      grind
+
+noncomputable def faulty (is : List I) (es : List (Equation I K)) (u : I → K) : Bool := by
+  classical
+  exact decide (∃ e ∈ es, discrepancy is u e ≠ 0)
+
+noncomputable def batchBad (is : List I) (es : List (Equation I K))
+    (cs : List (I → K)) (gs : List K) :=
+  ((cs.filter (faulty is es)).map (fun u => es.map (discrepancy is u))).any
+    (fun d => cancels d gs)
+
+theorem batchBudget (is : List I) (es : List (Equation I K)) (len : es.length = 7)
+    (cs : List (I → K)) (cap : cs.length ≤ L)
+    (dom : List K) (nd : dom.Nodup) (sz : dom.length = q) :
+    q * sumN (tuples dom 7) (fun gs => bit (batchBad is es cs gs)) ≤ 2^13*q^7 := by
+  classical
+  unfold batchBad
+  apply batchAll dom nd sz
+  · rw [List.length_map]
+    exact Nat.le_trans (List.length_filter_le _ _) cap
+  intro d hd
+  obtain ⟨u,hu,rfl⟩ := List.mem_map.mp hd
+  have h := (List.mem_filter.mp hu).2
+  unfold faulty at h
+  obtain ⟨e,he,nz⟩ := _root_.of_decide_eq_true h
+  exact ⟨by rw [List.length_map,len],_,List.mem_map.mpr ⟨e,he,rfl⟩,nz⟩
+
+theorem unbatch (is : List I) (es : List (Equation I K)) (cs : List (I → K))
+    (gs : List K) (good : batchBad is es cs gs = false)
+    (u : I → K) (mem : u ∈ cs) (ok : dot u (combine es gs).1 is = (combine es gs).2) :
+    ∀ e ∈ es, dot u e.1 is = e.2 := by
+  classical
+  intro e he
+  apply Classical.byContradiction
+  intro ne
+  have err : faulty is es u = true := by
+    unfold faulty
+    apply _root_.decide_eq_true
+    exact ⟨e,he,by unfold discrepancy; grind⟩
+  have fail : batchBad is es cs gs = true := by
+    apply List.any_eq_true.mpr
+    refine ⟨_,List.mem_map.mpr ⟨u,List.mem_filter.mpr ⟨mem,err⟩,rfl⟩,?_⟩
+    change cancels (es.map (discrepancy is u)) gs = true
+    unfold cancels
+    rw [decide_eq_true_eq,← combineEq,discrepancy,ok]
+    grind
+  simp [good] at fail
+#print axioms unbatch
+
+def equations (w d : I → K) (target constant square x : K)
+    (deep : Fin 6 → I → K) (responses diff : Fin 6 → K) : List (Equation I K) :=
+  (lin w d x,roundClaim constant target square x) ::
+    (List.finRange 6).map (fun i => (deep i,lin responses diff x i))
+
+/-- Single interactive transition including the post-challenge batch.
+Quantifier order matters. The DEEP exception set is fixed first. After
+all seven claims are fixed at x, the batch exception is measured over
+ordered weight tuples. Successful fold values exclude those exceptions.
+The candidate may vary with the entire weight tuple. -/
+theorem batchedFold15 (N W lanes : Nat) (code deep : List K)
+    (geometry : geometry5 N W lanes deep.length)
+    (nc : ∀ c ∈ code, c ≠ 0) (depth : code.length = 13) (np : ∀ c ∈ deep, c ≠ 0)
+    (dom : List K) (nd : dom.Nodup) (sz : dom.length = q) (all : ∀ x, x ∈ dom)
+    (messages : List (Fin N → K)) (uniq : messages.Nodup) (full : ∀ u, u ∈ messages)
+    (rs : List K) (nr : rs.length = n) (dr : rs.Nodup)
+    (recv delta : K → Fin W → K) (w d : Fin N → K) (target : K)
+    (j : Nat) (hj : j < 4) :
+    let is := List.finRange N
+    let hit := nearRow N W code (fun x r => lin (recv r) (delta r) x)
+    ∃ bad : List K → Bool, sumN (tuples dom 6) (fun s => bit (bad s)) * 2^250 ≤ q^6 ∧
+    ∀ s ∈ tuples dom 6, bad s = false → ∃ len : s.length = 6,
+    ∀ (responses diff : Fin 6 → K) (constant square : K),
+    let eqs := fun x => equations w d target constant square x
+      (samples (scalar N deep lanes) s len) responses diff
+    ∃ batchError : K → List K → Bool,
+      (∀ x, q * sumN (tuples dom 7) (fun gs => bit (batchError x gs)) ≤ 2^13*q^7) ∧
+    ∀ (xs : List K) (_ : xs.Nodup) (cand : K → Fin N → K) (weights : K → List K),
+    (∀ z ∈ xs, batchError z (weights z) = false) →
+    (∀ z ∈ xs, dot (cand z) (combine (eqs z) (weights z)).1 is =
+      (combine (eqs z) (weights z)).2) →
+    (∀ z ∈ xs, a+(j+1)*64 ≤ sumN rs (fun r => bit (hit z (cand z) r))) →
+    (¬ ∃ f : K → Fin N → K,
+      (dot (f 0) (lin w d 0) is + dot (f 1) (lin w d 1) is = target) ∧
+      a+j*64 ≤ sumN rs (fun r => bit (hit 0 (f 0) r && hit 1 (f 1) r))) →
+    xs.length ≤ 7175 ∧ (xs.length+2*L)*q ≤ 2^15*q := by
+  intro is hit
+  let cs := fun x => messages.filter (fun u => decide (a ≤ sumN rs (fun r => bit (hit x u r))))
+  have near : ∀ x, ∀ u ∈ cs x, a ≤ sumN rs (fun r => bit (hit x u r)) :=
+    fun _ _ hu => of_decide_eq_true (List.mem_filter.mp hu).2
+  have sep := scalarSeparation N W lanes code deep geometry nc depth np dom nd sz all cs
+    rs nr dr (fun x r => lin (recv r) (delta r) x) (fun x => uniq.filter _) near
+
+  obtain ⟨bad,mass,step⟩ := scalarFold15 N W lanes code deep geometry nc depth np
+    dom nd sz all messages uniq full rs nr dr recv delta w d target j hj
+  refine ⟨bad,mass,?_⟩
+  intro s hs good
+  obtain ⟨len,bound⟩ := step s hs good
+  refine ⟨len,?_⟩
+  intro responses diff constant square eqs
+  refine ⟨fun z => batchBad is (eqs z) (cs z),?_,?_⟩
+  · intro z
+    exact batchBudget is (eqs z) (by simp [eqs,equations]) (cs z) (sep.1 z) dom nd sz
+  intro xs nodup cand weights clean ok cross noPrior
+  have valid (z : K) (hz : z ∈ xs) :=
+    unbatch is (eqs z) (cs z) (weights z) (clean z hz) (cand z)
+      (List.mem_filter.mpr ⟨full _,_root_.decide_eq_true
+        (Nat.le_trans (Nat.le_add_right _ _) (cross z hz))⟩) (ok z hz)
+  apply bound responses diff constant square xs nodup cand _ _ cross noPrior
+  · intro z hz
+    funext i
+    have hi : i ∈ List.finRange 6 := by
+      apply List.mem_iff_get.mpr
+      refine ⟨⟨i.val,by simp⟩,?_⟩
+      apply Fin.ext
+      simp
+    exact valid z hz ((samples (scalar N deep lanes) s len i),lin responses diff z i)
+      (List.mem_cons.mpr (.inr (List.mem_map.mpr ⟨i,hi,rfl⟩)))
+  · intro z hz
+    exact valid z hz (lin w d z,roundClaim constant target square z) (by simp [eqs,equations])
+#print axioms batchedFold15
+end Fold15
+
+namespace Fold15
+open Adaptive AgreementLoss
+/-- Uniform product of a work word and a challenge. The count on the
+left is the number of pairs passing both checks. -/
+theorem gateCount {U V : Type} (work : List U) (draw : List V)
+    (pass : U → Bool) (err : V → Bool) :
+    ((pairs work draw).filter (fun p => pass p.1 && err p.2)).length =
+      (work.filter pass).length * (draw.filter err).length := by
+  induction work with
+  | nil => simp [pairs]
+  | cons u us ih =>
+    unfold pairs at *
+    rw [List.flatMap_cons,List.filter_append,List.length_append,ih,List.filter_map,List.length_map]
+    have empty : draw.filter (fun _ => false) = [] := by simp [List.eq_nil_iff_forall_not_mem]
+    cases h : pass u <;> simp [Function.comp_def,h,empty,Nat.add_mul,Nat.add_comm]
+
+theorem fresh15 {U V : Type} (work : List U) (draw : List V)
+    (pass : U → Bool) (err : V → Bool)
+    (word : work.length = 2^64) (gate : (work.filter pass).length ≤ 2^49)
+    (field : draw.length = q) (exceptions : (draw.filter err).length ≤ 7175+2*L) :
+    q * ((pairs work draw).filter (fun p => pass p.1 && err p.2)).length ≤
+      (pairs work draw).length := by
+  rw [gateCount,pairSize,word,field]
+  exact Nat.le_trans (Nat.mul_le_mul_left q (Nat.mul_le_mul gate exceptions)) (by decide)
+
+theorem freshBatch {U V : Type} (work : List U) (draw : List V)
+    (pass : U → Bool) (err : V → Bool)
+    (word : work.length = 2^64) (gate : (work.filter pass).length ≤ 2^51)
+    (field : draw.length = q^7) (exceptions : q*(draw.filter err).length ≤ 2^13*q^7) :
+    q * ((pairs work draw).filter (fun p => pass p.1 && err p.2)).length ≤
+      (pairs work draw).length := by
+  rw [gateCount,pairSize,word,field,Nat.mul_left_comm]
+  exact Nat.le_trans (Nat.mul_le_mul gate exceptions) (by decide)
+#print axioms fresh15
+#print axioms freshBatch
 end Fold15
