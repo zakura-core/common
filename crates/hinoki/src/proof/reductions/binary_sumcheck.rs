@@ -211,13 +211,10 @@ fn project_layers<'a>(
             .map(|p| BindingWeights::new(p, &mut exchange.transcript));
         let (binary, target) = grouped_claim(
             circuit,
-            &gates,
-            &product_weights,
-            scale,
-            layer,
+            (&gates, &product_weights, scale),
+            (layer, hidden.as_ref()),
             bindings,
             target,
-            hidden.as_ref(),
         )?;
         let mut claim = SumClaimGf::deferred(binary, target);
         claim.mask_weights = mask_weights;
@@ -350,17 +347,15 @@ fn reduce_layer(
 }
 
 /// Project a single temporary layer through the shared blocks. The weights of
-/// the gates and products carry `scale`.
+/// the gates and products carry `scale`. The prover has the layer's weights,
+/// which were made from them.
 #[cfg(feature = "std")]
 fn grouped_claim<'a>(
     circuit: &MaskedCircuit<'a>,
-    gates: &GateWeights,
-    product_weights: &GateWeights,
-    scale: Gf,
-    layer: LayerChallenge,
+    (gates, product_weights, scale): (&GateWeights, &GateWeights, Gf),
+    (layer, weights): (LayerChallenge, Option<&TemporaryWeights>),
     bindings: Option<BindingWeights<'a>>,
     mut target: Gf,
-    weights: Option<&TemporaryWeights>,
 ) -> Option<(BinaryWeights<'a>, Gf)> {
     let q = GateWeights::factored(&layer.coords);
     let rho = layer.rho;
