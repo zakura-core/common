@@ -164,8 +164,14 @@ pub fn decode_standard(b: &[u8; ENCODED_LEN]) -> [u8; RAW_LEN] {
 
 // Recombine integer halves exactly, using the same precomputed powers.
 fn join(d: &[u32], out: &mut [u64]) {
-    if d.len() == 4 {
-        out[0] = d.iter().rev().fold(0, |a, &x| a * Q as u64 + x as u64);
+    // Eight base-Q digits fit in 96 bits, so the smallest split needs no scratch space.
+    if d.len() == 8 {
+        let value = d
+            .iter()
+            .rev()
+            .fold(0u128, |a, &x| a * u128::from(Q) + u128::from(x));
+        out[0] = value as u64;
+        out[1] = (value >> 64) as u64;
         return;
     }
     let half = d.len() / 2;

@@ -144,3 +144,20 @@ fn compact_rejects_a_zero_suffix_coefficient() {
     assert!(encode_compact(&ct, &mut rng).is_none());
     assert!(encode_compact(&ct, &mut ChaCha12Rng::seed_from_u64(0)).is_some());
 }
+
+#[test]
+fn compact_reads_each_packed_bit_in_order() {
+    fn check<const D: usize>() {
+        // A single set bit exercises every boundary in an eight-coefficient group.
+        let mut bytes = [0; D];
+        for bit in 0..8 * D {
+            bytes[bit / 8] = 1 << (bit % 8);
+
+            let expected = (0..8).map(|i| if i == bit / D { 1 << (bit % D) } else { 0 });
+            assert!(super::coefficients::<D>(&bytes).eq(expected));
+            bytes[bit / 8] = 0;
+        }
+    }
+    check::<{ DU as usize }>();
+    check::<{ DV as usize }>();
+}
