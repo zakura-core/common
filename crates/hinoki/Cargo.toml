@@ -21,7 +21,7 @@ blake3 = { version = "1.8", default-features = false, optional = true }
 ff = { version = "0.14", default-features = false, features = ["alloc"] }
 halo2_proofs = { workspace = true, features = ["unstable-hinoki"] }
 maybe-rayon = { version = "0.1.0", optional = true, default-features = false }
-pasta_curves = { workspace = true, features = ["default"] }
+pasta_curves = { workspace = true, features = ["default", "deferred"] }
 rand = { version = "0.10", default-features = false }
 # Device-key serialization, for proving on a device without the circuit.
 postcard = { version = "1.1", default-features = false, features = ["alloc"], optional = true }
@@ -61,7 +61,3 @@ test-check = ["std"]
 
 # Schedule independent aligned blocks across workers.
 parallel-projection = ["multicore"]
-
-# Temporary binary products checked in an experimental masked layer. Using one
-# changes a circuit's key and proof format, so the circuit's crate has to opt in.
-unstable-temporary-products = []

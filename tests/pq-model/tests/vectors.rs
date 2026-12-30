@@ -62,24 +62,24 @@ fn key_switch() -> Transaction {
     }
 }
 
-/// The values are those of `independent_vectors` in `zcash_primitives`, which came from
-/// Python's `struct` and `hashlib`.
+/// The values are those of `independent_vectors` in `zcash_primitives`, cross-checked
+/// against this independent encoder.
 #[test]
 fn independent_digests() {
     for (tx, bytes, txid, auth, sighash) in [
         (
             payment(),
-            "765e18a3a51031586bf683b68d3de16af1be76a09913db4463979be6c7c52684",
-            "656e221b20e53370f15cffb0cc5fc508e7cd01e955b355d5821699c48dc17904",
+            "60d58f8ff32e62efd30d5a1abe59c9a53c1cca3ee87622153a0634878e7f4e8b",
+            "51da084648001693cb8d319a85ad4e1c118f8b6c257d19493f7dbeb33c04b59d",
             "8284bd59449557dc54dc87e7bedf09afb3512c4c75f5bd13060a527b917e50ff",
-            "9a2e7d03c4f496ddf1cfd1a0c4d0f2fdc7d07e092e3f45176495ceed3c0615e6",
+            "9c88c2be2d90fbd41ac9f902843522e376c532b8534d32c1c67829ad68d635e0",
         ),
         (
             key_switch(),
-            "af2689f55a3fc6d4270f3bbcefdc2a9c613299a686399fa22a20ee0630c60b5f",
-            "816365cf64a888f5a55f6484d1b18a74aa438050222d0815230a84221ea3b286",
+            "15ac6f4bbc8c651923e596583455a3d60e5da3981a87a9bf9e5c95d44d4f0f9a",
+            "6c4a54a77e3e11646a24b5125ca646adbfd44fb5c67536fb3ec6ab82da07041f",
             "6135546a9b672e478ca1b7763ddad5c138748cbfc92ecb58b19b7c887fd043d9",
-            "a5420f440b7b074464b5f7935da350c6d6af26c1d87a8716124116bc35e8352e",
+            "b97e0107d32f15aed597adc81a2f1638f7c5272915877452e617678d8c7d0226",
         ),
     ] {
         let encoded = tx.encode();

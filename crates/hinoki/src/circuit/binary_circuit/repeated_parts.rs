@@ -26,7 +26,7 @@ use std::collections::HashMap;
 use super::{
     Affine, AffineBuilder, BinaryCircuit, BinaryCircuitBuilder, BinaryWire, FormBuild, Gate,
     PackedWireOffset, TemporaryProduct, Wire, Wires,
-    projection::{Boundary, step_header},
+    projection::{Boundary, step_header, without_factors},
     repeated_blocks::BlockBody,
     span::Span,
 };
@@ -198,6 +198,12 @@ pub(in crate::circuit::binary_circuit) struct Template {
     pub(in crate::circuit::binary_circuit) products: Vec<u32>,
     /// How many words the steps of the gates have.
     pub(in crate::circuit::binary_circuit) gate_words: usize,
+    /// The step of each derived wire as it is without factors, one after
+    /// another: the words that `derived` names, under a header that says
+    /// the step has no factors.
+    pub(in crate::circuit::binary_circuit) derived_words: Vec<u64>,
+    /// Where the step of each derived wire starts in `derived_words`.
+    pub(in crate::circuit::binary_circuit) derived_starts: Vec<u32>,
 }
 
 impl Template {
@@ -357,6 +363,16 @@ impl Template {
                     }
                 }
             }
+        }
+        // A block first writes the steps of its derived wires without their
+        // factors, so those are kept one after another as well.
+        for &[start, end] in &steps.derived {
+            (steps.derived_starts).push(u32::try_from(steps.derived_words.len()).ok()?);
+            (steps.derived_words).extend_from_slice(&words[start as usize..end as usize]);
+        }
+        for &[wire, ..] in &steps.temporaries {
+            let header = &mut steps.derived_words[steps.derived_starts[wire as usize] as usize];
+            *header = u64::from(without_factors(*header as u32));
         }
         steps.words = words;
         Some(steps)
@@ -1476,7 +1492,6 @@ mod tests {
     }
 
     /// A part with temporary products.
-    #[cfg(any(test, feature = "unstable-temporary-products"))]
     fn temporary(
         g: &mut BinaryCircuitBuilder,
         _: &[usize],

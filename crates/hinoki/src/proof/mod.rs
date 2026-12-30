@@ -44,7 +44,8 @@ use halo2_proofs::plonk::backend::AdviceSelection;
 
 use self::reductions::{
     fp64_bit_sumcheck, masked_pallas,
-    sumcheck::{WORK_BITS, arity, eq_table, sample_eq},
+    pallas_gate_sumcheck::product_weights,
+    sumcheck::{WORK_BITS, arity, eq_table, sample},
 };
 
 // This tag is part of the transcript of existing fp64 proofs.
@@ -240,7 +241,13 @@ impl HinokiKey {
 
     fn batch(&self, instance: &[&[Fp]], transcript: &mut Blake2sTranscript) -> Batch {
         let relation = &self.relation;
-        let (equations, coordinate_mix) = sample_eq(transcript, arity(relation.equations.len()));
+        // The weight of each equation: the leading entries of the table that
+        // the sampled point gives.
+        let point: Vec<_> = (0..arity(relation.equations.len()))
+            .map(|_| sample(transcript))
+            .collect();
+        let equations = product_weights(&point, relation.equations.len());
+        let coordinate_mix = point.first().copied().unwrap_or(Fp::ZERO);
         let mut words = vec![Fp::ZERO; relation.slots.len()];
         let mut constant = Fp::ZERO;
         for (equation, &weight) in relation.equations.iter().zip(&equations) {

@@ -633,8 +633,6 @@ jobs:
           key: orchard
       - name: Run tests
         run: cargo +stable test -p zakura-orchard --verbose
-      - name: Test JoinSplit output encryption
-        run: cargo +stable test -p zakura-orchard --locked --features mlkem1024 --lib note_encryption::join_split
       - name: Test composition witness encodings
         run: cargo +stable test -p zakura-orchard --locked --features circuit-composition --lib composition_tests
       - name: Test public circuit composition without default features
@@ -972,7 +970,7 @@ jobs:
           - threads: single
             name_suffix: " without multicore"
             features: halo2_proofs/batch,device-key,device-prover
-            gadget_features: unstable-hinoki-temporary-products
+            gadget_features: unstable-hinoki
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

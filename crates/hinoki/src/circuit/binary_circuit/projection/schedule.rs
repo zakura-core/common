@@ -23,6 +23,7 @@ impl Plan {
             for (source, block) in self.blocks.iter().enumerate() {
                 // `Plan::new` checked that every owner precedes its source.
                 for (index, &(owner, register)) in block.imports.iter().enumerate() {
+                    let (owner, register) = (owner as usize, register as usize);
                     let input = &mut inputs[owner];
                     let updates = if self.is_slot(owner, register) {
                         &mut input.slots
@@ -102,6 +103,7 @@ impl Plan {
                 .collect();
             for &i in &batch {
                 for &(owner, register) in &self.blocks[i].imports {
+                    let (owner, register) = (owner as usize, register as usize);
                     if self.is_slot(owner, register) {
                         continue;
                     }

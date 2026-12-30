@@ -1,14 +1,15 @@
 //! Lane-aware witness masking for the compact BEEP profile.
 //!
-//! The public mixer adds a scaled pad to each data word. Its anchor holds
-//! the same pad, so assigning a matching coefficient at the anchor preserves
-//! the opening. The lane rule covers the tested Boolean fold schedules.
+//! The public masking seed selects a pad index and nonzero multiplier for
+//! each data word. The prover adds the scaled secret pad to the word. A matching
+//! coefficient at the pad's anchor preserves the opening. The lane rule covers
+//! the tested Boolean fold schedules.
 //! Joint hiding for the full Fiat–Shamir transcript remains an open argument.
 //!
-//! The mixer covers whole final-fold blocks. The final message sends one
+//! Masking covers whole final-fold blocks. The final message sends one
 //! combination of each block, and the row at the zero point opens the first
 //! pad of every lane. A data word alone in its block would rest on a single
-//! pad, so the words below the first data word in its block are mixed too.
+//! pad, so the words below the first data word in its block are masked too.
 
 use super::{F, Seed, random_fields};
 use alloc::{vec, vec::Vec};
@@ -46,9 +47,8 @@ type Rest = BufReader<crate::suite::Reader>;
 #[cfg(not(feature = "std"))]
 type Rest = BufReader;
 
-/// The mixer's stream. Its first bytes may have been made ahead of the
-/// reads, by all workers. The reads return the bytes of the stream either
-/// way.
+/// The stream of pad indices and multipliers. Workers can generate its
+/// first bytes ahead of the reads.
 struct Stream {
     ahead: Vec<u8>,
     // The bytes of `ahead` already read.
@@ -58,8 +58,8 @@ struct Stream {
 }
 
 impl Stream {
-    /// The stream of `reader`, with the `expected` bytes that a mixer
-    /// without a retry reads made ahead when there are workers to share them.
+    /// Precomputes the bytes needed for masking without retries when workers
+    /// are available.
     #[cfg_attr(not(feature = "multicore"), allow(unused_mut, unused_variables))]
     fn new(mut reader: crate::suite::Reader, expected: usize) -> Self {
         let mut ahead = Vec::new();
@@ -110,17 +110,18 @@ impl Layout {
     }
 
     /// Select distinct pads within each lane and exclude pads in that lane.
-    /// Mixing covers full blocks immediately after the pad anchors.
-    fn visit(&self, seed: &Seed, mut mix: impl FnMut(usize, usize, F)) -> Option<()> {
+    /// Masking covers full blocks immediately after the pad anchors.
+    fn visit(&self, seed: &Seed, mut visit_mask: impl FnMut(usize, usize, F)) -> Option<()> {
         let end = self.message_end();
         if end > self.words {
             return None;
         }
+        // This domain label is part of the proof protocol.
         let mut hash = crate::suite::domain("Halo2 BEEP compact mixer v1");
         hash.update(seed);
         // Read the same byte stream in large chunks so the XOF can fill multiple
         // blocks at once. Keep any unused bytes across lanes and scale retries.
-        // Each mixed word reads an index and, but for a zero, one scale.
+        // Each word reads a pad index and a scale. A zero scale requires another read.
         let expected = (end - PAD_WORDS) * (size_of::<u64>() + size_of::<F>());
         let mut stream = Stream::new(crate::suite::expand(&hash), expected);
         let mut available = Vec::with_capacity(PAD_WORDS);
@@ -148,7 +149,7 @@ impl Layout {
                         break scale;
                     }
                 };
-                mix(pos, available[i], scale);
+                visit_mask(pos, available[i], scale);
             }
         }
         Some(())
@@ -261,7 +262,7 @@ mod tests {
     use crate::binary_field::dot;
 
     #[test]
-    fn buffered_mixer_matches_the_unbuffered_stream() {
+    fn buffered_masking_matches_the_unbuffered_stream() {
         let layout = Layout {
             active: 4737,
             words: 8192,
@@ -304,8 +305,7 @@ mod tests {
     #[test]
     fn a_stream_made_ahead_reads_the_bytes_of_the_stream() {
         let seed = [9; 32];
-        // The reads of a mixer that retries one scale: they end past the
-        // bytes made ahead, and one of them lies across that end.
+        // A scale retry makes one read cross the end of the precomputed bytes.
         let reads = [8, 16, 8, 16, 16, 8, 16, 8, 16];
         let mut expected = crate::suite::masks(&seed);
         for ahead in [0, 24, 60, 72, 1 << 15] {

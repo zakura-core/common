@@ -702,6 +702,10 @@ impl UnifiedAddressRequest {
     /// Constructs a new unified address request that requires an Orchard receiver and no others.
     pub const ORCHARD: Self = Self::Custom(ReceiverRequirements::ORCHARD);
 
+    /// Request a standalone Revision 2 hybrid Ironwood receiver.
+    #[cfg(feature = "hybrid-kem")]
+    pub const PQ_HYBRID_IRONWOOD: Self = Self::Custom(ReceiverRequirements::PQ_HYBRID_IRONWOOD);
+
     /// Constructs a new unified address request that requires a transparent P2PKH receiver and
     /// no others.
     ///
@@ -729,6 +733,8 @@ impl UnifiedAddressRequest {
 /// Specification for how a unified address should be generated from a unified viewing key.
 #[derive(Clone, Copy, Debug)]
 pub struct ReceiverRequirements {
+    #[cfg(feature = "hybrid-kem")]
+    hybrid: ReceiverRequirement,
     orchard: ReceiverRequirement,
     sapling: ReceiverRequirement,
     p2pkh: ReceiverRequirement,
@@ -749,11 +755,7 @@ impl ReceiverRequirements {
         if orchard == Omit && sapling == Omit {
             Err(ReceiverRequirementError::NoShieldedReceiver)
         } else {
-            Ok(Self {
-                orchard,
-                sapling,
-                p2pkh,
-            })
+            Ok(Self::unsafe_new(orchard, sapling, p2pkh))
         }
     }
 
@@ -765,6 +767,15 @@ impl ReceiverRequirements {
 
     /// Constructs a new unified address request that requires an Orchard receiver, and no others.
     pub const ORCHARD: ReceiverRequirements = { Self::unsafe_new(Require, Omit, Omit) };
+
+    /// Hybrid receivers must be the only item in their address.
+    #[cfg(feature = "hybrid-kem")]
+    pub const PQ_HYBRID_IRONWOOD: Self = Self {
+        hybrid: Require,
+        orchard: Omit,
+        sapling: Omit,
+        p2pkh: Omit,
+    };
 
     /// Constructs a new unified address request that requires a transparent P2PKH receiver, and
     /// no others.
@@ -778,6 +789,8 @@ impl ReceiverRequirements {
     ///
     /// [ZIP 316]: https://zips.z.cash/zip-0316
     pub const TRANSPARENT_ONLY: ReceiverRequirements = Self {
+        #[cfg(feature = "hybrid-kem")]
+        hybrid: Omit,
         orchard: Omit,
         sapling: Omit,
         p2pkh: Require,
@@ -801,6 +814,12 @@ impl ReceiverRequirements {
         &self,
         other: &ReceiverRequirements,
     ) -> Result<ReceiverRequirements, ReceiverRequirementError> {
+        #[cfg(feature = "hybrid-kem")]
+        if self.hybrid.intersect(other.hybrid)? == Require {
+            // Only the standalone request requires hybrid. The other operand
+            // must either be identical or allow every shielded receiver.
+            return Ok(Self::PQ_HYBRID_IRONWOOD);
+        }
         let orchard = self.orchard.intersect(other.orchard)?;
         let sapling = self.sapling.intersect(other.sapling)?;
         let p2pkh = self.p2pkh.intersect(other.p2pkh)?;
@@ -826,15 +845,28 @@ impl ReceiverRequirements {
         }
 
         Self {
+            // The general all-receiver and shielded requests allow a standalone
+            // hybrid receiver. Pool-specific requests keep their original meaning.
+            #[cfg(feature = "hybrid-kem")]
+            hybrid: match (orchard, sapling, p2pkh) {
+                (Allow, Allow, Allow | Omit) => Allow,
+                _ => Omit,
+            },
             orchard,
             sapling,
             p2pkh,
         }
     }
 
-    /// Returns whether these requirements permit no shielded receiver.
+    /// Returns the requirement for the standalone hybrid Ironwood receiver.
+    #[cfg(feature = "hybrid-kem")]
+    pub fn pq_hybrid_ironwood(&self) -> ReceiverRequirement {
+        self.hybrid
+    }
+
+    /// Returns whether the only required and permitted receiver is transparent.
     fn is_transparent_only(&self) -> bool {
-        self.orchard == Omit && self.sapling == Omit
+        self.p2pkh == Require && self.orchard == Omit && self.sapling == Omit
     }
 
     /// Returns the [`ReceiverRequirement`] for inclusion of an Orchard receiver.
@@ -1339,6 +1371,8 @@ impl UnifiedFullViewingKey {
     /// Derives a Unified Incoming Viewing Key from this Unified Full Viewing Key.
     pub fn to_unified_incoming_viewing_key(&self) -> UnifiedIncomingViewingKey {
         UnifiedIncomingViewingKey {
+            #[cfg(feature = "hybrid-kem")]
+            hybrid: None,
             #[cfg(feature = "transparent-inputs")]
             transparent: self.transparent.as_ref().map(|t| match t {
                 TransparentFvk::P2pkh(k) => TransparentIvk::P2pkh(
@@ -1616,6 +1650,8 @@ impl UnifiedFullViewingKey {
 /// A [ZIP 316](https://zips.z.cash/zip-0316) unified incoming viewing key.
 #[derive(Clone)]
 pub struct UnifiedIncomingViewingKey {
+    #[cfg(feature = "hybrid-kem")]
+    hybrid: Option<crate::hybrid::HybridIncomingViewingKey>,
     #[cfg(feature = "transparent-inputs")]
     transparent: Option<TransparentIvk>,
     #[cfg(feature = "sapling")]
@@ -1678,6 +1714,29 @@ impl PartialEq for UnifiedIncomingViewingKey {
 impl Eq for UnifiedIncomingViewingKey {}
 
 impl UnifiedIncomingViewingKey {
+    #[cfg(feature = "hybrid-kem")]
+    pub(crate) fn from_pq_hybrid_ironwood(key: crate::hybrid::HybridIncomingViewingKey) -> Self {
+        Self {
+            hybrid: Some(key),
+            #[cfg(feature = "transparent-inputs")]
+            transparent: None,
+            #[cfg(feature = "sapling")]
+            sapling: None,
+            orchard: None,
+            unknown: vec![],
+            unconverted_typecodes: vec![],
+            expiry_height: None,
+            expiry_time: None,
+            unknown_metadata: vec![],
+        }
+    }
+
+    /// External PQHybridIronwood authority. Unsupported schemes remain opaque.
+    #[cfg(feature = "hybrid-kem")]
+    pub fn pq_hybrid_ironwood(&self) -> Option<&crate::hybrid::HybridIncomingViewingKey> {
+        self.hybrid.as_ref()
+    }
+
     /// Construct a new unified incoming viewing key.
     ///
     /// This method is only available when the `test-dependencies` feature is enabled,
@@ -1696,6 +1755,8 @@ impl UnifiedIncomingViewingKey {
         unknown_metadata: Vec<(u32, Vec<u8>)>,
     ) -> UnifiedIncomingViewingKey {
         UnifiedIncomingViewingKey {
+            #[cfg(feature = "hybrid-kem")]
+            hybrid: None,
             #[cfg(feature = "transparent-inputs")]
             transparent: transparent.map(TransparentIvk::P2pkh),
             #[cfg(feature = "sapling")]
@@ -1743,6 +1804,8 @@ impl UnifiedIncomingViewingKey {
     fn from_container(uivk: &unified::Uivk) -> Result<Self, Typecode> {
         #[cfg(feature = "orchard")]
         let mut orchard = None;
+        #[cfg(feature = "hybrid-kem")]
+        let mut hybrid = None;
         #[cfg(feature = "sapling")]
         let mut sapling = None;
         #[cfg(feature = "transparent-inputs")]
@@ -1797,6 +1860,19 @@ impl UnifiedIncomingViewingKey {
                     #[cfg(not(feature = "transparent-inputs"))]
                     unknown.push((u32::from(unified::Typecode::P2SH), data.to_vec()));
                 }
+                // A hybrid item is a key only when it is the sole item. Beside other
+                // items it stays opaque, as it is for a reader without hybrid support.
+                #[cfg(feature = "hybrid-kem")]
+                Uitem::Data(unified::Ivk::Unknown { typecode, data })
+                    if *typecode == unified::hybrid::TYPECODE
+                        && uivk.items_as_parsed().len() == 1
+                        && data.first() == Some(&unified::hybrid::INLINE_ML_KEM_1024) =>
+                {
+                    hybrid = Some(
+                        crate::hybrid::HybridIncomingViewingKey::from_bytes(data)
+                            .ok_or(Typecode::PQ_HYBRID_IRONWOOD)?,
+                    );
+                }
                 Uitem::Data(unified::Ivk::Unknown { typecode, data }) => {
                     unknown.push((*typecode, data.clone()));
                 }
@@ -1813,6 +1889,8 @@ impl UnifiedIncomingViewingKey {
         }
 
         Ok(Self {
+            #[cfg(feature = "hybrid-kem")]
+            hybrid,
             #[cfg(feature = "transparent-inputs")]
             transparent,
             #[cfg(feature = "sapling")]
@@ -1871,6 +1949,11 @@ impl UnifiedIncomingViewingKey {
                 typecode: *typecode,
                 data: data.clone(),
             }
+        }));
+        #[cfg(feature = "hybrid-kem")]
+        let data_items = data_items.chain(self.hybrid.as_ref().map(|key| unified::Ivk::Unknown {
+            typecode: unified::hybrid::TYPECODE,
+            data: key.to_bytes().to_vec(),
         }));
         #[cfg(feature = "orchard")]
         let data_items = data_items.chain(
@@ -2008,6 +2091,12 @@ impl UnifiedIncomingViewingKey {
     /// For unknown items, exact equality of (typecode, data) is required. Future
     /// revisions may apply more specific semantics for known metadata typecodes.
     pub fn subsumes(&self, other: &UnifiedIncomingViewingKey) -> bool {
+        #[cfg(feature = "hybrid-kem")]
+        if let Some(key) = other.pq_hybrid_ironwood() {
+            return self
+                .pq_hybrid_ironwood()
+                .is_some_and(|ours| ours.to_bytes() == key.to_bytes());
+        }
         #[cfg(feature = "orchard")]
         match (other.orchard(), &self.orchard) {
             (Some(e), Some(n)) if e != n => {
@@ -2059,6 +2148,16 @@ impl UnifiedIncomingViewingKey {
         let request = self
             .receiver_requirements(request)
             .map_err(|_| AddressGenerationError::NoSatisfiableReceiver)?;
+
+        #[cfg(feature = "hybrid-kem")]
+        if request.pq_hybrid_ironwood() == Require {
+            let key = self
+                .pq_hybrid_ironwood()
+                .ok_or(AddressGenerationError::NoSatisfiableReceiver)?;
+            return Ok(UnifiedAddress::from_pq_hybrid_ironwood_receiver(
+                key.receiver_at(_j),
+            ));
+        }
 
         // If we need to generate a transparent receiver, check that the user has not
         // specified an invalid transparent child index, from which we can never search to
@@ -2228,6 +2327,11 @@ impl UnifiedIncomingViewingKey {
     #[cfg(feature = "zip32-addresses")]
     #[cfg_attr(docsrs, doc(cfg(feature = "zip32-addresses")))]
     pub fn decrypt_diversifiers(&self, ua: &UnifiedAddress) -> BTreeSet<DiversifierIndex> {
+        #[cfg(feature = "hybrid-kem")]
+        if let (Some(key), Some(receiver)) = (self.pq_hybrid_ironwood(), ua.pq_hybrid_ironwood()) {
+            return key.diversifier_index(receiver).into_iter().collect();
+        }
+
         #[cfg(not(feature = "sapling"))]
         let sapling_di: Option<DiversifierIndex> = None;
 
@@ -2263,6 +2367,17 @@ impl UnifiedIncomingViewingKey {
                 .to_receiver_requirements()
                 .map_err(|_| AddressGenerationError::NoSatisfiableReceiver),
             UnifiedAddressRequest::Custom(req) => {
+                #[cfg(feature = "hybrid-kem")]
+                if self.pq_hybrid_ironwood().is_some() {
+                    return ReceiverRequirements::PQ_HYBRID_IRONWOOD
+                        .intersect(&req)
+                        .map_err(|_| AddressGenerationError::NoSatisfiableReceiver);
+                } else if req.pq_hybrid_ironwood() == Require {
+                    return Err(AddressGenerationError::ReceiverTypeNotSupported(
+                        Typecode::PQ_HYBRID_IRONWOOD,
+                    ));
+                }
+
                 if req.orchard() == Require && !self.has_orchard() {
                     return Err(AddressGenerationError::ReceiverTypeNotSupported(
                         Typecode::ORCHARD,
@@ -2308,6 +2423,11 @@ impl UnifiedIncomingViewingKey {
     pub fn to_receiver_requirements(
         &self,
     ) -> Result<ReceiverRequirements, ReceiverRequirementError> {
+        #[cfg(feature = "hybrid-kem")]
+        if self.pq_hybrid_ironwood().is_some() {
+            return Ok(ReceiverRequirements::PQ_HYBRID_IRONWOOD);
+        }
+
         let orchard = if self.has_orchard() { Require } else { Omit };
         let sapling = if self.has_sapling() { Require } else { Omit };
         let p2pkh = if self.has_transparent() {
@@ -2782,7 +2902,7 @@ mod tests {
                     data: vec![1; 33],
                 }),
                 Uitem::Data(Ivk::Unknown {
-                    typecode: 0x05,
+                    typecode: 0x06,
                     data: vec![5; 20],
                 }),
             ],
@@ -3170,8 +3290,8 @@ mod tests {
 
         // A data typecode that this crate does not know. Metadata typecodes start at 0xC0, so
         // this is a data item: a pool that postdates this crate. This crate parses 0x04 as
-        // `PQ_FORMAT_0_TYPECODE`, so the test uses 0x05.
-        const FUTURE_POOL_TYPECODE: u32 = 0x05;
+        // `PQ_FORMAT_0_TYPECODE`, so the test uses 0x06, beyond hybrid Ironwood.
+        const FUTURE_POOL_TYPECODE: u32 = 0x06;
 
         let account_privkey =
             AccountPrivKey::from_seed(&MAIN_NETWORK, &seed(), AccountId::ZERO).unwrap();

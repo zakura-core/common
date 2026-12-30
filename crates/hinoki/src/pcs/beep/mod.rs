@@ -34,13 +34,14 @@ const BINDING_SAMPLES: usize = 2;
 const BINDING_BYTES: usize = BINDING_SAMPLES * size_of::<F>();
 const OPENING_DOMAIN: &str = "Halo2 BEEP opening v1";
 pub(crate) struct Binding {
-    pub(crate) mixer_seed: Seed,
+    /// Public seed for the pad indices and multipliers used to mask the witness.
+    pub(crate) masking_seed: Seed,
     pub(crate) values: [u8; BINDING_BYTES],
 }
 
 impl Binding {
     pub(crate) fn absorb(&self, transcript: &mut Blake2sTranscript) {
-        transcript.absorb_slice(&self.mixer_seed);
+        transcript.absorb_slice(&self.masking_seed);
         transcript.absorb_slice(&self.values);
     }
 }
@@ -268,8 +269,8 @@ impl Policy {
     }
 
     pub(super) fn prepare_message(&self, words: &[F]) -> Option<(Vec<F>, Seed)> {
-        let seed = random_seed()?;
-        Some((self.mask_layout().mask(words, &seed)?, seed))
+        let masking_seed = random_seed()?;
+        Some((self.mask_layout().mask(words, &masking_seed)?, masking_seed))
     }
 
     pub(crate) fn frame(&self) -> [u8; 6] {
@@ -327,12 +328,12 @@ impl Policy {
 
     /// Openings must authenticate these samples. Absorb them before the
     /// first circuit challenge so that the circuit uses one list candidate.
-    pub(super) fn bind(&self, root: Hash, message: &[F], mixer_seed: Seed) -> Binding {
+    pub(super) fn bind(&self, root: Hash, message: &[F], masking_seed: Seed) -> Binding {
         if crate::binary_field::opt_f_enabled() {
             let basis = NovelBasis::new(self.packed_log);
             let lanes_log = self.levels[0].lanes_log;
             let lanes = 1 << lanes_log;
-            let points = self.binding_points(root, &mixer_seed);
+            let points = self.binding_points(root, &masking_seed);
             let evaluate = |&z: &F| {
                 let mut lane_sums = vec![F::ZERO; lanes];
                 let (outer, powers) =
@@ -348,14 +349,20 @@ impl Policy {
             };
             let mut values = [0; BINDING_BYTES];
             values.as_chunks_mut().0.copy_from_slice(&samples);
-            return Binding { mixer_seed, values };
+            return Binding {
+                masking_seed,
+                values,
+            };
         }
-        let weights = self.binding_weights(root, &NovelBasis::new(self.packed_log), &mixer_seed);
+        let weights = self.binding_weights(root, &NovelBasis::new(self.packed_log), &masking_seed);
         let mut values = [0; BINDING_BYTES];
         for (dst, row) in values.as_chunks_mut().0.iter_mut().zip(weights) {
             *dst = dot(message, &row).to_bytes();
         }
-        Binding { mixer_seed, values }
+        Binding {
+            masking_seed,
+            values,
+        }
     }
 
     fn params(&self, level: usize, log: usize) -> Code {
@@ -1043,13 +1050,13 @@ fn prove_or_verify(
     let mut log = policy.packed_log;
     let mut params = policy.params(0, log);
     let initial = policy.security(&params, 0);
-    policy.bind_policy(&mut transcript.challenger, root, &binding.mixer_seed);
+    policy.bind_policy(&mut transcript.challenger, root, &binding.masking_seed);
     transcript.challenger.absorb_slice(&binding.values);
     transcript.challenger.absorb_slice(&context);
     weights.absorb(&mut transcript.challenger);
     let weights = policy
         .mask_layout()
-        .extend_weights(&weights.into_dense(), &binding.mixer_seed)?;
+        .extend_weights(&weights.into_dense(), &binding.masking_seed)?;
     if weights.len() != 1 << policy.packed_log {
         return None;
     }
@@ -1066,7 +1073,7 @@ fn prove_or_verify(
         let reference = dense_reference().then(|| weights.clone());
         (reference, Some(DeferredWeights::new(weights)))
     };
-    let pins = policy.binding_points(root, &binding.mixer_seed);
+    let pins = policy.binding_points(root, &binding.masking_seed);
     let (encoded_pins, _) = binding.values.as_chunks();
     let pin_claims: Vec<_> = encoded_pins.iter().copied().map(F::from_bytes).collect();
     transcript.work(initial.batch_work, Work::Batch)?;
@@ -1682,13 +1689,13 @@ mod tests {
         fn new(policy: Policy, stream: &mut Stream) -> Self {
             let words: Vec<_> = (0..policy.data_words).map(|_| stream.random()).collect();
             let weights = PackedWeights::for_test(policy.data_words, || stream.random());
-            let (message, mixer_seed) = policy.prepare_message(&words).unwrap();
+            let (message, masking_seed) = policy.prepare_message(&words).unwrap();
             let oracle = policy.initial_params().commit(&message, None);
             let root = oracle.root();
-            let binding = policy.bind(root, &message, mixer_seed);
+            let binding = policy.bind(root, &message, masking_seed);
             let extended = policy
                 .mask_layout()
-                .extend_weights(&weights.clone().into_dense(), &mixer_seed)
+                .extend_weights(&weights.clone().into_dense(), &masking_seed)
                 .unwrap();
             let target = dot(&extended, &message);
             let mut opening = Self {
@@ -1798,7 +1805,7 @@ mod tests {
     fn verify_rejects_malformed_claims_and_proofs_without_panicking() {
         let policy = Policy::new(16, [6, 7], 18, 4, 33_427, None).unwrap();
         let binding = Binding {
-            mixer_seed: [1; 32],
+            masking_seed: [1; 32],
             values: [2; BINDING_BYTES],
         };
         let claim = |words| PackedClaim {
