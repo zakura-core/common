@@ -250,7 +250,7 @@ impl<'a> Candidate<'a> {
 }
 
 /// Reproduce the intermediate key used in interoperability vectors.
-#[cfg(feature = "test-dependencies")]
+#[cfg(any(test, feature = "test-dependencies"))]
 pub fn test_outgoing_key(
     output: &JoinSplitOutput,
     payload: &OpaquePayload,

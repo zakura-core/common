@@ -3657,6 +3657,7 @@ dependencies = [
  "secp256k1",
  "secrecy",
  "serde_json",
+ "sha2 0.10.9",
  "subtle",
  "zakura-address",
  "zakura-note-encryption",

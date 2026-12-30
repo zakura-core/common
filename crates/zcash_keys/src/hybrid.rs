@@ -1,4 +1,7 @@
 //! Experimental hybrid Ironwood receiver and account key derivation.
+//!
+//! The derivation is specified in `docs/hybrid-delivery.md` of zakura-core/wallet-libraries.
+//! The tests check this module against the vectors of that document.
 #[cfg(feature = "hybrid-delivery")]
 pub mod delivery;
 
@@ -278,6 +281,100 @@ mod tests {
     use crate::address::UnifiedAddress;
     use zcash_address::unified::{Revision, Typecode, hybrid};
     use zcash_protocol::consensus::{MAIN_NETWORK, NetworkType, TEST_NETWORK};
+
+    /// The test vectors of the hybrid delivery specification, `docs/hybrid-delivery.md` in
+    /// zakura-core/wallet-libraries. The file is a copy of `docs/hybrid-delivery-vectors.json`
+    /// there, where a Python implementation that shares no code with this crate checks every
+    /// value. Change the specification and its vectors first, then copy the file here.
+    pub(crate) fn vectors() -> serde_json::Value {
+        serde_json::from_str(include_str!("hybrid/hybrid-delivery-vectors.json")).unwrap()
+    }
+
+    /// The bytes that a vector gives in hexadecimal.
+    pub(crate) fn bytes<const N: usize>(value: &serde_json::Value) -> [u8; N] {
+        let bytes = hex::decode(value.as_str().unwrap()).unwrap();
+        bytes.try_into().unwrap()
+    }
+
+    pub(crate) fn sha256(data: &[u8]) -> [u8; 32] {
+        use sha2::Digest;
+        sha2::Sha256::digest(data).into()
+    }
+
+    /// The viewing key of an account of the vectors.
+    pub(crate) fn account(account: &serde_json::Value) -> HybridViewingKey {
+        let payment = bytes(&account["payment_viewing_key"]);
+        HybridViewingKey::new(FullViewingKey::from_bytes(&payment).unwrap())
+    }
+
+    /// The scope and index of an address of the vectors.
+    pub(crate) fn address_index(address: &serde_json::Value) -> AddressIndex {
+        let scope = match address["scope"].as_u64().unwrap() {
+            0 => Scope::External,
+            1 => Scope::Internal,
+            other => panic!("unknown scope {other}"),
+        };
+        (
+            scope,
+            DiversifierIndex::from(bytes::<11>(&address["index_le"])),
+        )
+    }
+
+    #[test]
+    fn derivation_matches_the_specification_vectors() {
+        let vectors = vectors();
+        for account_vector in vectors["accounts"].as_array().unwrap() {
+            let key = account(account_vector);
+            assert_eq!(key.root(), bytes(&account_vector["root"]));
+            assert_eq!(key.external_root(), bytes(&account_vector["external_root"]));
+            assert_eq!(key.change_key(), bytes(&account_vector["change_key"]));
+            let incoming = key.to_incoming_viewing_key();
+            assert_eq!(incoming.to_bytes(), bytes(&account_vector["hybrid_ivk"]));
+            let uivk = key.to_uivk().encode(&TEST_NETWORK).unwrap();
+            assert_eq!(
+                sha256(uivk.as_bytes()),
+                bytes(&account_vector["uivk_text_sha256"])
+            );
+
+            let addresses = account_vector["addresses"].as_array().unwrap();
+            assert_eq!(addresses.len(), 8);
+            for address in addresses {
+                let at = address_index(address);
+                assert_eq!(key.kem_seed(at), bytes(&address["kem_seed"]));
+                let (receiver, pair) = key.derive(at);
+                assert_eq!(pair.pk(), receiver.encapsulation_key());
+                assert_eq!(
+                    receiver.ironwood().to_raw_address_bytes(),
+                    bytes(&address["ironwood"])
+                );
+                let raw = receiver.to_bytes();
+                assert_eq!(
+                    u64::from(raw[hybrid::SCHEME_OFFSET]),
+                    address["scheme"].as_u64().unwrap()
+                );
+                // The hash covers the ML-KEM public key, which the vectors do not spell out.
+                assert_eq!(sha256(&raw), bytes(&address["raw_sha256"]));
+                let text = receiver.encode(NetworkType::Test);
+                assert_eq!(sha256(text.as_bytes()), bytes(&address["text_sha256"]));
+                if at.0 == Scope::External {
+                    assert_eq!(incoming.receiver_at(at.1), receiver);
+                }
+            }
+        }
+
+        // A receiver of a scheme that this crate does not know keeps its bytes and its text.
+        let first = account(&vectors["accounts"][0])
+            .receiver_at(0u32, Scope::External)
+            .to_bytes();
+        for case in vectors["unknown_schemes"].as_array().unwrap() {
+            let data_len = usize::try_from(case["data_len"].as_u64().unwrap()).unwrap();
+            let mut raw = first[..hybrid::DATA_OFFSET + data_len].to_vec();
+            raw[hybrid::SCHEME_OFFSET] = u8::try_from(case["scheme"].as_u64().unwrap()).unwrap();
+            assert_eq!(sha256(&raw), bytes(&case["raw_sha256"]));
+            let text = hybrid::encode(NetworkType::Test, &raw).unwrap();
+            assert_eq!(sha256(text.as_bytes()), bytes(&case["text_sha256"]));
+        }
+    }
 
     #[test]
     fn hybrid_receiver_requirements_agree_with_address_generation() {
