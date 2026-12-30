@@ -2782,7 +2782,7 @@ mod tests {
                     data: vec![1; 33],
                 }),
                 Uitem::Data(Ivk::Unknown {
-                    typecode: 0x05,
+                    typecode: 0x06,
                     data: vec![5; 20],
                 }),
             ],
@@ -3170,8 +3170,8 @@ mod tests {
 
         // A data typecode that this crate does not know. Metadata typecodes start at 0xC0, so
         // this is a data item: a pool that postdates this crate. This crate parses 0x04 as
-        // `PQ_FORMAT_0_TYPECODE`, so the test uses 0x05.
-        const FUTURE_POOL_TYPECODE: u32 = 0x05;
+        // `PQ_FORMAT_0_TYPECODE`, so the test uses 0x06, beyond hybrid Ironwood.
+        const FUTURE_POOL_TYPECODE: u32 = 0x06;
 
         let account_privkey =
             AccountPrivKey::from_seed(&MAIN_NETWORK, &seed(), AccountId::ZERO).unwrap();

@@ -149,8 +149,12 @@ impl UnifiedAddress {
                     pq_transparent = Some(*receiver);
                 }
 
-                Uitem::Data(unified::Receiver::Unknown { typecode, data }) => {
-                    unknown.push((*typecode, data.clone()));
+                // Cargo may enable receiver support in zakura-address alone.
+                Uitem::Data(other) => {
+                    fn opaque(item: &impl unified::Item) -> (u32, Vec<u8>) {
+                        (item.typecode().into(), item.data().to_vec())
+                    }
+                    unknown.push(opaque(other));
                 }
 
                 Uitem::Metadata(MetadataItem::ExpiryHeight(h)) => {
@@ -1626,7 +1630,7 @@ mod tests {
 
     /// The lowest data typecode that neither ZIP 316 nor this crate assigns to a receiver
     /// type. This crate parses 0x04 as `PQ_FORMAT_0_TYPECODE`.
-    const UNASSIGNED_DATA_TYPECODE: u32 = 0x05;
+    const UNASSIGNED_DATA_TYPECODE: u32 = 0x06;
     /// The lowest metadata typecode in the ZIP 316 SHOULD-understand range.
     const SHOULD_UNDERSTAND_METADATA_TYPECODE: u32 = 0xC0;
     /// Payload bytes for the unknown items in the pruning tests.

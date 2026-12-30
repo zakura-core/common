@@ -70,7 +70,9 @@ P2SH = 0x01
 SAPLING = 0x02
 ORCHARD = 0x03
 PQ_BONSAI = 0x04
-UNKNOWN_DATA = 0x05
+# 0x05 is the provisional hybrid Ironwood code. A reader with hybrid support reads a lone
+# 0x05 item as a hybrid receiver, so the unassigned code used here is the next one up.
+UNKNOWN_DATA = 0x06
 SHOULD_UNDERSTAND = 0xC3
 EXPIRY_HEIGHT = 0xE0
 EXPIRY_TIME = 0xE1
@@ -594,7 +596,7 @@ def cases() -> list[dict]:
             "main",
             encode_ua(main_tu, [item(UNKNOWN_DATA, label_bytes("unknown", 32))]),
             True,
-            "Typecode 0x05 is not a PQ receiver here, even though it is the next code up.",
+            "Typecode 0x06 is unassigned, so it is not a PQ receiver here.",
         ),
         rejected(
             "orchard_and_pq_revision_0",
