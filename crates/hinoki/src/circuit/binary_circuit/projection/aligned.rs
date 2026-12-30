@@ -178,6 +178,8 @@ impl Plan {
             }
         }
         assert_eq!((gate, product), (gates, products));
+        // The runs of products are those of the positions before this.
+        self.product_runs = Default::default();
         self.alignment = Some(Layout {
             positions,
             groups,
