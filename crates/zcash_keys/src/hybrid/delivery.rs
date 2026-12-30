@@ -362,14 +362,31 @@ mod tests {
             .unwrap();
         let compact = CompactCandidate::new(*output.cmx(), &output.ephemeral_key(), rho, &payload);
         let mut prefix: [u8; 52] = output.enc_ciphertext()[..52].try_into().unwrap();
-        assert!(compact.matches(&prefix, &incoming.prepare(), &kem, address.ironwood()));
-        assert!(!compact.matches(&prefix, &incoming.prepare(), &kem, other.ironwood()));
-        assert!(!compact.matches(
-            &prefix,
-            &sender.prepare(Scope::External),
-            &kem,
-            address.ironwood()
-        ));
+        assert_eq!(
+            compact.trial_decrypt(&prefix, &incoming.prepare(), &kem, address.ironwood()),
+            Some(note)
+        );
+        let (_, wrong_kem) = incoming.derive(index + 1);
+        assert!(
+            compact
+                .trial_decrypt(&prefix, &incoming.prepare(), &wrong_kem, address.ironwood())
+                .is_none()
+        );
+        assert!(
+            compact
+                .trial_decrypt(&prefix, &incoming.prepare(), &kem, other.ironwood())
+                .is_none()
+        );
+        assert!(
+            compact
+                .trial_decrypt(
+                    &prefix,
+                    &sender.prepare(Scope::External),
+                    &kem,
+                    address.ironwood()
+                )
+                .is_none()
+        );
         // A change note with an unexpected discovery tag still matches. Damage
         // beyond the prefix can only be detected by authenticating the full note.
         let (change, pair) = recipient.derive((Scope::Internal, 0u32.into()));
@@ -387,12 +404,15 @@ mod tests {
             *out.out_ciphertext(),
         );
         let trial = CompactCandidate::new(*bad.cmx(), &bad.ephemeral_key(), rho, &data);
-        assert!(trial.matches(
-            bad.enc_ciphertext()[..52].try_into().unwrap(),
-            &ivk,
-            &pair,
-            change.ironwood()
-        ));
+        assert_eq!(
+            trial.trial_decrypt(
+                bad.enc_ciphertext()[..52].try_into().unwrap(),
+                &ivk,
+                &pair,
+                change.ironwood()
+            ),
+            Some(note_change)
+        );
         assert!(
             Candidate::new(&bad, rho, &data)
                 .receive(&ivk, &pair, change.ironwood())
@@ -404,7 +424,11 @@ mod tests {
                 .is_some()
         );
         prefix[0] ^= 1;
-        assert!(!compact.matches(&prefix, &incoming.prepare(), &kem, address.ironwood()));
+        assert!(
+            compact
+                .trial_decrypt(&prefix, &incoming.prepare(), &kem, address.ironwood())
+                .is_none()
+        );
         assert_eq!(candidate.tag(), tag);
         assert_eq!(received, note);
         assert_eq!(read_memo, memo);
