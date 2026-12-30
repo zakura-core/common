@@ -1,0 +1,2453 @@
+//! Pure-NEON 128-bit PMULL kernels for `GF(2^128)` modulo
+//! `X^128 + X^7 + X^2 + X + 1` on little-endian AArch64 targets with `aes`.
+//!
+//! Uses 4-PMULL schoolbook multiplication with fused 2-PMULL pure-NEON
+//! reduction (zero GPR round-trips) and `veor3q_u64` (`EOR3`) when the build
+//! target guarantees `sha3`. On Apple Silicon (M1-M4 / A-series), 4-PMULL
+//! schoolbook executes fewer total NEON instructions and has lower latency
+//! than 3-PMULL Karatsuba.
+//!
+//! All `ProductSum` accumulators store unreduced schoolbook parts
+//! `[lo, cross, hi]` where `lo = a0*b0`, `cross = a0*b1 ^ a1*b0`, `hi = a1*b1`.
+
+#![allow(unsafe_code)]
+
+use alloc::vec::Vec;
+use core::arch::aarch64::*;
+use core::mem::transmute;
+
+use crate::binary_field::{F128, ProductSum};
+
+// ---------------------------------------------------------------------------
+// Core NEON / PMULL primitives
+// ---------------------------------------------------------------------------
+
+#[inline(always)]
+unsafe fn load(p: *const F128) -> uint64x2_t {
+    unsafe { vld1q_u64(p.cast::<u64>()) }
+}
+
+#[inline(always)]
+unsafe fn store(p: *mut F128, v: uint64x2_t) {
+    unsafe { vst1q_u64(p.cast::<u64>(), v) }
+}
+
+#[inline(always)]
+unsafe fn from_u128(v: u128) -> uint64x2_t {
+    unsafe { transmute(v) }
+}
+
+#[inline(always)]
+unsafe fn to_u128(v: uint64x2_t) -> u128 {
+    unsafe { transmute(v) }
+}
+
+#[inline(always)]
+unsafe fn poly_vec() -> uint64x2_t {
+    unsafe { vdupq_n_u64(0x87) }
+}
+
+#[inline(always)]
+unsafe fn zero_vec() -> uint64x2_t {
+    unsafe { vdupq_n_u64(0) }
+}
+
+#[inline(always)]
+unsafe fn eor3(a: uint64x2_t, b: uint64x2_t, c: uint64x2_t) -> uint64x2_t {
+    #[cfg(target_feature = "sha3")]
+    {
+        unsafe { veor3q_u64(a, b, c) }
+    }
+    #[cfg(not(target_feature = "sha3"))]
+    {
+        unsafe { veorq_u64(a, veorq_u64(b, c)) }
+    }
+}
+
+#[inline(always)]
+unsafe fn swap64(v: uint64x2_t) -> uint64x2_t {
+    unsafe { vextq_u64::<1>(v, v) }
+}
+
+#[inline(always)]
+unsafe fn pmull_lo(a: uint64x2_t, b: uint64x2_t) -> uint64x2_t {
+    unsafe { transmute(vmull_p64(vgetq_lane_u64::<0>(a), vgetq_lane_u64::<0>(b))) }
+}
+
+#[inline(always)]
+unsafe fn pmull_hi(a: uint64x2_t, b: uint64x2_t) -> uint64x2_t {
+    unsafe {
+        transmute(vmull_high_p64(
+            vreinterpretq_p64_u64(a),
+            vreinterpretq_p64_u64(b),
+        ))
+    }
+}
+
+/// Pure-NEON 2-PMULL reduction of `lo + cross * X^64 + hi * X^128` mod `X^128 + 0x87`.
+#[inline(always)]
+unsafe fn reduce_cross(
+    lo: uint64x2_t,
+    cross: uint64x2_t,
+    hi: uint64x2_t,
+    poly: uint64x2_t,
+    zero: uint64x2_t,
+) -> uint64x2_t {
+    unsafe {
+        let upper = pmull_hi(hi, poly);
+        let mid = veorq_u64(cross, upper);
+        let spill = veorq_u64(hi, swap64(mid));
+        let lower = pmull_lo(spill, poly);
+        let shifted = vextq_u64::<1>(zero, mid);
+        eor3(lo, lower, shifted)
+    }
+}
+
+/// Schoolbook 128-bit multiplication with fused `eor3(m0, m1, upper)` reduction.
+#[inline(always)]
+unsafe fn mul_vec(a: uint64x2_t, b: uint64x2_t, poly: uint64x2_t, zero: uint64x2_t) -> uint64x2_t {
+    unsafe {
+        let b_sw = swap64(b);
+        let lo = pmull_lo(a, b);
+        let hi = pmull_hi(a, b);
+        let m0 = pmull_lo(a, b_sw);
+        let m1 = pmull_hi(a, b_sw);
+        let upper = pmull_hi(hi, poly);
+        let mid = eor3(m0, m1, upper);
+        let spill = veorq_u64(hi, swap64(mid));
+        let lower = pmull_lo(spill, poly);
+        let shifted = vextq_u64::<1>(zero, mid);
+        eor3(lo, lower, shifted)
+    }
+}
+
+/// Constant-multiplier 128-bit schoolbook with precomputed `b_sw = swap64(b)`.
+#[inline(always)]
+unsafe fn mul_const(
+    a: uint64x2_t,
+    b: uint64x2_t,
+    b_sw: uint64x2_t,
+    poly: uint64x2_t,
+    zero: uint64x2_t,
+) -> uint64x2_t {
+    unsafe {
+        let lo = pmull_lo(a, b);
+        let hi = pmull_hi(a, b);
+        let m0 = pmull_lo(a, b_sw);
+        let m1 = pmull_hi(a, b_sw);
+        let upper = pmull_hi(hi, poly);
+        let mid = eor3(m0, m1, upper);
+        let spill = veorq_u64(hi, swap64(mid));
+        let lower = pmull_lo(spill, poly);
+        let shifted = vextq_u64::<1>(zero, mid);
+        eor3(lo, lower, shifted)
+    }
+}
+
+/// Multiply by a polynomial of degree below 64 (`vlow = vdupq_n_u64(low)`).
+#[inline(always)]
+unsafe fn mul_short(
+    a: uint64x2_t,
+    vlow: uint64x2_t,
+    poly: uint64x2_t,
+    zero: uint64x2_t,
+) -> uint64x2_t {
+    unsafe {
+        let lower = pmull_lo(a, vlow);
+        let upper = pmull_hi(a, vlow);
+        let spill = pmull_hi(upper, poly);
+        let shifted = vextq_u64::<1>(zero, upper);
+        eor3(lower, spill, shifted)
+    }
+}
+
+/// Pure-NEON squaring in `GF(2^128)` (4 PMULLs total, no cross term).
+#[inline(always)]
+unsafe fn square_vec(a: uint64x2_t, poly: uint64x2_t, zero: uint64x2_t) -> uint64x2_t {
+    unsafe {
+        let lo = pmull_lo(a, a);
+        let hi = pmull_hi(a, a);
+        let upper = pmull_hi(hi, poly);
+        let spill = veorq_u64(hi, swap64(upper));
+        let lower = pmull_lo(spill, poly);
+        let shifted = vextq_u64::<1>(zero, upper);
+        eor3(lo, lower, shifted)
+    }
+}
+
+/// Accumulate unreduced `a * b` into `(lo, cross, hi)` using precomputed `b_sw = swap64(b)`.
+#[inline(always)]
+unsafe fn acc_mul_sw(
+    lo: &mut uint64x2_t,
+    cross: &mut uint64x2_t,
+    hi: &mut uint64x2_t,
+    a: uint64x2_t,
+    b: uint64x2_t,
+    b_sw: uint64x2_t,
+) {
+    unsafe {
+        *lo = veorq_u64(*lo, pmull_lo(a, b));
+        *hi = veorq_u64(*hi, pmull_hi(a, b));
+        *cross = eor3(*cross, pmull_lo(a, b_sw), pmull_hi(a, b_sw));
+    }
+}
+
+/// Accumulate two independent unreduced products `(a0 * b0) ^ (a1 * b1)` into `(lo, cross, hi)`
+/// with a single `eor3` on the loop-carried `*cross` accumulator to minimize latency.
+#[inline(always)]
+#[allow(clippy::too_many_arguments)]
+unsafe fn acc_mul2(
+    lo: &mut uint64x2_t,
+    cross: &mut uint64x2_t,
+    hi: &mut uint64x2_t,
+    a0: uint64x2_t,
+    b0: uint64x2_t,
+    b0_sw: uint64x2_t,
+    a1: uint64x2_t,
+    b1: uint64x2_t,
+    b1_sw: uint64x2_t,
+) {
+    unsafe {
+        *lo = eor3(*lo, pmull_lo(a0, b0), pmull_lo(a1, b1));
+        *hi = eor3(*hi, pmull_hi(a0, b0), pmull_hi(a1, b1));
+        let c0 = veorq_u64(pmull_lo(a0, b0_sw), pmull_hi(a0, b0_sw));
+        let c1 = veorq_u64(pmull_lo(a1, b1_sw), pmull_hi(a1, b1_sw));
+        *cross = eor3(*cross, c0, c1);
+    }
+}
+
+/// Variant of [`acc_mul2`] with fewer total XORs when the caller already interleaves
+/// two independent accumulators to hide the loop-carried `*cross` chain.
+#[inline(always)]
+#[allow(clippy::too_many_arguments)]
+unsafe fn acc_mul2_paired(
+    lo: &mut uint64x2_t,
+    cross: &mut uint64x2_t,
+    hi: &mut uint64x2_t,
+    a0: uint64x2_t,
+    b0: uint64x2_t,
+    b0_sw: uint64x2_t,
+    a1: uint64x2_t,
+    b1: uint64x2_t,
+    b1_sw: uint64x2_t,
+) {
+    unsafe {
+        *lo = eor3(*lo, pmull_lo(a0, b0), pmull_lo(a1, b1));
+        *hi = eor3(*hi, pmull_hi(a0, b0), pmull_hi(a1, b1));
+        *cross = eor3(*cross, pmull_lo(a0, b0_sw), pmull_hi(a0, b0_sw));
+        *cross = eor3(*cross, pmull_lo(a1, b1_sw), pmull_hi(a1, b1_sw));
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Scalar / small-batch operations
+// ---------------------------------------------------------------------------
+
+#[inline(always)]
+pub(crate) unsafe fn mul_128(a: u128, b: u128) -> u128 {
+    unsafe {
+        let poly = poly_vec();
+        let zero = zero_vec();
+        to_u128(mul_vec(from_u128(a), from_u128(b), poly, zero))
+    }
+}
+
+#[inline(always)]
+pub(crate) unsafe fn square_128(a: u128) -> u128 {
+    unsafe {
+        let poly = poly_vec();
+        let zero = zero_vec();
+        to_u128(square_vec(from_u128(a), poly, zero))
+    }
+}
+
+#[inline(always)]
+pub(crate) unsafe fn reduce_schoolbook_128(parts: [u128; 3]) -> u128 {
+    unsafe {
+        let poly = poly_vec();
+        let zero = zero_vec();
+        to_u128(reduce_cross(
+            from_u128(parts[0]),
+            from_u128(parts[1]),
+            from_u128(parts[2]),
+            poly,
+            zero,
+        ))
+    }
+}
+
+/// Itoh-Tsujii inversion in `GF(2^128)`: 10 multiplications + 127 squarings in NEON.
+pub(crate) unsafe fn inverse_128(a: u128) -> u128 {
+    unsafe {
+        let poly = poly_vec();
+        let zero = zero_vec();
+        let x = from_u128(a);
+        let sq = |mut v: uint64x2_t, n: usize| -> uint64x2_t {
+            for _ in 0..n {
+                v = square_vec(v, poly, zero);
+            }
+            v
+        };
+        let mul = |u: uint64x2_t, v: uint64x2_t| -> uint64x2_t { mul_vec(u, v, poly, zero) };
+        let t2 = mul(sq(x, 1), x);
+        let t3 = mul(sq(t2, 1), x);
+        let t6 = mul(sq(t3, 3), t3);
+        let t12 = mul(sq(t6, 6), t6);
+        let t15 = mul(sq(t12, 3), t3);
+        let t30 = mul(sq(t15, 15), t15);
+        let t60 = mul(sq(t30, 30), t30);
+        let t63 = mul(sq(t60, 3), t3);
+        let t126 = mul(sq(t63, 63), t63);
+        let t127 = mul(sq(t126, 1), x);
+        to_u128(sq(t127, 1))
+    }
+}
+
+#[inline(always)]
+pub(crate) unsafe fn independent_products<const N: usize>(a: [F128; N], b: [F128; N]) -> [F128; N] {
+    unsafe {
+        let poly = poly_vec();
+        let zero = zero_vec();
+        let mut out = [F128::ZERO; N];
+        let mut i = 0;
+        while i + 4 <= N {
+            let a0 = load(a.as_ptr().add(i));
+            let b0 = load(b.as_ptr().add(i));
+            let a1 = load(a.as_ptr().add(i + 1));
+            let b1 = load(b.as_ptr().add(i + 1));
+            let a2 = load(a.as_ptr().add(i + 2));
+            let b2 = load(b.as_ptr().add(i + 2));
+            let a3 = load(a.as_ptr().add(i + 3));
+            let b3 = load(b.as_ptr().add(i + 3));
+            let r0 = mul_vec(a0, b0, poly, zero);
+            let r1 = mul_vec(a1, b1, poly, zero);
+            let r2 = mul_vec(a2, b2, poly, zero);
+            let r3 = mul_vec(a3, b3, poly, zero);
+            store(out.as_mut_ptr().add(i), r0);
+            store(out.as_mut_ptr().add(i + 1), r1);
+            store(out.as_mut_ptr().add(i + 2), r2);
+            store(out.as_mut_ptr().add(i + 3), r3);
+            i += 4;
+        }
+        while i < N {
+            let va = load(a.as_ptr().add(i));
+            let vb = load(b.as_ptr().add(i));
+            store(out.as_mut_ptr().add(i), mul_vec(va, vb, poly, zero));
+            i += 1;
+        }
+        out
+    }
+}
+
+#[inline(always)]
+pub(crate) unsafe fn low_limb_products<const N: usize>(a: [F128; N], low: u64) -> [F128; N] {
+    unsafe {
+        let poly = poly_vec();
+        let zero = zero_vec();
+        let vlow = vdupq_n_u64(low);
+        let mut out = [F128::ZERO; N];
+        let mut i = 0;
+        while i + 4 <= N {
+            let a0 = load(a.as_ptr().add(i));
+            let a1 = load(a.as_ptr().add(i + 1));
+            let a2 = load(a.as_ptr().add(i + 2));
+            let a3 = load(a.as_ptr().add(i + 3));
+            let r0 = mul_short(a0, vlow, poly, zero);
+            let r1 = mul_short(a1, vlow, poly, zero);
+            let r2 = mul_short(a2, vlow, poly, zero);
+            let r3 = mul_short(a3, vlow, poly, zero);
+            store(out.as_mut_ptr().add(i), r0);
+            store(out.as_mut_ptr().add(i + 1), r1);
+            store(out.as_mut_ptr().add(i + 2), r2);
+            store(out.as_mut_ptr().add(i + 3), r3);
+            i += 4;
+        }
+        while i < N {
+            let va = load(a.as_ptr().add(i));
+            store(out.as_mut_ptr().add(i), mul_short(va, vlow, poly, zero));
+            i += 1;
+        }
+        out
+    }
+}
+
+// ---------------------------------------------------------------------------
+// ProductSum accumulation kernels
+// ---------------------------------------------------------------------------
+
+/// Accumulate one product into schoolbook `[lo, cross, hi]`.
+#[inline(always)]
+pub(crate) unsafe fn add_product(acc: &mut [u128; 3], a: F128, b: F128) {
+    unsafe {
+        let va = from_u128(a.bits());
+        let vb = from_u128(b.bits());
+        let vb_sw = swap64(vb);
+        let lo = veorq_u64(from_u128(acc[0]), pmull_lo(va, vb));
+        let cross = eor3(from_u128(acc[1]), pmull_lo(va, vb_sw), pmull_hi(va, vb_sw));
+        let hi = veorq_u64(from_u128(acc[2]), pmull_hi(va, vb));
+        acc[0] = to_u128(lo);
+        acc[1] = to_u128(cross);
+        acc[2] = to_u128(hi);
+    }
+}
+
+/// Accumulate `a[i] * b[i]` into schoolbook `[lo, cross, hi]`, reducing zero times in the loop.
+pub(crate) unsafe fn add_pairs(acc: &mut [u128; 3], a: &[F128], b: &[F128]) {
+    unsafe {
+        debug_assert_eq!(a.len(), b.len());
+        let len = a.len();
+        let pa = a.as_ptr();
+        let pb = b.as_ptr();
+        let zero = zero_vec();
+        let mut lo0 = zero;
+        let mut c0 = zero;
+        let mut hi0 = zero;
+        let mut lo1 = zero;
+        let mut c1 = zero;
+        let mut hi1 = zero;
+        let mut i = 0;
+
+        while i + 4 <= len {
+            let a0 = load(pa.add(i));
+            let b0 = load(pb.add(i));
+            let a1 = load(pa.add(i + 1));
+            let b1 = load(pb.add(i + 1));
+            let a2 = load(pa.add(i + 2));
+            let b2 = load(pb.add(i + 2));
+            let a3 = load(pa.add(i + 3));
+            let b3 = load(pb.add(i + 3));
+            let b0s = swap64(b0);
+            let b1s = swap64(b1);
+            let b2s = swap64(b2);
+            let b3s = swap64(b3);
+            acc_mul2_paired(&mut lo0, &mut c0, &mut hi0, a0, b0, b0s, a2, b2, b2s);
+            acc_mul2_paired(&mut lo1, &mut c1, &mut hi1, a1, b1, b1s, a3, b3, b3s);
+            i += 4;
+        }
+        while i < len {
+            let va = load(pa.add(i));
+            let vb = load(pb.add(i));
+            acc_mul_sw(&mut lo0, &mut c0, &mut hi0, va, vb, swap64(vb));
+            i += 1;
+        }
+
+        acc[0] ^= to_u128(veorq_u64(lo0, lo1));
+        acc[1] ^= to_u128(veorq_u64(c0, c1));
+        acc[2] ^= to_u128(veorq_u64(hi0, hi1));
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Slice / scalar kernels (4-way unrolled)
+// ---------------------------------------------------------------------------
+
+pub(crate) unsafe fn mul_slices(a: &[F128], b: &[F128], out: &mut [F128]) {
+    unsafe {
+        debug_assert_eq!(a.len(), b.len());
+        debug_assert_eq!(a.len(), out.len());
+        let poly = poly_vec();
+        let zero = zero_vec();
+        let len = a.len();
+        let pa = a.as_ptr();
+        let pb = b.as_ptr();
+        let po = out.as_mut_ptr();
+        let mut i = 0;
+        while i + 4 <= len {
+            let a0 = load(pa.add(i));
+            let b0 = load(pb.add(i));
+            let a1 = load(pa.add(i + 1));
+            let b1 = load(pb.add(i + 1));
+            let a2 = load(pa.add(i + 2));
+            let b2 = load(pb.add(i + 2));
+            let a3 = load(pa.add(i + 3));
+            let b3 = load(pb.add(i + 3));
+            let r0 = mul_vec(a0, b0, poly, zero);
+            let r1 = mul_vec(a1, b1, poly, zero);
+            let r2 = mul_vec(a2, b2, poly, zero);
+            let r3 = mul_vec(a3, b3, poly, zero);
+            store(po.add(i), r0);
+            store(po.add(i + 1), r1);
+            store(po.add(i + 2), r2);
+            store(po.add(i + 3), r3);
+            i += 4;
+        }
+        while i < len {
+            store(
+                po.add(i),
+                mul_vec(load(pa.add(i)), load(pb.add(i)), poly, zero),
+            );
+            i += 1;
+        }
+    }
+}
+
+pub(crate) unsafe fn mul_assign_slice(a: &mut [F128], b: &[F128]) {
+    unsafe {
+        debug_assert_eq!(a.len(), b.len());
+        let poly = poly_vec();
+        let zero = zero_vec();
+        let len = a.len();
+        let pa = a.as_mut_ptr();
+        let pb = b.as_ptr();
+        let mut i = 0;
+        while i + 4 <= len {
+            let a0 = load(pa.add(i));
+            let b0 = load(pb.add(i));
+            let a1 = load(pa.add(i + 1));
+            let b1 = load(pb.add(i + 1));
+            let a2 = load(pa.add(i + 2));
+            let b2 = load(pb.add(i + 2));
+            let a3 = load(pa.add(i + 3));
+            let b3 = load(pb.add(i + 3));
+            let r0 = mul_vec(a0, b0, poly, zero);
+            let r1 = mul_vec(a1, b1, poly, zero);
+            let r2 = mul_vec(a2, b2, poly, zero);
+            let r3 = mul_vec(a3, b3, poly, zero);
+            store(pa.add(i), r0);
+            store(pa.add(i + 1), r1);
+            store(pa.add(i + 2), r2);
+            store(pa.add(i + 3), r3);
+            i += 4;
+        }
+        while i < len {
+            store(
+                pa.add(i),
+                mul_vec(load(pa.add(i)), load(pb.add(i)), poly, zero),
+            );
+            i += 1;
+        }
+    }
+}
+
+pub(crate) unsafe fn square_slice(src: &[F128], dst: &mut [F128]) {
+    unsafe {
+        debug_assert_eq!(src.len(), dst.len());
+        let poly = poly_vec();
+        let zero = zero_vec();
+        let len = src.len();
+        let ps = src.as_ptr();
+        let pd = dst.as_mut_ptr();
+        let mut i = 0;
+        while i + 4 <= len {
+            let a0 = load(ps.add(i));
+            let a1 = load(ps.add(i + 1));
+            let a2 = load(ps.add(i + 2));
+            let a3 = load(ps.add(i + 3));
+            let r0 = square_vec(a0, poly, zero);
+            let r1 = square_vec(a1, poly, zero);
+            let r2 = square_vec(a2, poly, zero);
+            let r3 = square_vec(a3, poly, zero);
+            store(pd.add(i), r0);
+            store(pd.add(i + 1), r1);
+            store(pd.add(i + 2), r2);
+            store(pd.add(i + 3), r3);
+            i += 4;
+        }
+        while i < len {
+            store(pd.add(i), square_vec(load(ps.add(i)), poly, zero));
+            i += 1;
+        }
+    }
+}
+
+pub(crate) unsafe fn mul_scalar_into(src: &[F128], dst: &mut [F128], scalar: F128) {
+    unsafe {
+        debug_assert_eq!(src.len(), dst.len());
+        let poly = poly_vec();
+        let zero = zero_vec();
+        let len = src.len();
+        let ps = src.as_ptr();
+        let pd = dst.as_mut_ptr();
+        let mut i = 0;
+        if let Some(low) = scalar.low_limb() {
+            let vlow = vdupq_n_u64(low);
+            while i + 4 <= len {
+                let a0 = load(ps.add(i));
+                let a1 = load(ps.add(i + 1));
+                let a2 = load(ps.add(i + 2));
+                let a3 = load(ps.add(i + 3));
+                store(pd.add(i), mul_short(a0, vlow, poly, zero));
+                store(pd.add(i + 1), mul_short(a1, vlow, poly, zero));
+                store(pd.add(i + 2), mul_short(a2, vlow, poly, zero));
+                store(pd.add(i + 3), mul_short(a3, vlow, poly, zero));
+                i += 4;
+            }
+            while i < len {
+                store(pd.add(i), mul_short(load(ps.add(i)), vlow, poly, zero));
+                i += 1;
+            }
+            return;
+        }
+        let vs = from_u128(scalar.bits());
+        let vs_sw = swap64(vs);
+        while i + 4 <= len {
+            let a0 = load(ps.add(i));
+            let a1 = load(ps.add(i + 1));
+            let a2 = load(ps.add(i + 2));
+            let a3 = load(ps.add(i + 3));
+            let r0 = mul_const(a0, vs, vs_sw, poly, zero);
+            let r1 = mul_const(a1, vs, vs_sw, poly, zero);
+            let r2 = mul_const(a2, vs, vs_sw, poly, zero);
+            let r3 = mul_const(a3, vs, vs_sw, poly, zero);
+            store(pd.add(i), r0);
+            store(pd.add(i + 1), r1);
+            store(pd.add(i + 2), r2);
+            store(pd.add(i + 3), r3);
+            i += 4;
+        }
+        while i < len {
+            store(pd.add(i), mul_const(load(ps.add(i)), vs, vs_sw, poly, zero));
+            i += 1;
+        }
+    }
+}
+
+pub(crate) unsafe fn mul_scalar_in_place(data: &mut [F128], scalar: F128) {
+    unsafe {
+        let poly = poly_vec();
+        let zero = zero_vec();
+        let len = data.len();
+        let p = data.as_mut_ptr();
+        let mut i = 0;
+        if let Some(low) = scalar.low_limb() {
+            let vlow = vdupq_n_u64(low);
+            while i + 4 <= len {
+                let a0 = load(p.add(i));
+                let a1 = load(p.add(i + 1));
+                let a2 = load(p.add(i + 2));
+                let a3 = load(p.add(i + 3));
+                store(p.add(i), mul_short(a0, vlow, poly, zero));
+                store(p.add(i + 1), mul_short(a1, vlow, poly, zero));
+                store(p.add(i + 2), mul_short(a2, vlow, poly, zero));
+                store(p.add(i + 3), mul_short(a3, vlow, poly, zero));
+                i += 4;
+            }
+            while i < len {
+                store(p.add(i), mul_short(load(p.add(i)), vlow, poly, zero));
+                i += 1;
+            }
+            return;
+        }
+        let vs = from_u128(scalar.bits());
+        let vs_sw = swap64(vs);
+        while i + 4 <= len {
+            let a0 = load(p.add(i));
+            let a1 = load(p.add(i + 1));
+            let a2 = load(p.add(i + 2));
+            let a3 = load(p.add(i + 3));
+            let r0 = mul_const(a0, vs, vs_sw, poly, zero);
+            let r1 = mul_const(a1, vs, vs_sw, poly, zero);
+            let r2 = mul_const(a2, vs, vs_sw, poly, zero);
+            let r3 = mul_const(a3, vs, vs_sw, poly, zero);
+            store(p.add(i), r0);
+            store(p.add(i + 1), r1);
+            store(p.add(i + 2), r2);
+            store(p.add(i + 3), r3);
+            i += 4;
+        }
+        while i < len {
+            store(p.add(i), mul_const(load(p.add(i)), vs, vs_sw, poly, zero));
+            i += 1;
+        }
+    }
+}
+
+pub(crate) unsafe fn mul_and_xor_scalar(lo: &mut [F128], hi: &mut [F128], scalar: F128) {
+    unsafe {
+        debug_assert_eq!(lo.len(), hi.len());
+        let poly = poly_vec();
+        let zero = zero_vec();
+        let vs = from_u128(scalar.bits());
+        let vs_sw = swap64(vs);
+        let len = lo.len();
+        let plo = lo.as_mut_ptr();
+        let phi = hi.as_mut_ptr();
+        let mut i = 0;
+        while i + 4 <= len {
+            let a0 = load(plo.add(i));
+            let a1 = load(plo.add(i + 1));
+            let a2 = load(plo.add(i + 2));
+            let a3 = load(plo.add(i + 3));
+            let h0 = mul_const(a0, vs, vs_sw, poly, zero);
+            let h1 = mul_const(a1, vs, vs_sw, poly, zero);
+            let h2 = mul_const(a2, vs, vs_sw, poly, zero);
+            let h3 = mul_const(a3, vs, vs_sw, poly, zero);
+            store(plo.add(i), veorq_u64(a0, h0));
+            store(plo.add(i + 1), veorq_u64(a1, h1));
+            store(plo.add(i + 2), veorq_u64(a2, h2));
+            store(plo.add(i + 3), veorq_u64(a3, h3));
+            store(phi.add(i), h0);
+            store(phi.add(i + 1), h1);
+            store(phi.add(i + 2), h2);
+            store(phi.add(i + 3), h3);
+            i += 4;
+        }
+        while i < len {
+            let a = load(plo.add(i));
+            let h = mul_const(a, vs, vs_sw, poly, zero);
+            store(plo.add(i), veorq_u64(a, h));
+            store(phi.add(i), h);
+            i += 1;
+        }
+    }
+}
+
+pub(crate) unsafe fn mul_add_scalar_into(lo: &[F128], hi: &[F128], out: &mut [F128], scalar: F128) {
+    unsafe {
+        debug_assert_eq!(lo.len(), hi.len());
+        debug_assert_eq!(lo.len(), out.len());
+        let poly = poly_vec();
+        let zero = zero_vec();
+        let vs = from_u128(scalar.bits());
+        let vs_sw = swap64(vs);
+        let len = lo.len();
+        let plo = lo.as_ptr();
+        let phi = hi.as_ptr();
+        let po = out.as_mut_ptr();
+        let mut i = 0;
+        while i + 4 <= len {
+            let l0 = load(plo.add(i));
+            let l1 = load(plo.add(i + 1));
+            let l2 = load(plo.add(i + 2));
+            let l3 = load(plo.add(i + 3));
+            let h0 = load(phi.add(i));
+            let h1 = load(phi.add(i + 1));
+            let h2 = load(phi.add(i + 2));
+            let h3 = load(phi.add(i + 3));
+            let r0 = veorq_u64(l0, mul_const(h0, vs, vs_sw, poly, zero));
+            let r1 = veorq_u64(l1, mul_const(h1, vs, vs_sw, poly, zero));
+            let r2 = veorq_u64(l2, mul_const(h2, vs, vs_sw, poly, zero));
+            let r3 = veorq_u64(l3, mul_const(h3, vs, vs_sw, poly, zero));
+            store(po.add(i), r0);
+            store(po.add(i + 1), r1);
+            store(po.add(i + 2), r2);
+            store(po.add(i + 3), r3);
+            i += 4;
+        }
+        while i < len {
+            let l = load(plo.add(i));
+            let h = load(phi.add(i));
+            store(po.add(i), veorq_u64(l, mul_const(h, vs, vs_sw, poly, zero)));
+            i += 1;
+        }
+    }
+}
+
+pub(crate) unsafe fn bind_pairs_in_place(values: &mut [F128], x: F128) {
+    unsafe {
+        let half = values.len() / 2;
+        let poly = poly_vec();
+        let zero = zero_vec();
+        let vx = from_u128(x.bits());
+        let vx_sw = swap64(vx);
+        let ptr = values.as_mut_ptr();
+        let mut i = 0;
+        while i + 4 <= half {
+            // Load all 8 inputs before writing the 4 outputs (safe even at i = 0).
+            let l0 = load(ptr.add(2 * i));
+            let h0 = load(ptr.add(2 * i + 1));
+            let l1 = load(ptr.add(2 * i + 2));
+            let h1 = load(ptr.add(2 * i + 3));
+            let l2 = load(ptr.add(2 * i + 4));
+            let h2 = load(ptr.add(2 * i + 5));
+            let l3 = load(ptr.add(2 * i + 6));
+            let h3 = load(ptr.add(2 * i + 7));
+            let r0 = veorq_u64(l0, mul_const(veorq_u64(l0, h0), vx, vx_sw, poly, zero));
+            let r1 = veorq_u64(l1, mul_const(veorq_u64(l1, h1), vx, vx_sw, poly, zero));
+            let r2 = veorq_u64(l2, mul_const(veorq_u64(l2, h2), vx, vx_sw, poly, zero));
+            let r3 = veorq_u64(l3, mul_const(veorq_u64(l3, h3), vx, vx_sw, poly, zero));
+            store(ptr.add(i), r0);
+            store(ptr.add(i + 1), r1);
+            store(ptr.add(i + 2), r2);
+            store(ptr.add(i + 3), r3);
+            i += 4;
+        }
+        while i < half {
+            let l = load(ptr.add(2 * i));
+            let h = load(ptr.add(2 * i + 1));
+            let r = veorq_u64(l, mul_const(veorq_u64(l, h), vx, vx_sw, poly, zero));
+            store(ptr.add(i), r);
+            i += 1;
+        }
+    }
+}
+
+pub(crate) unsafe fn bind_halves_in_place(lo: &mut [F128], hi: &[F128], x: F128) {
+    unsafe {
+        debug_assert_eq!(lo.len(), hi.len());
+        let poly = poly_vec();
+        let zero = zero_vec();
+        let vx = from_u128(x.bits());
+        let vx_sw = swap64(vx);
+        let len = lo.len();
+        let plo = lo.as_mut_ptr();
+        let phi = hi.as_ptr();
+        let mut i = 0;
+        while i + 4 <= len {
+            let l0 = load(plo.add(i));
+            let h0 = load(phi.add(i));
+            let l1 = load(plo.add(i + 1));
+            let h1 = load(phi.add(i + 1));
+            let l2 = load(plo.add(i + 2));
+            let h2 = load(phi.add(i + 2));
+            let l3 = load(plo.add(i + 3));
+            let h3 = load(phi.add(i + 3));
+            let r0 = veorq_u64(l0, mul_const(veorq_u64(l0, h0), vx, vx_sw, poly, zero));
+            let r1 = veorq_u64(l1, mul_const(veorq_u64(l1, h1), vx, vx_sw, poly, zero));
+            let r2 = veorq_u64(l2, mul_const(veorq_u64(l2, h2), vx, vx_sw, poly, zero));
+            let r3 = veorq_u64(l3, mul_const(veorq_u64(l3, h3), vx, vx_sw, poly, zero));
+            store(plo.add(i), r0);
+            store(plo.add(i + 1), r1);
+            store(plo.add(i + 2), r2);
+            store(plo.add(i + 3), r3);
+            i += 4;
+        }
+        while i < len {
+            let l = load(plo.add(i));
+            let h = load(phi.add(i));
+            let r = veorq_u64(l, mul_const(veorq_u64(l, h), vx, vx_sw, poly, zero));
+            store(plo.add(i), r);
+            i += 1;
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Sumcheck and dot-product kernels
+// ---------------------------------------------------------------------------
+
+pub(crate) unsafe fn sumcheck_dot_round(a: &[F128], b: &[F128]) -> [F128; 2] {
+    unsafe {
+        debug_assert_eq!(a.len(), b.len());
+        let len = a.len();
+        let pairs = len / 2;
+        let pa = a.as_ptr();
+        let pb = b.as_ptr();
+        let poly = poly_vec();
+        let zero = zero_vec();
+        let mut e_lo = zero;
+        let mut e_c = zero;
+        let mut e_hi = zero;
+        let mut q_lo = zero;
+        let mut q_c = zero;
+        let mut q_hi = zero;
+
+        let mut i = 0;
+        while i + 2 <= pairs {
+            let j = 2 * i;
+            let a0 = load(pa.add(j));
+            let a1 = load(pa.add(j + 1));
+            let a2 = load(pa.add(j + 2));
+            let a3 = load(pa.add(j + 3));
+            let b0 = load(pb.add(j));
+            let b1 = load(pb.add(j + 1));
+            let b2 = load(pb.add(j + 2));
+            let b3 = load(pb.add(j + 3));
+            let da0 = veorq_u64(a0, a1);
+            let db0 = veorq_u64(b0, b1);
+            let da1 = veorq_u64(a2, a3);
+            let db1 = veorq_u64(b2, b3);
+            acc_mul2(
+                &mut e_lo,
+                &mut e_c,
+                &mut e_hi,
+                a0,
+                b0,
+                swap64(b0),
+                a2,
+                b2,
+                swap64(b2),
+            );
+            acc_mul2(
+                &mut q_lo,
+                &mut q_c,
+                &mut q_hi,
+                da0,
+                db0,
+                swap64(db0),
+                da1,
+                db1,
+                swap64(db1),
+            );
+            i += 2;
+        }
+        while i < pairs {
+            let a0 = load(pa.add(2 * i));
+            let a1 = load(pa.add(2 * i + 1));
+            let b0 = load(pb.add(2 * i));
+            let b1 = load(pb.add(2 * i + 1));
+            let da = veorq_u64(a0, a1);
+            let db = veorq_u64(b0, b1);
+            acc_mul_sw(&mut e_lo, &mut e_c, &mut e_hi, a0, b0, swap64(b0));
+            acc_mul_sw(&mut q_lo, &mut q_c, &mut q_hi, da, db, swap64(db));
+            i += 1;
+        }
+        if len & 1 != 0 {
+            let a0 = load(pa.add(len - 1));
+            let b0 = load(pb.add(len - 1));
+            let b0s = swap64(b0);
+            let lo = pmull_lo(a0, b0);
+            let hi = pmull_hi(a0, b0);
+            let cross = veorq_u64(pmull_lo(a0, b0s), pmull_hi(a0, b0s));
+            e_lo = veorq_u64(e_lo, lo);
+            e_c = veorq_u64(e_c, cross);
+            e_hi = veorq_u64(e_hi, hi);
+            q_lo = veorq_u64(q_lo, lo);
+            q_c = veorq_u64(q_c, cross);
+            q_hi = veorq_u64(q_hi, hi);
+        }
+        [
+            F128::from_bits(to_u128(reduce_cross(e_lo, e_c, e_hi, poly, zero))),
+            F128::from_bits(to_u128(reduce_cross(q_lo, q_c, q_hi, poly, zero))),
+        ]
+    }
+}
+
+pub(crate) unsafe fn fold_sumcheck_dot_round(
+    left: &mut [F128],
+    right: &mut [F128],
+    at: F128,
+) -> [F128; 2] {
+    unsafe {
+        debug_assert_eq!(left.len(), right.len());
+        let len = left.len();
+        let poly = poly_vec();
+        let zero = zero_vec();
+        let vx = from_u128(at.bits());
+        let vx_sw = swap64(vx);
+        let pl = left.as_mut_ptr();
+        let pr = right.as_mut_ptr();
+        let mut e_lo = zero;
+        let mut e_c = zero;
+        let mut e_hi = zero;
+        let mut q_lo = zero;
+        let mut q_c = zero;
+        let mut q_hi = zero;
+
+        let interp = |lo: uint64x2_t, hi: uint64x2_t| -> uint64x2_t {
+            veorq_u64(lo, mul_const(veorq_u64(lo, hi), vx, vx_sw, poly, zero))
+        };
+
+        let groups = len / 4;
+        let mut i = 0;
+        while i + 2 <= groups {
+            let j = 4 * i;
+            // Load 8 elements from each side before storing 4 folded elements (aliasing-safe at i = 0).
+            let a0 = interp(load(pl.add(j)), load(pl.add(j + 1)));
+            let a1 = interp(load(pl.add(j + 2)), load(pl.add(j + 3)));
+            let a2 = interp(load(pl.add(j + 4)), load(pl.add(j + 5)));
+            let a3 = interp(load(pl.add(j + 6)), load(pl.add(j + 7)));
+            let b0 = interp(load(pr.add(j)), load(pr.add(j + 1)));
+            let b1 = interp(load(pr.add(j + 2)), load(pr.add(j + 3)));
+            let b2 = interp(load(pr.add(j + 4)), load(pr.add(j + 5)));
+            let b3 = interp(load(pr.add(j + 6)), load(pr.add(j + 7)));
+            store(pl.add(2 * i), a0);
+            store(pl.add(2 * i + 1), a1);
+            store(pl.add(2 * i + 2), a2);
+            store(pl.add(2 * i + 3), a3);
+            store(pr.add(2 * i), b0);
+            store(pr.add(2 * i + 1), b1);
+            store(pr.add(2 * i + 2), b2);
+            store(pr.add(2 * i + 3), b3);
+
+            let da0 = veorq_u64(a0, a1);
+            let db0 = veorq_u64(b0, b1);
+            let da1 = veorq_u64(a2, a3);
+            let db1 = veorq_u64(b2, b3);
+            acc_mul2(
+                &mut e_lo,
+                &mut e_c,
+                &mut e_hi,
+                a0,
+                b0,
+                swap64(b0),
+                a2,
+                b2,
+                swap64(b2),
+            );
+            acc_mul2(
+                &mut q_lo,
+                &mut q_c,
+                &mut q_hi,
+                da0,
+                db0,
+                swap64(db0),
+                da1,
+                db1,
+                swap64(db1),
+            );
+            i += 2;
+        }
+        while i < groups {
+            let j = 4 * i;
+            let a0 = interp(load(pl.add(j)), load(pl.add(j + 1)));
+            let a1 = interp(load(pl.add(j + 2)), load(pl.add(j + 3)));
+            let b0 = interp(load(pr.add(j)), load(pr.add(j + 1)));
+            let b1 = interp(load(pr.add(j + 2)), load(pr.add(j + 3)));
+            store(pl.add(2 * i), a0);
+            store(pl.add(2 * i + 1), a1);
+            store(pr.add(2 * i), b0);
+            store(pr.add(2 * i + 1), b1);
+            let da = veorq_u64(a0, a1);
+            let db = veorq_u64(b0, b1);
+            acc_mul_sw(&mut e_lo, &mut e_c, &mut e_hi, a0, b0, swap64(b0));
+            acc_mul_sw(&mut q_lo, &mut q_c, &mut q_hi, da, db, swap64(db));
+            i += 1;
+        }
+
+        let tail = len - (len % 4);
+        if tail < len {
+            let a0 = interp(
+                load(pl.add(tail)),
+                if tail + 1 < len {
+                    load(pl.add(tail + 1))
+                } else {
+                    zero
+                },
+            );
+            let b0 = interp(
+                load(pr.add(tail)),
+                if tail + 1 < len {
+                    load(pr.add(tail + 1))
+                } else {
+                    zero
+                },
+            );
+            let mut a1 = zero;
+            let mut b1 = zero;
+            if tail + 2 < len {
+                a1 = interp(load(pl.add(tail + 2)), zero);
+                b1 = interp(load(pr.add(tail + 2)), zero);
+                store(pl.add(tail / 2 + 1), a1);
+                store(pr.add(tail / 2 + 1), b1);
+            }
+            store(pl.add(tail / 2), a0);
+            store(pr.add(tail / 2), b0);
+            let da = veorq_u64(a0, a1);
+            let db = veorq_u64(b0, b1);
+            acc_mul_sw(&mut e_lo, &mut e_c, &mut e_hi, a0, b0, swap64(b0));
+            acc_mul_sw(&mut q_lo, &mut q_c, &mut q_hi, da, db, swap64(db));
+        }
+
+        [
+            F128::from_bits(to_u128(reduce_cross(e_lo, e_c, e_hi, poly, zero))),
+            F128::from_bits(to_u128(reduce_cross(q_lo, q_c, q_hi, poly, zero))),
+        ]
+    }
+}
+
+pub(crate) unsafe fn dot_interleaved_pairs(pairs: &[[F128; 2]], weights: &[F128]) -> [F128; 2] {
+    unsafe {
+        let len = pairs.len().min(weights.len());
+        let poly = poly_vec();
+        let zero = zero_vec();
+        let mut lo0 = zero;
+        let mut c0 = zero;
+        let mut hi0 = zero;
+        let mut lo1 = zero;
+        let mut c1 = zero;
+        let mut hi1 = zero;
+        let pp = pairs.as_ptr().cast::<F128>();
+        let pw = weights.as_ptr();
+        let mut i = 0;
+        while i + 2 <= len {
+            let p00 = load(pp.add(2 * i));
+            let p01 = load(pp.add(2 * i + 1));
+            let p10 = load(pp.add(2 * i + 2));
+            let p11 = load(pp.add(2 * i + 3));
+            let w0 = load(pw.add(i));
+            let w1 = load(pw.add(i + 1));
+            let w0s = swap64(w0);
+            let w1s = swap64(w1);
+            acc_mul2(&mut lo0, &mut c0, &mut hi0, p00, w0, w0s, p10, w1, w1s);
+            acc_mul2(&mut lo1, &mut c1, &mut hi1, p01, w0, w0s, p11, w1, w1s);
+            i += 2;
+        }
+        while i < len {
+            let p0 = load(pp.add(2 * i));
+            let p1 = load(pp.add(2 * i + 1));
+            let w = load(pw.add(i));
+            let ws = swap64(w);
+            acc_mul_sw(&mut lo0, &mut c0, &mut hi0, p0, w, ws);
+            acc_mul_sw(&mut lo1, &mut c1, &mut hi1, p1, w, ws);
+            i += 1;
+        }
+        [
+            F128::from_bits(to_u128(reduce_cross(lo0, c0, hi0, poly, zero))),
+            F128::from_bits(to_u128(reduce_cross(lo1, c1, hi1, poly, zero))),
+        ]
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Batch weight & interleaved kernels
+// ---------------------------------------------------------------------------
+
+/// # Safety
+/// Caller must ensure `gamma.len() >= rows.len() + 1` and every row in `rows` has `len >= weights.len()`.
+pub(crate) unsafe fn batch_weights(weights: &mut [F128], gamma: &[F128], rows: &[Vec<F128>]) {
+    debug_assert!(gamma.len() > rows.len());
+    debug_assert!(rows.iter().all(|r| r.len() >= weights.len()));
+    unsafe {
+        let poly = poly_vec();
+        let zero = zero_vec();
+        let g0 = from_u128(gamma[0].bits());
+        let g0s = swap64(g0);
+        let nrows = rows.len();
+        let len = weights.len();
+        let pw = weights.as_mut_ptr();
+
+        // Precompute (g, swap64(g)) for up to 16 rows on the stack.
+        let mut gs = [(zero, zero); 16];
+        let cached = nrows.min(16);
+        for r in 0..cached {
+            let g = from_u128(gamma[1 + r].bits());
+            gs[r] = (g, swap64(g));
+        }
+
+        let mut i = 0;
+        while i + 4 <= len {
+            let w0 = load(pw.add(i));
+            let w1 = load(pw.add(i + 1));
+            let w2 = load(pw.add(i + 2));
+            let w3 = load(pw.add(i + 3));
+            let mut lo0 = pmull_lo(w0, g0);
+            let mut hi0 = pmull_hi(w0, g0);
+            let mut c0 = veorq_u64(pmull_lo(w0, g0s), pmull_hi(w0, g0s));
+            let mut lo1 = pmull_lo(w1, g0);
+            let mut hi1 = pmull_hi(w1, g0);
+            let mut c1 = veorq_u64(pmull_lo(w1, g0s), pmull_hi(w1, g0s));
+            let mut lo2 = pmull_lo(w2, g0);
+            let mut hi2 = pmull_hi(w2, g0);
+            let mut c2 = veorq_u64(pmull_lo(w2, g0s), pmull_hi(w2, g0s));
+            let mut lo3 = pmull_lo(w3, g0);
+            let mut hi3 = pmull_hi(w3, g0);
+            let mut c3 = veorq_u64(pmull_lo(w3, g0s), pmull_hi(w3, g0s));
+
+            for r in 0..nrows {
+                let (g, gsw) = if r < 16 {
+                    gs[r]
+                } else {
+                    let g = from_u128(gamma[1 + r].bits());
+                    (g, swap64(g))
+                };
+                let rp = rows[r].as_ptr().add(i);
+                acc_mul_sw(&mut lo0, &mut c0, &mut hi0, load(rp), g, gsw);
+                acc_mul_sw(&mut lo1, &mut c1, &mut hi1, load(rp.add(1)), g, gsw);
+                acc_mul_sw(&mut lo2, &mut c2, &mut hi2, load(rp.add(2)), g, gsw);
+                acc_mul_sw(&mut lo3, &mut c3, &mut hi3, load(rp.add(3)), g, gsw);
+            }
+            store(pw.add(i), reduce_cross(lo0, c0, hi0, poly, zero));
+            store(pw.add(i + 1), reduce_cross(lo1, c1, hi1, poly, zero));
+            store(pw.add(i + 2), reduce_cross(lo2, c2, hi2, poly, zero));
+            store(pw.add(i + 3), reduce_cross(lo3, c3, hi3, poly, zero));
+            i += 4;
+        }
+        while i < len {
+            let w = load(pw.add(i));
+            let mut lo = pmull_lo(w, g0);
+            let mut hi = pmull_hi(w, g0);
+            let mut c = veorq_u64(pmull_lo(w, g0s), pmull_hi(w, g0s));
+            for r in 0..nrows {
+                let (g, gsw) = if r < 16 {
+                    gs[r]
+                } else {
+                    let g = from_u128(gamma[1 + r].bits());
+                    (g, swap64(g))
+                };
+                let v = load(rows[r].as_ptr().add(i));
+                acc_mul_sw(&mut lo, &mut c, &mut hi, v, g, gsw);
+            }
+            store(pw.add(i), reduce_cross(lo, c, hi, poly, zero));
+            i += 1;
+        }
+    }
+}
+
+/// # Safety
+/// Caller must ensure `lanes > 0`, `weights.len() % lanes == 0`, and each factor `(outer, powers)`
+/// satisfies `outer.len() >= weights.len() / lanes` and `powers.len() >= lanes`.
+pub(crate) unsafe fn batch_interleaved(
+    weights: &mut [F128],
+    gamma0: F128,
+    factors: &[(Vec<F128>, Vec<F128>)],
+    lanes: usize,
+) {
+    debug_assert!(lanes > 0 && weights.len().is_multiple_of(lanes));
+    debug_assert!(
+        factors
+            .iter()
+            .all(|(o, p)| o.len() >= weights.len() / lanes && p.len() >= lanes)
+    );
+    unsafe {
+        let poly = poly_vec();
+        let zero = zero_vec();
+        let g0 = from_u128(gamma0.bits());
+        let g0s = swap64(g0);
+        for (i, chunk) in weights.chunks_exact_mut(lanes).enumerate() {
+            let cp = chunk.as_mut_ptr();
+            let mut j = 0;
+            while j + 4 <= lanes {
+                let w0 = load(cp.add(j));
+                let w1 = load(cp.add(j + 1));
+                let w2 = load(cp.add(j + 2));
+                let w3 = load(cp.add(j + 3));
+                let mut lo0 = pmull_lo(w0, g0);
+                let mut hi0 = pmull_hi(w0, g0);
+                let mut c0 = veorq_u64(pmull_lo(w0, g0s), pmull_hi(w0, g0s));
+                let mut lo1 = pmull_lo(w1, g0);
+                let mut hi1 = pmull_hi(w1, g0);
+                let mut c1 = veorq_u64(pmull_lo(w1, g0s), pmull_hi(w1, g0s));
+                let mut lo2 = pmull_lo(w2, g0);
+                let mut hi2 = pmull_hi(w2, g0);
+                let mut c2 = veorq_u64(pmull_lo(w2, g0s), pmull_hi(w2, g0s));
+                let mut lo3 = pmull_lo(w3, g0);
+                let mut hi3 = pmull_hi(w3, g0);
+                let mut c3 = veorq_u64(pmull_lo(w3, g0s), pmull_hi(w3, g0s));
+
+                for (outer, powers) in factors {
+                    let o = load(outer.as_ptr().add(i));
+                    let osw = swap64(o);
+                    let pp = powers.as_ptr().add(j);
+                    acc_mul_sw(&mut lo0, &mut c0, &mut hi0, load(pp), o, osw);
+                    acc_mul_sw(&mut lo1, &mut c1, &mut hi1, load(pp.add(1)), o, osw);
+                    acc_mul_sw(&mut lo2, &mut c2, &mut hi2, load(pp.add(2)), o, osw);
+                    acc_mul_sw(&mut lo3, &mut c3, &mut hi3, load(pp.add(3)), o, osw);
+                }
+                store(cp.add(j), reduce_cross(lo0, c0, hi0, poly, zero));
+                store(cp.add(j + 1), reduce_cross(lo1, c1, hi1, poly, zero));
+                store(cp.add(j + 2), reduce_cross(lo2, c2, hi2, poly, zero));
+                store(cp.add(j + 3), reduce_cross(lo3, c3, hi3, poly, zero));
+                j += 4;
+            }
+            while j < lanes {
+                let w = load(cp.add(j));
+                let mut lo = pmull_lo(w, g0);
+                let mut hi = pmull_hi(w, g0);
+                let mut c = veorq_u64(pmull_lo(w, g0s), pmull_hi(w, g0s));
+                for (outer, powers) in factors {
+                    let o = load(outer.as_ptr().add(i));
+                    let p = load(powers.as_ptr().add(j));
+                    acc_mul_sw(&mut lo, &mut c, &mut hi, p, o, swap64(o));
+                }
+                store(cp.add(j), reduce_cross(lo, c, hi, poly, zero));
+                j += 1;
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// GKR block kernels
+// ---------------------------------------------------------------------------
+
+/// # Safety
+/// Caller must ensure `low`, `a0`, `a1`, `b0`, `b1` all have identical lengths.
+pub(crate) unsafe fn gkr_eval_block(
+    low: &[F128],
+    a0: &[F128],
+    a1: &[F128],
+    b0: &[F128],
+    b1: &[F128],
+    send_one: bool,
+) -> [F128; 2] {
+    debug_assert_eq!(low.len(), a0.len());
+    debug_assert_eq!(low.len(), a1.len());
+    debug_assert_eq!(low.len(), b0.len());
+    debug_assert_eq!(low.len(), b1.len());
+    unsafe {
+        let poly = poly_vec();
+        let zero = zero_vec();
+        let len = low.len();
+        let pl = low.as_ptr();
+        let pa0 = a0.as_ptr();
+        let pa1 = a1.as_ptr();
+        let pb0 = b0.as_ptr();
+        let pb1 = b1.as_ptr();
+        let mut e_lo = zero;
+        let mut e_c = zero;
+        let mut e_hi = zero;
+        let mut q_lo = zero;
+        let mut q_c = zero;
+        let mut q_hi = zero;
+
+        let mut i = 0;
+        while i + 2 <= len {
+            let w0 = load(pl.add(i));
+            let w1 = load(pl.add(i + 1));
+            let va00 = load(pa0.add(i));
+            let va10 = load(pa1.add(i));
+            let vb00 = load(pb0.add(i));
+            let vb10 = load(pb1.add(i));
+            let va01 = load(pa0.add(i + 1));
+            let va11 = load(pa1.add(i + 1));
+            let vb01 = load(pb0.add(i + 1));
+            let vb11 = load(pb1.add(i + 1));
+            let (ea0, eb0, ea1, eb1) = if send_one {
+                (va10, vb10, va11, vb11)
+            } else {
+                (va00, vb00, va01, vb01)
+            };
+            let ep0 = mul_vec(ea0, eb0, poly, zero);
+            let qp0 = mul_vec(veorq_u64(va00, va10), veorq_u64(vb00, vb10), poly, zero);
+            let ep1 = mul_vec(ea1, eb1, poly, zero);
+            let qp1 = mul_vec(veorq_u64(va01, va11), veorq_u64(vb01, vb11), poly, zero);
+            let w0s = swap64(w0);
+            let w1s = swap64(w1);
+            acc_mul2(&mut e_lo, &mut e_c, &mut e_hi, ep0, w0, w0s, ep1, w1, w1s);
+            acc_mul2(&mut q_lo, &mut q_c, &mut q_hi, qp0, w0, w0s, qp1, w1, w1s);
+            i += 2;
+        }
+        while i < len {
+            let w = load(pl.add(i));
+            let ws = swap64(w);
+            let va0 = load(pa0.add(i));
+            let va1 = load(pa1.add(i));
+            let vb0 = load(pb0.add(i));
+            let vb1 = load(pb1.add(i));
+            let (va, vb) = if send_one { (va1, vb1) } else { (va0, vb0) };
+            let ep = mul_vec(va, vb, poly, zero);
+            let qp = mul_vec(veorq_u64(va0, va1), veorq_u64(vb0, vb1), poly, zero);
+            acc_mul_sw(&mut e_lo, &mut e_c, &mut e_hi, ep, w, ws);
+            acc_mul_sw(&mut q_lo, &mut q_c, &mut q_hi, qp, w, ws);
+            i += 1;
+        }
+
+        [
+            F128::from_bits(to_u128(reduce_cross(e_lo, e_c, e_hi, poly, zero))),
+            F128::from_bits(to_u128(reduce_cross(q_lo, q_c, q_hi, poly, zero))),
+        ]
+    }
+}
+
+/// # Safety
+/// Caller must ensure all nine slices (`low`, `a0..a3`, `b0..b3`) have identical lengths.
+#[allow(clippy::too_many_arguments)]
+pub(crate) unsafe fn gkr_fold_round_block(
+    low: &[F128],
+    a0: &mut [F128],
+    a1: &mut [F128],
+    b0: &mut [F128],
+    b1: &mut [F128],
+    a2: &[F128],
+    a3: &[F128],
+    b2: &[F128],
+    b3: &[F128],
+    challenge: F128,
+    send_one: bool,
+) -> [F128; 2] {
+    debug_assert_eq!(low.len(), a0.len());
+    debug_assert_eq!(low.len(), a1.len());
+    debug_assert_eq!(low.len(), b0.len());
+    debug_assert_eq!(low.len(), b1.len());
+    debug_assert_eq!(low.len(), a2.len());
+    debug_assert_eq!(low.len(), a3.len());
+    debug_assert_eq!(low.len(), b2.len());
+    debug_assert_eq!(low.len(), b3.len());
+    unsafe {
+        let poly = poly_vec();
+        let zero = zero_vec();
+        let vx = from_u128(challenge.bits());
+        let vx_sw = swap64(vx);
+        let len = low.len();
+        let pl = low.as_ptr();
+        let pa0 = a0.as_mut_ptr();
+        let pa1 = a1.as_mut_ptr();
+        let pb0 = b0.as_mut_ptr();
+        let pb1 = b1.as_mut_ptr();
+        let pa2 = a2.as_ptr();
+        let pa3 = a3.as_ptr();
+        let pb2 = b2.as_ptr();
+        let pb3 = b3.as_ptr();
+        let mut e_lo = zero;
+        let mut e_c = zero;
+        let mut e_hi = zero;
+        let mut q_lo = zero;
+        let mut q_c = zero;
+        let mut q_hi = zero;
+
+        let interp = |lo: uint64x2_t, hi: uint64x2_t| -> uint64x2_t {
+            veorq_u64(lo, mul_const(veorq_u64(lo, hi), vx, vx_sw, poly, zero))
+        };
+
+        let mut i = 0;
+        while i + 2 <= len {
+            let va00 = interp(load(pa0.add(i)), load(pa2.add(i)));
+            let va10 = interp(load(pa1.add(i)), load(pa3.add(i)));
+            let vb00 = interp(load(pb0.add(i)), load(pb2.add(i)));
+            let vb10 = interp(load(pb1.add(i)), load(pb3.add(i)));
+            let va01 = interp(load(pa0.add(i + 1)), load(pa2.add(i + 1)));
+            let va11 = interp(load(pa1.add(i + 1)), load(pa3.add(i + 1)));
+            let vb01 = interp(load(pb0.add(i + 1)), load(pb2.add(i + 1)));
+            let vb11 = interp(load(pb1.add(i + 1)), load(pb3.add(i + 1)));
+            store(pa0.add(i), va00);
+            store(pa1.add(i), va10);
+            store(pb0.add(i), vb00);
+            store(pb1.add(i), vb10);
+            store(pa0.add(i + 1), va01);
+            store(pa1.add(i + 1), va11);
+            store(pb0.add(i + 1), vb01);
+            store(pb1.add(i + 1), vb11);
+
+            let w0 = load(pl.add(i));
+            let w1 = load(pl.add(i + 1));
+            let (ea0, eb0, ea1, eb1) = if send_one {
+                (va10, vb10, va11, vb11)
+            } else {
+                (va00, vb00, va01, vb01)
+            };
+            let ep0 = mul_vec(ea0, eb0, poly, zero);
+            let qp0 = mul_vec(veorq_u64(va00, va10), veorq_u64(vb00, vb10), poly, zero);
+            let ep1 = mul_vec(ea1, eb1, poly, zero);
+            let qp1 = mul_vec(veorq_u64(va01, va11), veorq_u64(vb01, vb11), poly, zero);
+            let w0s = swap64(w0);
+            let w1s = swap64(w1);
+            acc_mul2(&mut e_lo, &mut e_c, &mut e_hi, ep0, w0, w0s, ep1, w1, w1s);
+            acc_mul2(&mut q_lo, &mut q_c, &mut q_hi, qp0, w0, w0s, qp1, w1, w1s);
+            i += 2;
+        }
+        while i < len {
+            let va0 = interp(load(pa0.add(i)), load(pa2.add(i)));
+            let va1 = interp(load(pa1.add(i)), load(pa3.add(i)));
+            let vb0 = interp(load(pb0.add(i)), load(pb2.add(i)));
+            let vb1 = interp(load(pb1.add(i)), load(pb3.add(i)));
+            store(pa0.add(i), va0);
+            store(pa1.add(i), va1);
+            store(pb0.add(i), vb0);
+            store(pb1.add(i), vb1);
+
+            let w = load(pl.add(i));
+            let ws = swap64(w);
+            let (va, vb) = if send_one { (va1, vb1) } else { (va0, vb0) };
+            let ep = mul_vec(va, vb, poly, zero);
+            let qp = mul_vec(veorq_u64(va0, va1), veorq_u64(vb0, vb1), poly, zero);
+            acc_mul_sw(&mut e_lo, &mut e_c, &mut e_hi, ep, w, ws);
+            acc_mul_sw(&mut q_lo, &mut q_c, &mut q_hi, qp, w, ws);
+            i += 1;
+        }
+
+        [
+            F128::from_bits(to_u128(reduce_cross(e_lo, e_c, e_hi, poly, zero))),
+            F128::from_bits(to_u128(reduce_cross(q_lo, q_c, q_hi, poly, zero))),
+        ]
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Additive FFT coset evaluation kernel (L1-blocked, fused 2-stage, short-twiddle)
+// ---------------------------------------------------------------------------
+
+#[inline(always)]
+unsafe fn coset_twiddle_mul<const SHORT: bool>(
+    value: uint64x2_t,
+    twiddle: uint64x2_t,
+    twiddle_aux: uint64x2_t,
+    poly: uint64x2_t,
+    zero: uint64x2_t,
+) -> uint64x2_t {
+    unsafe {
+        if SHORT {
+            mul_short(value, twiddle_aux, poly, zero)
+        } else {
+            mul_const(value, twiddle, twiddle_aux, poly, zero)
+        }
+    }
+}
+
+#[inline(always)]
+unsafe fn coset_two_stage_inner<const SHORT_HIGH: bool, const SHORT_LOW: bool>(
+    block: &mut [F128],
+    high: F128,
+    low_left: F128,
+    low_right: F128,
+    poly: uint64x2_t,
+    zero: uint64x2_t,
+) {
+    unsafe {
+        let n = block.len() / 4;
+        let vh = from_u128(high.bits());
+        let vh_aux = if SHORT_HIGH {
+            vdupq_n_u64(high.bits() as u64)
+        } else {
+            swap64(vh)
+        };
+        let vll = from_u128(low_left.bits());
+        let vll_aux = if SHORT_LOW {
+            vdupq_n_u64(low_left.bits() as u64)
+        } else {
+            swap64(vll)
+        };
+        let vlr = from_u128(low_right.bits());
+        let vlr_aux = if SHORT_LOW {
+            vdupq_n_u64(low_right.bits() as u64)
+        } else {
+            swap64(vlr)
+        };
+        let ptr = block.as_mut_ptr();
+        let mut k = 0;
+        while k + 2 <= n {
+            let a0 = load(ptr.add(k));
+            let a1 = load(ptr.add(k + 1));
+            let b0 = load(ptr.add(n + k));
+            let b1 = load(ptr.add(n + k + 1));
+            let c0 = load(ptr.add(2 * n + k));
+            let c1 = load(ptr.add(2 * n + k + 1));
+            let d0 = load(ptr.add(3 * n + k));
+            let d1 = load(ptr.add(3 * n + k + 1));
+
+            let ua0 = veorq_u64(
+                a0,
+                coset_twiddle_mul::<SHORT_HIGH>(c0, vh, vh_aux, poly, zero),
+            );
+            let ub0 = veorq_u64(
+                b0,
+                coset_twiddle_mul::<SHORT_HIGH>(d0, vh, vh_aux, poly, zero),
+            );
+            let ua1 = veorq_u64(
+                a1,
+                coset_twiddle_mul::<SHORT_HIGH>(c1, vh, vh_aux, poly, zero),
+            );
+            let ub1 = veorq_u64(
+                b1,
+                coset_twiddle_mul::<SHORT_HIGH>(d1, vh, vh_aux, poly, zero),
+            );
+
+            let uc0 = veorq_u64(ua0, c0);
+            let ud0 = veorq_u64(ub0, d0);
+            let uc1 = veorq_u64(ua1, c1);
+            let ud1 = veorq_u64(ub1, d1);
+
+            let oa0 = veorq_u64(
+                ua0,
+                coset_twiddle_mul::<SHORT_LOW>(ub0, vll, vll_aux, poly, zero),
+            );
+            let oc0 = veorq_u64(
+                uc0,
+                coset_twiddle_mul::<SHORT_LOW>(ud0, vlr, vlr_aux, poly, zero),
+            );
+            let oa1 = veorq_u64(
+                ua1,
+                coset_twiddle_mul::<SHORT_LOW>(ub1, vll, vll_aux, poly, zero),
+            );
+            let oc1 = veorq_u64(
+                uc1,
+                coset_twiddle_mul::<SHORT_LOW>(ud1, vlr, vlr_aux, poly, zero),
+            );
+
+            store(ptr.add(k), oa0);
+            store(ptr.add(k + 1), oa1);
+            store(ptr.add(n + k), veorq_u64(oa0, ub0));
+            store(ptr.add(n + k + 1), veorq_u64(oa1, ub1));
+            store(ptr.add(2 * n + k), oc0);
+            store(ptr.add(2 * n + k + 1), oc1);
+            store(ptr.add(3 * n + k), veorq_u64(oc0, ud0));
+            store(ptr.add(3 * n + k + 1), veorq_u64(oc1, ud1));
+            k += 2;
+        }
+        while k < n {
+            let a = load(ptr.add(k));
+            let b = load(ptr.add(n + k));
+            let c = load(ptr.add(2 * n + k));
+            let d = load(ptr.add(3 * n + k));
+            let ua = veorq_u64(
+                a,
+                coset_twiddle_mul::<SHORT_HIGH>(c, vh, vh_aux, poly, zero),
+            );
+            let ub = veorq_u64(
+                b,
+                coset_twiddle_mul::<SHORT_HIGH>(d, vh, vh_aux, poly, zero),
+            );
+            let uc = veorq_u64(ua, c);
+            let ud = veorq_u64(ub, d);
+            let oa = veorq_u64(
+                ua,
+                coset_twiddle_mul::<SHORT_LOW>(ub, vll, vll_aux, poly, zero),
+            );
+            let oc = veorq_u64(
+                uc,
+                coset_twiddle_mul::<SHORT_LOW>(ud, vlr, vlr_aux, poly, zero),
+            );
+            store(ptr.add(k), oa);
+            store(ptr.add(n + k), veorq_u64(oa, ub));
+            store(ptr.add(2 * n + k), oc);
+            store(ptr.add(3 * n + k), veorq_u64(oc, ud));
+            k += 1;
+        }
+    }
+}
+
+#[inline(always)]
+unsafe fn coset_two_stage(
+    block: &mut [F128],
+    high: F128,
+    low_left: F128,
+    low_right: F128,
+    poly: uint64x2_t,
+    zero: uint64x2_t,
+) {
+    unsafe {
+        if (low_left.bits() | low_right.bits()) >> 64 != 0 {
+            if high.low_limb().is_some() {
+                coset_two_stage_inner::<true, false>(block, high, low_left, low_right, poly, zero);
+            } else {
+                coset_two_stage_inner::<false, false>(block, high, low_left, low_right, poly, zero);
+            }
+        } else if high.low_limb().is_some() {
+            coset_two_stage_inner::<true, true>(block, high, low_left, low_right, poly, zero);
+        } else {
+            coset_two_stage_inner::<false, true>(block, high, low_left, low_right, poly, zero);
+        }
+    }
+}
+
+#[inline(always)]
+unsafe fn coset_one_stage_inner<const SHORT: bool>(
+    block: &mut [F128],
+    twiddle: F128,
+    poly: uint64x2_t,
+    zero: uint64x2_t,
+) {
+    unsafe {
+        let half = block.len() / 2;
+        let vt = from_u128(twiddle.bits());
+        let vt_aux = if SHORT {
+            vdupq_n_u64(twiddle.bits() as u64)
+        } else {
+            swap64(vt)
+        };
+        let ptr = block.as_mut_ptr();
+        let mut k = 0;
+        while k + 4 <= half {
+            let a0 = load(ptr.add(k));
+            let a1 = load(ptr.add(k + 1));
+            let a2 = load(ptr.add(k + 2));
+            let a3 = load(ptr.add(k + 3));
+            let b0 = load(ptr.add(half + k));
+            let b1 = load(ptr.add(half + k + 1));
+            let b2 = load(ptr.add(half + k + 2));
+            let b3 = load(ptr.add(half + k + 3));
+            let oa0 = veorq_u64(a0, coset_twiddle_mul::<SHORT>(b0, vt, vt_aux, poly, zero));
+            let oa1 = veorq_u64(a1, coset_twiddle_mul::<SHORT>(b1, vt, vt_aux, poly, zero));
+            let oa2 = veorq_u64(a2, coset_twiddle_mul::<SHORT>(b2, vt, vt_aux, poly, zero));
+            let oa3 = veorq_u64(a3, coset_twiddle_mul::<SHORT>(b3, vt, vt_aux, poly, zero));
+            store(ptr.add(k), oa0);
+            store(ptr.add(k + 1), oa1);
+            store(ptr.add(k + 2), oa2);
+            store(ptr.add(k + 3), oa3);
+            store(ptr.add(half + k), veorq_u64(b0, oa0));
+            store(ptr.add(half + k + 1), veorq_u64(b1, oa1));
+            store(ptr.add(half + k + 2), veorq_u64(b2, oa2));
+            store(ptr.add(half + k + 3), veorq_u64(b3, oa3));
+            k += 4;
+        }
+        while k < half {
+            let a = load(ptr.add(k));
+            let b = load(ptr.add(half + k));
+            let oa = veorq_u64(a, coset_twiddle_mul::<SHORT>(b, vt, vt_aux, poly, zero));
+            store(ptr.add(k), oa);
+            store(ptr.add(half + k), veorq_u64(b, oa));
+            k += 1;
+        }
+    }
+}
+
+#[inline(always)]
+unsafe fn coset_one_stage(block: &mut [F128], twiddle: F128, poly: uint64x2_t, zero: uint64x2_t) {
+    unsafe {
+        if twiddle.low_limb().is_some() {
+            coset_one_stage_inner::<true>(block, twiddle, poly, zero);
+        } else {
+            coset_one_stage_inner::<false>(block, twiddle, poly, zero);
+        }
+    }
+}
+
+/// # Safety
+/// Caller must ensure `twiddles.len() <= shifts.len()`, `lanes.checked_mul(1 << twiddles.len()) == Some(values.len())`,
+/// and `twiddles[i].len() >= 1 << (twiddles.len() - 1 - i)` for every stage `i`.
+pub(crate) unsafe fn evaluate_coset(
+    values: &mut [F128],
+    lanes: usize,
+    shifts: &[F128],
+    twiddles: &[Vec<F128>],
+) {
+    debug_assert!(shifts.len() >= twiddles.len());
+    debug_assert!(
+        twiddles.is_empty()
+            || (twiddles.len() < usize::BITS as usize
+                && lanes.checked_mul(1usize << twiddles.len()) == Some(values.len()))
+    );
+    debug_assert!(
+        twiddles
+            .iter()
+            .enumerate()
+            .all(|(i, t)| t.len() >= (1usize << (twiddles.len() - 1 - i)))
+    );
+    unsafe {
+        // 4096 * 16 B = 64 KiB fits comfortably inside Apple Silicon L1D (128 KiB P-core / 64 KiB E-core).
+        const L1_BLOCK_ELEMS: usize = 4096;
+        let poly = poly_vec();
+        let zero = zero_vec();
+        let mut stage = twiddles.len();
+        while stage > 0 {
+            let i = stage - 1;
+            let block_width = lanes << (i + 1);
+            if block_width <= L1_BLOCK_ELEMS && stage >= 2 {
+                // Depth-first within each L1-resident chunk.
+                for (chunk_k, chunk) in values.chunks_exact_mut(block_width).enumerate() {
+                    let s0 = i;
+                    let mut st = stage;
+                    while st > 0 {
+                        let si = st - 1;
+                        let sw = lanes << (si + 1);
+                        let shift_bits = s0 - si;
+                        if st >= 2 {
+                            let sj = si - 1;
+                            for (lk, sub) in chunk.chunks_exact_mut(sw).enumerate() {
+                                let gk = (chunk_k << shift_bits) + lk;
+                                coset_two_stage(
+                                    sub,
+                                    twiddles[si][gk] + shifts[si],
+                                    twiddles[sj][2 * gk] + shifts[sj],
+                                    twiddles[sj][2 * gk + 1] + shifts[sj],
+                                    poly,
+                                    zero,
+                                );
+                            }
+                            st -= 2;
+                        } else {
+                            for (lk, sub) in chunk.chunks_exact_mut(sw).enumerate() {
+                                let gk = (chunk_k << shift_bits) + lk;
+                                coset_one_stage(sub, twiddles[si][gk] + shifts[si], poly, zero);
+                            }
+                            st -= 1;
+                        }
+                    }
+                }
+                return;
+            }
+            if stage >= 2 {
+                let j = i - 1;
+                for (k, block) in values.chunks_exact_mut(block_width).enumerate() {
+                    coset_two_stage(
+                        block,
+                        twiddles[i][k] + shifts[i],
+                        twiddles[j][2 * k] + shifts[j],
+                        twiddles[j][2 * k + 1] + shifts[j],
+                        poly,
+                        zero,
+                    );
+                }
+                stage -= 2;
+            } else {
+                for (block, &twiddle) in values.chunks_exact_mut(block_width).zip(&twiddles[i]) {
+                    coset_one_stage(block, twiddle + shifts[i], poly, zero);
+                }
+                stage -= 1;
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Row evaluation & word-image kernels
+// ---------------------------------------------------------------------------
+
+#[inline(always)]
+unsafe fn evaluate_rows_core<const XOR_OUT: bool>(
+    coefficients: &[F128],
+    weights: &[F128],
+    lanes: usize,
+    output: &mut [F128],
+) {
+    assert!(output.len() >= lanes);
+    let needed = weights
+        .len()
+        .checked_mul(lanes)
+        .expect("evaluate_rows length overflow");
+    assert!(coefficients.len() >= needed);
+    unsafe {
+        let poly = poly_vec();
+        let zero = zero_vec();
+        let mut lane_base = 0;
+        // 8 lanes = 24 accumulator regs + (w, wsw, load) = 27 regs <= 32 NEON regs.
+        while lane_base + 8 <= lanes {
+            let (mut lo0, mut c0, mut hi0) = (zero, zero, zero);
+            let (mut lo1, mut c1, mut hi1) = (zero, zero, zero);
+            let (mut lo2, mut c2, mut hi2) = (zero, zero, zero);
+            let (mut lo3, mut c3, mut hi3) = (zero, zero, zero);
+            let (mut lo4, mut c4, mut hi4) = (zero, zero, zero);
+            let (mut lo5, mut c5, mut hi5) = (zero, zero, zero);
+            let (mut lo6, mut c6, mut hi6) = (zero, zero, zero);
+            let (mut lo7, mut c7, mut hi7) = (zero, zero, zero);
+            for (row_idx, &weight) in weights.iter().enumerate() {
+                let w = from_u128(weight.bits());
+                let wsw = swap64(w);
+                let rp = coefficients.as_ptr().add(row_idx * lanes + lane_base);
+                acc_mul_sw(&mut lo0, &mut c0, &mut hi0, load(rp), w, wsw);
+                acc_mul_sw(&mut lo1, &mut c1, &mut hi1, load(rp.add(1)), w, wsw);
+                acc_mul_sw(&mut lo2, &mut c2, &mut hi2, load(rp.add(2)), w, wsw);
+                acc_mul_sw(&mut lo3, &mut c3, &mut hi3, load(rp.add(3)), w, wsw);
+                acc_mul_sw(&mut lo4, &mut c4, &mut hi4, load(rp.add(4)), w, wsw);
+                acc_mul_sw(&mut lo5, &mut c5, &mut hi5, load(rp.add(5)), w, wsw);
+                acc_mul_sw(&mut lo6, &mut c6, &mut hi6, load(rp.add(6)), w, wsw);
+                acc_mul_sw(&mut lo7, &mut c7, &mut hi7, load(rp.add(7)), w, wsw);
+            }
+            let po = output.as_mut_ptr().add(lane_base);
+            let r0 = reduce_cross(lo0, c0, hi0, poly, zero);
+            let r1 = reduce_cross(lo1, c1, hi1, poly, zero);
+            let r2 = reduce_cross(lo2, c2, hi2, poly, zero);
+            let r3 = reduce_cross(lo3, c3, hi3, poly, zero);
+            let r4 = reduce_cross(lo4, c4, hi4, poly, zero);
+            let r5 = reduce_cross(lo5, c5, hi5, poly, zero);
+            let r6 = reduce_cross(lo6, c6, hi6, poly, zero);
+            let r7 = reduce_cross(lo7, c7, hi7, poly, zero);
+            if XOR_OUT {
+                store(po, veorq_u64(load(po), r0));
+                store(po.add(1), veorq_u64(load(po.add(1)), r1));
+                store(po.add(2), veorq_u64(load(po.add(2)), r2));
+                store(po.add(3), veorq_u64(load(po.add(3)), r3));
+                store(po.add(4), veorq_u64(load(po.add(4)), r4));
+                store(po.add(5), veorq_u64(load(po.add(5)), r5));
+                store(po.add(6), veorq_u64(load(po.add(6)), r6));
+                store(po.add(7), veorq_u64(load(po.add(7)), r7));
+            } else {
+                store(po, r0);
+                store(po.add(1), r1);
+                store(po.add(2), r2);
+                store(po.add(3), r3);
+                store(po.add(4), r4);
+                store(po.add(5), r5);
+                store(po.add(6), r6);
+                store(po.add(7), r7);
+            }
+            lane_base += 8;
+        }
+        while lane_base + 4 <= lanes {
+            let mut lo0 = zero;
+            let mut c0 = zero;
+            let mut hi0 = zero;
+            let mut lo1 = zero;
+            let mut c1 = zero;
+            let mut hi1 = zero;
+            let mut lo2 = zero;
+            let mut c2 = zero;
+            let mut hi2 = zero;
+            let mut lo3 = zero;
+            let mut c3 = zero;
+            let mut hi3 = zero;
+            for (row_idx, &weight) in weights.iter().enumerate() {
+                let w = from_u128(weight.bits());
+                let wsw = swap64(w);
+                let rp = coefficients.as_ptr().add(row_idx * lanes + lane_base);
+                acc_mul_sw(&mut lo0, &mut c0, &mut hi0, load(rp), w, wsw);
+                acc_mul_sw(&mut lo1, &mut c1, &mut hi1, load(rp.add(1)), w, wsw);
+                acc_mul_sw(&mut lo2, &mut c2, &mut hi2, load(rp.add(2)), w, wsw);
+                acc_mul_sw(&mut lo3, &mut c3, &mut hi3, load(rp.add(3)), w, wsw);
+            }
+            let po = output.as_mut_ptr().add(lane_base);
+            let r0 = reduce_cross(lo0, c0, hi0, poly, zero);
+            let r1 = reduce_cross(lo1, c1, hi1, poly, zero);
+            let r2 = reduce_cross(lo2, c2, hi2, poly, zero);
+            let r3 = reduce_cross(lo3, c3, hi3, poly, zero);
+            if XOR_OUT {
+                store(po, veorq_u64(load(po), r0));
+                store(po.add(1), veorq_u64(load(po.add(1)), r1));
+                store(po.add(2), veorq_u64(load(po.add(2)), r2));
+                store(po.add(3), veorq_u64(load(po.add(3)), r3));
+            } else {
+                store(po, r0);
+                store(po.add(1), r1);
+                store(po.add(2), r2);
+                store(po.add(3), r3);
+            }
+            lane_base += 4;
+        }
+        let rem = lanes - lane_base;
+        if rem > 0 {
+            let mut lo = [zero; 3];
+            let mut c = [zero; 3];
+            let mut hi = [zero; 3];
+            for (row_idx, &weight) in weights.iter().enumerate() {
+                let w = from_u128(weight.bits());
+                let wsw = swap64(w);
+                let rp = coefficients.as_ptr().add(row_idx * lanes + lane_base);
+                for l in 0..rem {
+                    acc_mul_sw(&mut lo[l], &mut c[l], &mut hi[l], load(rp.add(l)), w, wsw);
+                }
+            }
+            let po = output.as_mut_ptr().add(lane_base);
+            for l in 0..rem {
+                let r = reduce_cross(lo[l], c[l], hi[l], poly, zero);
+                if XOR_OUT {
+                    store(po.add(l), veorq_u64(load(po.add(l)), r));
+                } else {
+                    store(po.add(l), r);
+                }
+            }
+        }
+    }
+}
+
+pub(crate) unsafe fn evaluate_rows(
+    coefficients: &[F128],
+    weights: &[F128],
+    lanes: usize,
+    output: &mut [F128],
+) {
+    unsafe {
+        evaluate_rows_core::<false>(coefficients, weights, lanes, output);
+    }
+}
+
+/// 4-way interleaved word-image batch to hide multiplication latency and saturate PMULL pipes.
+///
+/// # Safety
+/// Caller must ensure `rows[0..5]` each have length `>= 2048`, `rows[5].len() >= 512`, and `out.len() >= exponents.len()`.
+pub(crate) unsafe fn word_images_batch(rows: &[Vec<F128>; 6], exponents: &[u64], out: &mut [F128]) {
+    debug_assert!(rows[..5].iter().all(|r| r.len() >= (1 << 11)));
+    debug_assert!(rows[5].len() >= (1 << 9));
+    debug_assert!(out.len() >= exponents.len());
+    unsafe {
+        const WINDOW: usize = 11;
+        const MASK: u64 = (1 << WINDOW) - 1;
+        let poly = poly_vec();
+        let zero = zero_vec();
+        let r0 = rows[0].as_ptr();
+        let r1 = rows[1].as_ptr();
+        let r2 = rows[2].as_ptr();
+        let r3 = rows[3].as_ptr();
+        let r4 = rows[4].as_ptr();
+        let r5 = rows[5].as_ptr();
+        let po = out.as_mut_ptr();
+        let len = exponents.len();
+        let mut i = 0;
+
+        while i + 4 <= len {
+            let e0 = *exponents.get_unchecked(i);
+            let e1 = *exponents.get_unchecked(i + 1);
+            let e2 = *exponents.get_unchecked(i + 2);
+            let e3 = *exponents.get_unchecked(i + 3);
+
+            // Fold (a*b)*(c*d) immediately per lane so only 4 intermediates stay live across e*f loads.
+            let ab0 = mul_vec(
+                load(r0.add((e0 & MASK) as usize)),
+                load(r1.add(((e0 >> WINDOW) & MASK) as usize)),
+                poly,
+                zero,
+            );
+            let cd0 = mul_vec(
+                load(r2.add(((e0 >> (2 * WINDOW)) & MASK) as usize)),
+                load(r3.add(((e0 >> (3 * WINDOW)) & MASK) as usize)),
+                poly,
+                zero,
+            );
+            let abcd0 = mul_vec(ab0, cd0, poly, zero);
+
+            let ab1 = mul_vec(
+                load(r0.add((e1 & MASK) as usize)),
+                load(r1.add(((e1 >> WINDOW) & MASK) as usize)),
+                poly,
+                zero,
+            );
+            let cd1 = mul_vec(
+                load(r2.add(((e1 >> (2 * WINDOW)) & MASK) as usize)),
+                load(r3.add(((e1 >> (3 * WINDOW)) & MASK) as usize)),
+                poly,
+                zero,
+            );
+            let abcd1 = mul_vec(ab1, cd1, poly, zero);
+
+            let ab2 = mul_vec(
+                load(r0.add((e2 & MASK) as usize)),
+                load(r1.add(((e2 >> WINDOW) & MASK) as usize)),
+                poly,
+                zero,
+            );
+            let cd2 = mul_vec(
+                load(r2.add(((e2 >> (2 * WINDOW)) & MASK) as usize)),
+                load(r3.add(((e2 >> (3 * WINDOW)) & MASK) as usize)),
+                poly,
+                zero,
+            );
+            let abcd2 = mul_vec(ab2, cd2, poly, zero);
+
+            let ab3 = mul_vec(
+                load(r0.add((e3 & MASK) as usize)),
+                load(r1.add(((e3 >> WINDOW) & MASK) as usize)),
+                poly,
+                zero,
+            );
+            let cd3 = mul_vec(
+                load(r2.add(((e3 >> (2 * WINDOW)) & MASK) as usize)),
+                load(r3.add(((e3 >> (3 * WINDOW)) & MASK) as usize)),
+                poly,
+                zero,
+            );
+            let abcd3 = mul_vec(ab3, cd3, poly, zero);
+
+            let ef0 = mul_vec(
+                load(r4.add(((e0 >> (4 * WINDOW)) & MASK) as usize)),
+                load(r5.add(((e0 >> (5 * WINDOW)) & MASK) as usize)),
+                poly,
+                zero,
+            );
+            let ef1 = mul_vec(
+                load(r4.add(((e1 >> (4 * WINDOW)) & MASK) as usize)),
+                load(r5.add(((e1 >> (5 * WINDOW)) & MASK) as usize)),
+                poly,
+                zero,
+            );
+            let ef2 = mul_vec(
+                load(r4.add(((e2 >> (4 * WINDOW)) & MASK) as usize)),
+                load(r5.add(((e2 >> (5 * WINDOW)) & MASK) as usize)),
+                poly,
+                zero,
+            );
+            let ef3 = mul_vec(
+                load(r4.add(((e3 >> (4 * WINDOW)) & MASK) as usize)),
+                load(r5.add(((e3 >> (5 * WINDOW)) & MASK) as usize)),
+                poly,
+                zero,
+            );
+
+            store(po.add(i), mul_vec(abcd0, ef0, poly, zero));
+            store(po.add(i + 1), mul_vec(abcd1, ef1, poly, zero));
+            store(po.add(i + 2), mul_vec(abcd2, ef2, poly, zero));
+            store(po.add(i + 3), mul_vec(abcd3, ef3, poly, zero));
+            i += 4;
+        }
+        while i < len {
+            let exp = *exponents.get_unchecked(i);
+            let ab = mul_vec(
+                load(r0.add((exp & MASK) as usize)),
+                load(r1.add(((exp >> WINDOW) & MASK) as usize)),
+                poly,
+                zero,
+            );
+            let cd = mul_vec(
+                load(r2.add(((exp >> (2 * WINDOW)) & MASK) as usize)),
+                load(r3.add(((exp >> (3 * WINDOW)) & MASK) as usize)),
+                poly,
+                zero,
+            );
+            let ef = mul_vec(
+                load(r4.add(((exp >> (4 * WINDOW)) & MASK) as usize)),
+                load(r5.add(((exp >> (5 * WINDOW)) & MASK) as usize)),
+                poly,
+                zero,
+            );
+            store(
+                po.add(i),
+                mul_vec(mul_vec(ab, cd, poly, zero), ef, poly, zero),
+            );
+            i += 1;
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Ring-switch packed round kernels
+// ---------------------------------------------------------------------------
+
+/// # Safety
+/// Caller must ensure `matches!(width, 1 | 2 | 4 | 8)` and `weights.len() >= words.len() * (64 / width)`.
+pub(crate) unsafe fn ring_switch_packed_round(
+    words: &[u64],
+    weights: &[F128],
+    lookup: &[F128; 256],
+    width: usize,
+) -> [F128; 2] {
+    debug_assert!(matches!(width, 1 | 2 | 4 | 8));
+    debug_assert!(weights.len() >= words.len() * (64 / width));
+    unsafe {
+        let poly = poly_vec();
+        let zero = zero_vec();
+        let mut e_lo = zero;
+        let mut e_c = zero;
+        let mut e_hi = zero;
+        let mut q_lo = zero;
+        let mut q_c = zero;
+        let mut q_hi = zero;
+        let per_word = 64 / width;
+        let pairs_per_word = per_word / 2;
+        let lptr = lookup.as_ptr();
+
+        for (&word, wchunk) in words.iter().zip(weights.chunks_exact(per_word)) {
+            let mut bits = word;
+            let wptr = wchunk.as_ptr();
+            let mut p = 0;
+            // `pairs_per_word` is always 4, 8, 16, or 32 (always even).
+            while p + 2 <= pairs_per_word {
+                let a0 = load(lptr.add(usize::from(bits as u8)));
+                let a1 = load(lptr.add(usize::from((bits >> width) as u8)));
+                bits >>= 2 * width;
+                let a2 = load(lptr.add(usize::from(bits as u8)));
+                let a3 = load(lptr.add(usize::from((bits >> width) as u8)));
+                bits >>= 2 * width;
+
+                let w0 = load(wptr.add(2 * p));
+                let w1 = load(wptr.add(2 * p + 1));
+                let w2 = load(wptr.add(2 * p + 2));
+                let w3 = load(wptr.add(2 * p + 3));
+
+                let da0 = veorq_u64(a0, a1);
+                let dw0 = veorq_u64(w0, w1);
+                let da1 = veorq_u64(a2, a3);
+                let dw1 = veorq_u64(w2, w3);
+
+                acc_mul2(
+                    &mut e_lo,
+                    &mut e_c,
+                    &mut e_hi,
+                    a0,
+                    w0,
+                    swap64(w0),
+                    a2,
+                    w2,
+                    swap64(w2),
+                );
+                acc_mul2(
+                    &mut q_lo,
+                    &mut q_c,
+                    &mut q_hi,
+                    da0,
+                    dw0,
+                    swap64(dw0),
+                    da1,
+                    dw1,
+                    swap64(dw1),
+                );
+                p += 2;
+            }
+        }
+        [
+            F128::from_bits(to_u128(reduce_cross(e_lo, e_c, e_hi, poly, zero))),
+            F128::from_bits(to_u128(reduce_cross(q_lo, q_c, q_hi, poly, zero))),
+        ]
+    }
+}
+
+/// # Safety
+/// Caller must ensure `matches!(width, 1 | 2 | 4 | 8)` and `weights.len() / 2 >= words.len() * (64 / width)`.
+pub(crate) unsafe fn ring_switch_bind_and_packed_round(
+    words: &[u64],
+    weights: &mut [F128],
+    x: F128,
+    lookup: &[F128; 256],
+    width: usize,
+) -> [F128; 2] {
+    debug_assert!(matches!(width, 1 | 2 | 4 | 8));
+    debug_assert!(weights.len() / 2 >= words.len() * (64 / width));
+    unsafe {
+        let poly = poly_vec();
+        let zero = zero_vec();
+        let vx = from_u128(x.bits());
+        let vx_sw = swap64(vx);
+        let mut e_lo = zero;
+        let mut e_c = zero;
+        let mut e_hi = zero;
+        let mut q_lo = zero;
+        let mut q_c = zero;
+        let mut q_hi = zero;
+        let per_word = 64 / width;
+        let pairs_per_word = per_word / 2;
+        let lptr = lookup.as_ptr();
+        let wptr = weights.as_mut_ptr();
+        let half = weights.len() / 2;
+
+        let interp = |lo: uint64x2_t, hi: uint64x2_t| -> uint64x2_t {
+            veorq_u64(lo, mul_const(veorq_u64(lo, hi), vx, vx_sw, poly, zero))
+        };
+
+        let mut out_idx = 0usize;
+        for &word in words {
+            let mut bits = word;
+            let mut p = 0;
+            while p + 2 <= pairs_per_word {
+                let in_idx = 2 * out_idx;
+                // Load all 8 inputs before storing 4 bound weights (aliasing-safe at out_idx = 0).
+                let w0 = interp(load(wptr.add(in_idx)), load(wptr.add(in_idx + 1)));
+                let w1 = interp(load(wptr.add(in_idx + 2)), load(wptr.add(in_idx + 3)));
+                let w2 = interp(load(wptr.add(in_idx + 4)), load(wptr.add(in_idx + 5)));
+                let w3 = interp(load(wptr.add(in_idx + 6)), load(wptr.add(in_idx + 7)));
+                store(wptr.add(out_idx), w0);
+                store(wptr.add(out_idx + 1), w1);
+                store(wptr.add(out_idx + 2), w2);
+                store(wptr.add(out_idx + 3), w3);
+                out_idx += 4;
+
+                let a0 = load(lptr.add(usize::from(bits as u8)));
+                let a1 = load(lptr.add(usize::from((bits >> width) as u8)));
+                bits >>= 2 * width;
+                let a2 = load(lptr.add(usize::from(bits as u8)));
+                let a3 = load(lptr.add(usize::from((bits >> width) as u8)));
+                bits >>= 2 * width;
+
+                let da0 = veorq_u64(a0, a1);
+                let dw0 = veorq_u64(w0, w1);
+                let da1 = veorq_u64(a2, a3);
+                let dw1 = veorq_u64(w2, w3);
+
+                acc_mul2(
+                    &mut e_lo,
+                    &mut e_c,
+                    &mut e_hi,
+                    a0,
+                    w0,
+                    swap64(w0),
+                    a2,
+                    w2,
+                    swap64(w2),
+                );
+                acc_mul2(
+                    &mut q_lo,
+                    &mut q_c,
+                    &mut q_hi,
+                    da0,
+                    dw0,
+                    swap64(dw0),
+                    da1,
+                    dw1,
+                    swap64(dw1),
+                );
+                p += 2;
+            }
+        }
+
+        // Bind any remaining tail weights beyond `words.len() * per_word` to match `bind_pairs_in_place`.
+        while out_idx < half {
+            let l = load(wptr.add(2 * out_idx));
+            let h = load(wptr.add(2 * out_idx + 1));
+            store(wptr.add(out_idx), interp(l, h));
+            out_idx += 1;
+        }
+
+        [
+            F128::from_bits(to_u128(reduce_cross(e_lo, e_c, e_hi, poly, zero))),
+            F128::from_bits(to_u128(reduce_cross(q_lo, q_c, q_hi, poly, zero))),
+        ]
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Fused GKR cross-sums, evaluation strip, and triple products
+// ---------------------------------------------------------------------------
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) unsafe fn gkr_cross_sums_2fold(
+    acc_left: &mut [ProductSum; 8],
+    acc_right: &mut [ProductSum; 8],
+    acc_cross: &mut [[ProductSum; 8]; 8],
+    left0: &[F128; 8],
+    right0: &[F128; 8],
+    scale0: F128,
+    left1: &[F128; 8],
+    right1: &[F128; 8],
+    scale1: F128,
+    left_sums: &[F128; 8],
+    right_sums: &[F128; 8],
+    intersections: &[[F128; 8]; 8],
+) {
+    unsafe {
+        let poly = poly_vec();
+        let zero = zero_vec();
+        let sc0 = from_u128(scale0.bits());
+        let sc0s = swap64(sc0);
+        let sc1 = from_u128(scale1.bits());
+        let sc1s = swap64(sc1);
+
+        let mut r0s = [zero; 8];
+        let mut r0sw = [zero; 8];
+        let mut r1s = [zero; 8];
+        let mut r1sw = [zero; 8];
+        for j in 0..8 {
+            let v0 = load(right0.as_ptr().add(j));
+            let v1 = load(right1.as_ptr().add(j));
+            r0s[j] = v0;
+            r0sw[j] = swap64(v0);
+            r1s[j] = v1;
+            r1sw[j] = swap64(v1);
+            let rs = load(right_sums.as_ptr().add(j));
+            let rssw = swap64(rs);
+            let sr = veorq_u64(
+                mul_const(v0, sc0, sc0s, poly, zero),
+                mul_const(v1, sc1, sc1s, poly, zero),
+            );
+            let raw = acc_right[j].raw_mut();
+            raw[0] ^= to_u128(pmull_lo(sr, rs));
+            raw[1] ^= to_u128(veorq_u64(pmull_lo(sr, rssw), pmull_hi(sr, rssw)));
+            raw[2] ^= to_u128(pmull_hi(sr, rs));
+        }
+
+        for i in 0..8 {
+            let l0 = load(left0.as_ptr().add(i));
+            let l1 = load(left1.as_ptr().add(i));
+            let lsum = veorq_u64(l0, l1);
+            let ls = load(left_sums.as_ptr().add(i));
+            let lssw = swap64(ls);
+            let lraw = acc_left[i].raw_mut();
+            lraw[0] ^= to_u128(pmull_lo(lsum, ls));
+            lraw[1] ^= to_u128(veorq_u64(pmull_lo(lsum, lssw), pmull_hi(lsum, lssw)));
+            lraw[2] ^= to_u128(pmull_hi(lsum, ls));
+
+            for j in 0..8 {
+                let r0 = r0s[j];
+                let r0s_j = r0sw[j];
+                let r1 = r1s[j];
+                let r1s_j = r1sw[j];
+                // Single reduction for `l0 * r0 + l1 * r1`, fusing `upper` via `eor3`.
+                let clo = veorq_u64(pmull_lo(l0, r0), pmull_lo(l1, r1));
+                let chi = veorq_u64(pmull_hi(l0, r0), pmull_hi(l1, r1));
+                let upper = pmull_hi(chi, poly);
+                let c0 = eor3(pmull_lo(l0, r0s_j), pmull_hi(l0, r0s_j), upper);
+                let mid = eor3(c0, pmull_lo(l1, r1s_j), pmull_hi(l1, r1s_j));
+                let spill = veorq_u64(chi, swap64(mid));
+                let lower = pmull_lo(spill, poly);
+                let shifted = vextq_u64::<1>(zero, mid);
+                let coeff = eor3(clo, lower, shifted);
+                let inter = load(intersections[i].as_ptr().add(j));
+                let inter_sw = swap64(inter);
+                let craw = acc_cross[i][j].raw_mut();
+                craw[0] ^= to_u128(pmull_lo(coeff, inter));
+                craw[1] ^= to_u128(veorq_u64(
+                    pmull_lo(coeff, inter_sw),
+                    pmull_hi(coeff, inter_sw),
+                ));
+                craw[2] ^= to_u128(pmull_hi(coeff, inter));
+            }
+        }
+    }
+}
+
+/// # Safety
+/// Caller must ensure `p_w`, `g_w`, `left_v`, and `right_v` all have identical lengths.
+pub(crate) unsafe fn eval_blocks_product_strip(
+    left_acc: &mut [u128; 3],
+    right_acc: &mut [u128; 3],
+    p_w: &[F128],
+    g_w: &[F128],
+    left_v: &[F128],
+    right_v: &[F128],
+) {
+    debug_assert_eq!(p_w.len(), g_w.len());
+    debug_assert_eq!(p_w.len(), left_v.len());
+    debug_assert_eq!(p_w.len(), right_v.len());
+    unsafe {
+        let len = p_w.len();
+        let poly = poly_vec();
+        let zero = zero_vec();
+        let ppw = p_w.as_ptr();
+        let pgw = g_w.as_ptr();
+        let plv = left_v.as_ptr();
+        let prv = right_v.as_ptr();
+        let mut l_lo = zero;
+        let mut l_c = zero;
+        let mut l_hi = zero;
+        let mut r_lo = zero;
+        let mut r_c = zero;
+        let mut r_hi = zero;
+
+        let mut i = 0;
+        while i + 2 <= len {
+            let pw0 = load(ppw.add(i));
+            let gw0 = load(pgw.add(i));
+            let lv0 = load(plv.add(i));
+            let rv0 = load(prv.add(i));
+            let pw1 = load(ppw.add(i + 1));
+            let gw1 = load(pgw.add(i + 1));
+            let lv1 = load(plv.add(i + 1));
+            let rv1 = load(prv.add(i + 1));
+            let pg0 = mul_vec(pw0, gw0, poly, zero);
+            let pg1 = mul_vec(pw1, gw1, poly, zero);
+            acc_mul2(
+                &mut l_lo,
+                &mut l_c,
+                &mut l_hi,
+                pw0,
+                lv0,
+                swap64(lv0),
+                pw1,
+                lv1,
+                swap64(lv1),
+            );
+            acc_mul2(
+                &mut r_lo,
+                &mut r_c,
+                &mut r_hi,
+                pg0,
+                rv0,
+                swap64(rv0),
+                pg1,
+                rv1,
+                swap64(rv1),
+            );
+            i += 2;
+        }
+        while i < len {
+            let pw = load(ppw.add(i));
+            let gw = load(pgw.add(i));
+            let lv = load(plv.add(i));
+            let rv = load(prv.add(i));
+            let pg = mul_vec(pw, gw, poly, zero);
+            acc_mul_sw(&mut l_lo, &mut l_c, &mut l_hi, pw, lv, swap64(lv));
+            acc_mul_sw(&mut r_lo, &mut r_c, &mut r_hi, pg, rv, swap64(rv));
+            i += 1;
+        }
+
+        left_acc[0] ^= to_u128(l_lo);
+        left_acc[1] ^= to_u128(l_c);
+        left_acc[2] ^= to_u128(l_hi);
+        right_acc[0] ^= to_u128(r_lo);
+        right_acc[1] ^= to_u128(r_c);
+        right_acc[2] ^= to_u128(r_hi);
+    }
+}
+
+pub(crate) unsafe fn triple_products_4(
+    g_lo: [F128; 4],
+    g_hi: F128,
+    l_lo: [F128; 4],
+    l_hi: F128,
+) -> ([F128; 4], [F128; 4], [F128; 4]) {
+    unsafe {
+        let poly = poly_vec();
+        let zero = zero_vec();
+        let vgh = from_u128(g_hi.bits());
+        let vgh_sw = swap64(vgh);
+        let vlh = from_u128(l_hi.bits());
+        let vlh_sw = swap64(vlh);
+
+        let g0 = mul_const(load(g_lo.as_ptr()), vgh, vgh_sw, poly, zero);
+        let g1 = mul_const(load(g_lo.as_ptr().add(1)), vgh, vgh_sw, poly, zero);
+        let g2 = mul_const(load(g_lo.as_ptr().add(2)), vgh, vgh_sw, poly, zero);
+        let g3 = mul_const(load(g_lo.as_ptr().add(3)), vgh, vgh_sw, poly, zero);
+
+        let l0 = mul_const(load(l_lo.as_ptr()), vlh, vlh_sw, poly, zero);
+        let l1 = mul_const(load(l_lo.as_ptr().add(1)), vlh, vlh_sw, poly, zero);
+        let l2 = mul_const(load(l_lo.as_ptr().add(2)), vlh, vlh_sw, poly, zero);
+        let l3 = mul_const(load(l_lo.as_ptr().add(3)), vlh, vlh_sw, poly, zero);
+
+        let r0 = mul_vec(g0, l0, poly, zero);
+        let r1 = mul_vec(g1, l1, poly, zero);
+        let r2 = mul_vec(g2, l2, poly, zero);
+        let r3 = mul_vec(g3, l3, poly, zero);
+
+        let mut gs = [F128::ZERO; 4];
+        let mut ls = [F128::ZERO; 4];
+        let mut rs = [F128::ZERO; 4];
+        store(gs.as_mut_ptr(), g0);
+        store(gs.as_mut_ptr().add(1), g1);
+        store(gs.as_mut_ptr().add(2), g2);
+        store(gs.as_mut_ptr().add(3), g3);
+        store(ls.as_mut_ptr(), l0);
+        store(ls.as_mut_ptr().add(1), l1);
+        store(ls.as_mut_ptr().add(2), l2);
+        store(ls.as_mut_ptr().add(3), l3);
+        store(rs.as_mut_ptr(), r0);
+        store(rs.as_mut_ptr().add(1), r1);
+        store(rs.as_mut_ptr().add(2), r2);
+        store(rs.as_mut_ptr().add(3), r3);
+        (gs, ls, rs)
+    }
+}
