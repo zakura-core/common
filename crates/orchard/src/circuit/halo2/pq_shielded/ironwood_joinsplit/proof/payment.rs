@@ -166,7 +166,12 @@ impl<const N: usize> BonsaiJoinSplitKey<N> {
         #[cfg(feature = "multicore")]
         {
             let blocks = PrebuiltBlocks::new();
-            Self::compile_ahead([&blocks, &blocks], BLOCKS)
+            let key = Self::compile_ahead([&blocks, &blocks], BLOCKS);
+            // The key's circuit has its copies of the blocks. Freeing the
+            // blocks takes a part of a millisecond, on a worker that has
+            // nothing else to do, and the key is not kept for it.
+            maybe_rayon::spawn(move || drop(blocks));
+            key
         }
         #[cfg(not(feature = "multicore"))]
         Self::compile_with(
