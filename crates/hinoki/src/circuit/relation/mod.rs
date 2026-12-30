@@ -657,6 +657,97 @@ impl Piece<'_> {
     }
 }
 
+/// Words of slots that sums are added to.
+pub(crate) trait Words {
+    /// Adds `value` to the word of `slot`. It is not asked for if these
+    /// words do not hold the slot.
+    fn add(&mut self, slot: Var, value: impl FnOnce() -> Fp);
+
+    /// Subtracts `value` from the word of `slot`.
+    fn sub(&mut self, slot: Var, value: Fp);
+}
+
+impl Words for Piece<'_> {
+    #[inline]
+    fn add(&mut self, slot: Var, value: impl FnOnce() -> Fp) {
+        if let Some(word) = self.word(slot) {
+            *word += value();
+        }
+    }
+
+    #[inline]
+    fn sub(&mut self, slot: Var, value: Fp) {
+        if let Some(word) = self.word(slot) {
+            *word -= value;
+        }
+    }
+}
+
+/// What a job of [`scatter_jobs`] adds to the words of slots, kept apart
+/// for each piece of the words.
+#[cfg(feature = "multicore")]
+pub(crate) struct Sorted {
+    pieces: Vec<Vec<(Var, Fp)>>,
+    /// A piece has two to this power of slots.
+    shift: u32,
+}
+
+#[cfg(feature = "multicore")]
+impl Words for Sorted {
+    #[inline]
+    fn add(&mut self, slot: Var, value: impl FnOnce() -> Fp) {
+        self.pieces[(slot >> self.shift) as usize].push((slot, value()));
+    }
+
+    #[inline]
+    fn sub(&mut self, slot: Var, value: Fp) {
+        self.add(slot, || -value);
+    }
+}
+
+/// Adds to `words` what `fill` adds for each of the `jobs`.
+///
+/// [`scatter`] has every worker go through all that is added, which suits
+/// sums that cost little to read. Here a worker runs each job once: what the
+/// job adds is kept by the piece of the words it falls in, and the pieces
+/// are then added up, one to a worker. That suits sums whose values take
+/// work, such as the weights of the factors of a product.
+#[cfg(feature = "multicore")]
+pub(crate) fn scatter_jobs(
+    words: &mut [Fp],
+    jobs: usize,
+    fill: impl Fn(usize, &mut Sorted) + Sync,
+) {
+    use crate::multicore::{current_num_threads, prelude::*};
+    // Fewer slots than this are not worth a piece of their own.
+    const MIN_SLOTS: usize = 1 << 12;
+    let len = (words.len().div_ceil(current_num_threads()))
+        .max(MIN_SLOTS)
+        .next_power_of_two();
+    let pieces = words.len().div_ceil(len);
+    let sorted: Vec<_> = (0..jobs)
+        .into_par_iter()
+        .map(|job| {
+            let mut sorted = Sorted {
+                pieces: vec![Vec::new(); pieces],
+                shift: len.ilog2(),
+            };
+            fill(job, &mut sorted);
+            sorted.pieces
+        })
+        .collect();
+    words
+        .par_chunks_mut(len)
+        .enumerate()
+        .for_each(|(piece, words)| {
+            for job in &sorted {
+                for &(slot, value) in &job[piece] {
+                    words[slot as usize - piece * len] += value;
+                }
+            }
+        });
+}
+
 /// Adds to `words` what `fill` adds to a piece of them, for pieces that
 /// together are `words`, one to a worker.
 ///
@@ -1503,17 +1594,14 @@ impl Relation {
         }
     }
 
-    /// [`Self::add_scaled_terms`] for the slots that `piece` holds.
-    pub(crate) fn add_scaled_terms_in(&self, piece: &mut Piece<'_>, range: &Span, weight: Fp) {
+    /// [`Self::add_scaled_terms`] for the slots that `words` holds.
+    pub(crate) fn add_scaled_terms_in(&self, words: &mut impl Words, range: &Span, weight: Fp) {
         for &(slot, coefficient) in &self.terms[span(range)] {
-            let Some(word) = piece.word(slot) else {
-                continue;
-            };
             match coefficient {
                 Coefficient::ZERO => (),
-                Coefficient::ONE => *word += weight,
-                Coefficient::NEG_ONE => *word -= weight,
-                _ => *word += weight * self.coefficient(coefficient),
+                Coefficient::ONE => words.add(slot, || weight),
+                Coefficient::NEG_ONE => words.sub(slot, weight),
+                _ => words.add(slot, || weight * self.coefficient(coefficient)),
             }
         }
     }
@@ -2811,6 +2899,39 @@ impl Compiler {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Jobs add to slots anywhere, and the same slot from several jobs.
+    #[cfg(feature = "multicore")]
+    #[test]
+    fn jobs_add_what_they_would_add_one_after_another() {
+        // More slots than a piece holds, and a last piece that is short.
+        for slots in [1usize, 5000, (1 << 14) + 3] {
+            let value = |job: usize, i: usize| Fp::from((job * 1000 + i) as u64 + 1).square();
+            let slot = |job: usize, i: usize| ((job * 7919 + i * 104_729) % slots) as Var;
+            let jobs = 9;
+            let mut expected: Vec<_> = (0..slots as u64).map(Fp::from).collect();
+            let mut words = expected.clone();
+            for job in 0..jobs {
+                for i in 0..2000 + job {
+                    if i % 3 == 0 {
+                        expected[slot(job, i) as usize] -= value(job, i);
+                    } else {
+                        expected[slot(job, i) as usize] += value(job, i);
+                    }
+                }
+            }
+            scatter_jobs(&mut words, jobs, |job, words| {
+                for i in 0..2000 + job {
+                    if i % 3 == 0 {
+                        words.sub(slot(job, i), value(job, i));
+                    } else {
+                        words.add(slot(job, i), || value(job, i));
+                    }
+                }
+            });
+            assert_eq!(words, expected);
+        }
+    }
 
     #[test]
     fn slot_write_checks_the_width_before_packing() {

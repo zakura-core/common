@@ -15,7 +15,11 @@ use super::{
     masked_pallas::{Affine, Exchange},
     sumcheck::{arity, eq_table, fold},
 };
-use crate::circuit::relation::{BitProduct, Product, ProductRun, Relation, SELECTION_LOG, scatter};
+#[cfg(feature = "multicore")]
+use crate::circuit::relation::scatter_jobs;
+use crate::circuit::relation::{
+    BitProduct, Product, ProductRun, Relation, SELECTION_LOG, Words, scatter,
+};
 #[cfg(feature = "multicore")]
 use crate::multicore::{current_num_threads, prelude::*};
 
@@ -434,11 +438,8 @@ impl Layout {
         let eq = product_weights(point, product_terms(&self.groups));
         let mut next = 0;
         let mut power = Fp::ONE;
-        // The weight of each factor of each product, and of a group's bit
-        // products. They are worked out before any is added to a slot, so
-        // that the workers that add them share one copy. One worker goes
-        // through the products once, and works each weight out as it adds it.
-        let shared = crate::multicore::current_num_threads() > 1;
+        // What weights the factors of each run of products, and a group's
+        // bit products.
         let groups: Vec<_> = (self.groups.iter())
             .map(|group| {
                 let mut weights = Vec::with_capacity(group.degree);
@@ -454,54 +455,52 @@ impl Layout {
                 let (run_weights, bit_weights) =
                     eq[..group.terms + group.bit_groups].split_at(group.terms);
                 let bits = (group.bit_groups != 0).then_some((weights[0], weights[1], bit_weights));
-                let factors = run.map(|run| {
-                    let weights = RunWeights::new(run, relation, run_weights, weights);
-                    let factors = shared.then(|| weights.factors(run, &batch.equations));
-                    (run, weights, factors)
-                });
-                (factors, bits)
+                let run =
+                    run.map(|run| (run, RunWeights::new(run, relation, run_weights, weights)));
+                (run, bits)
             })
             .collect();
-        let equations = &batch.equations;
-        scatter(&mut batch.words, |piece| {
-            for (factors, bits) in &groups {
-                if let Some((run, weights, factors)) = factors {
-                    if let Some(factors) = factors {
-                        for ((_, forms), weights) in
-                            run.iter().zip(factors.chunks_exact(run.degree))
-                        {
-                            for (form, &weight) in forms.zip(weights) {
-                                relation.add_scaled_terms_in(piece, &form, weight);
-                            }
-                        }
-                    } else {
-                        let mut factors = vec![Fp::ZERO; run.degree];
-                        for ((term, forms), &w) in run.iter().zip(weights.eq) {
-                            weights.fill(term, w, equations, &mut factors);
-                            for (form, &weight) in forms.zip(&factors) {
-                                relation.add_scaled_terms_in(piece, &form, weight);
-                            }
-                        }
-                    }
+        // The weights are worked out as they are added to the slots, a job
+        // at a time. Several workers take the jobs, so a long run is cut
+        // into pieces.
+        #[cfg(feature = "multicore")]
+        let shared = current_num_threads() > 1;
+        #[cfg(not(feature = "multicore"))]
+        let shared = false;
+        let mut jobs = Vec::new();
+        for (run, bits) in &groups {
+            if let Some((run, weights)) = run {
+                #[cfg(feature = "multicore")]
+                if shared {
+                    const PRODUCTS_PER_JOB: usize = 1 << 11;
+                    let eq = weights.eq.chunks(PRODUCTS_PER_JOB);
+                    jobs.extend(
+                        (run.pieces(PRODUCTS_PER_JOB).zip(eq))
+                            .map(|(run, eq)| Job::Products(run, eq, weights)),
+                    );
                 }
-                let Some((right, left, bit_weights)) = bits else {
-                    continue;
-                };
-                for (bits, &w) in bit_product_groups(&relation.bit_products).zip(*bit_weights) {
-                    if let Some(word) = piece.word(bits[0].right) {
-                        *word += *right * w;
-                    }
-                    // Few pieces hold a slot of the group.
-                    let mut scaled = None;
-                    for product in bits {
-                        if let Some(word) = piece.word(product.left) {
-                            let w = *scaled.get_or_insert_with(|| *left * w);
-                            *word += w * equations[product.equation as usize];
-                        }
-                    }
+                if !shared {
+                    jobs.push(Job::Products(*run, weights.eq, weights));
                 }
             }
-        });
+            if let Some((right, left, bit_weights)) = *bits {
+                jobs.push(Job::Bits(right, left, bit_weights));
+            }
+        }
+        let equations = &batch.equations;
+        #[cfg(feature = "multicore")]
+        if shared {
+            scatter_jobs(&mut batch.words, jobs.len(), |job, words| {
+                jobs[job].add(relation, equations, words)
+            });
+        }
+        if !shared {
+            scatter(&mut batch.words, |piece| {
+                for job in &jobs {
+                    job.add(relation, equations, piece);
+                }
+            });
+        }
         for selected in &relation.selections {
             let weights = core::array::from_fn(|_| {
                 power *= eta;
@@ -565,32 +564,39 @@ impl<'a> RunWeights<'a> {
         *last =
             w * equations[term.equation as usize] * self.last[term.coefficient.index() as usize];
     }
+}
 
-    /// [`Self::fill`] for each product of `run`, a product after another.
-    fn factors(&self, run: ProductRun<'_>, equations: &[Fp]) -> Vec<Fp> {
-        let degree = run.degree;
-        let fill = |run: ProductRun<'_>, eq: &[Fp], factors: &mut [Fp]| {
-            for (((term, _), &w), factors) in
-                (run.iter().zip(eq)).zip(factors.chunks_exact_mut(degree))
-            {
-                self.fill(term, w, equations, factors);
+/// Sums that the terminal claim adds to the slots, for a worker to add.
+enum Job<'a> {
+    /// The products of a run, or of a piece of it, with the weight of each.
+    Products(ProductRun<'a>, &'a [Fp], &'a RunWeights<'a>),
+    /// The bit products of a group: the weights of their right and left
+    /// factors, and of each group of them.
+    Bits(Fp, Fp, &'a [Fp]),
+}
+
+impl Job<'_> {
+    fn add(&self, relation: &Relation, equations: &[Fp], words: &mut impl Words) {
+        match *self {
+            Job::Products(run, eq, weights) => {
+                let mut factors = vec![Fp::ZERO; run.degree];
+                for ((term, forms), &w) in run.iter().zip(eq) {
+                    weights.fill(term, w, equations, &mut factors);
+                    for (form, &weight) in forms.zip(&factors) {
+                        relation.add_scaled_terms_in(words, &form, weight);
+                    }
+                }
             }
-        };
-        let mut factors = vec![Fp::ZERO; run.len() * degree];
-        #[cfg(feature = "multicore")]
-        {
-            const PRODUCTS_PER_PIECE: usize = 1 << 11;
-            if run.len() >= 4 * PRODUCTS_PER_PIECE && current_num_threads() > 1 {
-                let pieces: Vec<_> = run.pieces(PRODUCTS_PER_PIECE).collect();
-                (pieces.into_par_iter())
-                    .zip(self.eq.par_chunks(PRODUCTS_PER_PIECE))
-                    .zip(factors.par_chunks_mut(PRODUCTS_PER_PIECE * degree))
-                    .for_each(|((run, eq), factors)| fill(run, eq, factors));
-                return factors;
+            Job::Bits(right, left, eq) => {
+                for (bits, &w) in bit_product_groups(&relation.bit_products).zip(eq) {
+                    words.add(bits[0].right, || right * w);
+                    let left = left * w;
+                    for product in bits {
+                        words.add(product.left, || left * equations[product.equation as usize]);
+                    }
+                }
             }
         }
-        fill(run, self.eq, &mut factors);
-        factors
     }
 }
 
