@@ -9,6 +9,14 @@ mod keygen;
 pub use keygen::KeygenOptions;
 mod proof_encoding;
 mod prover;
+
+// Both synthesis paths submit their assembled witness here. Tests also check
+// that the direct evaluation agrees with the prover on that same witness.
+#[cfg(feature = "test-check")]
+use crate::testing::CheckedProver as Prover;
+#[cfg(not(feature = "test-check"))]
+use HinokiKey as Prover;
+
 pub(super) mod reductions;
 #[cfg(test)]
 mod tests;
@@ -23,7 +31,10 @@ use ff::{Field, PrimeField};
 use pasta_curves::pallas::Base as Fp;
 
 use crate::{
-    circuit::{binary_circuit::Operands, relation::Relation},
+    circuit::{
+        binary_circuit::Operands,
+        relation::{Relation, scatter},
+    },
     fp64_field::Fq2,
     pcs::{BinaryMasks, Binding, MaskedCircuit, Opening, PairedProof, Policy, Root, Shape, bitz},
     transcript::Blake2sTranscript,
@@ -33,7 +44,8 @@ use halo2_proofs::plonk::backend::AdviceSelection;
 
 use self::reductions::{
     fp64_bit_sumcheck, masked_pallas,
-    sumcheck::{WORK_BITS, arity, eq_table, sample_eq},
+    pallas_gate_sumcheck::product_weights,
+    sumcheck::{WORK_BITS, arity, eq_table, sample},
 };
 
 // This tag is part of the transcript of existing fp64 proofs.
@@ -229,16 +241,28 @@ impl HinokiKey {
 
     fn batch(&self, instance: &[&[Fp]], transcript: &mut Blake2sTranscript) -> Batch {
         let relation = &self.relation;
-        let (equations, coordinate_mix) = sample_eq(transcript, arity(relation.equations.len()));
+        // The weight of each equation: the leading entries of the table that
+        // the sampled point gives.
+        let point: Vec<_> = (0..arity(relation.equations.len()))
+            .map(|_| sample(transcript))
+            .collect();
+        let equations = product_weights(&point, relation.equations.len());
+        let coordinate_mix = point.first().copied().unwrap_or(Fp::ZERO);
         let mut words = vec![Fp::ZERO; relation.slots.len()];
         let mut constant = Fp::ZERO;
         for (equation, &weight) in relation.equations.iter().zip(&equations) {
             constant += relation.scaled_coefficient(equation.constant, weight);
-            relation.add_scaled_terms(&mut words, &equation.linear, weight);
         }
-        for product in &relation.bit_products {
-            words[product.output as usize] -= equations[product.equation as usize];
-        }
+        scatter(&mut words, |piece| {
+            for (equation, &weight) in relation.equations.iter().zip(&equations) {
+                relation.add_scaled_terms_in(piece, &equation.linear, weight);
+            }
+            for product in &relation.bit_products {
+                if let Some(word) = piece.word(product.output) {
+                    *word -= equations[product.equation as usize];
+                }
+            }
+        });
         for &(equation, cell) in &relation.public {
             constant -= equations[equation] * relation.public_cell(instance, cell);
         }

@@ -46,39 +46,17 @@ pub(crate) fn xor_rotated_right<const N: usize>(
     b: &Word<N>,
     amount: usize,
 ) -> Result<Word<N>, &'static str> {
-    try_word(|i| {
+    // Each bit is made in the word, where it stays.
+    let mut word: Word<N> = array::from_fn(|_| BinaryWire::default());
+    for (i, bit) in word.iter_mut().enumerate() {
         let source = (i + amount) % N;
-        a[source].clone().xor(&b[source])
-    })
+        a[source].xor_into(&b[source], bit)?;
+    }
+    Ok(word)
 }
 
 fn is_zero<const N: usize>(word: &Word<N>) -> bool {
     word.iter().all(|bit| bit.constant_value() == Some(false))
-}
-
-fn carry(
-    circuit: &mut BinaryCircuitBuilder,
-    a: &BinaryWire,
-    b: &BinaryWire,
-    c: &BinaryWire,
-) -> Result<BinaryWire, &'static str> {
-    if circuit.folds_constants() {
-        let fixed = |x, y, remaining: &BinaryWire| {
-            if x == y {
-                BinaryWire::constant(x)
-            } else {
-                remaining.clone()
-            }
-        };
-        match (a.constant_value(), b.constant_value(), c.constant_value()) {
-            (Some(x), Some(y), _) => return Ok(fixed(x, y, c)),
-            (Some(x), _, Some(y)) => return Ok(fixed(x, y, b)),
-            (_, Some(x), Some(y)) => return Ok(fixed(x, y, a)),
-            _ => {}
-        }
-    }
-    // In characteristic two, (a+b)(a+c)+a is the majority bit ab+ac+bc.
-    circuit.assign(a.clone(), Some([a.clone().xor(b)?, a.clone().xor(c)?]))
 }
 
 /// Return `a + b`, first naming `b` in place if `name` is set (see `name_operand`).
@@ -103,14 +81,10 @@ pub(crate) fn add<const N: usize>(
     if words {
         return circuit.add_words(&[a, b]);
     }
-    let mut carry_in = BinaryWire::default();
-    try_word(|i| {
-        let sum = a[i].clone().xor(&b[i])?.xor(&carry_in)?;
-        if i + 1 < N {
-            carry_in = carry(circuit, &carry_in, &a[i], &b[i])?;
-        }
-        circuit.derive(sum)
-    })
+    // The builder makes the carries and the bits of the sum a word at a time.
+    let mut sum = array::from_fn(|_| BinaryWire::default());
+    circuit.add_with_carries(a, b, &mut sum)?;
+    Ok(sum)
 }
 
 /// [`add`] of two words that names the second, as a part that a circuit
@@ -127,11 +101,11 @@ fn named_sum<const N: usize>(
     let (Ok(a), Ok(b)) = (<&Word<N>>::try_from(a), <&Word<N>>::try_from(b)) else {
         return Err("a sum has two words");
     };
-    let mut b = b.clone();
-    let sum = add(circuit, a, &mut b, true)?;
-    for (output, bit) in outputs.iter_mut().zip(sum.into_iter().chain(b)) {
-        *output = bit;
-    }
+    let ([first, second], []) = outputs.as_chunks_mut::<N>() else {
+        return Err("a sum returns two words");
+    };
+    *second = b.clone();
+    *first = add(circuit, a, second, true)?;
     Ok(())
 }
 
@@ -160,13 +134,8 @@ fn add_three<const N: usize>(
     }
     // Carry-save addition writes a+b+c as parity + 2*majority.
     let parity = try_word::<N>(|i| a[i].clone().xor(&b[i])?.xor(&c[i]))?;
-    let mut shifted = try_word(|i| {
-        if i == 0 {
-            Ok(BinaryWire::default())
-        } else {
-            carry(circuit, &a[i - 1], &b[i - 1], &c[i - 1])
-        }
-    })?;
+    let mut shifted = array::from_fn(|_| BinaryWire::default());
+    circuit.carries_of_three(a, b, c, &mut shifted)?;
     add(circuit, &parity, &mut shifted, false)
 }
 
@@ -175,10 +144,7 @@ fn add_three<const N: usize>(
 #[derive(Clone, Copy)]
 pub(crate) enum Mixing {
     Standard,
-    #[cfg(feature = "unstable-hinoki-temporary-products")]
-    Temporary {
-        final_use: bool,
-    },
+    Temporary { final_use: bool },
 }
 
 impl Mixing {
@@ -196,16 +162,23 @@ impl Mixing {
                 // mix around it may get one of three, the mix is not
                 // repeated, and this sum is.
                 None if matches!(circuit.word_additions_left(), [0, three] if three != 0) => {
-                    let mut sum = vec![BinaryWire::default(); 2 * N];
-                    circuit.repeated_part(&[], &[&a[..], &b[..]], &mut sum, named_sum::<N>)?;
-                    let mut bits = sum.into_iter();
-                    let sum = array::from_fn(|_| bits.next().unwrap_or_default());
-                    *b = array::from_fn(|_| bits.next().unwrap_or_default());
+                    // The two words it returns are kept as words, and
+                    // moved whole.
+                    let mut words: [Word<N>; 2] =
+                        array::from_fn(|_| array::from_fn(|_| BinaryWire::default()));
+                    let inputs = [&a[..], &b[..]];
+                    circuit.repeated_part(
+                        &[],
+                        &inputs,
+                        words.as_flattened_mut(),
+                        named_sum::<N>,
+                    )?;
+                    let [sum, named] = words;
+                    *b = named;
                     Ok(sum)
                 }
                 None => add(circuit, a, b, true),
             },
-            #[cfg(feature = "unstable-hinoki-temporary-products")]
             Self::Temporary { .. } => {
                 let sum = add_temporary(circuit, a, b)?;
                 match message {
@@ -228,12 +201,18 @@ impl Mixing {
             let addend = state[a].clone();
             state[a] = self.sum(circuit, &addend, &mut state[b], word)?;
             state[d] = xor_rotated_right(&state[d], &state[a], s)?;
+            // With temporary carries a sum is not named, so this word would
+            // gain the wires of a sum with every mix, and every later gate
+            // of its lane would carry them all. Name each of its bits as
+            // one wire, which commits nothing.
+            if let Self::Temporary { .. } = self {
+                circuit.derive_each(&mut state[d])?;
+            }
             let addend = state[c].clone();
             state[c] = self.sum(circuit, &addend, &mut state[d], None)?;
             state[b] = xor_rotated_right(&state[b], &state[c], t)?;
             // An odd rotation moves temporary carries into the next addition.
             // Commit alternating bits unless this is the last use of the lane.
-            #[cfg(feature = "unstable-hinoki-temporary-products")]
             if let Self::Temporary { final_use: false } = self
                 && t % 2 == 1
             {
@@ -247,32 +226,14 @@ impl Mixing {
 }
 
 /// Alternate temporary and committed carries to bound the product depth.
-#[cfg(feature = "unstable-hinoki-temporary-products")]
 fn add_temporary<const N: usize>(
     circuit: &mut BinaryCircuitBuilder,
     a: &Word<N>,
     b: &Word<N>,
 ) -> Result<Word<N>, &'static str> {
-    let mut carry = BinaryWire::default();
-    try_word(|i| {
-        if circuit.folds_constants()
-            && carry.constant_value() == Some(false)
-            && b[i].constant_value() == Some(false)
-        {
-            return Ok(a[i].clone());
-        }
-        let parity = circuit.xor(&a[i], &b[i])?;
-        let sum = circuit.xor(&parity, &carry)?;
-        if i + 1 < N {
-            let factors = [parity, circuit.xor(&a[i], &carry)?];
-            carry = if i % 2 == 0 {
-                circuit.transient(a[i].clone(), factors)?
-            } else {
-                circuit.assign(a[i].clone(), Some(factors))?
-            };
-        }
-        circuit.derive(sum)
-    })
+    let mut sum = array::from_fn(|_| BinaryWire::default());
+    circuit.add_with_temporary_carries(a, b, &mut sum)?;
+    Ok(sum)
 }
 
 /// Name each bit of `word`, an addend the caller keeps XORing, as one wire.
@@ -285,15 +246,11 @@ fn name_operand<const N: usize>(
     word: &mut Word<N>,
     words: bool,
 ) -> Result<(), &'static str> {
-    for bit in word {
-        let form = core::mem::take(bit);
-        *bit = if words {
-            circuit.commit_word_operand(form)?
-        } else {
-            circuit.derive(form)?
-        };
+    if words {
+        circuit.commit_word_operands(word)
+    } else {
+        circuit.derive_each(word)
     }
-    Ok(())
 }
 
 #[cfg(test)]

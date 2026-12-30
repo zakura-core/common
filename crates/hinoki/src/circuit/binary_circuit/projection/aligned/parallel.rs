@@ -111,7 +111,7 @@ impl Tail {
                     .map(|&(gate, last)| (gate - gates.start as u32, last - derived.start as u32)),
             );
             piece.bits = w[1].bits;
-            compiler.push(&piece)
+            compiler.push(&piece, &Default::default(), &Default::default())
         });
         c.wire_offsets = piece.wire_offsets;
         c.wide_wire_offsets = piece.wide_wire_offsets;
@@ -264,7 +264,7 @@ impl Plan {
             || self.blocks.iter().any(|b| {
                 b.imports
                     .iter()
-                    .any(|&(owner, r)| r > self.blocks[owner].slots.len())
+                    .any(|&(owner, r)| r as usize > self.blocks[owner as usize].slots.len())
             })
         {
             return;
@@ -373,6 +373,7 @@ impl Schedule {
         for (block, value, imports) in results.into_iter().rev() {
             constant += value;
             for (&(owner, r), weight) in block.imports.iter().zip(imports) {
+                let (owner, r) = (owner as usize, r as usize);
                 if shared && plan.grouped(owner) {
                     pending[owner].push((r, weight));
                 } else {

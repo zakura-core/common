@@ -22,7 +22,6 @@ bench = false
 
 [dependencies]
 hinoki = { workspace = true, optional = true }
-libcrux-ml-kem = { version = "=0.0.12", default-features = false, features = ["mlkem1024"], optional = true }
 orchard-legacy = { workspace = true, optional = true }
 maybe-rayon = { version = "0.1.0", default-features = false, optional = true }
 plotters = { version = "0.3.0", optional = true }
@@ -57,6 +56,7 @@ chacha20poly1305.workspace = true
 criterion = "0.5"
 hex = "0.4"
 incrementalmerkletree = { version = "0.8.1", features = ["test-dependencies"] }
+libcrux-ml-kem = { version = "=0.0.12", default-features = false, features = ["mlkem1024"] }
 proptest = ">=1.0.0, <1.7.0"
 rand = { version = "0.10", features = ["thread_rng"], default-features = false }
 rand_chacha = "0.10"
@@ -72,9 +72,6 @@ libc = "0.2"
 pprof = { version = "0.15", features = ["criterion", "flamegraph"] }
 
 [features]
-# Encrypts IronwoodJoinSplit outputs, whose opaque payloads are ML-KEM-1024
-# ciphertexts. Decrypting them does not need it.
-mlkem1024 = ["dep:libcrux-ml-kem"]
 backend-halo2 = ["dep:orchard-legacy"]
 # Wallet key derivation and spending transaction construction, enabled by default.
 wallet = ["dep:zip32"]
@@ -93,8 +90,9 @@ orbits = ["orchard-legacy?/orbits"]
 portable = ["orchard-legacy?/portable"]
 std = ["corez/std", "orchard-legacy?/std"]
 test-dependencies = ["wallet", "orchard-legacy?/test-dependencies", "proptest", "rand/std", "rand/std_rng"]
-# Enables witness replacement in the Recovery circuit tests.
-test-rigidity = ["orchard-legacy?/test-rigidity"]
+# Enables witness replacement in the Recovery circuit tests, and checks of a witness
+# against the compiled relation without a proof.
+test-rigidity = ["orchard-legacy?/test-rigidity", "hinoki?/test-check"]
 # Lets the key switch authorization tests check the shipped device key, and write the
 # device prover's data again.
 test-device-key = ["hinoki/device-key", "key-switch-device"]
@@ -117,7 +115,7 @@ recovery-circuit = ["closed-pool-recovery", "test-dependencies"]
 closed-pool-verification = ["pq-shielded-proofs", "dep:jubjub", "dep:sapling"]
 closed-pool-recovery = ["closed-pool-verification", "circuit", "sapling/wallet", "dep:zip32"]
 # Transactions need the proof implementation without the generated benchmark fixtures.
-pq-shielded-proofs = ["backend-halo2", "verifier", "dep:blake2s_simd", "dep:hinoki", "hardware-wallet", "orchard-legacy/hinoki-temporary-products"]
+pq-shielded-proofs = ["backend-halo2", "verifier", "dep:blake2s_simd", "dep:hinoki", "hardware-wallet", "orchard-legacy/hinoki"]
 # Existing consumers still select this feature name.
 recovery-proofs = ["pq-shielded-proofs"]
 # The key switch authorization prover a hardware wallet runs without `std`, with the

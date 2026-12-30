@@ -16,10 +16,10 @@ sequenceDiagram
     participant P as Prover
     participant V as Verifier
     Note over P,V: Compiled relation key and public instance
-    P->>V: Witness Merkle root, compact mixer seed, and binding evaluations
+    P->>V: Witness Merkle root, masking seed, and binding evaluations
     P->>V: Masked Pallas gate and lookup checks
     P->>V: Masked bridge column sums and fp64 bit sumcheck
-    P->>V: Masked integer row folds and Pallas bridge quotient
+    P->>V: Masked integer column folds and Pallas bridge quotient
     Note over P,V: Sample three fingerprint primes
     P->>V: Masked fingerprint and fp64 congruence quotients, then GKR
     opt Circuit has a binary trace
@@ -58,7 +58,7 @@ compact mask's 3,072 pad anchors, block padding and zero suffix.
 
 The prover applies the compact mask, encodes $\widetilde M$ in 16 lanes
 and commits to the rows with an unsalted BLAKE2s-256 Merkle tree. The
-verifier absorbs the instance, root $R_0$, public mixer seed and two binding
+verifier absorbs the instance, root $R_0$, public masking seed and two binding
 evaluations before deriving circuit challenges. BEEP authenticates those
 evaluations in the final opening.
 
@@ -86,7 +86,7 @@ little-endian.
 | Part | Bytes |
 | --- | --- |
 | Merkle root | 32 |
-| Mixer seed | 32 |
+| Masking seed | 32 |
 | Two binding evaluations | 2 × 16 |
 | Proof-of-work nonce | 8 |
 | Pallas stream | 4-byte length, then the stream |
@@ -104,8 +104,8 @@ Section 9 of the overview reports payment proof sizes.
 
 ### Hash domains and byte streams
 
-Transcripts, key digests, work checks and the compact mixer start with
-unkeyed BLAKE2s-256 personalized with `HinokiS1`. Hash the domain label's
+Transcripts, key digests, work checks and compact witness masking start
+with unkeyed BLAKE2s-256 personalized with `HinokiS1`. Hash the domain label's
 byte length as an 8-byte little-endian integer, then the label.
 
 [Codeword Merkle hashes](../../src/pcs/commitment.rs) set the personalization
@@ -197,7 +197,7 @@ messages in order.
 5. the Merkle root,
 6. the six-byte opening frame,
 7. the tag `masked binary reduction v1`,
-8. the mixer seed, then the two binding evaluations as one message,
+8. the masking seed, then the two binding evaluations as one message,
 9. the tag `Halo2 BitZ masked Akita bridge v1`.
 
 The proof's nonce must then pass the 10-bit work check of the next section,
@@ -212,7 +212,7 @@ or $a - 7$ for an explicit Johnson slack of $2^{-a}$.
 
 The two binding points come from a separate transcript with the domain
 `Halo2 BEEP witness binding v1`. It absorbs the root, the opening frame,
-`data_words` as 8 bytes and the mixer seed, then samples two elements of
+`data_words` as 8 bytes and the masking seed, then samples two elements of
 $\mathbb{F}_{2^{128}}$.
 
 [Commitment](../../src/pcs/commitment.rs) · [Witness binding](../../src/pcs/beep/mod.rs) · [Transcript](../../src/transcript/mod.rs) · [Proof encoding](../../src/proof/proof_encoding.rs) · [Instance shape](../../src/instance.rs)
@@ -314,17 +314,17 @@ $1+(g^{d_i}-1)b_i$ and root $g^s$. A zero bit contributes $1$ and a one bit cont
 $g^{d_i}$. The fold bound keeps $s$ below the multiplicative group order
 $2^{128}-1$.
 
-The prover announces the row fold sums XORed with their pads.
+The prover announces the column fold sums XORed with their pads.
 The bridge column sums from before the bit sumcheck also have to recompose
 the Pallas claim, including its mask corrections. The prover binds a masked
 quotient for the multiple of the Pallas modulus in the lifted integer
 equation. This fixes the integer residual before both sides derive three
 distinct 64-bit primes from the transcript. Each prime gives a fingerprint
 of the same equality. Two further congruences check the fp64 terminal claim by
-recombining the row folds with the column weights and mask corrections, one
+recombining the column folds with the column weights and mask corrections, one
 congruence per base-field coordinate.
 
-GKR batches the row-fold products and the auxiliary products for these
+GKR batches the column-fold products and the auxiliary products for these
 congruences. Its leaf factors are affine in the witness and pad bits.
 The verifier carries their weighted sum and the product and sacrifice
 checks on the committed masks into the shared opening.
@@ -333,7 +333,7 @@ checks on the committed masks into the shared opening.
 
 The reduction stream has its own transcript, with the domain
 `Halo2 BitZ Akita reduction v1`. It absorbs the 32-byte context, the Merkle
-root, the mixer seed, the binding evaluations, the two-byte grid frame, and
+root, the masking seed, the binding evaluations, the two-byte grid frame, and
 the six-byte opening frame. The grid frame holds the base-two logarithms of
 the row and column counts. If the relation has shared point selections
 from indexed lookups, absorb `compact opening work v1`. Always absorb
@@ -341,7 +341,7 @@ from indexed lookups, absorb `compact opening work v1`. Always absorb
 
 - An element of $\mathbb{F}_{2^{128}}$ is 16 bytes, and every 16-byte string
   is valid. A challenge is 16 sampled bytes.
-- A masked row fold takes $\lceil (64 + r) / 8 \rceil$ bytes for $2^r$ rows.
+- A masked column fold takes $\lceil (64 + r) / 8 \rceil$ bytes for $2^r$ rows.
   The verifier rejects a value of $2^{64 + r}$ or more. Each masked quotient
   is 3 bytes. The transcript absorbs every message as it is read.
 - Each prime candidate is 8 sampled bytes with the top and bottom bits set.
@@ -386,10 +386,10 @@ The application specifies the gates and cell bindings
 at key generation. The prover supplies the private binary inputs. In a
 separated layout, the opening checks the bindings against canonical Pallas
 encodings. Binary-only columns share the commitment but skip the arithmetic
-row folds.
+column folds.
 
 The ordinary product layer reduces the gates to a claim on their operands.
-With `unstable-temporary-products`, a circuit can use intermediate products
+A circuit can also use intermediate products
 without allocating committed bits for their outputs. The sumcheck then
 reduces one more layer per dependency depth, deepest first.
 
@@ -492,7 +492,7 @@ Frigo and shelat, *Sumcheck bit packing* (ePrint 2026/2770).
 <summary>BEEP opening</summary>
 
 The prover folds the masked message
-$\widetilde M$. Both parties extend the weights $q_i$ to cancel the mixer's
+$\widetilde M$. Both parties extend the weights $q_i$ to cancel the scaled
 pad contributions, leaving $t$ unchanged. The prover maintains dense
 weights. The verifier records the folds and batching weights and computes
 the final weights for the terminal inner product.
@@ -500,9 +500,26 @@ the final weights for the terminal inner product.
 ### BEEP messages
 
 The fourth transcript uses `Halo2 BEEP opening v1`. Absorb the first root,
-opening frame, `data_words` as 8 bytes, mixer seed, binding evaluations and
-the 32-byte context from the ring switch. Absorb each extended weight as a
-separate message, then the target.
+opening frame, `data_words` as 8 bytes, masking seed, binding evaluations and
+the 32-byte context from the ring switch. Then absorb the occupied witness-word
+count and three field vectors in order:
+
+1. The packed-word equality point, with the low coordinate first.
+2. The trace map's images of the polynomial basis, in increasing degree.
+3. The affine, sumcheck and trace mask coefficients in commitment order.
+
+Each count is a separate message containing an 8-byte little-endian integer.
+Each field vector starts with its count and absorbs its fields as separate
+messages. The occupied count takes a prefix of the equality table. Applying
+the specified trace map to that prefix and appending the mask coefficients
+gives the logical weights. The bound masking seed and opening frame determine
+the pad weights and zero padding. Both parties use these same derived
+coefficients in BEEP. Absorb the target as the last statement message.
+
+The previous encoding began the weights with a 16-byte field message. The
+compact encoding has an 8-byte count as its first weight message. Transcript
+length framing distinguishes the encodings before the first BEEP challenge.
+Proofs must be generated and verified with the same statement encoding.
 
 1. Check the batch nonce and sample three weights for the packed claim and
    the two initial binding evaluations.
@@ -548,20 +565,20 @@ missing siblings or trailing bytes.
 <summary>Zero-knowledge masking</summary>
 
 The Pallas and fp64 sumcheck messages use additive masks. Committed bit pads
-mask bridge sums, row folds, and quotients. Committed multiplication triples
+mask bridge sums, column folds, and quotients. Committed multiplication triples
 check masked Pallas products. Checks from GKR, the binary sumchecks, and trace
 packing enter the shared packed opening with their mask corrections.
 
-### Compact mask
+### Compact witness masking
 
 For a second fold factor $s$, each final word covers a block of $16s$ words.
 Let $L=16s$, either 128 or 256. The message starts with 3,072 random pad
 words. Round `data_words` up to a multiple of $L$ and place the data at
-the **end** of those blocks. The mixer covers
+the **end** of those blocks. Witness masking adds a scaled secret pad to
 every word in the blocks, including any leading zero fillers. The suffix
 after the last block stays zero.
 
-Hash the public mixer seed under `Halo2 BEEP compact mixer v1` and expand it
+Hash the public masking seed under `Halo2 BEEP compact mixer v1` and expand it
 with unkeyed BLAKE2Xs. Use one continuous stream across all lanes.
 
 1. Visit lanes $0$ through $L-1$. For each lane start with the pad indices

@@ -368,6 +368,45 @@ fn direct_circuit_proof_round_trip_and_invalid_input() {
     assert!(HinokiProof::from_bytes(&key, &extra).is_none());
 }
 
+/// One worker weights the factors of a product as it adds them to the
+/// slots. Several share a table of the weights.
+#[cfg(feature = "multicore")]
+#[test]
+fn one_worker_and_several_agree_on_a_proof() {
+    let circuit = StaticCircuit;
+    let column = [Fp::ZERO, Fp::ZERO, Fp::from(3)];
+    let instance: &[&[Fp]] = &[&column];
+    let profile = OpeningProfile {
+        ladder: "beep-mask-pallas-compact:6-8",
+        row_log: Some(16),
+        recursive_k: 3,
+        query_grinding: 0,
+        final_log: 0,
+    };
+    let key = keygen(
+        &circuit,
+        b"test circuit",
+        InstanceShape::unbounded([3]),
+        profile,
+    )
+    .unwrap();
+    let pool = |workers| {
+        maybe_rayon::ThreadPoolBuilder::new()
+            .num_threads(workers)
+            .build()
+            .unwrap()
+    };
+    let (one, several) = (pool(1), pool(4));
+    let prove = || {
+        key.prove_circuit_with_binary(&circuit, instance, &[])
+            .unwrap()
+    };
+    let by_one = one.install(prove);
+    let by_several = several.install(prove);
+    assert!(several.install(|| key.verify(instance, &by_one)));
+    assert!(one.install(|| key.verify(instance, &by_several)));
+}
+
 #[cfg(debug_assertions)]
 #[test]
 fn debug_checks_copy_constrained_advice() {
@@ -625,7 +664,7 @@ fn decoding_and_verification_check_framed_stream_lengths() {
 }
 
 #[test]
-fn compact_beep_round_trips_and_binds_the_mixer_seed() {
+fn compact_beep_round_trips_and_binds_the_masking_seed() {
     let circuit = StaticCircuit;
     let column = [Fp::ZERO, Fp::ZERO, Fp::from(3)];
     let instance: &[&[Fp]] = &[&column];
@@ -654,7 +693,7 @@ fn compact_beep_round_trips_and_binds_the_mixer_seed() {
     let proof = HinokiProof::from_bytes(&key, &bytes).unwrap();
     assert_eq!(proof.to_bytes(), bytes);
     assert!(key.verify(instance, &proof));
-    // Change the last root byte and the first mixer seed byte independently.
+    // Change the last root byte and the first masking seed byte independently.
     let seed_start = proof.root.0.len();
     for position in [seed_start - 1, seed_start] {
         let mut tampered = bytes.clone();

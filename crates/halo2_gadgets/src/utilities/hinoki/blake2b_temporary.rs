@@ -135,7 +135,7 @@ impl Block<'_> {
     }
 }
 
-const FULL: CompressionLayout<'static> = CompressionLayout::Temporary(Block::Full);
+pub(super) const FULL: CompressionLayout<'static> = CompressionLayout::Temporary(Block::Full);
 
 /// Hash a byte-aligned message with personalized BLAKE2b-512.
 /// Returns an error for partial bytes, foreign wires or a full builder.
@@ -212,12 +212,8 @@ impl Prefix<64> {
         if suffix.is_empty() {
             return Err("BLAKE2b requires data after a non-final prefix");
         }
-        Ok(
-            hash_blocks(circuit, self.0.clone(), super::BLOCK_BYTES, suffix, FULL)?
-                .into_iter()
-                .flatten()
-                .collect(),
-        )
+        let h = hash_blocks(circuit, self.0.clone(), super::BLOCK_BYTES, suffix, FULL)?;
+        Ok(h.as_flattened().to_vec())
     }
 }
 
@@ -266,7 +262,7 @@ impl Prefix<32> {
             literals: &self.1,
         });
         let h = hash_blocks(circuit, self.0.clone(), BLOCK_WORDS * 4, suffix, layout)?;
-        Ok(h.into_iter().flatten().take(output_bits).collect())
+        Ok(h.as_flattened()[..output_bits].to_vec())
     }
 }
 

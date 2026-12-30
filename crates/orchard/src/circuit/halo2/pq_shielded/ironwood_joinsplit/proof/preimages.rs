@@ -10,7 +10,8 @@ use alloc::{vec, vec::Vec};
 use crate::backend::{ff::PrimeField, halo2_proofs::circuit::Value};
 
 use crate::hardware_wallet::{
-    KEY_COMMITMENT_EXTRA_BYTES, KEY_SWITCH_INPUTS, KEY_SWITCH_OUTPUTS, QK_RIVK_DOMAIN,
+    KEY_COMMITMENT_EXTRA_BYTES, KEY_SWITCH_INPUTS, KEY_SWITCH_OUTPUTS, ONE_TIME_RIVK_DOMAIN,
+    ONE_TIME_SUFFIX_BYTES, OneTimeKeyId, QK_RIVK_DOMAIN,
 };
 use crate::keys::{
     CommitIvkRandomness, FullViewingKey, NullifierDerivingKey, SpendAuthorizingKey,
@@ -36,6 +37,8 @@ const CALLS_PER_NOTE: usize = 2;
 const KEY_PREIMAGE_BYTES: usize = KEY_BYTES + DOMAIN_BYTES;
 /// The internal-rivk PRF additionally absorbs canonical `ak` and `nk`.
 const INTERNAL_PREIMAGE_BYTES: usize = KEY_PREIMAGE_BYTES + 2 * FIELD_BYTES;
+/// The PRF of a one-time `rivk` absorbs what names the key after those.
+const ONE_TIME_PREIMAGE_BYTES: usize = INTERNAL_PREIMAGE_BYTES + ONE_TIME_SUFFIX_BYTES;
 /// `psi` absorbs the note's canonical `rho` after the key and domain byte.
 const PSI_PREIMAGE_BYTES: usize = KEY_PREIMAGE_BYTES + FIELD_BYTES;
 
@@ -65,18 +68,22 @@ pub(super) fn lengths(inputs: usize, outputs: usize) -> Vec<usize> {
 }
 
 /// The call lengths of a key switch validity statement: the JoinSplit's without the
-/// calls on `sk`, then the commitment's.
+/// calls on `sk`, with the one of a one-time `rivk` after the internal one, then the
+/// commitment's.
 pub(crate) fn validity_lengths() -> Vec<usize> {
     let mut lengths = lengths(KEY_SWITCH_INPUTS, KEY_SWITCH_OUTPUTS).split_off(SPENDING_KEY_CALLS);
+    lengths.insert(1, ONE_TIME_PREIMAGE_BYTES);
     lengths.push(COMMITMENT_PREIMAGE_BYTES);
     lengths
 }
 
 /// The call lengths of a payment of `notes` inputs and outputs: the JoinSplit's, with one
-/// call that derives `rivk_ext` from `qk` in place of the calls on `sk`.
+/// call that derives `rivk_ext` from `qk` after the calls on `sk`, and one that derives a
+/// one-time `rivk` after the internal one.
 pub(super) fn payment_lengths(notes: usize) -> Vec<usize> {
-    let mut lengths = lengths(notes, notes).split_off(SPENDING_KEY_CALLS - 1);
-    lengths[0] = INTERNAL_PREIMAGE_BYTES;
+    let mut lengths = lengths(notes, notes);
+    lengths.insert(SHARED_KEY_CALLS, ONE_TIME_PREIMAGE_BYTES);
+    lengths.insert(SPENDING_KEY_CALLS, INTERNAL_PREIMAGE_BYTES);
     lengths
 }
 
@@ -108,23 +115,31 @@ pub(crate) fn capture_validity(
     commitment: Vec<u8>,
 ) -> Result<Vec<Vec<u8>>, &'static str> {
     let (inputs, outputs) = witness.notes();
-    let mut preimages = vec![internal_rivk(witness.viewing_key())];
+    let mut preimages = vec![
+        internal_rivk(witness.viewing_key()),
+        one_time_rivk(witness.viewing_key(), witness.one_time_key()),
+    ];
     push_note_calls(&mut preimages, &inputs, &outputs)?;
     preimages.push(commitment);
     Ok(preimages)
 }
 
-/// Encode the hash inputs of a payment by a wallet whose Bonsai key gives `qk`, in the
-/// order of its synthesis.
+/// Encode the hash inputs of a payment that `sk` or the Bonsai key of `qk` authorizes, in
+/// the order of its synthesis. The circuit hashes both.
 pub(super) fn capture_payment<const N: usize>(
     witness: &JoinSplitWitness<N>,
+    sk: &[u8; KEY_BYTES],
     qk: &[u8; KEY_BYTES],
 ) -> Result<Vec<Vec<u8>>, &'static str> {
     let (inputs, outputs) = witness.notes();
     let [ak, nk, _] = key_bytes(witness.viewing_key());
     let mut preimages = vec![
+        prf(sk, ASK_DOMAIN, &[]),
+        prf(sk, NK_DOMAIN, &[]),
+        prf(sk, LEGACY_RIVK_DOMAIN, &[]),
         prf(qk, QK_RIVK_DOMAIN, &[&ak, &nk]),
         internal_rivk(witness.viewing_key()),
+        one_time_rivk(witness.viewing_key(), witness.one_time_key()),
     ];
     push_note_calls(&mut preimages, &inputs, &outputs)?;
     Ok(preimages)
@@ -156,7 +171,7 @@ fn push_note_calls(
 pub(crate) fn keys(sk: &SpendingKey) -> [Vec<u8>; SHARED_KEY_CALLS] {
     // `SpendAuthorizingKey` normalizes the sign of its validating point, but
     // not its x-coordinate. These are the same canonical bytes that
-    // `rivk_limbs` obtains from the reduced external rivk, ak and nk.
+    // `rivk_digest` absorbs from the reduced external rivk, ak and nk.
     let external_rivk = CommitIvkRandomness::from(sk).inner().to_repr();
     let ak = SpendValidatingKey::from(&SpendAuthorizingKey::from(sk)).to_bytes();
     let nk = NullifierDerivingKey::from(sk).to_bytes();
@@ -172,6 +187,14 @@ pub(crate) fn keys(sk: &SpendingKey) -> [Vec<u8>; SHARED_KEY_CALLS] {
 pub(crate) fn internal_rivk(fvk: &FullViewingKey) -> Vec<u8> {
     let [ak, nk, rivk] = key_bytes(fvk);
     prf(&rivk, INTERNAL_RIVK_DOMAIN, &[&ak, &nk])
+}
+
+/// The preimage of a one-time `rivk` of `fvk`. The circuit hashes a zero suffix if there
+/// is no one-time key.
+fn one_time_rivk(fvk: &FullViewingKey, one_time: Option<OneTimeKeyId>) -> Vec<u8> {
+    let [ak, nk, rivk] = key_bytes(fvk);
+    let suffix = one_time.map_or([0; _], |id| id.0);
+    prf(&rivk, ONE_TIME_RIVK_DOMAIN, &[&ak, &nk, &suffix])
 }
 
 /// The preimages of the `psi` and `rcm` of an output note.

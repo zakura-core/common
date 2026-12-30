@@ -6,8 +6,10 @@ use super::super::{
     evaluation::{self, Bits},
     word_additions::Addition,
 };
-use super::{Block, Plan};
+use super::{Block, Plan, transpose, witness_batches::LANES};
 use crate::transcript::{BufferedHasher, ChunkedSection};
+#[cfg(feature = "multicore")]
+use std::sync::OnceLock;
 use std::{collections::HashMap, sync::Arc};
 
 /// The gates and definitions of a block over its local registers, in the
@@ -25,8 +27,8 @@ pub(super) struct Shape {
 }
 
 /// Nearly every block has few enough registers for the short words.
-#[derive(Debug, PartialEq, Eq, Hash)]
-enum Code {
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Code {
     Narrow(Box<[u16]>),
     Wide(Box<[u32]>),
 }
@@ -39,7 +41,7 @@ impl core::hash::Hash for Shape {
 
 impl Default for Shape {
     fn default() -> Self {
-        Self::new([0; 3], &[])
+        Self::of::<u16>([0; 3], Vec::new())
     }
 }
 
@@ -73,6 +75,7 @@ pub(super) struct Steps<'a, T>(&'a [T]);
 
 impl<'a, T: Copy + Into<u32>> Steps<'a, T> {
     /// Take the next word.
+    #[inline(always)]
     fn word(&mut self) -> T {
         let (&word, rest) = self.0.split_first().expect("a complete step");
         self.0 = rest;
@@ -80,6 +83,7 @@ impl<'a, T: Copy + Into<u32>> Steps<'a, T> {
     }
 
     /// Take the next `len` registers.
+    #[inline(always)]
     fn form(&mut self, len: u32) -> &'a [T] {
         let (form, rest) = self.0.split_at(len as usize);
         self.0 = rest;
@@ -90,7 +94,10 @@ impl<'a, T: Copy + Into<u32>> Steps<'a, T> {
 impl<'a, T: Copy + Into<u32>> Iterator for Steps<'a, T> {
     type Item = Step<'a, T>;
 
-    #[inline]
+    // A block without a program is evaluated a step at a time, and a call
+    // for each step is a third of that time. Whether the compiler makes one
+    // has depended on code elsewhere in the crate.
+    #[inline(always)]
     fn next(&mut self) -> Option<Step<'a, T>> {
         if self.0.is_empty() {
             return None;
@@ -131,32 +138,26 @@ macro_rules! with_steps {
     };
 }
 
-/// Append a step whose form and factors are each a length and its registers.
-/// Returns `None` if the length does not fit beside the flags.
-pub(super) fn push_step(
-    code: &mut Vec<u32>,
-    output: Option<u32>,
-    form: &[u32],
-    factors: &[u32],
-) -> Option<()> {
-    let len = u32::try_from(form.len()).ok()?;
-    if len >= 1 << (u32::BITS - FLAGS) {
-        return None;
-    }
-    let product = if factors.is_empty() { 0 } else { PRODUCT };
-    let derived = if output.is_none() { DERIVED } else { 0 };
-    code.push(len << FLAGS | derived | product);
-    code.extend(output);
-    code.extend_from_slice(form);
-    code.extend_from_slice(factors);
-    Some(())
+/// The first word of a step: the length of its form, whether it is the
+/// step of a derived wire and not of a gate, and whether it has factors.
+/// `None` if the length does not fit beside the flags.
+pub(in crate::circuit::binary_circuit) fn step_header(
+    len: u32,
+    derived: bool,
+    product: bool,
+) -> Option<u32> {
+    let derived = if derived { DERIVED } else { 0 };
+    let product = if product { PRODUCT } else { 0 };
+    (len < 1 << (u32::BITS - FLAGS)).then_some(len << FLAGS | derived | product)
 }
 
-/// The first word of a gate's step, as `push_step` writes it: the length of
-/// the gate's form and whether it has factors. `None` as in `push_step`.
-pub(super) fn gate_header(len: u32, product: bool) -> Option<u32> {
-    (len < 1 << (u32::BITS - FLAGS)).then_some(len << FLAGS | if product { PRODUCT } else { 0 })
+/// The first word of a step as it is for a step without factors.
+pub(in crate::circuit::binary_circuit) fn without_factors(header: u32) -> u32 {
+    header & !PRODUCT
 }
+
+/// The lengths that leave a step's first word within a short word.
+pub(super) const SHORT_LENGTHS: u32 = 1 << (u16::BITS - FLAGS);
 
 /// The length of the form of a gate's step and whether it has factors.
 pub(super) fn gate_header_parts(header: u32) -> (u32, bool) {
@@ -218,14 +219,111 @@ fn stored_bytes<T: Word>(words: &[T]) -> alloc::borrow::Cow<'_, [u8]> {
     }
 }
 
+/// A word that a shape's steps are stored in.
+#[allow(private_bounds)]
+pub(super) trait StepWord: Word + Into<u32> {
+    /// The bytes of a word.
+    const BYTES: usize = size_of::<Self>();
+
+    /// The low bits of `word`, as many as there are.
+    fn low(word: u32) -> Self;
+
+    /// Append the low bits of each of `words`.
+    fn extend(code: &mut Vec<Self>, words: &[u32]);
+
+    /// The steps of `shape`, which are stored in this word.
+    fn steps(shape: &Shape) -> &[Self];
+
+    /// The steps as a shape stores them.
+    fn code(code: Vec<Self>) -> Code;
+}
+
+impl StepWord for u16 {
+    fn low(word: u32) -> Self {
+        word as u16
+    }
+
+    fn extend(code: &mut Vec<Self>, words: &[u32]) {
+        code.extend(words.iter().map(|&word| word as u16));
+    }
+
+    fn steps(shape: &Shape) -> &[Self] {
+        match &shape.code {
+            Code::Narrow(code) => code,
+            Code::Wide(_) => unreachable!("the shape was made of short words"),
+        }
+    }
+
+    fn code(code: Vec<Self>) -> Code {
+        Code::Narrow(code.into())
+    }
+}
+
+impl StepWord for u32 {
+    fn low(word: u32) -> Self {
+        word
+    }
+
+    fn extend(code: &mut Vec<Self>, words: &[u32]) {
+        code.extend_from_slice(words);
+    }
+
+    fn steps(shape: &Shape) -> &[Self] {
+        match &shape.code {
+            Code::Wide(code) => code,
+            Code::Narrow(_) => unreachable!("the shape was made of long words"),
+        }
+    }
+
+    fn code(code: Vec<Self>) -> Code {
+        debug_assert!(code.iter().any(|&word| word > u32::from(u16::MAX)));
+        Code::Wide(code.into())
+    }
+}
+
+/// A hash of the stored bytes of a shape's words or of a page's, for the
+/// tables of the compiler. It is no part of a key or a digest. A shape is
+/// as long as its block, so the bytes go to four sums that do not wait for
+/// one another, each mixed as `FormHasher` mixes a word.
+fn hash_words(bytes: &[u8]) -> u64 {
+    const LANES: usize = 4;
+    let mix = |sum: u64, word: u64| {
+        let mixed = u128::from(sum.wrapping_add(0x9e37_79b9_7f4a_7c15) ^ word)
+            * u128::from(0x2545_f491_4f6c_dd1du64);
+        (mixed as u64) ^ ((mixed >> 64) as u64)
+    };
+    let mut sums = [0u64, 1, 2, 3];
+    let (rows, rest) = bytes.as_chunks::<{ 8 * LANES }>();
+    for row in rows {
+        let (words, _) = row.as_chunks::<8>();
+        for (sum, &word) in sums.iter_mut().zip(words) {
+            *sum = mix(*sum, u64::from_le_bytes(word));
+        }
+    }
+    let mut last = [0; 8 * LANES];
+    last[..rest.len()].copy_from_slice(rest);
+    let (words, _) = last.as_chunks::<8>();
+    let mut hash = rest.len() as u64;
+    for (&sum, &word) in sums.iter().zip(words) {
+        hash = mix(hash, mix(sum, u64::from_le_bytes(word)));
+    }
+    hash
+}
+
+/// A hash of a page of instructions, for the tables that keep one copy of
+/// each page.
+pub(super) fn hash_page(words: &[u32]) -> u64 {
+    hash_words(&stored_bytes(words))
+}
+
 impl Shape {
     /// The shape as the key digest reads it, in pieces: its register counts,
     /// the bytes of one of its words (two or four), the number of words,
     /// and then the words as they are stored, each least significant byte
-    /// first. `Shape::new` stores the short words whenever every word fits,
+    /// first. A shape is stored in the short words whenever every word fits,
     /// so equal shapes have equal words and no others do.
     ///
-    /// The words are the steps that `push_step` and the gate compiler write:
+    /// The words are the steps that the compiler writes:
     /// a header with a length and whether there is a product, an output
     /// register for a gate, and the registers of each form. Register zero
     /// is the constant one, then come the slots, the derived wires and the
@@ -243,24 +341,26 @@ impl Shape {
         [Cow::Owned(head), words]
     }
 
-    /// A shape from its register counts and the steps `push_step` wrote.
-    pub(super) fn new([slots, derived, imports]: [usize; 3], code: &[u32]) -> Self {
-        // Look for a wide word before copying, so that both passes are
-        // plain loops over the words.
+    /// A shape from its register counts and its steps, in the words that
+    /// such steps are stored in: the long ones only if a word of the steps
+    /// does not fit a short one.
+    pub(super) fn of<W: StepWord>([slots, derived, imports]: [usize; 3], code: Vec<W>) -> Self {
         use core::hash::BuildHasher;
-        let narrow = code.iter().all(|&word| word <= u32::from(u16::MAX));
-        let code = if narrow {
-            Code::Narrow(code.iter().map(|&word| word as u16).collect())
-        } else {
-            Code::Wide(code.into())
-        };
+        let words = hash_words(&stored_bytes(&code));
+        let key = (slots, derived, imports, W::BYTES, code.len(), words);
         Self {
-            hash: super::super::FormBuild::default().hash_one((slots, derived, imports, &code)),
+            hash: super::super::FormBuild::default().hash_one(key),
             slots,
             derived,
             imports,
-            code,
+            code: W::code(code),
         }
+    }
+
+    /// Whether the steps are stored in the short words.
+    #[cfg(test)]
+    pub(super) fn is_short(&self) -> bool {
+        matches!(self.code, Code::Narrow(_))
     }
 
     /// The offset of each product's gate from the block's first gate.
@@ -286,7 +386,7 @@ pub(super) struct Words {
     /// shape with additions only if they are the same block.
     additions: Vec<Addition>,
     /// The circuit slots outside the block that the additions read.
-    outside: Box<[u32]>,
+    pub(super) outside: Box<[u32]>,
     /// Where each import is among the imports. The bits of a word that a
     /// block imports are adjacent there, as they are where they come from,
     /// so that the program reads them as a word.
@@ -316,6 +416,38 @@ impl Shape {
     /// `additions` read and write those bits. `None` with a temporary
     /// product, which no program groups.
     fn words(
+        &self,
+        imports: Box<[u32]>,
+        additions: Vec<Addition>,
+        outside: Box<[u32]>,
+    ) -> Option<Words> {
+        let settled = self.slots + self.imports + outside.len();
+        let places = (&imports[..], settled);
+        let made = with_steps!(self, |steps| self.program(steps, places, &additions));
+        // The tables say the same, and the tests ask them.
+        if cfg!(any(test, debug_assertions)) && !matches!(made, Err(Stop::Long)) {
+            let tables = self.words_by_tables(imports.clone(), additions.clone(), outside.clone());
+            let tables = tables.map(|words| (words.program, words.tail));
+            assert!(tables == made.as_ref().ok().cloned());
+        }
+        match made {
+            Ok((program, tail)) => Some(Words {
+                program,
+                additions,
+                outside,
+                imports,
+                tail,
+            }),
+            Err(Stop::Nothing) => None,
+            // The tables of a circuit say which long forms are alike.
+            Err(Stop::Long) => self.words_by_tables(imports, additions, outside),
+        }
+    }
+
+    /// [`Self::words`] by way of the tables of the shape's own circuit, which
+    /// a program is made from as it is for any circuit. The steps of a shape
+    /// say the same with less work, unless a form is long.
+    fn words_by_tables(
         &self,
         imports: Box<[u32]>,
         additions: Vec<Addition>,
@@ -541,6 +673,595 @@ fn constant_and_registers<T: Copy + Into<u32>>(
     (constant, registers)
 }
 
+enum WitnessJob<'a> {
+    Block(usize),
+    Batch(&'a [usize]),
+}
+
+/// Why the steps of a shape make no program.
+enum Stop {
+    /// The shape has none: it has a temporary product, or a form reads a
+    /// value before it is evaluated.
+    Nothing,
+    /// A form is longer than the forms that are compared register by
+    /// register, so the tables of a circuit have to say which are alike.
+    Long,
+}
+
+/// What evaluating one gate reads, as the steps of a shape hold it.
+struct Visit<'a, T> {
+    /// The bit the gate writes.
+    output: u32,
+    /// How many derived forms are scheduled before the gate.
+    derived: usize,
+    product: bool,
+    /// The derived forms, the gate's linear form and the factors of its
+    /// product, if it has one.
+    forms: Vec<&'a [T]>,
+}
+
+impl<'a, T: Copy + Into<u32>> Visit<'a, T> {
+    fn new() -> Self {
+        Self {
+            output: 0,
+            derived: 0,
+            product: false,
+            forms: Vec::new(),
+        }
+    }
+
+    /// Read the steps up to the next gate and the gate itself. `false`
+    /// after the last gate, with the forms of the derived wires that follow
+    /// it.
+    fn read(&mut self, steps: &mut Steps<'a, T>) -> Result<bool, Stop> {
+        // The longest form that `Shape::stride` compares.
+        const SHORT: usize = 32;
+        self.forms.clear();
+        let mut long = false;
+        for step in steps {
+            match step {
+                Step::Derived {
+                    factors: Some(_), ..
+                } => return Err(Stop::Nothing),
+                Step::Derived { form, .. } => {
+                    long |= form.len() > SHORT;
+                    self.forms.push(form);
+                }
+                Step::Gate {
+                    output,
+                    form,
+                    factors,
+                } => {
+                    self.output = output - 1;
+                    self.derived = self.forms.len();
+                    self.product = factors.is_some();
+                    long |= form.len() > SHORT;
+                    self.forms.push(form);
+                    for factor in factors.into_iter().flatten() {
+                        long |= factor.len() > SHORT;
+                        self.forms.push(factor);
+                    }
+                    return if long { Err(Stop::Long) } else { Ok(true) };
+                }
+            }
+        }
+        self.derived = self.forms.len();
+        if long { Err(Stop::Long) } else { Ok(false) }
+    }
+}
+
+/// Appends the operations of a shape's program, as `evaluation::Program::new`
+/// appends them for the shape's own circuit, from the steps of the shape.
+struct Operations<'a> {
+    shape: &'a Shape,
+    /// The place of each import among the imports, and the number of
+    /// witness bits.
+    places: (&'a [u32], usize),
+    additions: &'a [Addition],
+    code: Vec<u32>,
+    // The next gate, derived form and addition.
+    gate: usize,
+    derived: usize,
+    addition: usize,
+}
+
+impl Operations<'_> {
+    /// One past the last bit with a value: every form reads below it.
+    fn frontier(&self) -> usize {
+        self.places.1 + self.derived
+    }
+
+    /// The table of a register other than the constant, zero for a witness
+    /// bit and one for a derived value, and its bit.
+    #[inline]
+    fn place(&self, register: usize) -> (usize, usize) {
+        let derived = 1 + self.shape.slots;
+        if register < derived {
+            (0, register - 1)
+        } else if register < derived + self.shape.derived {
+            (1, self.places.1 + register - derived)
+        } else {
+            (0, self.shape.bit(self.places, register))
+        }
+    }
+
+    /// How far each table's bits moved from `before` to `form`, if the two
+    /// are the same form at other bits: the same wires in the same order,
+    /// with every witness bit as far from where `before` has it, and every
+    /// derived value likewise. The tables of a circuit keep one copy of the
+    /// wires of such forms. A table that the forms do not read did not move.
+    #[inline]
+    fn stride<T: Copy + Into<u32>>(&self, before: &[T], form: &[T]) -> Option<[i64; 2]> {
+        if form.len() != before.len() {
+            return None;
+        }
+        let mut by = [None; 2];
+        for (&now, &then) in form.iter().zip(before) {
+            let [now, then] = [now, then].map(|register| register.into() as usize);
+            if now == 0 || then == 0 {
+                // The constant.
+                if now != then {
+                    return None;
+                }
+                continue;
+            }
+            let [(kind, now), (kind_then, then)] = [now, then].map(|register| self.place(register));
+            if kind != kind_then {
+                return None;
+            }
+            let moved = now as i64 - then as i64;
+            if *by[kind].get_or_insert(moved) != moved {
+                return None;
+            }
+        }
+        Some(by.map(|moved| moved.unwrap_or(0)))
+    }
+
+    /// The strides of every form of `next` from the same form of `before`,
+    /// if the two gates read the same forms at other bits.
+    fn strides<T: Copy + Into<u32>>(
+        &self,
+        before: &Visit<'_, T>,
+        next: &Visit<'_, T>,
+        strides: &mut Vec<[i64; 2]>,
+    ) -> bool {
+        strides.clear();
+        before.derived == next.derived
+            && before.product == next.product
+            && before.forms.iter().zip(&next.forms).all(|(before, next)| {
+                let stride = self.stride(before, next);
+                strides.extend(stride);
+                stride.is_some()
+            })
+    }
+
+    /// How far each word of the steps of a gate, `next`, is from the same
+    /// word of the steps of the gate before it, which reads the same forms
+    /// at other bits. A word that is not a register is the same in both.
+    ///
+    /// The bit of an import is not its register moved, so `imports` gets
+    /// each word that is an import's register and moved, with how far its
+    /// bit moved.
+    fn moved<T: Copy + Into<u32>>(
+        &self,
+        before: &[T],
+        next: &[T],
+        moved: &mut Vec<u32>,
+        imports: &mut Vec<(u32, i64)>,
+    ) {
+        let first = 1 + self.shape.slots + self.shape.derived;
+        moved.clear();
+        imports.clear();
+        for (at, (&before, &next)) in before.iter().zip(next).enumerate() {
+            let [before, next]: [u32; 2] = [before.into(), next.into()];
+            moved.push(next.wrapping_sub(before));
+            if before != next && before as usize >= first {
+                let [before, next] = [before, next].map(|import| self.place(import as usize).1);
+                imports.push((at as u32, next as i64 - before as i64));
+            }
+        }
+    }
+
+    /// Whether the gate whose steps are `next` reads the forms of the gate
+    /// before it, whose steps are `last`, each as far from there as that
+    /// gate is from the one before it: `moved` and `imports` are
+    /// [`Self::moved`] of those two.
+    ///
+    /// Then every word that is not a register is the same in both, so the
+    /// two have the same forms of the same lengths, and every register has
+    /// moved as the same register of the gate before did. A register stays
+    /// the constant, a slot, a derived wire or an import, and the bit of an
+    /// import that moved is looked up. Nothing is read form by form, and
+    /// the loop over the words has no branch, so that they are compared
+    /// several at a time.
+    #[inline]
+    fn even<T: Copy + Into<u32>>(
+        &self,
+        last: &[T],
+        next: &[T],
+        moved: &[u32],
+        imports: &[(u32, i64)],
+    ) -> bool {
+        let derived = (1 + self.shape.slots) as u32;
+        let first = derived + self.shape.derived as u32;
+        let mut even = last.len() == next.len() && last.len() == moved.len();
+        for ((&last, &next), &moved) in last.iter().zip(next).zip(moved) {
+            let [last, next]: [u32; 2] = [last.into(), next.into()];
+            even &= (next.wrapping_sub(last) == moved)
+                & ((next >= derived) == (last >= derived))
+                & ((next >= first) == (last >= first))
+                & ((next == 0) == (last == 0));
+        }
+        even && imports.iter().all(|&(at, moved)| {
+            // Both are registers of imports, as the same word of the gate
+            // before is.
+            let place = |register: T| {
+                let import = (register.into() - first) as usize;
+                self.places.0.get(import).map(|&place| i64::from(place))
+            };
+            let [last, next] = [last, next].map(|words| place(words[at as usize]));
+            last.zip(next)
+                .is_some_and(|(last, next)| next - last == moved)
+        })
+    }
+
+    /// Append the additions scheduled before the next gate, or all that
+    /// remain if `rest`.
+    fn additions(&mut self, rest: bool) {
+        while let Some(add) = self.additions.get(self.addition)
+            && (rest || add.before_gate == self.gate)
+        {
+            self.code
+                .extend([evaluation::ADDITION, self.addition as u32]);
+            self.addition += 1;
+        }
+    }
+
+    /// Append a form that is evaluated alone, with room for lags if `lagged`.
+    fn form<T: Copy + Into<u32>>(&mut self, form: &[T], lagged: bool) -> Result<(), Stop> {
+        let head = self.code.len();
+        self.code.push(0);
+        if lagged {
+            self.code.extend([0; 2]);
+        }
+        let (constant, registers) = constant_and_registers(form);
+        let mut wires = 0;
+        for register in registers {
+            let (_, at) = self.place(register);
+            if at >= self.frontier() {
+                return Err(Stop::Nothing);
+            }
+            self.code.extend([at as u32, 0]);
+            wires += 1;
+        }
+        self.code[head] = wires | if constant { evaluation::FLAG } else { 0 };
+        Ok(())
+    }
+
+    /// Append the first form of a group of `count`, each member moved `by`
+    /// from the one before, if every member reads settled wires or, in a
+    /// run of gates, earlier outputs of the run. Those are at `outputs`: the
+    /// first, and how far each is from the one before. Returns the form's
+    /// lags, or `None` with the operations in an unspecified state.
+    fn moving_form<T: Copy + Into<u32>>(
+        &mut self,
+        form: &[T],
+        by: [i64; 2],
+        count: usize,
+        outputs: Option<(usize, i64)>,
+    ) -> Option<u64> {
+        let bits = self.places.1;
+        let last = count as i64 - 1;
+        let reach = |at: usize, by: i64| {
+            let end = at as i64 + by * last;
+            (end.min(at as i64), end.max(at as i64))
+        };
+        let written = outputs.map(|(first, by)| reach(first, by));
+        let head = self.code.len();
+        self.code.push(0);
+        if outputs.is_some() {
+            self.code.extend([0; 2]);
+        }
+        let (constant, registers) = constant_and_registers(form);
+        let mut wires = 0;
+        let mut lags = 0u64;
+        for register in registers {
+            let (kind, at) = self.place(register);
+            let by = by[kind];
+            let (low, high) = reach(at, by);
+            // No member of the group changes what a settled wire reads: a
+            // derived value from before the group, or a witness bit that
+            // is not an output of the group.
+            let settled = low >= 0
+                && if kind == 0 {
+                    high < bits as i64
+                        && written.is_none_or(|written| high < written.0 || low > written.1)
+                } else {
+                    high < self.frontier() as i64
+                };
+            if settled && let Ok(by) = i32::try_from(by) {
+                self.code.extend([at as u32, by as u32]);
+                wires += 1;
+                continue;
+            }
+            // Otherwise it has to read the output of the gate a fixed
+            // number of gates before, at most a word back.
+            let (first, apart) = outputs.filter(|&(_, apart)| kind == 0 && by == apart)?;
+            let behind = first as i64 - at as i64;
+            let lag = if apart == 0 { 0 } else { behind / apart };
+            if !(1..=evaluation::WORD as i64).contains(&lag)
+                || at >= bits
+                || lag * apart != behind
+                || lags >> (lag - 1) & 1 != 0
+            {
+                return None;
+            }
+            lags |= 1 << (lag - 1);
+        }
+        self.code[head] = wires | if constant { evaluation::FLAG } else { 0 };
+        if outputs.is_some() {
+            self.code[head + 1] = lags as u32;
+            self.code[head + 2] = (lags >> u32::BITS) as u32;
+        }
+        Some(lags)
+    }
+
+    /// Append the derived forms scheduled before a gate.
+    fn derive<T: Copy + Into<u32>>(&mut self, forms: &[&[T]]) -> Result<(), Stop> {
+        let mut at = 0;
+        while at < forms.len() {
+            let first = forms[at];
+            // Consecutive forms over the same wires, each moved by a
+            // constant stride from the one before, as the bits of a word
+            // are.
+            let mut len = 1;
+            let mut by = [0; 2];
+            if let Some(next) = forms.get(at + 1)
+                && let Some(stride) = self.stride(first, next)
+            {
+                by = stride;
+                len = 2;
+                while at + len < forms.len()
+                    && self.stride(forms[at + len - 1], forms[at + len]) == Some(by)
+                {
+                    len += 1;
+                }
+            }
+            let start = self.code.len();
+            self.code.extend([evaluation::DERIVED, len as u32]);
+            if len > 1 && self.moving_form(first, by, len, None).is_some() {
+                self.derived += len;
+                at += len;
+                continue;
+            }
+            // A form of the group reads another: append them one by one.
+            self.code.truncate(start);
+            for form in &forms[at..at + len] {
+                self.code.extend([evaluation::DERIVED, 1]);
+                self.form(form, false)?;
+                self.derived += 1;
+            }
+            at += len;
+        }
+        Ok(())
+    }
+
+    /// Append the next gate, after the additions and the derived forms
+    /// scheduled before it.
+    fn single<T: Copy + Into<u32>>(&mut self, visit: &Visit<'_, T>) -> Result<(), Stop> {
+        self.additions(false);
+        let (derived, own) = visit.forms.split_at(visit.derived);
+        self.derive(derived)?;
+        if visit.output as usize >= self.frontier() {
+            return Err(Stop::Nothing);
+        }
+        let flag = if visit.product { evaluation::FLAG } else { 0 };
+        self.code
+            .extend([evaluation::GATES, 1, flag, visit.output, 0]);
+        for form in own {
+            self.form(form, true)?;
+        }
+        self.gate += 1;
+        Ok(())
+    }
+
+    /// Append the next `count` gates, which form a run, as one group: the
+    /// first is `first`, and each form of a gate is `by` from the same form
+    /// of the gate before, as its output is `apart`. Returns `false`, with
+    /// nothing appended, if the run needs its gates evaluated one by one.
+    fn run<T: Copy + Into<u32>>(
+        &mut self,
+        first: &Visit<'_, T>,
+        by: &[[i64; 2]],
+        apart: i64,
+        count: usize,
+    ) -> bool {
+        let bits = self.places.1;
+        let first_output = first.output as usize;
+        let last_output = first_output as i64 + apart * (count as i64 - 1);
+        let (Ok(output_stride), Ok(forms)) = (i32::try_from(apart), u32::try_from(first.derived))
+        else {
+            return false;
+        };
+        // Every output is a witness bit: the first and the last bound the rest.
+        let within = |at: i64| (0..bits as i64).contains(&at);
+        if !within(first_output as i64) || !within(last_output) || forms & evaluation::FLAG != 0 {
+            return false;
+        }
+        let flag = if first.product { evaluation::FLAG } else { 0 };
+        let start = self.code.len();
+        self.code.extend([
+            evaluation::GATES,
+            count as u32,
+            forms | flag,
+            first.output,
+            output_stride as u32,
+        ]);
+        let outputs = Some((first_output, apart));
+        let regular = first
+            .forms
+            .iter()
+            .zip(by)
+            .enumerate()
+            .all(|(i, (form, &by))| {
+                let lags = self.moving_form(form, by, count, outputs);
+                // The gate's own forms may only read the output of the gate
+                // before.
+                lags.is_some_and(|lags| i < first.derived || lags <= 1)
+            });
+        if !regular {
+            self.code.truncate(start);
+            return false;
+        }
+        self.derived += count * first.derived;
+        self.gate += count;
+        true
+    }
+}
+
+impl Shape {
+    /// The program of the shape's own circuit, whose witness bits are as
+    /// `places` and `Self::bit` say, and the derived wires after the last
+    /// gate, which the program leaves out: whether each has a constant, and
+    /// the bits it sums.
+    ///
+    /// A program groups consecutive gates that read the same forms, each
+    /// moved by a constant stride from the gate before, and consecutive
+    /// derived forms likewise. The steps of a shape hold each form as its
+    /// registers, so two forms are compared as they stand, and nothing is
+    /// stored to find the groups.
+    #[allow(clippy::type_complexity)]
+    fn program<T: Copy + Into<u32>>(
+        &self,
+        steps: Steps<'_, T>,
+        places: (&[u32], usize),
+        additions: &[Addition],
+    ) -> Result<(evaluation::Program, Vec<(bool, Box<[u32]>)>), Stop> {
+        // A program addresses a witness bit or a derived value in a word,
+        // and an addition likewise. The tables refuse what does not fit.
+        let fits = (places.1.checked_add(self.derived))
+            .is_some_and(|capacity| i32::try_from(capacity).is_ok());
+        if !fits || u32::try_from(additions.len()).is_err() {
+            return Err(Stop::Long);
+        }
+        let mut operations = Operations {
+            shape: self,
+            places,
+            additions,
+            code: Vec::new(),
+            gate: 0,
+            derived: 0,
+            addition: 0,
+        };
+        let [mut first, mut last, mut next] = [(); 3].map(|()| Visit::new());
+        let [mut by, mut by_next] = [(); 2].map(|()| Vec::new());
+        let mut moved = Vec::new();
+        let mut imports = Vec::new();
+        // The steps of a gate: those from `start` up to `end`.
+        fn between<'a, T>(start: &Steps<'a, T>, end: &Steps<'a, T>) -> &'a [T] {
+            &start.0[..start.0.len() - end.0.len()]
+        }
+        // The steps from the next gate that is not appended, and the steps
+        // after that gate if `next` is that gate, read already.
+        let mut rest = steps;
+        let mut after_next = None;
+        loop {
+            let mut ahead = rest.clone();
+            if let Some(after) = after_next.take() {
+                core::mem::swap(&mut first, &mut next);
+                ahead = after;
+            } else if !first.read(&mut ahead)? {
+                break;
+            }
+            operations.additions(false);
+            // The gates from the next that read the same forms, each moved
+            // by a constant stride from the gate before. `last` is the last
+            // of them after the first, if it is read, and `words` are its
+            // steps.
+            let mut count = 1;
+            let mut apart = 0;
+            let mut end = ahead.clone();
+            let mut words = between(&rest, &ahead);
+            let mut read = true;
+            // Whether the words of the next gate's steps say that it joins
+            // the run, as `moved` and `imports` have them move. Its forms
+            // say so if the words do not.
+            let mut plain = false;
+            loop {
+                // An addition writes its outputs between two gates.
+                let adds = (additions.get(operations.addition))
+                    .is_some_and(|add| add.before_gate == operations.gate + count);
+                if adds {
+                    break;
+                }
+                if plain {
+                    if let Some((after, others)) = ahead.0.split_at_checked(words.len())
+                        && operations.even(words, after, &moved, &imports)
+                    {
+                        words = after;
+                        ahead.0 = others;
+                        end = ahead.clone();
+                        read = false;
+                        count += 1;
+                        continue;
+                    }
+                    // Its forms say whether the gate joins the run.
+                    plain = false;
+                    if !read {
+                        last.read(&mut Steps(words))?;
+                    }
+                }
+                let start = ahead.clone();
+                if !next.read(&mut ahead)? {
+                    break;
+                }
+                let before = if count == 1 { &first } else { &last };
+                let output = evaluation::distance(before.output, next.output);
+                let after = between(&start, &ahead);
+                let joins = operations.strides(before, &next, &mut by_next)
+                    && (count == 1 || (output == apart && by_next == by));
+                if !joins {
+                    // The gate starts what follows the run.
+                    after_next = Some(ahead);
+                    break;
+                }
+                if count == 1 {
+                    core::mem::swap(&mut by, &mut by_next);
+                    apart = output;
+                    operations.moved(words, after, &mut moved, &mut imports);
+                    plain = true;
+                }
+                core::mem::swap(&mut last, &mut next);
+                words = after;
+                read = true;
+                end = ahead.clone();
+                count += 1;
+            }
+            if count == 1 {
+                operations.single(&first)?;
+            } else if !operations.run(&first, &by, apart, count) {
+                let mut again = rest.clone();
+                for _ in 0..count {
+                    last.read(&mut again)?;
+                    operations.single(&last)?;
+                }
+            }
+            rest = end;
+        }
+        operations.additions(true);
+        let tail = (first.forms.iter())
+            .map(|form| {
+                let (constant, registers) = constant_and_registers(form);
+                let bits = registers.map(|register| self.bit(places, register) as u32);
+                (constant, bits.collect())
+            })
+            .collect();
+        let mut code = operations.code;
+        code.shrink_to_fit();
+        Ok((evaluation::Program::of_operations(code), tail))
+    }
+}
+
 /// A program to make: the block to make it from, the block's word additions
 /// over its own bits, the slots outside it that they read, and whether
 /// they write only slots of the block.
@@ -551,7 +1272,35 @@ impl Plan {
     /// does not. They are a function of the circuit alone, whose word
     /// additions are `additions`.
     pub(in crate::circuit::binary_circuit) fn prepare_evaluation(&self, additions: &[Addition]) {
-        self.words(additions);
+        let words = self.words(additions);
+        self.witness_batches(additions);
+        // One worker evaluates the blocks in their order.
+        #[cfg(feature = "multicore")]
+        if crate::multicore::current_num_threads() > 1 {
+            self.witness_jobs(additions, words);
+        }
+        #[cfg(not(feature = "multicore"))]
+        let _ = words;
+    }
+
+    /// The blocks with a form too long for the steps of its shape to make
+    /// the program, which the tables of the shape's circuit make then.
+    #[cfg(test)]
+    pub(in crate::circuit::binary_circuit) fn blocks_with_a_long_form(&self) -> usize {
+        let long = |block: &&Block| {
+            with_steps!(block.shape, |steps| {
+                let mut steps = steps;
+                let mut visit = Visit::new();
+                loop {
+                    match visit.read(&mut steps) {
+                        Ok(true) => {}
+                        Ok(false) => break false,
+                        Err(stop) => break matches!(stop, Stop::Long),
+                    }
+                }
+            })
+        };
+        self.blocks.iter().filter(long).count()
     }
 
     /// The blocks, those with a program, those of them with a word
@@ -577,7 +1326,7 @@ impl Plan {
     /// The word additions that evaluation runs inside block `i`, given
     /// those after the blocks before it: the next ones that are scheduled
     /// from the block's first gate to after its last, and write its slots.
-    fn additions_inside<'a>(
+    pub(super) fn additions_inside<'a>(
         &self,
         i: usize,
         additions: &mut core::iter::Peekable<core::slice::Iter<'a, Addition>>,
@@ -716,7 +1465,7 @@ impl Plan {
             (block, register)
         } else {
             let (owner, register) = block.imports[register - imports];
-            (&self.blocks[owner], register)
+            (&self.blocks[owner as usize], register as usize)
         };
         let base = 1 + block.slots.len();
         if register < base {
@@ -911,27 +1660,117 @@ impl Plan {
         });
     }
 
-    /// The position in the gate sumcheck of each product's gate, in the order
-    /// of the product sumcheck.
-    pub(crate) fn product_gates(&self) -> Vec<u32> {
-        let mut offsets = HashMap::<_, Vec<u32>>::new();
-        let mut gates = vec![0; self.products];
+    /// The blocks that place products, in the order of their first one: where
+    /// each is, and which of the returned lists has the offset of each of its
+    /// products' gates from its first gate. The blocks of a group share the
+    /// first one's entry.
+    fn product_writers(&self) -> (Vec<(super::aligned::Position, usize)>, Vec<Vec<u32>>) {
+        use crate::multicore::prelude::*;
+
+        // The blocks that write positions, each with the number of its shape
+        // among the distinct ones.
+        let mut numbers = HashMap::new();
+        let mut shapes = Vec::new();
+        let mut writers = Vec::new();
         for (i, block) in self.blocks.iter().enumerate() {
             let at = self.position(i);
             if at.lane != 0 {
                 continue;
             }
-            let offsets = offsets
-                .entry(Arc::as_ptr(&block.shape))
-                .or_insert_with(|| block.shape.product_gates());
-            for (lanes, &offset) in gates[at.product..].chunks_mut(at.width).zip(&*offsets) {
+            let shape = *numbers.entry(Arc::as_ptr(&block.shape)).or_insert_with(|| {
+                shapes.push(&block.shape);
+                shapes.len() - 1
+            });
+            writers.push((at, shape));
+        }
+        let offsets: Vec<Vec<u32>> = shapes
+            .into_par_iter()
+            .map(|shape| shape.product_gates())
+            .collect();
+        // A block without products places none, wherever it is.
+        writers.retain(|&(_, shape)| !offsets[shape].is_empty());
+        writers.sort_unstable_by_key(|(at, _)| at.product);
+        (writers, offsets)
+    }
+
+    /// The position in the gate sumcheck of each product's gate, in the order
+    /// of the product sumcheck.
+    pub(crate) fn product_gates(&self) -> Vec<u32> {
+        use crate::multicore::prelude::*;
+
+        let (writers, offsets) = self.product_writers();
+        let write = |gates: &mut [u32], at: super::aligned::Position, offsets: &[u32]| {
+            for (lanes, &offset) in gates.chunks_mut(at.width).zip(offsets) {
                 let first = at.gate + offset as usize * at.width;
                 for (gate, position) in lanes.iter_mut().zip(first..) {
                     *gate = position as u32;
                 }
             }
+        };
+
+        // Blocks write disjoint ranges, so workers can share the table once
+        // it is cut at their bounds.
+        let mut gates = vec![0; self.products];
+        let mut parts = Vec::with_capacity(writers.len());
+        let mut rest = gates.as_mut_slice();
+        let mut end = 0;
+        for &(at, shape) in &writers {
+            let len = offsets[shape].len() * at.width;
+            if at.product < end || len > rest.len() - (at.product - end) {
+                parts.clear();
+                break;
+            }
+            let (part, tail) = std::mem::take(&mut rest)[at.product - end..].split_at_mut(len);
+            parts.push((part, at, shape));
+            rest = tail;
+            end = at.product + len;
+        }
+        if parts.len() == writers.len() {
+            parts
+                .into_par_iter()
+                .for_each(|(part, at, shape)| write(part, at, &offsets[shape]));
+        } else {
+            for (at, shape) in writers {
+                write(&mut gates[at.product..], at, &offsets[shape]);
+            }
         }
         gates
+    }
+
+    /// What [`Self::product_gates`] holds, as the runs of products whose
+    /// gates are consecutive, or `None` if two blocks place the same product.
+    /// A circuit has far fewer runs than products, and they do not depend on
+    /// a proof, so they are found once.
+    pub(crate) fn product_runs(&self) -> Option<&ProductRuns> {
+        self.product_runs
+            .get_or_init(|| {
+                let (writers, offsets) = self.product_writers();
+                let mut runs = ProductRuns::default();
+                let mut end = 0;
+                for &(at, shape) in &writers {
+                    let offsets = &offsets[shape];
+                    let len = offsets.len() * at.width;
+                    if at.product < end || len > self.products - at.product {
+                        return None;
+                    }
+                    if at.product > end {
+                        runs.push(end, ProductRuns::UNPLACED);
+                    }
+                    for (k, &offset) in offsets.iter().enumerate() {
+                        if k == 0 || offset != offsets[k - 1] + 1 {
+                            let gate = at.gate + offset as usize * at.width;
+                            runs.push(at.product + k * at.width, u32::try_from(gate).ok()?);
+                        }
+                    }
+                    end = at.product + len;
+                }
+                if end < self.products {
+                    runs.push(end, ProductRuns::UNPLACED);
+                }
+                runs.starts.push(u32::try_from(self.products).ok()?);
+                Some(runs)
+            })
+            .as_ref()
     }
 
     /// Evaluate the blocks in construction order from `bits`, which holds the
@@ -950,13 +1789,123 @@ impl Plan {
             let operands = self.evaluate_blocks(circuit, &mut bits, &[]);
             (bits.unpack(circuit.bits), operands)
         };
-        let operands = self.evaluate_blocks(circuit, bits, self.words(&circuit.additions));
+        let words = self.words(&circuit.additions);
+        // The jobs are worth the workers' while in a circuit of some size.
+        #[cfg(feature = "multicore")]
+        let schedule = (crate::multicore::current_num_threads() > 1 && circuit.bits >= 1 << 16)
+            .then(|| self.witness_jobs(&circuit.additions, words))
+            .flatten();
+        #[cfg(feature = "multicore")]
+        let operands = match schedule {
+            Some(schedule) => self.evaluate_jobs(bits, words, schedule),
+            None => self.evaluate_blocks(circuit, bits, words),
+        };
+        #[cfg(not(feature = "multicore"))]
+        let operands = self.evaluate_blocks(circuit, bits, words);
         #[cfg(debug_assertions)]
         assert!(
             bits.unpack(circuit.bits) == expected.0 && operands == expected.1,
             "the evaluation programs disagree with the steps"
         );
         operands
+    }
+
+    #[inline]
+    fn witness_import(&self, owner: usize, register: usize, bits: &Bits, derived: &[bool]) -> bool {
+        let block = &self.blocks[owner];
+        match register.checked_sub(1 + block.slots.len()) {
+            None => bits.get(block.slots.start + register - 1),
+            Some(index) => derived[block.derived.start + index],
+        }
+    }
+
+    /// Evaluate one shape over several independent blocks. Each local
+    /// register is a word, with the value of one block in each lane.
+    fn evaluate_packed_batch(
+        &self,
+        batch: &[usize],
+        bits: &mut Bits,
+        derived: &[bool],
+        operands: &mut Operands,
+        work: &mut Vec<u64>,
+    ) {
+        let block = &self.blocks[batch[0]];
+        let slots = block.slots.len();
+        let base = 1 + slots;
+        let side = batch.len().next_power_of_two();
+        let mut rows = [0; LANES];
+        work.resize(block.work_len(), 0);
+        work[0] = u64::MAX;
+
+        // The global witness stores slots by block, so transpose the
+        // input and output slots between blocks and register lanes.
+        for (i, registers) in work[1..base].chunks_mut(side).enumerate() {
+            let start = i * side;
+            for (row, &block) in rows.iter_mut().zip(batch) {
+                *row = bits.window(self.blocks[block].slots.start + start, registers.len());
+            }
+            rows[batch.len()..side].fill(0);
+            transpose(&mut rows[..side]);
+            registers.copy_from_slice(&rows[..registers.len()]);
+        }
+
+        let mut products = [(0, 0); LANES];
+        let mut temporaries = [(0, 0); LANES];
+        for (lane, &i) in batch.iter().enumerate() {
+            let position = self.position(i);
+            products[lane] = (position.product + position.lane, position.width);
+            temporaries[lane] = (
+                self.products + position.hidden + position.lane,
+                position.width,
+            );
+        }
+        let imports = &mut work[block.imports_start()..];
+        imports.fill(0);
+        for (lane, &i) in batch.iter().enumerate() {
+            for (output, &(owner, register)) in imports.iter_mut().zip(&self.blocks[i].imports) {
+                let bit = self.witness_import(owner as usize, register as usize, bits, derived);
+                *output |= u64::from(bit) << lane;
+            }
+        }
+
+        let mut register = base;
+        with_steps!(block.shape, |steps| for step in steps {
+            let (output, form, factors, addresses) = match step {
+                Step::Derived { form, factors } => {
+                    let output = register;
+                    register += 1;
+                    (output, form, factors, &mut temporaries)
+                }
+                Step::Gate {
+                    output,
+                    form,
+                    factors,
+                } => (output as usize, form, factors, &mut products),
+            };
+            let mut value = xor(form, work);
+            if let Some(factors) = factors {
+                let [left, right] = factors.map(|form| xor(form, work));
+                for (lane, (address, stride)) in addresses[..batch.len()].iter_mut().enumerate() {
+                    operands.set(*address, [left >> lane & 1 != 0, right >> lane & 1 != 0]);
+                    *address += *stride;
+                }
+                value ^= left & right;
+            }
+            work[output] = value;
+        });
+
+        let lanes = u64::MAX >> (LANES - side);
+        for (i, registers) in work[1..base].chunks(side).enumerate() {
+            let start = i * side;
+            for (row, &value) in rows.iter_mut().zip(registers) {
+                *row = value & lanes;
+            }
+            rows[registers.len()..side].fill(0);
+            transpose(&mut rows[..side]);
+            for (&row, &block) in rows.iter().zip(batch) {
+                bits.write(self.blocks[block].slots.start + start, registers.len(), row);
+            }
+        }
     }
 
     /// Evaluate the blocks, a word at a time where `words` has the block's
@@ -972,7 +1921,35 @@ impl Plan {
         let mut additions = circuit.additions.iter().peekable();
         let mut work = Vec::new();
         let mut packed = Bits::new(0);
-        for (i, block) in self.blocks.iter().enumerate() {
+        let mut lane_work = Vec::new();
+        // Debug builds also run with no programs, as a scalar reference.
+        let batches = (!words.is_empty())
+            .then(|| self.witness_batches(&circuit.additions))
+            .flatten();
+        let first = batches.map_or(self.blocks.len(), |schedule| schedule.first);
+        let suffix = batches.into_iter().flat_map(|schedule| schedule.batches());
+        let jobs = (0..first)
+            .map(WitnessJob::Block)
+            .chain(suffix.map(|batch| match batch {
+                &[i] => WitnessJob::Block(i),
+                _ => WitnessJob::Batch(batch),
+            }));
+        for job in jobs {
+            let i = match job {
+                WitnessJob::Block(i) => i,
+                WitnessJob::Batch(batch) => {
+                    debug_assert!(additions.peek().is_none());
+                    self.evaluate_packed_batch(
+                        batch,
+                        bits,
+                        &derived,
+                        &mut operands,
+                        &mut lane_work,
+                    );
+                    continue;
+                }
+            };
+            let block = &self.blocks[i];
             let at = self.position(i);
             if let Some(words) = words.get(i).and_then(Option::as_ref) {
                 // The program runs the block's word additions.
@@ -984,11 +1961,8 @@ impl Plan {
                 packed.reserve(settled + block.derived.len());
                 packed.copy(0, bits, block.slots.start, slots);
                 for (import, &(owner, register)) in block.imports.iter().enumerate() {
-                    let owner = &self.blocks[owner];
-                    let value = match register.checked_sub(1 + owner.slots.len()) {
-                        None => bits.get(owner.slots.start + register - 1),
-                        Some(index) => derived[owner.derived.start + index],
-                    };
+                    let value =
+                        self.witness_import(owner as usize, register as usize, bits, &derived);
                     packed.set(slots + words.imports[import] as usize, value);
                 }
                 for (index, &slot) in words.outside.iter().enumerate() {
@@ -1017,11 +1991,7 @@ impl Plan {
             work.resize(block.imports_start(), false);
             bits.store_over_zeros(block.slots.start, &mut work[1..1 + block.slots.len()]);
             work.extend(block.imports.iter().map(|&(owner, register)| {
-                let owner = &self.blocks[owner];
-                match register.checked_sub(1 + owner.slots.len()) {
-                    None => bits.get(owner.slots.start + register - 1),
-                    Some(index) => derived[owner.derived.start + index],
-                }
+                self.witness_import(owner as usize, register as usize, bits, &derived)
             }));
 
             let mut gate = block.gate;
@@ -1085,6 +2055,54 @@ impl Plan {
         operands
     }
 
+    /// [`Self::evaluate_blocks`] on all workers: `schedule` has the blocks as
+    /// jobs, each of which starts once the jobs that it reads are done.
+    /// Every block has a program in `words` or no word addition.
+    ///
+    /// A job keeps what it makes: the slots and derived wires of its
+    /// blocks, which the jobs that wait for it read there, and the operands
+    /// of its products, which nothing reads before the last job. The slots
+    /// and the operands are put where they belong at the end.
+    #[cfg(feature = "multicore")]
+    fn evaluate_jobs(
+        &self,
+        bits: &mut Bits,
+        words: &[Option<Arc<Words>>],
+        schedule: &super::witness_batches::Jobs,
+    ) -> Operands {
+        use core::sync::atomic::AtomicU32;
+        let jobs = Evaluation {
+            plan: self,
+            bits,
+            words,
+            schedule,
+            waits: schedule
+                .waits()
+                .iter()
+                .map(|&jobs| AtomicU32::new(jobs))
+                .collect(),
+            made: (0..self.blocks.len()).map(|_| OnceLock::new()).collect(),
+            pairs: (0..schedule.jobs()).map(|_| OnceLock::new()).collect(),
+        };
+        crate::multicore::scope(|scope| {
+            for &job in schedule.first() {
+                jobs.start(scope, job as usize);
+            }
+        });
+        let Evaluation { made, pairs, .. } = jobs;
+        let pairs: Vec<_> = (pairs.into_iter())
+            .flat_map(|pairs| pairs.into_inner().expect("every job ran"))
+            .collect();
+        let slots = || {
+            for (block, made) in self.blocks.iter().zip(&made) {
+                let made = made.get().expect("every job ran");
+                made.store(bits, block.slots.start, block.slots.len());
+            }
+        };
+        let operands = || Pairs::place(&pairs, self.products + self.temporaries);
+        crate::multicore::join(slots, operands).1
+    }
+
     /// Store a block's form in the tables of `builder`.
     fn store<T: Copy + Into<u32>>(
         &self,
@@ -1137,10 +2155,563 @@ impl Plan {
     /// Free what only evaluation and the digest read.
     pub(in crate::circuit::binary_circuit) fn discard_shapes(&mut self) {
         self.words = Default::default();
+        self.witness_batches = Default::default();
+        #[cfg(feature = "multicore")]
+        {
+            self.witness_jobs = Default::default();
+        }
         let empty = Arc::<Shape>::default();
         for block in &mut self.blocks {
             block.shape = empty.clone();
         }
+    }
+}
+
+/// The gates of a circuit's products, as runs of products whose gates are
+/// consecutive.
+#[derive(Debug, Default)]
+pub(crate) struct ProductRuns {
+    /// The first product of each run, and then the number of products.
+    starts: Vec<u32>,
+    /// The gate of each run's first product.
+    gates: Vec<u32>,
+}
+
+impl ProductRuns {
+    /// In place of a gate, for the products that no block places. Their gate
+    /// is the first one.
+    const UNPLACED: u32 = u32::MAX;
+
+    fn push(&mut self, start: usize, gate: u32) {
+        self.starts.push(start as u32);
+        self.gates.push(gate);
+    }
+
+    /// The gate of product `i`. `cursor` holds the run of the last product
+    /// asked for, or is new, and gives the products of that run their gates
+    /// without reading the table.
+    #[inline(always)]
+    pub(crate) fn gate(&self, cursor: &mut RunCursor, i: usize) -> usize {
+        if i.wrapping_sub(cursor.start) >= cursor.len {
+            self.seek(cursor, i);
+        }
+        cursor.gate + (i.wrapping_sub(cursor.start) & cursor.consecutive)
+    }
+
+    /// The gate of product `i` if those of the `count` products from it are
+    /// consecutive.
+    #[inline(always)]
+    pub(crate) fn consecutive(
+        &self,
+        cursor: &mut RunCursor,
+        i: usize,
+        count: usize,
+    ) -> Option<usize> {
+        if i.wrapping_sub(cursor.start) >= cursor.len {
+            self.seek(cursor, i);
+        }
+        let offset = i - cursor.start;
+        (cursor.consecutive != 0 && count <= cursor.len - offset).then_some(cursor.gate + offset)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn seek(&self, cursor: &mut RunCursor, i: usize) {
+        let at = i as u32;
+        let next = cursor.run + 1;
+        let run = match self.starts.get(next..next + 2) {
+            Some(&[start, end]) if cursor.len != 0 && start <= at && at < end => next,
+            _ => self.starts.partition_point(|&start| start <= at) - 1,
+        };
+        let start = self.starts[run] as usize;
+        let unplaced = self.gates[run] == Self::UNPLACED;
+        *cursor = RunCursor {
+            start,
+            len: self.starts[run + 1] as usize - start,
+            gate: if unplaced {
+                0
+            } else {
+                self.gates[run] as usize
+            },
+            consecutive: if unplaced { 0 } else { usize::MAX },
+            run,
+        };
+    }
+}
+
+/// A run of [`ProductRuns`]: its first product, how many it has, the gate of
+/// the first, all bits set if those of the others follow it, and where the
+/// run is among the runs.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct RunCursor {
+    start: usize,
+    len: usize,
+    gate: usize,
+    consecutive: usize,
+    run: usize,
+}
+
+/// The operands that the steps of a block record one after another, for
+/// products that are `stride` apart from the one at `base + lane`. The
+/// blocks of a group share `base` and `stride`, and each has a lane.
+#[cfg(feature = "multicore")]
+struct Pairs {
+    base: usize,
+    lane: usize,
+    stride: usize,
+    len: usize,
+    // The left operands and the right ones, a bit for each product: the
+    // whole words, and the bits after them.
+    sides: [Vec<u64>; 2],
+    last: [u64; 2],
+}
+
+#[cfg(feature = "multicore")]
+impl Pairs {
+    /// The products that a word of either side holds.
+    const WORD: usize = u64::BITS as usize;
+
+    fn new(base: usize, lane: usize, stride: usize) -> Self {
+        Self {
+            base,
+            lane,
+            stride,
+            len: 0,
+            sides: [Vec::new(), Vec::new()],
+            last: [0; 2],
+        }
+    }
+
+    #[inline]
+    fn push(&mut self, pair: [bool; 2]) {
+        let at = self.len % Self::WORD;
+        for (last, operand) in self.last.iter_mut().zip(pair) {
+            *last |= u64::from(operand) << at;
+        }
+        self.len += 1;
+        if at + 1 == Self::WORD {
+            let last = core::mem::take(&mut self.last);
+            self.push_words(last, 0);
+        }
+    }
+
+    /// Append `len` more pairs as a word of each side, after whole words.
+    fn push_words(&mut self, words: [u64; 2], len: usize) {
+        for (side, word) in self.sides.iter_mut().zip(words) {
+            side.push(word);
+        }
+        self.len += len;
+    }
+
+    /// The pairs with the last of them among the words.
+    fn end(mut self) -> Self {
+        if !self.len.is_multiple_of(Self::WORD) {
+            let last = core::mem::take(&mut self.last);
+            self.push_words(last, 0);
+        }
+        self
+    }
+
+    /// The operands of `len` products, with every pair where it belongs.
+    ///
+    /// The pairs of a group's blocks take turns in the operands, so the
+    /// words of a group are those of its blocks turned from a word for
+    /// each block into a word for each step. The workers do that for a
+    /// piece of a group each, and the pieces are then put side by side.
+    fn place(pairs: &[Self], len: usize) -> Operands {
+        Self::place_by(pairs, len, 64)
+    }
+
+    /// [`Self::place`] with pieces of `piece` words of a block's pairs.
+    fn place_by(pairs: &[Self], len: usize, piece: usize) -> Operands {
+        use crate::multicore::prelude::*;
+        let mut groups: Vec<&Self> = pairs.iter().filter(|pairs| pairs.len != 0).collect();
+        groups.sort_unstable_by_key(|pairs| (pairs.base, pairs.stride, pairs.lane));
+        let pieces: Vec<_> = groups
+            .chunk_by(|a, b| (a.base, a.stride) == (b.base, b.stride))
+            .flat_map(|group| {
+                let words = group.iter().map(|pairs| pairs.sides[0].len()).max();
+                (0..words.unwrap_or(0))
+                    .step_by(piece)
+                    .map(move |start| (group, start..words.unwrap_or(0).min(start + piece)))
+            })
+            .collect();
+        let pieces: Vec<_> = pieces
+            .into_par_iter()
+            .map(|(group, words)| {
+                let first = group[0].base + words.start * Self::WORD * group[0].stride;
+                (first, Self::turned(group, words))
+            })
+            .collect();
+        let mut operands = Operands::zeros(len);
+        for (first, words) in pieces {
+            let (at, shift) = (first / Operands::PAIRS, 2 * (first % Operands::PAIRS));
+            for (word, &pairs) in words.iter().enumerate().filter(|&(_, &pairs)| pairs != 0) {
+                operands.words[at + word] |= pairs << shift;
+                if shift != 0 && pairs >> (u64::BITS as usize - shift) != 0 {
+                    operands.words[at + word + 1] |= pairs >> (u64::BITS as usize - shift);
+                }
+            }
+        }
+        operands
+    }
+
+    /// The pairs of a group's blocks in the words `words` of each, as the
+    /// operands hold them from the first of those pairs on.
+    fn turned(group: &[&Self], words: core::ops::Range<usize>) -> Vec<u64> {
+        let stride = group[0].stride;
+        let lanes = group.last().map_or(0, |pairs| pairs.lane);
+        // A pair takes two bits, and the last step may write a whole word
+        // of lanes that are not there.
+        let pairs = words.len() * Self::WORD * stride + lanes;
+        let mut turned = vec![0; pairs.div_ceil(Operands::PAIRS) + 3];
+        let mut write = |pair: usize, bits: u64| {
+            let (word, shift) = (pair / Operands::PAIRS, 2 * (pair % Operands::PAIRS));
+            turned[word] |= bits << shift;
+            if shift != 0 {
+                turned[word + 1] |= bits >> (u64::BITS as usize - shift);
+            }
+        };
+        // The pairs of one block alone follow one another.
+        if let (&[pairs], 1) = (group, stride) {
+            for (word, at) in words.clone().enumerate() {
+                let [left, right] = [0, 1].map(|side| pairs.sides[side][at]);
+                let first = pairs.lane + word * Self::WORD;
+                write(first, spread(left) | spread(right) << 1);
+                write(
+                    first + Operands::PAIRS,
+                    spread(left >> 32) | spread(right >> 32) << 1,
+                );
+            }
+            return turned;
+        }
+        // As many lanes at a time as a word has bits.
+        for group in group.chunk_by(|a, b| a.lane / Self::WORD == b.lane / Self::WORD) {
+            let first = group[0].lane / Self::WORD * Self::WORD;
+            for (word, at) in words.clone().enumerate() {
+                let mut sides = [[0; Self::WORD]; 2];
+                for pairs in group {
+                    for (side, words) in sides.iter_mut().zip(&pairs.sides) {
+                        side[pairs.lane - first] |= words.get(at).copied().unwrap_or(0);
+                    }
+                }
+                // Now a word for each step, with a bit for each lane.
+                sides.iter_mut().for_each(|side| transpose(side));
+                let [lefts, rights] = &sides;
+                for (step, (&left, &right)) in lefts.iter().zip(rights).enumerate() {
+                    if left | right == 0 {
+                        continue;
+                    }
+                    let pair = (word * Self::WORD + step) * stride + first;
+                    write(pair, spread(left) | spread(right) << 1);
+                    write(
+                        pair + Operands::PAIRS,
+                        spread(left >> 32) | spread(right >> 32) << 1,
+                    );
+                }
+            }
+        }
+        turned
+    }
+}
+
+/// The low half of `bits` with a zero after every bit.
+#[cfg(feature = "multicore")]
+#[inline]
+fn spread(bits: u64) -> u64 {
+    let mut bits = bits & 0xffff_ffff;
+    bits = (bits | bits << 16) & 0x0000_ffff_0000_ffff;
+    bits = (bits | bits << 8) & 0x00ff_00ff_00ff_00ff;
+    bits = (bits | bits << 4) & 0x0f0f_0f0f_0f0f_0f0f;
+    bits = (bits | bits << 2) & 0x3333_3333_3333_3333;
+    (bits | bits << 1) & 0x5555_5555_5555_5555
+}
+
+/// What a job made for one of its blocks.
+#[cfg(feature = "multicore")]
+enum Made {
+    /// The bits of a program: the slots from the first, and the derived
+    /// wires from `derived`.
+    Program { bits: Bits, derived: usize },
+    /// The registers of a block evaluated a step at a time: the constant,
+    /// the slots, and the derived wires.
+    Registers(Vec<bool>),
+    /// The slots of a block evaluated with others. It keeps no derived
+    /// wire, and they read as unset, as `evaluate_blocks` leaves them.
+    Slots(Bits),
+}
+
+#[cfg(feature = "multicore")]
+impl Made {
+    /// The value of a register of the block, which has `slots` slots.
+    #[inline]
+    fn register(&self, register: usize, slots: usize) -> bool {
+        match self {
+            Self::Registers(registers) => registers[register],
+            Self::Program { bits, derived } => match register.checked_sub(1 + slots) {
+                None => bits.get(register - 1),
+                Some(index) => bits.get(derived + index),
+            },
+            Self::Slots(bits) => register <= slots && bits.get(register - 1),
+        }
+    }
+
+    /// Write the block's `len` slots to `bits` from `at`.
+    fn store(&self, bits: &mut Bits, at: usize, len: usize) {
+        match self {
+            Self::Registers(registers) => bits.load(at, &registers[1..1 + len]),
+            Self::Program { bits: made, .. } | Self::Slots(made) => bits.copy(at, made, 0, len),
+        }
+    }
+}
+
+/// The evaluation of a circuit's blocks as jobs on all workers.
+#[cfg(feature = "multicore")]
+struct Evaluation<'a> {
+    plan: &'a Plan,
+    // The witness with only the inputs set.
+    bits: &'a Bits,
+    words: &'a [Option<Arc<Words>>],
+    schedule: &'a super::witness_batches::Jobs,
+    // How many jobs each job still waits for.
+    waits: Vec<core::sync::atomic::AtomicU32>,
+    // What is made of each block, and the operands of each job.
+    made: Vec<OnceLock<Made>>,
+    pairs: Vec<OnceLock<Vec<Pairs>>>,
+}
+
+#[cfg(feature = "multicore")]
+impl<'a> Evaluation<'a> {
+    /// Run `job` on a worker, and then start the jobs that waited for it
+    /// alone.
+    fn start<'scope>(&'scope self, scope: &maybe_rayon::Scope<'scope>, job: usize) {
+        use core::sync::atomic::Ordering;
+        scope.spawn(move |scope| {
+            self.run(job);
+            for &next in self.schedule.waiters(job) {
+                if self.waits[next as usize].fetch_sub(1, Ordering::AcqRel) == 1 {
+                    self.start(scope, next as usize);
+                }
+            }
+        });
+    }
+
+    fn run(&self, job: usize) {
+        let blocks = self.schedule.blocks(job);
+        let pairs = match blocks {
+            &[block] => match &self.words[block] {
+                Some(words) => self.words(block, words),
+                None => self.steps(block),
+            },
+            _ => self.packed(blocks),
+        };
+        let pairs = pairs.into_iter().map(Pairs::end).collect();
+        let set = self.pairs[job].set(pairs);
+        assert!(set.is_ok(), "a job runs once");
+    }
+
+    fn keep(&self, block: usize, made: Made) {
+        let set = self.made[block].set(made);
+        assert!(set.is_ok(), "a block is in one job");
+    }
+
+    #[inline]
+    fn import(&self, (owner, register): (u32, u32)) -> bool {
+        let (owner, register) = (owner as usize, register as usize);
+        let made = self.made[owner].get().expect("the job waited for it");
+        made.register(register, self.plan.blocks[owner].slots.len())
+    }
+
+    /// A witness slot outside the block `i`, which is before it.
+    fn slot(&self, i: usize, slot: usize) -> bool {
+        match self.plan.owner(i, slot) {
+            Some(owner) => {
+                let made = self.made[owner].get().expect("the job waited for it");
+                let block = &self.plan.blocks[owner];
+                made.register(1 + slot - block.slots.start, block.slots.len())
+            }
+            None => self.bits.get(slot),
+        }
+    }
+
+    /// A block with the program of `words`, as `evaluate_blocks` runs it.
+    fn words(&self, i: usize, words: &Words) -> Vec<Pairs> {
+        let block = &self.plan.blocks[i];
+        let at = self.plan.position(i);
+        let slots = block.slots.len();
+        let outside = slots + block.imports.len();
+        let settled = outside + words.outside.len();
+        let mut packed = Bits::new(settled + block.derived.len());
+        packed.copy(0, self.bits, block.slots.start, slots);
+        for (place, &import) in words.imports.iter().zip(&block.imports) {
+            packed.set(slots + *place as usize, self.import(import));
+        }
+        for (index, &slot) in words.outside.iter().enumerate() {
+            packed.set(outside + index, self.slot(i, slot as usize));
+        }
+        let mut products = Pairs::new(at.product, at.lane, at.width);
+        words
+            .program
+            .run(&words.additions, settled, &mut packed, |pair| {
+                products.push(pair)
+            });
+        let first = settled + block.derived.len() - words.tail.len();
+        for (index, (constant, form)) in words.tail.iter().enumerate() {
+            let value = form
+                .iter()
+                .fold(*constant, |sum, &bit| sum ^ packed.get(bit as usize));
+            packed.set(first + index, value);
+        }
+        let made = Made::Program {
+            bits: packed,
+            derived: settled,
+        };
+        self.keep(i, made);
+        vec![products]
+    }
+
+    /// A block without a program and without a word addition, a step at a
+    /// time.
+    fn steps(&self, i: usize) -> Vec<Pairs> {
+        let block = &self.plan.blocks[i];
+        let at = self.plan.position(i);
+        let base = 1 + block.slots.len();
+        let mut work = Vec::with_capacity(block.work_len());
+        work.resize(block.imports_start(), false);
+        work[0] = true;
+        self.bits
+            .store_over_zeros(block.slots.start, &mut work[1..base]);
+        work.extend(block.imports.iter().map(|&import| self.import(import)));
+        let mut products = Pairs::new(at.product, at.lane, at.width);
+        let mut temporaries = Pairs::new(self.plan.products + at.hidden, at.lane, at.width);
+        let mut register = base;
+        // Each kind of step keeps its own pairs, so that the words they are
+        // gathered in stay in registers.
+        with_steps!(block.shape, |steps| for step in steps {
+            match step {
+                Step::Derived { form, factors } => {
+                    let mut value = xor(form, &work);
+                    if let Some(factors) = factors {
+                        let [a, b] = factors.map(|form| xor(form, &work));
+                        temporaries.push([a, b]);
+                        value ^= a & b;
+                    }
+                    work[register] = value;
+                    register += 1;
+                }
+                Step::Gate {
+                    output,
+                    form,
+                    factors,
+                } => {
+                    let mut value = xor(form, &work);
+                    if let Some(factors) = factors {
+                        let [a, b] = factors.map(|form| xor(form, &work));
+                        products.push([a, b]);
+                        value ^= a & b;
+                    }
+                    work[output as usize] = value;
+                }
+            }
+        });
+        work.truncate(block.imports_start());
+        self.keep(i, Made::Registers(work));
+        vec![products, temporaries]
+    }
+
+    /// Independent blocks of one shape, as `evaluate_packed_batch` runs
+    /// them.
+    fn packed(&self, batch: &[usize]) -> Vec<Pairs> {
+        let plan = self.plan;
+        let block = &plan.blocks[batch[0]];
+        let slots = block.slots.len();
+        let base = 1 + slots;
+        let side = batch.len().next_power_of_two();
+        let mut rows = [0; LANES];
+        let mut work = vec![0; block.work_len()];
+        work[0] = u64::MAX;
+        for (i, registers) in work[1..base].chunks_mut(side).enumerate() {
+            let start = i * side;
+            for (row, &block) in rows.iter_mut().zip(batch) {
+                *row = (self.bits).window(plan.blocks[block].slots.start + start, registers.len());
+            }
+            rows[batch.len()..side].fill(0);
+            transpose(&mut rows[..side]);
+            registers.copy_from_slice(&rows[..registers.len()]);
+        }
+        let imports = &mut work[block.imports_start()..];
+        for (lane, &i) in batch.iter().enumerate() {
+            for (output, &import) in imports.iter_mut().zip(&plan.blocks[i].imports) {
+                *output |= u64::from(self.import(import)) << lane;
+            }
+        }
+        // The products of the gates, and the temporary ones.
+        // The operands of the products of the gates, and of the temporary
+        // ones: for each step the left ones, a bit for each block, and the
+        // right ones.
+        let mut operands = [Vec::new(), Vec::new()];
+        let mut register = base;
+        with_steps!(block.shape, |steps| for step in steps {
+            let (output, form, factors, kind) = match step {
+                Step::Derived { form, factors } => {
+                    register += 1;
+                    (register - 1, form, factors, 1)
+                }
+                Step::Gate {
+                    output,
+                    form,
+                    factors,
+                } => (output as usize, form, factors, 0),
+            };
+            let mut value = xor(form, &work);
+            if let Some(factors) = factors {
+                let [left, right] = factors.map(|form| xor(form, &work));
+                operands[kind].push([left, right]);
+                value ^= left & right;
+            }
+            work[output] = value;
+        });
+        let mut made: Vec<_> = batch.iter().map(|_| Bits::new(slots)).collect();
+        let lanes = u64::MAX >> (LANES - side);
+        for (i, registers) in work[1..base].chunks(side).enumerate() {
+            let start = i * side;
+            for (row, &value) in rows.iter_mut().zip(registers) {
+                *row = value & lanes;
+            }
+            rows[registers.len()..side].fill(0);
+            transpose(&mut rows[..side]);
+            for (&row, slots) in rows.iter().zip(&mut made) {
+                slots.write(start, registers.len(), row);
+            }
+        }
+        for (&i, slots) in batch.iter().zip(made) {
+            self.keep(i, Made::Slots(slots));
+        }
+        // A block's pairs are a bit of each step. Turn the steps, a word of
+        // them at a time, into a word for each block.
+        let mut pairs = Vec::with_capacity(2 * batch.len());
+        for (kind, steps) in operands.iter().enumerate() {
+            let first = pairs.len();
+            pairs.extend(batch.iter().map(|&i| {
+                let at = plan.position(i);
+                Pairs::new(
+                    [at.product, plan.products + at.hidden][kind],
+                    at.lane,
+                    at.width,
+                )
+            }));
+            for steps in steps.chunks(LANES) {
+                let mut sides = [[0; LANES]; 2];
+                for (step, pair) in steps.iter().enumerate() {
+                    (sides[0][step], sides[1][step]) = (pair[0], pair[1]);
+                }
+                sides.iter_mut().for_each(|side| transpose(side));
+                for (lane, pairs) in pairs[first..].iter_mut().enumerate() {
+                    pairs.push_words([sides[0][lane], sides[1][lane]], steps.len());
+                }
+            }
+        }
+        pairs
     }
 }
 
@@ -1167,14 +2738,132 @@ fn add_between_steps(
 
 /// The value of a form over the block's registers.
 #[inline]
-fn xor<T: Copy + Into<u32>>(form: &[T], work: &[bool]) -> bool {
-    form.iter()
-        .fold(false, |sum, &register| sum ^ work[register.into() as usize])
+fn xor<T: Copy + Into<u32>, V: Copy + Default + core::ops::BitXor<Output = V>>(
+    form: &[T],
+    work: &[V],
+) -> V {
+    form.iter().fold(V::default(), |sum, &register| {
+        sum ^ work[register.into() as usize]
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn packed_batches_preserve_witness_and_product_order() {
+        for chains in [17, 35, 67] {
+            let mut builder = BinaryCircuitBuilder::new().require_aligned_projection();
+            let a: [_; 32] = core::array::from_fn(|_| builder.input().unwrap());
+            let b: [_; 32] = core::array::from_fn(|_| builder.input().unwrap());
+            let [seed, ..] = builder.add_words(&[&a, &b]).unwrap();
+            let mut outputs = Vec::new();
+            for _ in 0..chains {
+                let mut value = seed.clone();
+                // Each chain has two dependent copies of the same block.
+                // Batches must bring together nonconsecutive blocks.
+                for _ in 0..2 {
+                    builder.projection_boundary();
+                    for _ in 0..65 {
+                        let a = builder.input().unwrap();
+                        let b = builder.input().unwrap();
+                        let temporary = builder.transient(a.clone(), [value.clone(), b]).unwrap();
+                        value = builder.assign(value, Some([a, temporary])).unwrap();
+                    }
+                }
+                outputs.push(value);
+            }
+            builder.projection_boundary();
+            for value in outputs {
+                builder.assign(value, None).unwrap();
+            }
+            let circuit = builder.build().unwrap();
+            let plan = circuit.projection.as_ref().unwrap();
+            let batches = plan.witness_batches(&circuit.additions).unwrap();
+            assert!(batches.first > 0);
+            assert!(batches.batches().any(
+                |batch| batch.len() >= 8 && batch.windows(2).any(|pair| pair[1] > pair[0] + 1)
+            ));
+
+            let mut state = 0x1234_5678_89ab_cdefu64;
+            for _ in 0..4 {
+                let inputs: Vec<_> = (0..circuit.input_count())
+                    .map(|_| {
+                        state ^= state << 13;
+                        state ^= state >> 7;
+                        state ^= state << 17;
+                        state & 1 != 0
+                    })
+                    .collect();
+                let mut actual = circuit.input_bits(&inputs).unwrap();
+                let mut expected = actual.clone();
+                let expected_operands = plan.evaluate_blocks(&circuit, &mut expected, &[]);
+                let actual_operands =
+                    plan.evaluate_blocks(&circuit, &mut actual, plan.words(&circuit.additions));
+                assert_eq!(actual.unpack(circuit.bits), expected.unpack(circuit.bits));
+                assert_eq!(actual_operands, expected_operands);
+                // The jobs give the same on all workers, with blocks packed in them too.
+                #[cfg(feature = "multicore")]
+                {
+                    let words = plan.words(&circuit.additions);
+                    let jobs = plan.witness_jobs(&circuit.additions, words).unwrap();
+                    assert!((0..jobs.jobs()).any(|job| jobs.blocks(job).len() >= 8));
+                    let mut made = circuit.input_bits(&inputs).unwrap();
+                    let made_operands = plan.evaluate_jobs(&mut made, words, jobs);
+                    assert_eq!(made.unpack(circuit.bits), expected.unpack(circuit.bits));
+                    assert_eq!(made_operands, expected_operands);
+                }
+            }
+        }
+    }
+
+    /// Pairs are placed as `Operands::set` places them one by one, whatever
+    /// the pieces: for a block alone, and for the blocks of a group, whether
+    /// or not every lane has a block.
+    #[cfg(feature = "multicore")]
+    #[test]
+    fn pairs_are_placed_as_they_are_set_one_by_one() {
+        let mut state = 0x9e37_79b9_7f4a_7c15u64;
+        let mut next = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        // The stride of each group, its lanes with a block, and the
+        // products of a block.
+        let groups: [(usize, &[usize], usize); 7] = [
+            (1, &[0], 300),
+            (1, &[0], 64),
+            (8, &[0, 1, 2, 3, 4, 5, 6, 7], 130),
+            (16, &[1, 2, 15], 70),
+            (3, &[0, 2], 201),
+            (64, &[0, 31, 32, 63], 65),
+            (130, &[0, 63, 64, 100, 129], 129),
+        ];
+        let mut set = Operands::zeros(1 << 17);
+        let mut pairs = Vec::new();
+        // Start off the boundary of a word.
+        let mut base = 5;
+        for (stride, lanes, len) in groups {
+            for &lane in lanes {
+                let mut block = Pairs::new(base, lane, stride);
+                for product in 0..len {
+                    let pair = [next() & 1 != 0, next() & 1 != 0];
+                    block.push(pair);
+                    set.set(base + lane + product * stride, pair);
+                }
+                pairs.push(block.end());
+            }
+            base += stride * len + 7;
+        }
+        assert!(base < set.len);
+        for piece in [1, 2, 64] {
+            let placed = Pairs::place_by(&pairs, set.len, piece);
+            assert_eq!(placed, set, "pieces of {piece}");
+        }
+    }
 
     /// The digest reads the words of a shape least significant byte first,
     /// whether or not they are read where they are stored.
@@ -1191,5 +2880,45 @@ mod tests {
             &[0x04, 0x03, 0x02, 0x01, 0xfe, 0xff, 0xff, 0xff][..]
         );
         assert!(stored_bytes(&[0_u16; 0]).is_empty());
+    }
+
+    /// The hash of the tables reads every byte and the number of bytes.
+    #[test]
+    fn the_hash_of_words_reads_every_byte() {
+        let bytes: Vec<u8> = (0..200u32).map(|i| (i * 37 + 11) as u8).collect();
+        let mut seen = std::collections::HashSet::new();
+        // Every length up to a few rows of the four sums, with its tail.
+        for len in 0..=bytes.len() {
+            assert!(seen.insert(hash_words(&bytes[..len])), "length {len}");
+        }
+        for at in 0..bytes.len() {
+            let mut changed = bytes.clone();
+            changed[at] ^= 1;
+            assert!(seen.insert(hash_words(&changed)), "byte {at}");
+        }
+        assert_eq!(hash_words(&bytes), hash_words(&bytes.clone()));
+    }
+
+    /// Equal steps make equal shapes with equal hashes, and the width of
+    /// the words is part of a shape.
+    #[test]
+    fn shapes_of_equal_steps_are_equal() {
+        use core::hash::{BuildHasher, BuildHasherDefault};
+        let hash = |shape: &Shape| {
+            BuildHasherDefault::<std::collections::hash_map::DefaultHasher>::default()
+                .hash_one(shape)
+        };
+        let steps = [6_u16, 1, 2, 3, 9, 0, 4];
+        let short = Shape::of([3, 2, 1], steps.to_vec());
+        let again = Shape::of([3, 2, 1], steps.to_vec());
+        assert_eq!(short, again);
+        assert_eq!(hash(&short), hash(&again));
+        assert_eq!(u16::steps(&short), &steps);
+        let mut long: Vec<u32> = steps.iter().map(|&word| word.into()).collect();
+        long[2] = 1 << 16;
+        let long = Shape::of([3, 2, 1], long);
+        assert_ne!(short, long);
+        assert_eq!(u32::steps(&long)[2], 1 << 16);
+        assert_ne!(short, Shape::of([3, 2, 2], steps.to_vec()));
     }
 }

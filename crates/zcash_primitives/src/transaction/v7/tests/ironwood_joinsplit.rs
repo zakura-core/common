@@ -63,7 +63,7 @@ fn joinsplit(first: u8, inputs: u8, outputs: u8, value_balance: i64) -> JoinSpli
 
 fn payloads(count: u8) -> Vec<OpaquePayload> {
     (0..count)
-        .map(|i| OpaquePayload::from_bytes(vec![50 + i; 1600]).unwrap())
+        .map(|i| OpaquePayload::from_bytes(vec![50 + i; OPAQUE_PAYLOAD_LEN]).unwrap())
         .collect()
 }
 
@@ -235,24 +235,24 @@ fn hash(bytes: &[u8]) -> blake2b_simd::Hash {
     blake2b_simd::Params::new().hash_length(32).hash(bytes)
 }
 
-// Encoded and hashed separately with Python's struct and hashlib.blake2b, for a branch that
+// Encoded and hashed separately with the independent transaction model, for a branch that
 // only the envelope takes. The proof bytes exercise framing only.
 #[test]
 fn independent_vectors() {
     for (tx, bytes, txid, auth_digest, sighash) in [
         (
             payment(),
-            "765e18a3a51031586bf683b68d3de16af1be76a09913db4463979be6c7c52684",
-            "656e221b20e53370f15cffb0cc5fc508e7cd01e955b355d5821699c48dc17904",
+            "60d58f8ff32e62efd30d5a1abe59c9a53c1cca3ee87622153a0634878e7f4e8b",
+            "51da084648001693cb8d319a85ad4e1c118f8b6c257d19493f7dbeb33c04b59d",
             "8284bd59449557dc54dc87e7bedf09afb3512c4c75f5bd13060a527b917e50ff",
-            "9a2e7d03c4f496ddf1cfd1a0c4d0f2fdc7d07e092e3f45176495ceed3c0615e6",
+            "9c88c2be2d90fbd41ac9f902843522e376c532b8534d32c1c67829ad68d635e0",
         ),
         (
             signed_key_switch(),
-            "af2689f55a3fc6d4270f3bbcefdc2a9c613299a686399fa22a20ee0630c60b5f",
-            "816365cf64a888f5a55f6484d1b18a74aa438050222d0815230a84221ea3b286",
+            "15ac6f4bbc8c651923e596583455a3d60e5da3981a87a9bf9e5c95d44d4f0f9a",
+            "6c4a54a77e3e11646a24b5125ca646adbfd44fb5c67536fb3ec6ab82da07041f",
             "6135546a9b672e478ca1b7763ddad5c138748cbfc92ecb58b19b7c887fd043d9",
-            "a5420f440b7b074464b5f7935da350c6d6af26c1d87a8716124116bc35e8352e",
+            "b97e0107d32f15aed597adc81a2f1638f7c5272915877452e617678d8c7d0226",
         ),
     ] {
         let mut encoded = encode(&tx);
@@ -488,8 +488,7 @@ fn shared_vault_inputs_use_one_signature_and_credit_net_removals() {
     assert_eq!(quote(0, &[0, 0]), None);
 }
 
-/// The identifier and the digest under the proofs, hashed separately with Python's
-/// hashlib.blake2b.
+/// The identifier and the digest under the proofs, checked against the independent transaction model.
 #[cfg(feature = "pq-shielded-verification")]
 #[test]
 fn proofs_commit_to_the_spent_coins() {
@@ -503,11 +502,11 @@ fn proofs_commit_to_the_spent_coins() {
     let vault = effects([2; 32]);
     assert_eq!(
         hex::encode(vault.txid().as_ref()),
-        "9ef5149086b263030900852e867be269144cdc681ec001d7cecd181eca66e117"
+        "d3a7e4c0268a7ebc2073036f68d5afdd9468eed9c550cd24515c14a335a0e0c2"
     );
     assert_eq!(
         hex::encode(vault.sighash()),
-        "c7c01a01ed2415c3c6566d1c32d235dd7313448bc16fe423bf5ed6403e3edbe6"
+        "6d5c902330f3a60693172e00a889350efb41aa7fb9275a9e64ea0c60c9a8c48a"
     );
     // The identifier has the outpoint of the coin that an input spends, not the coin.
     let other = effects([3; 32]);
@@ -564,9 +563,21 @@ fn payments_and_key_switches_use_variant_one() {
         if pool == BundleType::IRONWOOD && tx.orchard_key_switch().is_some() {
             historical = retire(historical, BundleType::ORCHARD);
         }
+        // Variant four used 1,600-byte payloads. Restore that width only for replay.
+        let (header, deltas, mut effects, auth) = historical.into_parts();
+        let ironwood = &mut effects.last_mut().unwrap().data;
+        let count = tx.ironwood_joinsplits().unwrap().payloads().len();
+        let payloads = ironwood.split_off(ironwood.len() - count * OPAQUE_PAYLOAD_LEN);
+        for payload in payloads.as_chunks::<OPAQUE_PAYLOAD_LEN>().0 {
+            ironwood.extend_from_slice(&payload[..1_600]);
+        }
+        let historical = Envelope::new(header, deltas, effects, auth).unwrap();
         let mut old = vec![];
         historical.write(&mut old).unwrap();
-        assert_eq!(old.len(), bytes.len());
+        assert_eq!(
+            old.len(),
+            bytes.len() - count * (OPAQUE_PAYLOAD_LEN - 1_600)
+        );
         assert_eq!(hash(&old).to_hex().as_str(), previous);
     }
 }
@@ -598,7 +609,7 @@ fn compact_scan_and_three_supplied_hashes_recover_the_payment_digest() {
     let rest =
         hex::decode("b17c677acc26bd44f0ef5525bc4844764f78e93e650747e6b8d41f9305b81bee").unwrap();
     let payloads =
-        hex::decode("7b34122817f1bf12366aad038bc7ccb57b2fd233c141a5fc239f4082d0a81592").unwrap();
+        hex::decode("499953feb21152283292747ea161db943dffc2add1c33ac97360877ca831b223").unwrap();
     let mut root = hasher(b"ZTxIdIrnJSpl_Hsh");
     root.update(compact.finalize().as_bytes());
     root.update(&memos);
@@ -1018,7 +1029,7 @@ fn malformed_effects_have_no_digest() {
         (|(_, _, effects, _)| effects[0].data = vec![0, 1]) as Edit,
         // One payload too few.
         |(_, _, effects, _)| {
-            let length = effects[0].data.len() - 1600;
+            let length = effects[0].data.len() - OPAQUE_PAYLOAD_LEN;
             effects[0].data.truncate(length);
         },
     ] {
@@ -1055,7 +1066,7 @@ mod proofs {
             RecoveryTree,
             ironwood_joinsplit::{BonsaiAuthorization, BonsaiJoinSplitKey, JoinSplitWitness},
         },
-        hardware_wallet::{BONSAI_V2, DeviceSecrets, bonsai_viewing_key},
+        hardware_wallet::{BONSAI_V2, DeviceSecrets, bonsai_viewing_key, payment_message},
         keys::{Diversifier, FullViewingKey, Scope, SpendingKey},
         note::{NoteVersion, RandomSeed, Rho},
         note_encryption::{CompactAction, OrchardDomain, OrchardNoteEncryption},
@@ -1107,7 +1118,8 @@ mod proofs {
         let inputs = [0, 1].map(|i| (notes[i], tree.path(i as u32, leaves[i]).unwrap()));
         let outputs = [1200, 0].map(|value| (address(&fvk), NoteValue::from_raw(value)));
         let witness =
-            JoinSplitWitness::<2>::new(fvk, tree.anchor(), inputs, outputs, &mut rng).unwrap();
+            JoinSplitWitness::<2>::new(fvk, None, tree.anchor(), inputs, outputs, &mut rng)
+                .unwrap();
 
         let (joinsplit, witness) =
             JoinSplit::encrypt(witness, [(None, [0; 512]); 2], &mut rng).unwrap();
@@ -1163,9 +1175,15 @@ mod proofs {
             });
             let outputs = [5200, 0].map(|value| (address(&new), NoteValue::from_raw(value)));
             let anchor = tree.anchor();
-            let witness =
-                JoinSplitWitness::<10, 2>::new(old.clone(), anchor, inputs, outputs, &mut rng)
-                    .unwrap();
+            let witness = JoinSplitWitness::<10, 2>::new(
+                old.clone(),
+                None,
+                anchor,
+                inputs,
+                outputs,
+                &mut rng,
+            )
+            .unwrap();
             let (joinsplit, witness) = JoinSplit::encrypt(witness, memos, &mut rng).unwrap();
             let extra = KeyCommitmentExtra::for_key_switch(&witness.nullifiers()[0]);
             let trapdoor = secrets.trapdoor_secret.trapdoor(&extra);
@@ -1272,16 +1290,19 @@ mod proofs {
         let inputs = [0, 1].map(|i| (notes[i], tree.path(i as u32, leaves[i]).unwrap()));
         let outputs = [4400, 0].map(|value| (address(&new), NoteValue::from_raw(value)));
         let anchor = tree.anchor();
-        let witness = JoinSplitWitness::<2>::new(new, anchor, inputs, outputs, &mut rng).unwrap();
+        let witness =
+            JoinSplitWitness::<2>::new(new, None, anchor, inputs, outputs, &mut rng).unwrap();
         let (joinsplit, witness) = JoinSplit::encrypt(witness, memos, &mut rng).unwrap();
         let effects = Effects::new(header(), fee, JoinSplitKind::Payment, vec![joinsplit]).unwrap();
         let sighash = effects.sighash();
+        let message = payment_message(&sighash, &(0..2));
         let signature = BonsaiAuthorization {
             public_key: signer.public_key(),
-            signature: signer.sign(&sighash, BONSAI_V2.context).unwrap(),
+            inputs: 0..2,
+            signature: signer.sign(&message, BONSAI_V2.context).unwrap(),
         };
         let key = BonsaiJoinSplitKey::<2>::new().unwrap();
-        let proof = key.prove(&signature, &witness, sighash).unwrap();
+        let proof = key.prove(&signature, &witness, sighash, 0).unwrap();
         let payment = effects.authorize(Authorization {
             anchor: anchor.to_bytes(),
             proofs: vec![proof],
@@ -1309,7 +1330,7 @@ mod proofs {
             assert!(!verify_payment(&changed, Some(&verifier)));
         }
 
-        // No kind passes for another, including a payment that a spending key authorizes.
+        // No kind passes for another, including the earlier format for spending keys only.
         assert!(!verify(&payment));
         assert!(!verify_payment(&tx, Some(&verifier)));
         assert!(!verify_payment(&ironwood_only, Some(&verifier)));
@@ -1341,25 +1362,37 @@ mod proofs {
         let fvk = bonsai_viewing_key(&FullViewingKey::from(&sk), &signer.public_key()).unwrap();
         let key = BonsaiJoinSplitKey::<2>::new().unwrap();
         // Sends what `inputs` and the transparent bundle leave over to a note of `value`.
-        let prove = |inputs: [_; 2], tree: &RecoveryTree, value, transparent, rng: &mut StdRng| {
+        // With `signed_coins`, the proof signs those coins in place of the ones the bundle
+        // was made from, which no wallet does.
+        let prove = |inputs: [_; 2],
+                     tree: &RecoveryTree,
+                     value,
+                     transparent,
+                     signed_coins: Option<crate::transaction::sighash_v7::SpentOutputs>,
+                     rng: &mut StdRng| {
             let outputs = [value, 0].map(|value| (address(&fvk), NoteValue::from_raw(value)));
             let anchor = tree.anchor();
             let witness =
-                JoinSplitWitness::<2>::new(fvk.clone(), anchor, inputs, outputs, &mut *rng)
+                JoinSplitWitness::<2>::new(fvk.clone(), None, anchor, inputs, outputs, &mut *rng)
                     .unwrap();
             let (joinsplit, witness) =
                 JoinSplit::encrypt(witness, [(None, [0; 512]); 2], rng).unwrap();
             let fee = Zatoshis::const_from_u64(800);
-            let effects =
+            let mut effects =
                 Effects::with_transparent(header(), fee, vec![joinsplit], transparent).unwrap();
+            if let Some(coins) = signed_coins {
+                effects.spent = coins;
+            }
             let sighash = effects.sighash();
+            let message = payment_message(&sighash, &(0..2));
             let signature = BonsaiAuthorization {
                 public_key: signer.public_key(),
-                signature: signer.sign(&sighash, BONSAI_V2.context).unwrap(),
+                inputs: 0..2,
+                signature: signer.sign(&message, BONSAI_V2.context).unwrap(),
             };
             let authorization = Authorization {
                 anchor: anchor.to_bytes(),
-                proofs: vec![key.prove(&signature, &witness, sighash).unwrap()],
+                proofs: vec![key.prove(&signature, &witness, sighash, 0).unwrap()],
                 key_switch: None,
             };
             (effects, authorization, witness.output_notes()[0])
@@ -1384,7 +1417,8 @@ mod proofs {
                 )],
             )
             .unwrap();
-        let (effects, authorization, note) = prove(inputs, &tree, 2200, bundle, &mut rng);
+        let (effects, authorization, note) = prove(inputs, &tree, 2200, bundle, None, &mut rng);
+        let signed_coins = effects.spent.clone();
         let digests = effects.signature_hashes().unwrap();
         let digest = digests.pq_signature_hash(0).unwrap();
         let signature = vault_key.sign(digest.as_ref(), SIGNING_CONTEXT).unwrap();
@@ -1400,8 +1434,30 @@ mod proofs {
             JoinSplitWitness::<2>::dummy_input(&fvk, &mut rng),
         ];
         let (effects, authorization, _) =
-            prove(inputs, &tree, 400, transparent(None, 500), &mut rng);
+            prove(inputs, &tree, 400, transparent(None, 500), None, &mut rng);
         let pay = sent(&effects.authorize(authorization).unwrap());
+
+        // The proof signs the coins and the transparent delta as separate values. This
+        // signer states a delta for a legacy coin worth 9000 more than the one it spends,
+        // and signs the real coins, so the note it makes holds 9000 that no coin paid.
+        let stated = (
+            TxOut::new(Zatoshis::const_from_u64(10_000), script(0x51)),
+            coins.1,
+        );
+        let inputs = [(); 2].map(|_| JoinSplitWitness::<2>::dummy_input(&fvk, &mut rng));
+        let tree = RecoveryTree::build([LegacyLeaf::from(&inputs[0].0)]).unwrap();
+        let bundle = transparent(Some(&stated), 0);
+        let (effects, authorization, _) = prove(
+            inputs,
+            &tree,
+            11_200,
+            bundle,
+            Some(signed_coins.clone()),
+            &mut rng,
+        );
+        let scripts = vec![script(0x51), script(0x51)];
+        let inflated = effects.authorize_with_transparent(authorization, scripts);
+        let inflated = sent(&inflated.unwrap());
 
         let verifier = key.into_verifier();
         let verify = |tx: &Transaction, coins: &[TxOut], pq_coins: &[PqTxOut]| {
@@ -1426,11 +1482,29 @@ mod proofs {
             )
             .unwrap();
             prepared.pq_inputs().unwrap().verify_all().unwrap();
-            assert!(prepared.verify_proofs(Verifier::IronwoodPayment {
-                two: Some(&verifier),
-                five: None
-            }));
+            let keys = |two| Verifier::IronwoodPayment { two, five: None };
+            assert!(prepared.verify_proofs(keys(Some(&verifier))));
+            assert!(!prepared.verify_proofs(keys(None)));
+            // A coin of the same value with another script funds the payment too, but the
+            // proof does not cover it.
+            let other = [TxOut::new(coins[0].value(), script(0x53))];
+            let prepared = crate::transaction::v7::pq_shielded::PreparedPayment::new(
+                shield.clone(),
+                &other,
+                &pq_coins,
+            )
+            .unwrap();
+            assert!(!prepared.verify_proofs(keys(Some(&verifier))));
         }
+        // Its proof holds for the coins it spends, but they do not fund the delta it states.
+        let digest = crate::transaction::sighash_v7::pq_shielded_digest(
+            BundleId::IRONWOOD_JOINSPLIT,
+            inflated.txid(),
+            &signed_coins,
+        );
+        let joinsplits = inflated.ironwood_joinsplits().unwrap();
+        assert!(joinsplits.verify_payment(digest, Some(&verifier), None));
+        assert!(!verify(&inflated, &coins, &pq_coins));
         assert!(!verify(&shield, &[], &[]));
         assert!(!verify(&shield, &coins, &[]));
         assert!(!verify(&shield, &[], &pq_coins));
@@ -1459,39 +1533,46 @@ mod proofs {
     #[test]
     #[cfg_attr(debug_assertions, ignore = "proof generation requires --release")]
     fn mixed_payment_requires_both_verifying_keys() {
+        // Two wallets share the transaction. Alice pays from the first inputs with a spending
+        // key, and Bob's Bonsai key signs for the others.
         let mut rng = StdRng::seed_from_u64(2);
-        let sk = SpendingKey::from_bytes([8; 32]).unwrap();
-        let mut secrets = DeviceSecrets::derive(&sk);
+        let [alice_sk, bob_sk] = [8, 9].map(|byte| SpendingKey::from_bytes([byte; 32]).unwrap());
+        let mut secrets = DeviceSecrets::derive(&bob_sk);
         let signer = SigningKey::from_seed(
             KeyMode::Regular,
             &mut secrets.bonsai_secret,
             secrets.bonsai_public_seed,
         );
-        let fvk = bonsai_viewing_key(&FullViewingKey::from(&sk), &signer.public_key()).unwrap();
-        let notes = [1, 2, 3, 4, 5, 6, 7].map(|seed| note(&fvk, 1000, seed, NoteVersion::V3));
+        let alice = FullViewingKey::from(&alice_sk);
+        let bob = bonsai_viewing_key(&FullViewingKey::from(&bob_sk), &signer.public_key()).unwrap();
+        let notes = [1, 2, 3, 4, 5, 6, 7].map(|seed| {
+            let owner = if seed <= 5 { &alice } else { &bob };
+            note(owner, 1000, seed, NoteVersion::V3)
+        });
         let leaves = notes.each_ref().map(LegacyLeaf::from);
         let tree = RecoveryTree::build(leaves).unwrap();
         let input = |i: usize| (notes[i], tree.path(i as u32, leaves[i]).unwrap());
-        let output = |value| (address(&fvk), NoteValue::from_raw(value));
         let anchor = tree.anchor();
-        let two = JoinSplitWitness::<2>::new(
-            fvk.clone(),
-            anchor,
-            [0, 1].map(input),
-            [1200, 0].map(output),
-            &mut rng,
-        )
-        .unwrap();
         let five = JoinSplitWitness::<5>::new(
-            fvk.clone(),
+            alice.clone(),
+            None,
             anchor,
-            [2, 3, 4, 5, 6].map(input),
-            [5000, 0, 0, 0, 0].map(output),
+            [0, 1, 2, 3, 4].map(input),
+            [5000, 0, 0, 0, 0].map(|value| (address(&alice), NoteValue::from_raw(value))),
             &mut rng,
         )
         .unwrap();
-        let (first, two) = JoinSplit::encrypt(two, [(None, [0; 512]); 2], &mut rng).unwrap();
-        let (second, five) = JoinSplit::encrypt(five, [(None, [0; 512]); 5], &mut rng).unwrap();
+        let two = JoinSplitWitness::<2>::new(
+            bob.clone(),
+            None,
+            anchor,
+            [5, 6].map(input),
+            [1200, 0].map(|value| (address(&bob), NoteValue::from_raw(value))),
+            &mut rng,
+        )
+        .unwrap();
+        let (first, five) = JoinSplit::encrypt(five, [(None, [0; 512]); 5], &mut rng).unwrap();
+        let (second, two) = JoinSplit::encrypt(two, [(None, [0; 512]); 2], &mut rng).unwrap();
         let effects = Effects::new(
             header(),
             Zatoshis::const_from_u64(800),
@@ -1500,19 +1581,24 @@ mod proofs {
         )
         .unwrap();
         let sighash = effects.sighash();
+        let message = payment_message(&sighash, &(5..7));
         let signature = BonsaiAuthorization {
             public_key: signer.public_key(),
-            signature: signer.sign(&sighash, BONSAI_V2.context).unwrap(),
+            inputs: 5..7,
+            signature: signer.sign(&message, BONSAI_V2.context).unwrap(),
         };
         let two_key = BonsaiJoinSplitKey::<2>::new().unwrap();
         let five_key = BonsaiJoinSplitKey::<5>::new().unwrap();
+        let proofs = vec![
+            five_key
+                .prove_with_spending_key(&alice_sk, &five, sighash, 0)
+                .unwrap(),
+            two_key.prove(&signature, &two, sighash, 5).unwrap(),
+        ];
         let payment = effects
             .authorize(Authorization {
                 anchor: anchor.to_bytes(),
-                proofs: vec![
-                    two_key.prove(&signature, &two, sighash).unwrap(),
-                    five_key.prove(&signature, &five, sighash).unwrap(),
-                ],
+                proofs,
                 key_switch: None,
             })
             .unwrap();
@@ -1524,4 +1610,60 @@ mod proofs {
         assert!(!verify(Some(&two), None));
         assert!(!verify(None, Some(&five)));
     }
+}
+
+#[test]
+fn decoded_payments_keep_only_the_script_and_proof_bytes_read() {
+    let coins = coins([2; 32]);
+    let encrypted = EncryptedJoinSplit::new(joinsplit(1, 2, 2, -1200), payloads(2)).unwrap();
+    let effects = Effects::with_transparent(
+        header(),
+        Zatoshis::const_from_u64(800),
+        vec![encrypted],
+        transparent(Some(&coins), 500),
+    )
+    .unwrap();
+    let decode = |proof_len, script_len| {
+        let auth = Authorization {
+            anchor: [7; 32],
+            proofs: vec![Proof::new(vec![1; proof_len])],
+            key_switch: None,
+        };
+        let scripts = vec![Script(zcash_script::script::Code(vec![2; script_len])); 2];
+        let tx = effects
+            .clone()
+            .authorize_with_transparent(auth, scripts)
+            .unwrap();
+        sent(&tx)
+    };
+    let base = decode(1, 1);
+    let heap = base.pq_shielded_heap_bytes().unwrap();
+    assert_eq!(
+        base.transparent_bundle().unwrap().vout[0]
+            .script_pubkey()
+            .0
+            .0
+            .capacity(),
+        1
+    );
+    for len in [4_096, 4_097, 68_352] {
+        let tx = decode(len, 1);
+        assert_eq!(tx.pq_shielded_heap_bytes(), Some(heap + len - 1));
+    }
+    // One legacy and one PQ transparent input.
+    assert_eq!(
+        decode(1, 4097).pq_shielded_heap_bytes(),
+        Some(heap + 2 * 4096)
+    );
+}
+
+#[test]
+fn key_switch_heap_includes_spare_capacity_until_decoded() {
+    let (effects, mut auth) = key_switch(500);
+    auth.key_switch.as_mut().unwrap().proof.reserve(4096);
+    let tx = effects.authorize(auth).unwrap();
+    let decoded = sent(&tx);
+    let heap = decoded.pq_shielded_heap_bytes().unwrap();
+    assert!(tx.pq_shielded_heap_bytes().unwrap() >= heap + 4096 - 2);
+    assert_eq!(decoded.clone().pq_shielded_heap_bytes(), Some(heap));
 }

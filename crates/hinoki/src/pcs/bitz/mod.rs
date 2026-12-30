@@ -1,6 +1,6 @@
 //! Private BitZ opening for the bit sumcheck over the fp64 extension.
 //!
-//! The data lanes check two integer row folds. Spare lanes check the
+//! The data lanes check two integer column folds. Spare lanes check the
 //! Pallas bridge under three fresh prime projections and the recomposition
 //! of the two extension coordinates. All auxiliary leaves are affine in bits of
 //! pads committed alongside the witness.
@@ -20,7 +20,7 @@ use ff::{Field, FromUniformBytes, PrimeField};
 use pasta_curves::pallas::Base as Fp;
 
 use self::{
-    integer_folds::{POWERS, Powers, integer_folds_prefix, row_claim, row_images},
+    integer_folds::{POWERS, Powers, fold_claim, integer_folds_prefix, row_images},
     prime_fingerprints::Canonical,
 };
 use super::{
@@ -29,6 +29,7 @@ use super::{
 };
 use crate::{
     fp64_field::{Fq2, MODULUS},
+    multicore::prelude::*,
     proof::reductions::masked_pallas,
 };
 
@@ -274,18 +275,21 @@ fn masked_quotient(
     (masked < u128::from(QUOTIENT_LIMIT)).then_some(masked as u64)
 }
 
-/// Encode a small-field congruence as one bounded integer product check.
-/// The prover fixes the quotient with a precommitted XOR pad. The signed
-/// integer check has magnitude far below the binary group's order.
-fn congruence(
-    exchange: &mut Exchange<'_>,
+/// The part of a congruence check that needs no transcript: the quotient of
+/// the prover's sum and a factor for each term, after a place for the
+/// factor of the target. Several checks prepare theirs at the same time.
+struct PreparedCongruence<'a> {
+    clear: Option<(&'a Packed, u64)>,
+    factors: Vec<Factor>,
+}
+
+fn prepare_congruence<'a>(
     powers: &Powers,
     terms: &[(usize, u64)],
     target: u64,
     modulus: u64,
-    pad: usize,
-    witness: Option<&Packed>,
-) -> Option<Vec<Factor>> {
+    witness: Option<&'a Packed>,
+) -> Option<PreparedCongruence<'a>> {
     let clear = if let Some(w) = witness {
         let sum: u128 = terms
             .iter()
@@ -299,12 +303,8 @@ fn congruence(
     } else {
         None
     };
-    let masked = masked_quotient(exchange, pad, clear)?;
     let mut factors = Vec::with_capacity(terms.len() + QUOTIENT_BITS + 1);
-    factors.push(Factor::constant(negative_image(
-        powers,
-        u128::from(target) + u128::from(modulus) * u128::from(masked),
-    )));
+    factors.push(Factor::constant(F::ONE));
     if crate::binary_field::opt_f_enabled() {
         const CHUNK: usize = 64;
         let mut exps = [0u64; CHUNK];
@@ -325,6 +325,26 @@ fn congruence(
                 .map(|&(bit, coefficient)| Factor::power(bit, powers.word_image(coefficient))),
         );
     }
+    Some(PreparedCongruence { clear, factors })
+}
+
+/// Encode a small-field congruence as one bounded integer product check.
+/// The prover fixes the quotient with a precommitted XOR pad. The signed
+/// integer check has magnitude far below the binary group's order.
+fn congruence(
+    exchange: &mut Exchange<'_>,
+    powers: &Powers,
+    prepared: PreparedCongruence<'_>,
+    target: u64,
+    modulus: u64,
+    pad: usize,
+) -> Option<Vec<Factor>> {
+    let PreparedCongruence { clear, mut factors } = prepared;
+    let masked = masked_quotient(exchange, pad, clear)?;
+    factors[0] = Factor::constant(negative_image(
+        powers,
+        u128::from(target) + u128::from(modulus) * u128::from(masked),
+    ));
     for i in 0..QUOTIENT_BITS {
         let exponent = u128::from(modulus) << i;
         let image = if (masked >> i) & 1 == 0 {
@@ -396,34 +416,46 @@ fn fingerprint_bridge(
     // the primes. A false equality has a single fixed integer residual.
     let announced = masked_quotient(exchange, pad, quotient)?;
     let modulus = Canonical::modulus();
-    prime_fingerprints::sample(&mut exchange.transcript)
+    let primes = prime_fingerprints::sample(&mut exchange.transcript);
+    // The residues and factors of a prime need nothing of the others. Only
+    // the masked quotients go to the transcript, in the order of the primes.
+    let prepare = |prime: prime_fingerprints::Prime| {
+        let q = u128::from(prime.modulus);
+        let p = u128::from(prime.residue(modulus));
+        let rhs = ((u128::from(prime.residue(target)) + p * u128::from(announced)) % q) as u64;
+        let mut residues: Vec<_> = terms
+            .iter()
+            .map(|&(bit, value)| (bit, prime.residue(value)))
+            .collect();
+        for j in 0..QUOTIENT_BITS {
+            let residue = (p << j) % q;
+            let coefficient = if (announced >> j) & 1 == 0 {
+                (q - residue) % q
+            } else {
+                residue
+            };
+            residues.push((pad + j, coefficient as u64));
+        }
+        let prepared = prepare_congruence(powers, &residues, rhs, prime.modulus, witness);
+        (prepared, rhs, prime.modulus)
+    };
+    // The verifier keeps to the calling thread.
+    let prepared: Vec<_> = if witness.is_some() {
+        primes.into_par_iter().map(prepare).collect()
+    } else {
+        primes.into_iter().map(prepare).collect()
+    };
+    prepared
         .into_iter()
         .enumerate()
-        .map(|(i, prime)| {
-            let q = u128::from(prime.modulus);
-            let p = u128::from(prime.residue(modulus));
-            let rhs = ((u128::from(prime.residue(target)) + p * u128::from(announced)) % q) as u64;
-            let mut residues: Vec<_> = terms
-                .iter()
-                .map(|&(bit, value)| (bit, prime.residue(value)))
-                .collect();
-            for j in 0..QUOTIENT_BITS {
-                let residue = (p << j) % q;
-                let coefficient = if (announced >> j) & 1 == 0 {
-                    (q - residue) % q
-                } else {
-                    residue
-                };
-                residues.push((pad + j, coefficient as u64));
-            }
+        .map(|(i, (prepared, rhs, modulus))| {
             congruence(
                 exchange,
                 powers,
-                &residues,
+                prepared?,
                 rhs,
-                prime.modulus,
+                modulus,
                 pad + 64 * (1 + i),
-                witness,
             )
         })
         .collect()
@@ -561,26 +593,32 @@ pub(super) fn reduce(
     }
     #[cfg(feature = "std")]
     let folded = now();
-    let mut checks = fingerprint_bridge(exchange, layout, powers, claim, padded)?;
-    let equation = fp64_equation(layout, claim, &announced);
-    for (i, (terms, target)) in equation
-        .terms
-        .iter()
-        .zip(equation.target.coordinates())
-        .enumerate()
-    {
+    // The fp64 equation needs nothing of the fingerprints, so the prover
+    // prepares its two checks beside them.
+    let prepare_equation = || {
+        let equation = fp64_equation(layout, claim, &announced);
+        let targets = equation.target.coordinates().map(|target| target as u64);
+        let prepared = core::array::from_fn::<_, COORDINATES, _>(|i| {
+            prepare_congruence(powers, &equation.terms[i], targets[i], MODULUS, padded)
+        });
+        (prepared, targets)
+    };
+    let (checks, (equation, targets)) = if prover.is_some() {
+        crate::multicore::join(
+            || fingerprint_bridge(exchange, layout, powers, claim, padded),
+            prepare_equation,
+        )
+    } else {
+        let checks = fingerprint_bridge(exchange, layout, powers, claim, padded);
+        (checks, prepare_equation())
+    };
+    let mut checks = checks?;
+    for (i, (prepared, target)) in equation.into_iter().zip(targets).enumerate() {
         let start = layout.quotient_start() + 64 * (1 + prime_fingerprints::COUNT + i);
         checks.push(congruence(
-            exchange,
-            powers,
-            terms,
-            target as u64,
-            MODULUS,
-            start,
-            padded,
+            exchange, powers, prepared?, target, MODULUS, start,
         )?);
     }
-    drop(equation);
     // The third data lane has unit images. Use five of its columns for
     // the congruences, with both branches available for long checks.
     for (i, mut factors) in checks.into_iter().enumerate() {
@@ -704,7 +742,7 @@ pub(super) fn reduce(
         }
     }
     drop(row_low);
-    let mut result = row_claim(shape, images, &data_point, target)?;
+    let mut result = fold_claim(shape, images, &data_point, target)?;
     let [(rows, columns)] = result.terms.as_mut_slice() else {
         unreachable!()
     };
@@ -825,16 +863,9 @@ mod tests {
             wire: Wire::new(),
             compact_work: false,
         };
-        let factors = congruence(
-            &mut exchange,
-            &POWERS,
-            &terms,
-            3,
-            MODULUS,
-            pad_address,
-            Some(&witness),
-        )
-        .unwrap();
+        let prepared = prepare_congruence(&POWERS, &terms, 3, MODULUS, Some(&witness)).unwrap();
+        let factors =
+            congruence(&mut exchange, &POWERS, prepared, 3, MODULUS, pad_address).unwrap();
         let product = |witness: &Packed| {
             factors
                 .iter()

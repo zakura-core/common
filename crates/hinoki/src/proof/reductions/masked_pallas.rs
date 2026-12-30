@@ -4,7 +4,7 @@
 
 use alloc::{vec, vec::Vec};
 use ff::{Field, PrimeField};
-use pasta_curves::pallas::Base as Fp;
+use pasta_curves::{deferred::DeferredField, pallas::Base as Fp};
 
 use super::super::{Batch, proof_encoding::take};
 
@@ -395,14 +395,7 @@ fn reduce(
     batch: &mut Batch,
     exchange: &mut Exchange<'_>,
 ) -> Option<Claim> {
-    let linear = exchange.private(values.map(|values| {
-        batch
-            .words
-            .iter()
-            .zip(values)
-            .map(|(&weight, &value)| weight * value)
-            .sum()
-    }))?;
+    let linear = exchange.private(values.map(|values| weighted_sum(&batch.words, values)))?;
     let mut initial = Affine::public(-batch.constant);
     initial.add_scaled(&linear, -Fp::ONE);
     let gates = pallas_gate_sumcheck::Layout::new(relation);
@@ -413,6 +406,28 @@ fn reduce(
         claim.add_scaled(&factors[i], weight)
     });
     exchange.finish(claim)
+}
+
+/// The sum of the values, each times its weight. The products of a piece
+/// are reduced once, as their sum.
+fn weighted_sum(weights: &[Fp], values: &[Fp]) -> Fp {
+    let sum = |(weights, values): (&[Fp], &[Fp])| -> Fp {
+        let len = weights.len().min(values.len());
+        Fp::inner_product(&weights[..len], &values[..len])
+    };
+    #[cfg(feature = "multicore")]
+    {
+        use crate::multicore::prelude::*;
+        const VALUES_PER_PIECE: usize = 1 << 12;
+        let len = weights.len().min(values.len());
+        if len >= 4 * VALUES_PER_PIECE && crate::multicore::current_num_threads() > 1 {
+            return (weights[..len].par_chunks(VALUES_PER_PIECE))
+                .zip(values[..len].par_chunks(VALUES_PER_PIECE))
+                .map(sum)
+                .reduce(|| Fp::ZERO, |a, b| a + b);
+        }
+    }
+    sum((weights, values))
 }
 
 pub(in crate::proof) fn prove(
@@ -449,6 +464,21 @@ pub(in crate::proof) fn verify(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn weighted_sum_adds_each_product() {
+        // Long enough for the workers to share, and odd.
+        for len in [0, 1, 2, 33, (1 << 14) + 1] {
+            let weights: Vec<_> = (0..len)
+                .map(|i| Fp::from(i as u64 * 97 + 5).square())
+                .collect();
+            let values: Vec<_> = (0..len + 3)
+                .map(|i| -Fp::from(i as u64 * 131 + 11))
+                .collect();
+            let expected: Fp = weights.iter().zip(&values).map(|(w, v)| w * v).sum();
+            assert_eq!(weighted_sum(&weights, &values), expected);
+        }
+    }
 
     #[test]
     fn batched_products_check_each_committed_product() {

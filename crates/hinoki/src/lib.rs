@@ -59,11 +59,13 @@ use std::sync::LazyLock;
 pub use circuit::binary_circuit::BinaryCircuit;
 #[cfg(feature = "std")]
 pub use circuit::binary_circuit::{
-    AlignedProjection, BinaryCircuitBuilder, BinaryWire,
+    AlignedProjection, BinaryCircuitBuilder, BinaryWire, InputBits,
     projection::{is_off_the_pool, off_the_pool},
     repeated_blocks::{BlockBody, PrebuiltBlock, PrebuiltBlocks},
 };
 pub use circuit::layout::CellAddress;
+#[cfg(feature = "test-check")]
+pub mod testing;
 #[cfg(feature = "std")]
 pub use circuit::synthesis::{CircuitLayout, advice_column_index};
 pub use instance::{InstanceShape, InstanceValue};

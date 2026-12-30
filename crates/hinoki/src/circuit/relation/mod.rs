@@ -1,9 +1,19 @@
 //! Lift the Halo2 layout to equations over Pallas itself.
 
+#[cfg(feature = "std")]
+mod later;
+#[cfg(feature = "std")]
+mod products;
+#[cfg(feature = "std")]
+mod room;
 mod separated_binary;
+#[cfg(feature = "std")]
+mod shaped;
 mod split_lookup;
 
 pub(crate) use separated_binary::{BoundBits, SeparatedBinary};
+#[cfg(feature = "std")]
+use shaped::{CompiledShape, NOT_INTERNED};
 
 use alloc::{
     collections::{BTreeMap, BTreeSet},
@@ -23,7 +33,7 @@ use pasta_curves::pallas::Base as Fp;
 
 use crate::{
     BinaryCircuit, InstanceShape,
-    circuit::binary_circuit::{FormBuild, Operands},
+    circuit::binary_circuit::{Bits, FormBuild, Operands},
 };
 
 use super::layout::{self, Atom, Cell, CellAddress, Expr, Gate, Layout};
@@ -149,66 +159,6 @@ struct CompiledGate {
     cells: Vec<Cell>,
 }
 
-/// What [`Compiler::gate`] makes of the gates of a [`layout::Shape`]: the
-/// polynomial and the reads of a [`CompiledGate`], with the number that the
-/// shape has for a cell where the gate has the cell.
-///
-/// The polynomial is as [`Compiler::emit`] writes it, but for the order of
-/// the terms of a form, which is the order of the slots of a gate's cells:
-/// a form has one term for a cell and none that is zero, and no product is
-/// zero. See [`Compiler::emit_shaped`].
-#[cfg(feature = "std")]
-struct CompiledShape {
-    poly: Poly,
-    cells: Vec<Cell>,
-    /// The index of each coefficient of the polynomial, once a gate of the
-    /// shape has written it: the constant, then the terms of the linear
-    /// form, then the terms of each form of each product and its
-    /// coefficient. [`NOT_INTERNED`] until then.
-    interned: Vec<core::sync::atomic::AtomicU32>,
-    /// The address of a shape of the layout is in the key of its entry, so
-    /// the shape stays while the entry does.
-    _shape: Option<alloc::sync::Arc<layout::Shape>>,
-}
-
-/// No coefficient has this index: a relation has fewer.
-#[cfg(feature = "std")]
-const NOT_INTERNED: u32 = u32::MAX;
-
-#[cfg(feature = "std")]
-impl CompiledShape {
-    /// The shape of a gate that was compiled with the numbers of its
-    /// cells for the cells. Distinct numbers are distinct cells.
-    fn new(
-        mut poly: Poly,
-        cells: Vec<Cell>,
-        shape: Option<alloc::sync::Arc<layout::Shape>>,
-    ) -> Self {
-        poly.linear.sort_by_key(|&(number, _)| number);
-        poly.linear.dedup_by(|term, kept| {
-            let same = term.0 == kept.0;
-            if same {
-                kept.1 += term.1;
-            }
-            same
-        });
-        poly.linear.retain(|&(_, c)| c != Fp::ZERO);
-        poly.products.retain(|term| term.coefficient != Fp::ZERO);
-        let terms = |product: &FactoredProduct<LinearForm, Fp>| {
-            product.forms().map(Vec::len).sum::<usize>() + 1
-        };
-        let coefficients = 1 + poly.linear.len() + poly.products.iter().map(terms).sum::<usize>();
-        Self {
-            poly,
-            cells,
-            interned: (0..coefficients)
-                .map(|_| core::sync::atomic::AtomicU32::new(NOT_INTERNED))
-                .collect(),
-            _shape: shape,
-        }
-    }
-}
-
 /// The shapes compiled so far, by everything that [`Compiler::gate`] reads
 /// of a gate of a shape. See [`Compiler::shaped_gate`].
 #[cfg(feature = "std")]
@@ -219,6 +169,27 @@ type CompiledShapes = std::sync::RwLock<
         crate::circuit::binary_circuit::FormBuild,
     >,
 >;
+
+/// What working a gate out fills and empties, kept from one gate to the
+/// next.
+#[cfg(feature = "std")]
+#[derive(Default)]
+struct Scratch {
+    /// What says which compiled shape the gate has.
+    key: Vec<u8>,
+    /// The cells of the gate in order, each above its number.
+    order: Vec<u64>,
+    /// What the table of compiled shapes answered when this scratch asked
+    /// it, by what it was asked with. The table is behind a lock that all
+    /// workers take, and a worker that waits for it sleeps: with more
+    /// workers than processors that are free, asking for every gate took
+    /// longer than compiling the shapes. A scratch is used with one table.
+    asked: HashMap<
+        Vec<u8>,
+        Option<alloc::sync::Arc<CompiledShape>>,
+        crate::circuit::binary_circuit::FormBuild,
+    >,
+}
 
 /// What the compiler does with a gate, worked out ahead of the compiler's
 /// turn at it.
@@ -285,7 +256,7 @@ impl FactoredProduct<LinearForm, Fp> {
     }
 }
 
-pub(crate) fn linear_value(terms: impl IntoIterator<Item = (Var, Fp)>, values: &[Fp]) -> Fp {
+fn linear_value(terms: impl IntoIterator<Item = (Var, Fp)>, values: &[Fp]) -> Fp {
     terms.into_iter().fold(Fp::ZERO, |sum, (var, weight)| {
         sum + weight * values[var as usize]
     })
@@ -502,11 +473,19 @@ impl Slot {
 
     fn write(self, packed: &mut Packed, value: Fp) -> Result<(), &'static str> {
         let repr = value.to_repr();
-        if usize::from(layout::bits(value)) > self.width() {
+        let limbs = repr.as_chunks::<{ size_of::<u64>() }>().0;
+        let limbs = limbs.iter().copied().map(u64::from_le_bytes);
+        let width = self.width();
+        let mut high = limbs.clone().skip(width / WORD_BITS);
+        if high
+            .next()
+            .is_some_and(|limb| limb >> (width % WORD_BITS) != 0)
+            || high.any(|limb| limb != 0)
+        {
             return Err("Pallas witness exceeds its packed width");
         }
-        for (word, limb) in self.words().zip(repr.as_chunks::<8>().0) {
-            packed.write(word, u64::from_le_bytes(*limb))?;
+        for (word, limb) in self.words().zip(limbs) {
+            packed.write(word, limb)?;
         }
         Ok(())
     }
@@ -523,7 +502,7 @@ enum Step {
     Evaluate(u32),
     /// Multiply the operands of a `Relation::witness_bit_operands` entry.
     BitProduct(u32),
-    /// Read the slot's bits, which earlier steps packed.
+    /// Read bits packed by an earlier field step or by binary evaluation.
     Packed,
     /// Set the selector of a `Relation::witness_selections` entry's row.
     Select(u32),
@@ -664,6 +643,144 @@ struct ProductGroup {
     bounds: u32,
 }
 
+/// Consecutive slots of a table with a word for each slot, for [`scatter`].
+pub(crate) struct Piece<'a> {
+    start: usize,
+    words: &'a mut [Fp],
+}
+
+impl Piece<'_> {
+    /// The word of `slot`, if the piece holds it.
+    #[inline]
+    pub(crate) fn word(&mut self, slot: Var) -> Option<&mut Fp> {
+        self.words.get_mut((slot as usize).wrapping_sub(self.start))
+    }
+}
+
+/// Words of slots that sums are added to.
+pub(crate) trait Words {
+    /// Adds `value` to the word of `slot`. It is not asked for if these
+    /// words do not hold the slot.
+    fn add(&mut self, slot: Var, value: impl FnOnce() -> Fp);
+
+    /// Subtracts `value` from the word of `slot`.
+    fn sub(&mut self, slot: Var, value: Fp);
+}
+
+impl Words for Piece<'_> {
+    #[inline]
+    fn add(&mut self, slot: Var, value: impl FnOnce() -> Fp) {
+        if let Some(word) = self.word(slot) {
+            *word += value();
+        }
+    }
+
+    #[inline]
+    fn sub(&mut self, slot: Var, value: Fp) {
+        if let Some(word) = self.word(slot) {
+            *word -= value;
+        }
+    }
+}
+
+/// What a job of [`scatter_jobs`] adds to the words of slots, kept apart
+/// for each piece of the words.
+#[cfg(feature = "multicore")]
+pub(crate) struct Sorted {
+    pieces: Vec<Vec<(Var, Fp)>>,
+    /// A piece has two to this power of slots.
+    shift: u32,
+}
+
+#[cfg(feature = "multicore")]
+impl Words for Sorted {
+    #[inline]
+    fn add(&mut self, slot: Var, value: impl FnOnce() -> Fp) {
+        self.pieces[(slot >> self.shift) as usize].push((slot, value()));
+    }
+
+    #[inline]
+    fn sub(&mut self, slot: Var, value: Fp) {
+        self.add(slot, || -value);
+    }
+}
+
+/// Adds to `words` what `fill` adds for each of the `jobs`.
+///
+/// [`scatter`] has every worker go through all that is added, which suits
+/// sums that cost little to read. Here a worker runs each job once: what the
+/// job adds is kept by the piece of the words it falls in, and the pieces
+/// are then added up, one to a worker. That suits sums whose values take
+/// work, such as the weights of the factors of a product.
+#[cfg(feature = "multicore")]
+pub(crate) fn scatter_jobs(
+    words: &mut [Fp],
+    jobs: usize,
+    fill: impl Fn(usize, &mut Sorted) + Sync,
+) {
+    use crate::multicore::{current_num_threads, prelude::*};
+    // Fewer slots than this are not worth a piece of their own.
+    const MIN_SLOTS: usize = 1 << 12;
+    let len = (words.len().div_ceil(current_num_threads()))
+        .max(MIN_SLOTS)
+        .next_power_of_two();
+    let pieces = words.len().div_ceil(len);
+    let sorted: Vec<_> = (0..jobs)
+        .into_par_iter()
+        .map(|job| {
+            let mut sorted = Sorted {
+                pieces: vec![Vec::new(); pieces],
+                shift: len.ilog2(),
+            };
+            fill(job, &mut sorted);
+            sorted.pieces
+        })
+        .collect();
+    words
+        .par_chunks_mut(len)
+        .enumerate()
+        .for_each(|(piece, words)| {
+            for job in &sorted {
+                for &(slot, value) in &job[piece] {
+                    words[slot as usize - piece * len] += value;
+                }
+            }
+        });
+}
+
+/// Adds to `words` what `fill` adds to a piece of them, for pieces that
+/// together are `words`, one to a worker.
+///
+/// The sums that weight a relation's slots add a product for every term of
+/// its equations and of the factors of its products, each to the word of the
+/// term's slot. The terms are in the order of the equations, so the slots of
+/// neighbouring terms are anywhere. Every worker goes through all the terms
+/// and adds those of its own slots: reading a term costs little beside the
+/// multiplication, and field sums do not depend on their order.
+pub(crate) fn scatter(words: &mut [Fp], fill: impl Fn(&mut Piece<'_>) + Sync) {
+    #[cfg(feature = "multicore")]
+    {
+        use crate::multicore::{current_num_threads, prelude::*};
+        // Fewer slots than this are not worth a second pass over the terms.
+        const MIN_SLOTS: usize = 1 << 12;
+        let workers = current_num_threads();
+        if workers > 1 && words.len() >= 2 * MIN_SLOTS {
+            let len = words.len().div_ceil(workers).max(MIN_SLOTS);
+            words
+                .par_chunks_mut(len)
+                .enumerate()
+                .for_each(|(piece, words)| {
+                    fill(&mut Piece {
+                        start: piece * len,
+                        words,
+                    })
+                });
+            return;
+        }
+    }
+    fill(&mut Piece { start: 0, words });
+}
+
 /// The products of a [`ProductGroup`].
 #[derive(Clone, Copy)]
 pub(crate) struct ProductRun<'a> {
@@ -782,6 +899,24 @@ fn table_index(value: Fp) -> Option<usize> {
 /// The packed bits, the value of every slot, and the operands of every binary product.
 pub(crate) type Witness = (Packed, Vec<Fp>, Operands);
 
+struct WitnessProgress {
+    packed: Packed,
+    values: Vec<Fp>,
+    step: usize,
+    var: usize,
+}
+
+impl WitnessProgress {
+    fn new(relation: &Relation) -> Self {
+        Self {
+            packed: Packed::new(relation.bits),
+            values: vec![Fp::ZERO; relation.slots.len()],
+            step: 0,
+            var: 0,
+        }
+    }
+}
+
 #[cfg_attr(
     any(feature = "device-key", feature = "device-prover"),
     derive(serde::Serialize, serde::Deserialize)
@@ -838,9 +973,11 @@ pub(crate) struct Relation {
 #[cfg(feature = "std")]
 struct Compiler {
     relation: Relation,
-    widths: Vec<u8>,
-    sources: Vec<Option<Var>>,
-    views: BTreeMap<usize, Var>,
+    widths: layout::cells::Widths,
+    // The slot of each cell that has one.
+    sources: layout::cells::Numbered,
+    // The view of each bit that has one. Only looked up by its bit.
+    views: HashMap<usize, Var, FormBuild>,
     materialized: BTreeMap<Vec<u8>, Var>,
     // The keys are the compiler's own coefficients, so a plain hash serves.
     coefficient_indices: HashMap<<Fp as PrimeField>::Repr, Coefficient, FormBuild>,
@@ -850,6 +987,8 @@ struct Compiler {
     product_degrees: Vec<u32>,
     // Public cells whose range checks are discharged by their slot widths.
     packed_public: Vec<Cell>,
+    // The gates that write their terms after the gates, on all workers.
+    later: later::Later,
 }
 
 impl Relation {
@@ -921,30 +1060,55 @@ impl Relation {
         binary.check_alignment()?;
         // Check physical addresses before copy aliases can merge them. Layout
         // compilation checks the other direction, including any missing cells.
-        let mut bound = BTreeSet::new();
-        for binding in &binary.bindings {
-            let first = bound.insert(binding.cell);
-            let context = data
-                .binary_binding_context(binding.cell.0)
-                .unwrap_or_default();
-            if binding.context.as_ref() != context {
-                return Err("binary binding context differs from the configured advice column");
-            }
-            if let Some(width) = data.binary_binding_exact_width(binding.cell.0) {
-                if binding.bits != width {
-                    return Err("binary binding width differs from the configured advice column");
+        //
+        // The check reads the circuit and the bindings and nothing of the
+        // field side, so it runs beside the binding. Its error is still the
+        // first to be reported.
+        let check = || {
+            let mut bound = BTreeSet::new();
+            for binding in &binary.bindings {
+                let first = bound.insert(binding.cell);
+                let context = data
+                    .binary_binding_context(binding.cell.0)
+                    .unwrap_or_default();
+                if binding.context.as_ref() != context {
+                    return Err("binary binding context differs from the configured advice column");
                 }
-                if !first
-                    || data
-                        .binary_bound_cells
-                        .binary_search(&binding.cell)
-                        .is_err()
-                {
-                    return Err("unexpected binary binding for an advice column");
+                if let Some(width) = data.binary_binding_exact_width(binding.cell.0) {
+                    if binding.bits != width {
+                        return Err(
+                            "binary binding width differs from the configured advice column",
+                        );
+                    }
+                    if !first
+                        || data
+                            .binary_bound_cells
+                            .binary_search(&binding.cell)
+                            .is_err()
+                    {
+                        return Err("unexpected binary binding for an advice column");
+                    }
                 }
             }
-        }
-        drop(bound);
+            Ok(())
+        };
+        let bind = || Self::bind_checked(data, instance_shape, binary, options, separate_at, early);
+        let (checked, bound) = crate::multicore::join(check, bind);
+        checked?;
+        Self::finish_compile(bound?)
+    }
+
+    /// What [`Self::compile_bound`] does once the bindings are checked,
+    /// short of finishing the relation.
+    #[cfg(feature = "std")]
+    fn bind_checked(
+        data: &Assembled<Fp>,
+        instance_shape: InstanceShape,
+        binary: &BinaryCircuit,
+        options: Option<crate::KeygenOptions>,
+        separate_at: Option<usize>,
+        early: Option<FieldSide>,
+    ) -> Result<Compiler, &'static str> {
         let widths: Vec<_> = binary.bindings.iter().map(|b| (b.cell, b.bits)).collect();
         let field = match early {
             Some(field) if field.is_for(&widths) => field,
@@ -954,19 +1118,27 @@ impl Relation {
             compiler: mut c,
             atoms,
             active,
+            spent,
             ..
         } = field;
+        // A caller that frees them later has taken them.
+        if let Some(spent) = spent {
+            spent.free();
+        }
         let bindings = binary
             .bindings
             .iter()
             .map(|binding| (binding.start, binding.bits, atoms[&binding.cell]))
             .collect();
         match separate_at.filter(|_| binary.bits != 0) {
-            Some(rows) => c.bind_separated_binary_of(binary, bindings, rows)?,
-            None => c.bind_binary_of(binary, bindings)?,
+            // This orders the products too, beside placing the slots.
+            Some(rows) => c.bind_separated_binary_and_order(binary, bindings, rows)?,
+            None => {
+                c.bind_binary_of(binary, bindings)?;
+                c.check_step_order()?;
+                c.order_products();
+            }
         }
-        c.check_step_order()?;
-        c.order_products();
         #[cfg(feature = "std")]
         if std::env::var_os("HALO2_FULL_BITZ_CENSUS").is_some() {
             println!(
@@ -975,7 +1147,68 @@ impl Relation {
                 c.materialized.len(),
             );
         }
-        Self::finish_compile(c)
+        Ok(c)
+    }
+}
+
+/// Free the compiled shapes, one on each worker.
+///
+/// Each compiled shape keeps the shape of the layout that it was compiled
+/// from, and once the gates are gone nothing else does. So freeing the
+/// compiled shapes frees the expression of every shape, a tree of boxes
+/// each, which takes milliseconds on the thread that goes on to bind the
+/// binary circuit. The shapes have nothing in common.
+///
+/// This is apart from the compiler's loop, and never inlined into it: the
+/// loop is the longest stretch of a key on one processor, where this does
+/// not run.
+#[cfg(all(feature = "std", feature = "multicore"))]
+#[inline(never)]
+fn free_on_all_workers(shapes: CompiledShapes) {
+    use crate::multicore::prelude::*;
+    let shapes = shapes.into_inner().expect("no panic with the lock");
+    let shapes: Vec<_> = shapes.into_iter().collect();
+    shapes.into_par_iter().for_each(drop);
+}
+
+/// What compiling the field side made that nothing reads again: the
+/// compiled shapes, which hold the expression of every shape of the layout.
+///
+/// Freeing them takes the thread that binds the binary circuit several
+/// milliseconds, even with every worker's help, and nothing that follows
+/// needs the memory. So a caller that has more to make takes them from the
+/// field side, and has them freed when it is done.
+#[cfg(feature = "std")]
+pub(crate) struct Spent {
+    shapes: CompiledShapes,
+    /// Whether the shapes were compiled on all workers.
+    ahead: bool,
+}
+
+#[cfg(feature = "std")]
+impl Spent {
+    /// Free them now: on all workers if there are any, as the field side
+    /// did at its end before a caller could take them.
+    fn free(self) {
+        let Self { shapes, ahead } = self;
+        #[cfg(feature = "multicore")]
+        if ahead {
+            return free_on_all_workers(shapes);
+        }
+        let _ = ahead;
+        drop(shapes);
+    }
+
+    /// Free them without waiting for it, where there is a worker to do it:
+    /// one frees them when it has nothing else to do, which may be after
+    /// this returns. Nothing waits for that, and it waits for nothing. With
+    /// one worker they are freed here.
+    pub(crate) fn free_later(self) {
+        #[cfg(feature = "multicore")]
+        if self.ahead {
+            return maybe_rayon::spawn(move || drop(self));
+        }
+        drop(self);
     }
 }
 
@@ -991,10 +1224,18 @@ pub(crate) struct FieldSide {
     // The bindings this was compiled for, in order of cell and width.
     widths: Vec<(CellAddress, usize)>,
     active: usize,
+    // What is left to free, unless a caller took it.
+    spent: Option<Spent>,
 }
 
 #[cfg(feature = "std")]
 impl FieldSide {
+    /// Take what is left to free, to free it later. Otherwise it is freed
+    /// when the field side is bound.
+    pub(crate) fn take_spent(&mut self) -> Option<Spent> {
+        self.spent.take()
+    }
+
     /// Whether this was compiled for bindings of exactly these cells and
     /// widths, in any order.
     fn is_for(&self, widths: &[(CellAddress, usize)]) -> bool {
@@ -1043,13 +1284,14 @@ impl FieldSide {
             );
         }
         let mut c = Compiler {
-            sources: vec![None; layout.widths.len()],
-            views: BTreeMap::new(),
+            sources: layout::cells::Numbered::new(layout.widths.len()),
+            views: HashMap::default(),
             materialized: BTreeMap::new(),
             coefficient_indices: HashMap::default(),
             step_slots: Vec::new(),
             product_degrees: Vec::new(),
             packed_public: layout.narrowed_public,
+            later: later::Later::default(),
             widths: layout.widths,
             relation: Relation {
                 equations: Vec::new(),
@@ -1086,19 +1328,21 @@ impl FieldSide {
         // What a gate becomes depends on the gate, on the widths and on
         // which cells have a slot, none of which the compiler changes for a
         // cell that it has not read. So all of that is worked out for every
-        // gate on all workers. What is left to do in order is what depends on
-        // the gates before: reading a gate's cells, which gives each its
-        // slot, and writing the equation.
+        // gate before the first is written, on all workers. What is left to
+        // do in order is what depends on the gates before: reading a gate's
+        // cells, which gives each its slot, and writing the equation.
         //
-        // With one worker there is nobody to work a gate out ahead, and the
-        // compiler does it when it comes to the gate, without keeping
-        // anything for all the gates at once. It then compiles a gate when
-        // it comes to it too, as it also does for a gate that could not be
-        // compiled ahead. A gate that differs from another only in its
-        // cells is not compiled at all.
+        // With every gate worked out, how much the gates write is known
+        // before they write it, and the tables of the relation are given
+        // the room.
+        //
+        // With one worker there is nobody to compile a gate ahead, and the
+        // compiler does it when it comes to the gate, as it also does for a
+        // gate that could not be compiled ahead. A gate that differs from
+        // another only in its cells is not compiled at all.
         let ahead = crate::multicore::current_num_threads() > 1;
         let shapes = CompiledShapes::default();
-        let sized = |c: &Compiler, gate: &Gate| {
+        let sized = |c: &Compiler, scratch: &mut Scratch, gate: &Gate| {
             // A rewritten gate may expose a range that was absent when the
             // slot widths were inferred. Use the packed range checks only when
             // the stored width is already small enough. Keep public checks
@@ -1107,7 +1351,7 @@ impl FieldSide {
             let range = gate.range().filter(|&(cell, mask)| {
                 let largest_root = mask.ilog2();
                 let width = u32::BITS - largest_root.leading_zeros();
-                u32::from(c.widths[cell as usize]) <= width
+                u32::from(c.widths.get(cell as usize)) <= width
                     && (options.is_none() || (cell as usize) < c.relation.advice_len)
             });
             if let Some((cell, 7)) = range {
@@ -1116,7 +1360,7 @@ impl FieldSide {
                 if let Some((constant, terms)) = gate.boolean_affine() {
                     Sized::Bit(constant, terms)
                 } else {
-                    match c.compiled_shape(gate, &shapes) {
+                    match c.compiled_shape(gate, &shapes, scratch) {
                         // The cells of a shape of the layout are taken
                         // from the gate below.
                         Some((Some(shape), cells)) => Sized::Shaped(shape, cells),
@@ -1135,7 +1379,10 @@ impl FieldSide {
         // is kept. The others are freed by the worker that has just read
         // them: taking the trees apart one gate at a time in the loop below
         // was two fifths of it.
-        let sized = |c: &Compiler, (_, gate): (usize, Gate)| match (sized(c, &gate), gate) {
+        let sized = |c: &Compiler, scratch: &mut Scratch, (_, gate): (usize, Gate)| match (
+            sized(c, scratch, &gate),
+            gate,
+        ) {
             (Sized::Shaped(shape, _), Gate::Shaped(_, cells)) => {
                 (Sized::Shaped(shape, cells), None)
             }
@@ -1146,24 +1393,42 @@ impl FieldSide {
             }
         };
         let gates = core::mem::take(&mut layout.gates);
+        let in_order = |c: &Compiler, gates: Vec<(usize, Gate)>| -> Vec<_> {
+            let mut scratch = Scratch::default();
+            let worked_out = gates.into_iter().map(|gate| sized(c, &mut scratch, gate));
+            worked_out.collect()
+        };
         #[cfg(feature = "multicore")]
-        let (worked_out, gates): (Vec<_>, _) = if ahead {
+        let worked_out = if ahead {
             use crate::multicore::prelude::*;
             let c = &c;
-            let worked_out = gates.into_par_iter().map(|gate| sized(c, gate));
-            (worked_out.collect(), Vec::new())
+            // A worker takes many pieces of the gates, and keeps one scratch
+            // for all of them, with what it has asked the table already.
+            let scratches: Vec<_> = (0..crate::multicore::current_num_threads())
+                .map(|_| std::sync::Mutex::new(Scratch::default()))
+                .collect();
+            let scratch = || scratches.iter().find_map(|scratch| scratch.try_lock().ok());
+            let worked_out =
+                (gates.into_par_iter()).map_init(scratch, |scratch, gate| match scratch {
+                    Some(scratch) => sized(c, scratch, gate),
+                    None => sized(c, &mut Scratch::default(), gate),
+                });
+            worked_out.collect()
         } else {
-            (Vec::new(), gates)
+            in_order(&c, gates)
         };
         #[cfg(not(feature = "multicore"))]
-        let worked_out = Vec::new();
-        let (mut worked_out, mut gates) = (worked_out.into_iter(), gates.into_iter());
-        loop {
-            let (sized, gate) = match (worked_out.next(), gates.next()) {
-                (Some(worked_out), _) => worked_out,
-                (None, Some(gate)) => sized(&c, gate),
-                (None, None) => break,
-            };
+        let worked_out = in_order(&c, gates);
+        let mut room = room::Room::default();
+        for (sized, _) in &worked_out {
+            match sized {
+                Sized::Shaped(shape, _) => room.add(shape.room),
+                Sized::Gate(Some(compiled)) => room.add(room::Room::of(&compiled.poly)),
+                _ => {}
+            }
+        }
+        c.make_room(room);
+        for (sized, gate) in worked_out {
             match sized {
                 Sized::TwoBits(cell) => {
                     let value = c.read(Atom::Cell(cell))?;
@@ -1198,11 +1463,18 @@ impl FieldSide {
                     };
                     c.emit(poly)?;
                 }
+                // With other workers, a gate of a shape leaves its terms
+                // for them. The first gate of a shape writes its own, to
+                // give each coefficient of the shape its index.
+                Sized::Shaped(shape, cells) if ahead && shape.is_written() => {
+                    c.emit_shaped_later(shape, cells)?;
+                }
                 Sized::Shaped(shape, cells) => c.emit_shaped(&shape, &cells)?,
                 Sized::Packed(cell) => c.pack_public(cell),
                 Sized::Nothing => {}
             }
         }
+        c.write_later();
         for (lookup, table) in layout.lookups.into_iter().zip(tables) {
             c.lookup(lookup, table)?;
         }
@@ -1214,9 +1486,13 @@ impl FieldSide {
             atoms,
             widths,
             active: layout.active,
+            spent: Some(Spent { shapes, ahead }),
         })
     }
 }
+
+#[cfg(any(test, feature = "test-check"))]
+mod checking;
 
 impl Relation {
     #[cfg(feature = "std")]
@@ -1303,6 +1579,17 @@ impl Relation {
         }
     }
 
+    /// Evaluate a stored form using the coefficient indices to handle zero,
+    /// one and minus one without field multiplication.
+    pub(crate) fn evaluate_form(&self, range: &Span, values: &[Fp]) -> Fp {
+        self.terms[span(range)]
+            .iter()
+            .fold(Fp::ZERO, |sum, &(var, coefficient)| {
+                sum + self.scaled_coefficient(coefficient, values[var as usize])
+            })
+    }
+
+    #[cfg(test)]
     pub(crate) fn add_scaled_terms(&self, words: &mut [Fp], range: &Span, weight: Fp) {
         for &(slot, coefficient) in &self.terms[span(range)] {
             let word = &mut words[slot as usize];
@@ -1315,7 +1602,19 @@ impl Relation {
         }
     }
 
-    pub(crate) fn terms(&self, range: &Span) -> impl ExactSizeIterator<Item = (Var, Fp)> + '_ {
+    /// [`Self::add_scaled_terms`] for the slots that `words` holds.
+    pub(crate) fn add_scaled_terms_in(&self, words: &mut impl Words, range: &Span, weight: Fp) {
+        for &(slot, coefficient) in &self.terms[span(range)] {
+            match coefficient {
+                Coefficient::ZERO => (),
+                Coefficient::ONE => words.add(slot, || weight),
+                Coefficient::NEG_ONE => words.sub(slot, weight),
+                _ => words.add(slot, || weight * self.coefficient(coefficient)),
+            }
+        }
+    }
+
+    fn terms(&self, range: &Span) -> impl ExactSizeIterator<Item = (Var, Fp)> + '_ {
         self.terms[span(range)]
             .iter()
             .map(|&(var, coefficient)| (var, self.coefficient(coefficient)))
@@ -1443,11 +1742,38 @@ impl Relation {
         if !self.accepts_instance(instance) {
             return Err("wrong instance columns");
         }
-        let mut packed = Packed::new(self.bits);
-        let (binary_bits, binary_operands) = self.binary.evaluate_packed(inputs)?;
+        let binary = self.binary.evaluate_packed(inputs)?;
+        let progress = WitnessProgress::new(self);
+        self.finish_witness(instance, binary, advice, progress)
+    }
+
+    /// Assemble the field witness up to its first read of a binary slot.
+    /// The returned closure places the binary witness and resumes assembly.
+    #[cfg(feature = "multicore")]
+    pub(crate) fn prepare_arithmetic_witness<'a>(
+        &'a self,
+        instance: &'a [&'a [Fp]],
+        advice: impl Fn(usize) -> Option<Fp> + 'a,
+    ) -> impl FnOnce((Bits, Operands)) -> Result<Witness, &'static str> + 'a {
+        let mut progress = WitnessProgress::new(self);
+        let prepared = self.fill_witness::<true>(instance, &advice, &mut progress);
+        move |binary| {
+            prepared?;
+            self.finish_witness(instance, binary, advice, progress)
+        }
+    }
+
+    fn finish_witness(
+        &self,
+        instance: &[&[Fp]],
+        (binary_bits, binary_operands): (Bits, Operands),
+        advice: impl Fn(usize) -> Option<Fp>,
+        mut progress: WitnessProgress,
+    ) -> Result<Witness, &'static str> {
+        let packed = &mut progress.packed;
         let binary_len = self.binary.bit_count();
         if let Some(placement) = &self.separated_binary {
-            placement.pack_witness(&binary_bits, binary_len, &mut packed)?;
+            placement.pack_witness(&binary_bits, binary_len, packed)?;
         } else {
             for start in (0..binary_len).step_by(WORD_BITS) {
                 let width = (binary_len - start).min(WORD_BITS);
@@ -1460,7 +1786,18 @@ impl Relation {
                 )?;
             }
         }
-        let mut values = vec![Fp::ZERO; self.slots.len()];
+        self.fill_witness::<false>(instance, &advice, &mut progress)?;
+        Ok((progress.packed, progress.values, binary_operands))
+    }
+
+    fn fill_witness<const STOP_AT_BINARY: bool>(
+        &self,
+        instance: &[&[Fp]],
+        advice: &impl Fn(usize) -> Option<Fp>,
+        progress: &mut WitnessProgress,
+    ) -> Result<(), &'static str> {
+        let packed = &mut progress.packed;
+        let values = &mut progress.values;
         let cell_value = |cell: Cell| {
             let index = cell as usize;
             if index < self.advice_len {
@@ -1470,12 +1807,23 @@ impl Relation {
             }
         };
         // The slot the next step sets.
-        let mut var = 0;
-        for step in &self.steps {
-            let value = match step.step() {
+        let mut var = progress.var;
+        for (index, step) in self.steps[progress.step..].iter().enumerate() {
+            let step = step.step();
+            // The compiler allocates field values and their bit products
+            // below binary_start. A Packed step can also view a binary slot.
+            if STOP_AT_BINARY && matches!(step, Step::Packed) {
+                let slot = self.slots[var];
+                if slot.bit() + slot.width() > self.binary_start {
+                    progress.step += index;
+                    progress.var = var;
+                    return Ok(());
+                }
+            }
+            let value = match step {
                 Step::Read(cell) => cell_value(cell)?,
                 Step::Evaluate(poly) => {
-                    self.solve(&self.witness_polys[poly as usize], var as Var, &values)
+                    self.solve(&self.witness_polys[poly as usize], var as Var, values)
                 }
                 Step::BitProduct(product) => {
                     let [left, right] = self.witness_bit_operands[product as usize];
@@ -1494,7 +1842,7 @@ impl Relation {
                     continue;
                 }
                 Step::Packed => {
-                    values[var] = self.slots[var].read(&packed);
+                    values[var] = self.slots[var].read(packed);
                     var += 1;
                     continue;
                 }
@@ -1506,23 +1854,25 @@ impl Relation {
                     } = &self.witness_selections[selection as usize];
                     let table = &self.witness_tables[*table as usize];
                     let candidate: Vec<_> =
-                        inputs.iter().map(|value| value.evaluate(&values)).collect();
+                        inputs.iter().map(|value| value.evaluate(values)).collect();
                     let chosen = table
                         .iter()
                         .position(|row| row == &candidate)
                         .ok_or("lookup fails")?;
                     let chosen = selectors[chosen] as usize;
                     values[chosen] = Fp::ONE;
-                    self.slots[chosen].write(&mut packed, Fp::ONE)?;
+                    self.slots[chosen].write(packed, Fp::ONE)?;
                     var += selectors.len();
                     continue;
                 }
             };
             values[var] = value;
-            self.slots[var].write(&mut packed, value)?;
+            self.slots[var].write(packed, value)?;
             var += 1;
         }
-        Ok((packed, values, binary_operands))
+        progress.step = self.steps.len();
+        progress.var = var;
+        Ok(())
     }
 }
 
@@ -1676,54 +2026,26 @@ impl Compiler {
     /// shared right factor. The witness polynomials name products by index,
     /// so they follow.
     fn order_products(&mut self) {
+        let (products, bit_products, _) = self.products_and_slots();
+        products.order();
+        products::order_bit_products(bit_products);
+    }
+
+    /// What [`Self::order_products`] reads and writes of the products, the
+    /// bit products that it sorts, and the slots, which it does not read.
+    /// A caller that has the three apart can order the products, sort the
+    /// bit products and move the slots at a time.
+    fn products_and_slots(&mut self) -> (products::Products<'_>, &mut [BitProduct], &mut [Slot]) {
         let relation = &mut self.relation;
-        let degrees = &self.product_degrees;
-        let mut order: Vec<_> = (0..offset(degrees.len())).collect();
-        if relation.factored {
-            order.sort_by_key(|&product| degrees[product as usize]);
-        }
-        // Where each product's bounds are while the products are in the
-        // order the gates emitted them.
-        let starts: Vec<_> = degrees
-            .iter()
-            .scan(0, |next, degree| {
-                let start = *next;
-                *next += degree + 1;
-                Some(start)
-            })
-            .collect();
-        let mut products = Vec::with_capacity(order.len());
-        let mut bounds = Vec::with_capacity(relation.factor_bounds.len());
-        let mut moved = vec![WitnessProduct::default(); order.len()];
-        for (to, &from) in (0..).zip(&order) {
-            let degree = degrees[from as usize];
-            let at = WitnessProduct {
-                product: to,
-                bounds: offset(bounds.len()),
-                degree,
-            };
-            match relation.product_groups.last_mut() {
-                Some(group) if group.degree == degree => group.products.end = to + 1,
-                _ => relation.product_groups.push(ProductGroup {
-                    degree,
-                    products: to..to + 1,
-                    bounds: at.bounds,
-                }),
-            }
-            let start = starts[from as usize] as usize;
-            bounds.extend_from_slice(&relation.factor_bounds[start..=start + degree as usize]);
-            products.push(relation.products[from as usize]);
-            moved[from as usize] = at;
-        }
-        relation.products = products;
-        relation.factor_bounds = bounds;
-        relation.product_groups.shrink_to_fit();
-        for product in &mut relation.witness_products {
-            *product = moved[product.product as usize];
-        }
-        relation
-            .bit_products
-            .sort_unstable_by_key(|p| (p.right, p.equation));
+        let products = products::Products {
+            degrees: &self.product_degrees,
+            factored: relation.factored,
+            products: &mut relation.products,
+            factor_bounds: &mut relation.factor_bounds,
+            groups: &mut relation.product_groups,
+            witness: &mut relation.witness_products,
+        };
+        (products, &mut relation.bit_products, &mut relation.slots)
     }
 
     /// The witness steps name no slots, so check that they set every slot
@@ -1777,16 +2099,16 @@ impl Compiler {
             };
             return Ok(Value::Constant(value));
         };
-        if let Some(var) = self.sources[cell as usize] {
+        if let Some(var) = self.sources.get(cell as usize) {
             return Ok(Value::Var(var));
         }
-        let width = self.widths[cell as usize] as usize;
+        let width = self.widths.get(cell as usize) as usize;
         let public = cell as usize >= self.relation.advice_len;
         if width == 0 && !public {
             return Ok(Value::Constant(Fp::ZERO));
         }
         let var = self.allocate(width);
-        self.sources[cell as usize] = Some(var);
+        self.sources.set(cell as usize, var)?;
         self.step(Step::Read(cell), var)?;
         if public {
             self.relation
@@ -1848,9 +2170,11 @@ impl Compiler {
     /// of no width that is not public, which is the constant zero. The
     /// answer for a cell does not change: only reading it gives it a slot.
     fn has_slot(&self, cell: Cell) -> bool {
-        self.sources[cell as usize].is_some()
-            || self.widths[cell as usize] != 0
+        // Nearly every cell has a width, and the widths are a quarter of
+        // the size of the slots, so they are asked first.
+        self.widths.get(cell as usize) != 0
             || cell as usize >= self.relation.advice_len
+            || self.sources.get(cell as usize).is_some()
     }
 
     /// What [`Self::expression`] makes of `gate`, with each cell in place of
@@ -1888,8 +2212,10 @@ impl Compiler {
         &self,
         gate: &Gate,
         shapes: &CompiledShapes,
+        scratch: &mut Scratch,
     ) -> Option<(Option<alloc::sync::Arc<CompiledShape>>, Box<[Cell]>)> {
-        let mut key = Vec::new();
+        let Scratch { key, order, asked } = scratch;
+        key.clear();
         let mut own = Vec::new();
         let (shape, cells) = match gate.shaped() {
             Some((shape, cells)) => {
@@ -1900,22 +2226,30 @@ impl Compiler {
             None => {
                 // No shape is at address zero.
                 key.extend_from_slice(&0usize.to_le_bytes());
-                Self::expression_key(gate.view().0, &mut key, &mut own)?;
+                Self::expression_key(gate.view().0, key, &mut own)?;
                 (None, &own[..])
             }
         };
         // Whether each cell has a slot, and where the cell comes among the
-        // cells in their order.
-        let mut order: Vec<u16> = (0..cells.len() as u16).collect();
-        order.sort_unstable_by_key(|&number| cells[number as usize]);
-        for (&cell, place) in cells.iter().zip(order) {
+        // cells in their order: the numbers of the cells in the order of
+        // the cells. A cell above its number in one word sorts without
+        // looking the cell up.
+        order.clear();
+        order.extend(
+            (cells.iter().zip(0u64..)).map(|(&cell, number)| u64::from(cell) << 32 | number),
+        );
+        order.sort_unstable();
+        for (&cell, &place) in cells.iter().zip(order.iter()) {
             key.push(u8::from(self.has_slot(cell)));
-            key.extend_from_slice(&place.to_le_bytes());
+            key.extend_from_slice(&(place as u16).to_le_bytes());
+        }
+        if let Some(compiled) = asked.get(&key[..]) {
+            return Some((compiled.clone(), own.into_boxed_slice()));
         }
         let known = shapes
             .read()
             .expect("no panic with the lock")
-            .get(&key)
+            .get(&key[..])
             .cloned();
         let compiled = known.unwrap_or_else(|| {
             let compiled = self.gate(gate).map(
@@ -1944,8 +2278,9 @@ impl Compiler {
                 },
             );
             let mut shapes = shapes.write().expect("no panic with the lock");
-            shapes.entry(key).or_insert(compiled).clone()
+            shapes.entry(key.clone()).or_insert(compiled).clone()
         });
+        asked.insert(key.clone(), compiled.clone());
         Some((compiled, own.into_boxed_slice()))
     }
 
@@ -2017,7 +2352,6 @@ impl Compiler {
     /// the shape, so only the first gate looks it up, in the order that
     /// `emit` does, and the others are given its index.
     fn emit_shaped(&mut self, shape: &CompiledShape, cells: &[Cell]) -> Result<(), &'static str> {
-        use core::sync::atomic::Ordering::Relaxed;
         for &number in &shape.cells {
             // A gate was compiled ahead with the cells that have slots,
             // and a cell does not lose its slot.
@@ -2028,61 +2362,104 @@ impl Compiler {
                 return Err("a compiled gate read a cell without a slot");
             }
         }
-        let mut next = 0;
-        let mut ordered: Vec<(Var, u32)> = Vec::new();
-        // Write a form of the shape, whose coefficients start at `next`.
-        let mut store = |c: &mut Self, form: &LinearForm, next: &mut usize| {
+        self.special_coefficients();
+        let mut ordered: Vec<(Var, shaped::Code)> = Vec::new();
+        // Write a form of the shape.
+        let mut store = |c: &mut Self, form: &[shaped::ShapeTerm]| {
             ordered.clear();
-            let slot = |(place, &(number, _)): (usize, &(Cell, Fp))| {
+            ordered.extend(form.iter().map(|&(number, code)| {
                 let cell = cells[number as usize] as usize;
-                (c.sources[cell].expect("the cell was read"), place as u32)
-            };
-            ordered.extend(form.iter().enumerate().map(slot));
+                (c.sources.get(cell).expect("the cell was read"), code)
+            }));
             ordered.sort_unstable_by_key(|&(var, _)| var);
-            let start = offset(c.relation.terms.len());
+            let start = offset(c.terms_len());
             c.relation.terms.reserve(form.len());
-            for &(var, place) in &ordered {
-                let at = &shape.interned[*next + place as usize];
-                let mut index = at.load(Relaxed);
-                if index == NOT_INTERNED {
-                    index = c.intern_coefficient(form[place as usize].1).0;
-                    at.store(index, Relaxed);
-                }
-                c.relation.terms.push((var, Coefficient(index)));
+            for &(var, code) in &ordered {
+                let coefficient = c.intern_shaped(shape, code);
+                c.relation.terms.push((var, coefficient));
             }
-            *next += form.len();
-            start..offset(c.relation.terms.len())
-        };
-        let coefficient = |c: &mut Self, value: Fp, next: &mut usize| {
-            let at = &shape.interned[*next];
-            *next += 1;
-            let mut index = at.load(Relaxed);
-            if index == NOT_INTERNED {
-                index = c.intern_coefficient(value).0;
-                at.store(index, Relaxed);
-            }
-            Coefficient(index)
+            start..offset(c.terms_len())
         };
         let equation = self.relation.equations.len();
-        let constant = coefficient(self, shape.poly.constant, &mut next);
-        let linear = store(self, &shape.poly.linear, &mut next);
+        let constant = self.intern_shaped(shape, shape.constant);
+        let (linear, mut rest) = shape.linear();
+        let linear = store(self, linear);
         self.relation.equations.push(Equation { constant, linear });
-        for factors in &shape.poly.products {
-            self.product_degrees.push(offset(factors.len()));
-            self.relation
-                .factor_bounds
-                .push(offset(self.relation.terms.len()));
-            for form in factors.forms() {
-                let end = store(self, form, &mut next).end;
+        for (coefficient, forms) in shape.products() {
+            self.product_degrees.push(offset(forms.len()));
+            self.relation.factor_bounds.push(offset(self.terms_len()));
+            for &form in forms {
+                let (form, after) = rest.split_at(form as usize);
+                rest = after;
+                let end = store(self, form).end;
                 self.relation.factor_bounds.push(end);
             }
-            let coefficient = coefficient(self, factors.coefficient, &mut next);
+            let coefficient = self.intern_shaped(shape, coefficient);
             self.relation.products.push(Product {
                 equation: offset(equation),
                 coefficient,
             });
         }
+        shape.set_written();
         Ok(())
+    }
+
+    /// How many terms the relation has, with those that gates have left
+    /// for later: where the next term goes.
+    fn terms_len(&self) -> usize {
+        self.relation.terms.len() + self.later.terms
+    }
+
+    /// [`Self::emit_shaped`] for a gate of a shape that has written a
+    /// gate, with the terms left for [`Self::write_later`]: the cells are
+    /// read, and the equation and its products are written with the place
+    /// of each form among the terms.
+    fn emit_shaped_later(
+        &mut self,
+        shape: alloc::sync::Arc<CompiledShape>,
+        cells: Box<[Cell]>,
+    ) -> Result<(), &'static str> {
+        for &number in &shape.cells {
+            if !matches!(
+                self.read(Atom::Cell(cells[number as usize]))?,
+                Value::Var(_)
+            ) {
+                return Err("a compiled gate read a cell without a slot");
+            }
+        }
+        let equation = self.relation.equations.len();
+        let start = self.terms_len();
+        let mut end = start + shape.linear().0.len();
+        self.relation.equations.push(Equation {
+            constant: shape.index(shape.constant),
+            linear: offset(start)..offset(end),
+        });
+        for (coefficient, forms) in shape.products() {
+            self.product_degrees.push(offset(forms.len()));
+            self.relation.factor_bounds.push(offset(end));
+            for &form in forms {
+                end += form as usize;
+                self.relation.factor_bounds.push(offset(end));
+            }
+            self.relation.products.push(Product {
+                equation: offset(equation),
+                coefficient: shape.index(coefficient),
+            });
+        }
+        self.later.leave(self.relation.terms.len(), shape, cells);
+        debug_assert_eq!(end, self.terms_len());
+        Ok(())
+    }
+
+    /// Write the terms that gates left for later, on this thread and the
+    /// workers that are free.
+    fn write_later(&mut self) {
+        if self.later.is_empty() {
+            return;
+        }
+        let later = core::mem::take(&mut self.later);
+        let terms = &mut self.relation.terms;
+        *terms = later.write(terms, &self.sources, terms.capacity());
     }
 
     /// [`Self::accumulate`] with cells for slots, as [`Self::gate`] says.
@@ -2164,7 +2541,7 @@ impl Compiler {
         let sources = &self.sources;
         let slots = |form: &mut LinearForm| {
             for (var, _) in form.iter_mut() {
-                *var = sources[*var as usize].expect("the cell was read");
+                *var = sources.get(*var as usize).expect("the cell was read");
             }
         };
         slots(&mut poly.linear);
@@ -2295,9 +2672,7 @@ impl Compiler {
         self.relation.equations.push(Equation { constant, linear });
         for factors in poly.products {
             self.product_degrees.push(offset(factors.len()));
-            self.relation
-                .factor_bounds
-                .push(offset(self.relation.terms.len()));
+            self.relation.factor_bounds.push(offset(self.terms_len()));
             let FactoredProduct {
                 left,
                 right,
@@ -2318,14 +2693,7 @@ impl Compiler {
     }
 
     fn intern_coefficient(&mut self, value: Fp) -> Coefficient {
-        let coefficients = &mut self.relation.coefficients;
-        if coefficients.is_empty() {
-            for (index, special) in Coefficient::special() {
-                assert_eq!(index.0 as usize, coefficients.len());
-                self.coefficient_indices.insert(special.to_repr(), index);
-                coefficients.push(special);
-            }
-        }
+        self.special_coefficients();
         // Most coefficients are one of these three, and the comparison is
         // cheaper than the canonical bytes that the table is keyed by.
         for (index, special) in Coefficient::special() {
@@ -2333,6 +2701,7 @@ impl Compiler {
                 return index;
             }
         }
+        let coefficients = &mut self.relation.coefficients;
         *self
             .coefficient_indices
             .entry(value.to_repr())
@@ -2343,14 +2712,53 @@ impl Compiler {
             })
     }
 
+    /// Give the special coefficients their indices, which are the first.
+    fn special_coefficients(&mut self) {
+        let coefficients = &mut self.relation.coefficients;
+        if coefficients.is_empty() {
+            for (index, special) in Coefficient::special() {
+                assert_eq!(index.0 as usize, coefficients.len());
+                self.coefficient_indices.insert(special.to_repr(), index);
+                coefficients.push(special);
+            }
+        }
+    }
+
+    /// The index of a coefficient of `shape`, which its first gate looks
+    /// up: the same index as [`Self::intern_coefficient`] gives its value,
+    /// given when this is called, so the coefficients of a relation are in
+    /// the same order. A coefficient that a gate of the shape has looked
+    /// up is not looked up again.
+    fn intern_shaped(&mut self, shape: &CompiledShape, code: shaped::Code) -> Coefficient {
+        use core::sync::atomic::Ordering::Relaxed;
+        let place = match code.other() {
+            Ok(place) => place,
+            Err(special) => return special,
+        };
+        let known = shape.interned[place].load(Relaxed);
+        if known != NOT_INTERNED {
+            return Coefficient(known);
+        }
+        let repr = shape.others[place];
+        let coefficients = &mut self.relation.coefficients;
+        let index = *self.coefficient_indices.entry(repr).or_insert_with(|| {
+            let index = Coefficient(offset(coefficients.len()));
+            // The bytes are those of a coefficient.
+            coefficients.push(Fp::from_repr(repr).unwrap());
+            index
+        });
+        shape.interned[place].store(index.0, Relaxed);
+        index
+    }
+
     fn store_terms(&mut self, form: LinearForm) -> Span {
-        let start = offset(self.relation.terms.len());
+        let start = offset(self.terms_len());
         self.relation.terms.reserve(form.len());
         for (var, value) in form {
             let coefficient = self.intern_coefficient(value);
             self.relation.terms.push((var, coefficient));
         }
-        start..offset(self.relation.terms.len())
+        start..offset(self.terms_len())
     }
 
     fn lookup_inputs(&mut self, row: Vec<Expr>, widths: &[u8]) -> Result<Vec<Value>, &'static str> {
@@ -2505,6 +2913,64 @@ impl Compiler {
 mod tests {
     use super::*;
 
+    /// Jobs add to slots anywhere, and the same slot from several jobs.
+    #[cfg(feature = "multicore")]
+    #[test]
+    fn jobs_add_what_they_would_add_one_after_another() {
+        // More slots than a piece holds, and a last piece that is short.
+        for slots in [1usize, 5000, (1 << 14) + 3] {
+            let value = |job: usize, i: usize| Fp::from((job * 1000 + i) as u64 + 1).square();
+            let slot = |job: usize, i: usize| ((job * 7919 + i * 104_729) % slots) as Var;
+            let jobs = 9;
+            let mut expected: Vec<_> = (0..slots as u64).map(Fp::from).collect();
+            let mut words = expected.clone();
+            for job in 0..jobs {
+                for i in 0..2000 + job {
+                    if i % 3 == 0 {
+                        expected[slot(job, i) as usize] -= value(job, i);
+                    } else {
+                        expected[slot(job, i) as usize] += value(job, i);
+                    }
+                }
+            }
+            scatter_jobs(&mut words, jobs, |job, words| {
+                for i in 0..2000 + job {
+                    if i % 3 == 0 {
+                        words.sub(slot(job, i), value(job, i));
+                    } else {
+                        words.add(slot(job, i), || value(job, i));
+                    }
+                }
+            });
+            assert_eq!(words, expected);
+        }
+    }
+
+    #[test]
+    fn slot_write_checks_the_width_before_packing() {
+        let start = 5;
+        let mut packed = Packed::new(start + Fp::NUM_BITS as usize);
+        let empty = packed.words.clone();
+        let zero = Slot::new(start, 0);
+        zero.write(&mut packed, Fp::ZERO).unwrap();
+        assert_eq!(packed.words, empty);
+        let mut value = Fp::ONE;
+        for bit in 0..Fp::NUM_BITS as usize {
+            packed.words.fill(0);
+            let narrow = Slot::new(start, bit);
+            assert_eq!(
+                narrow.write(&mut packed, value),
+                Err("Pallas witness exceeds its packed width"),
+            );
+            assert_eq!(packed.words, empty);
+
+            let exact = Slot::new(start, bit + 1);
+            exact.write(&mut packed, value).unwrap();
+            assert_eq!(exact.read(&packed), value);
+            value = value.double();
+        }
+    }
+
     /// The key that finds a compiled gate for a rewritten one has to tell
     /// apart every two expressions that compile differently, and nothing
     /// but the cells may be left out of it.
@@ -2633,39 +3099,7 @@ mod tests {
     }
 
     fn satisfied(relation: &Relation, values: &[Fp], instance: &[&[Fp]]) -> bool {
-        failing(relation, values, instance).is_empty()
-    }
-
-    /// The equations that the values do not satisfy.
-    fn failing(relation: &Relation, values: &[Fp], instance: &[&[Fp]]) -> Vec<usize> {
-        let mut equations = relation
-            .equations
-            .iter()
-            .map(|equation| {
-                relation.coefficient(equation.constant)
-                    + linear_value(relation.terms(&equation.linear), values)
-            })
-            .collect::<Vec<_>>();
-        for &(equation, cell) in &relation.public {
-            equations[equation] -= relation.public_cell(instance, cell);
-        }
-        for (product, factors) in relation.product_runs().flat_map(|run| run.iter()) {
-            equations[product.equation as usize] += factors
-                .fold(relation.coefficient(product.coefficient), |value, form| {
-                    value * linear_value(relation.terms(&form), values)
-                });
-        }
-        for product in &relation.bit_products {
-            equations[product.equation as usize] += values[product.left as usize]
-                * values[product.right as usize]
-                - values[product.output as usize];
-        }
-        for selection in &relation.selections {
-            selection.evaluate(&mut equations, values);
-        }
-        (0..equations.len())
-            .filter(|&equation| equations[equation] != Fp::ZERO)
-            .collect()
+        relation.failing(values, instance).is_empty()
     }
 
     fn packed_satisfied(relation: &Relation, packed: &Packed, instance: &[&[Fp]]) -> bool {
@@ -2690,15 +3124,202 @@ mod tests {
 
     fn test_compiler(relation: Relation, width: u8) -> Compiler {
         Compiler {
-            widths: vec![width; relation.advice_len],
-            sources: vec![None; relation.advice_len],
-            views: BTreeMap::new(),
+            widths: vec![width; relation.advice_len].into(),
+            sources: layout::cells::Numbered::new(relation.advice_len),
+            views: HashMap::default(),
             materialized: BTreeMap::new(),
             coefficient_indices: HashMap::default(),
             step_slots: Vec::new(),
             product_degrees: Vec::new(),
             packed_public: Vec::new(),
+            later: later::Later::default(),
             relation,
+        }
+    }
+
+    #[test]
+    fn gates_share_a_compiled_shape_when_their_cells_are_in_the_same_order() {
+        let relation =
+            Relation::compile(&binary_data(false), InstanceShape::unbounded([])).unwrap();
+        let compiler = test_compiler(relation, 8);
+        let cell = |cell| Box::new(Expr::Atom(Atom::Cell(cell)));
+        // A product of the first two cells, and the third.
+        let gate = |cells: &[Cell]| {
+            let product = Expr::Mul(cell(cells[0]), cell(cells[1]));
+            let sum = (cells[2..].iter())
+                .fold(product, |sum, &next| Expr::Add(Box::new(sum), cell(next)));
+            Gate::from(sum)
+        };
+        let shapes = CompiledShapes::default();
+        // One scratch for all of them, as the compiler has.
+        let mut scratch = Scratch::default();
+        let mut compiled = |cells: &[Cell]| {
+            let (shape, own) =
+                (compiler.compiled_shape(&gate(cells), &shapes, &mut scratch)).expect("few cells");
+            assert_eq!(&own[..], cells);
+            shape.expect("no product is split")
+        };
+        let first = compiled(&[1, 2, 3]);
+        // Other cells in the same order, also after a longer gate and a
+        // shorter one have used the scratch.
+        assert!(alloc::sync::Arc::ptr_eq(&first, &compiled(&[5, 7, 9])));
+        let longer = compiled(&[1, 2, 3, 4, 6]);
+        assert!(!alloc::sync::Arc::ptr_eq(&first, &longer));
+        assert!(alloc::sync::Arc::ptr_eq(&first, &compiled(&[0, 4, 15])));
+        assert!(alloc::sync::Arc::ptr_eq(
+            &longer,
+            &compiled(&[2, 3, 5, 8, 13])
+        ));
+        // The same expression over cells in another order is another shape:
+        // a form is kept in the order of its cells.
+        let reversed = compiled(&[9, 7, 5]);
+        assert!(!alloc::sync::Arc::ptr_eq(&first, &reversed));
+        assert!(alloc::sync::Arc::ptr_eq(&reversed, &compiled(&[3, 2, 1])));
+        assert!(!alloc::sync::Arc::ptr_eq(&first, &compiled(&[2, 1, 3])));
+        assert_eq!(shapes.read().unwrap().len(), 4);
+    }
+
+    /// A gate that leaves its terms for later has the terms that it writes
+    /// in its turn, where it would have written them, and the coefficients
+    /// of the relation are in the same order.
+    #[test]
+    fn the_terms_left_for_later_are_those_written_in_turn() {
+        let cell = |cell| Box::new(Expr::Atom(Atom::Cell(cell)));
+        let scaled = |by: u64, of: Cell| Box::new(Expr::Scale(Fp::from(by), cell(of)));
+        // (a + 3b) c + 5d + 3a, whose forms take the order of the slots.
+        let gate = |cells: &[Cell]| {
+            let sum = Box::new(Expr::Add(cell(cells[0]), scaled(3, cells[1])));
+            let product = Box::new(Expr::Mul(sum, cell(cells[2])));
+            let rest = Box::new(Expr::Add(product, scaled(5, cells[3])));
+            Gate::from(Expr::Add(rest, scaled(3, cells[0])))
+        };
+        // Two shapes, by the order of the cells. Later gates read cells
+        // that have slots, in another order than the slots.
+        let gates: [[Cell; 4]; 8] = [
+            [1, 2, 3, 4],
+            [5, 6, 7, 8],
+            [12, 11, 10, 9],
+            [2, 13, 14, 15],
+            [8, 7, 6, 5],
+            [9, 10, 11, 12],
+            [4, 3, 2, 1],
+            [1, 6, 11, 15],
+        ];
+        let written = |later: bool| {
+            let relation =
+                Relation::compile(&binary_data(false), InstanceShape::unbounded([])).unwrap();
+            let mut c = test_compiler(relation, 8);
+            let shapes = CompiledShapes::default();
+            let mut scratch = Scratch::default();
+            let mut left = 0;
+            for cells in &gates {
+                let (shape, own) =
+                    (c.compiled_shape(&gate(cells), &shapes, &mut scratch)).expect("few cells");
+                let shape = shape.expect("no product is split");
+                if later && shape.is_written() {
+                    c.emit_shaped_later(shape, own).unwrap();
+                    left += 1;
+                } else {
+                    c.emit_shaped(&shape, &own).unwrap();
+                }
+                // A polynomial that is written in its turn, between them.
+                c.emit(Poly::value(Value::Var(0)).scale(Fp::from(9)))
+                    .unwrap();
+            }
+            assert_eq!(c.later.is_empty(), left == 0);
+            c.write_later();
+            assert!(c.later.is_empty());
+            let relation = c.relation;
+            let equations = relation.equations.iter();
+            let products = relation.products.iter();
+            (
+                left,
+                (
+                    (relation.terms.iter())
+                        .map(|&(var, coefficient)| (var, coefficient.index()))
+                        .collect::<Vec<_>>(),
+                    equations
+                        .map(|equation| (equation.constant.index(), equation.linear.clone()))
+                        .collect::<Vec<_>>(),
+                    products
+                        .map(|product| (product.equation, product.coefficient.index()))
+                        .collect::<Vec<_>>(),
+                    relation.factor_bounds,
+                    relation.coefficients,
+                    c.product_degrees,
+                    relation.slots.len(),
+                ),
+            )
+        };
+        let (none, in_turn) = written(false);
+        let (left, later) = written(true);
+        assert_eq!((none, left), (0, 6));
+        // The terms of the gates, and one for each polynomial in between.
+        assert!(in_turn.0.len() >= 8 * 5 + 8, "{}", in_turn.0.len());
+        assert_eq!(in_turn, later);
+    }
+
+    #[test]
+    fn the_room_of_a_polynomial_is_what_writing_it_adds() {
+        let relation =
+            Relation::compile(&binary_data(false), InstanceShape::unbounded([])).unwrap();
+        let mut compiler = test_compiler(relation, Fp::NUM_BITS as u8);
+        let form = |vars: &[Var]| -> LinearForm {
+            (vars.iter().zip(2..))
+                .map(|(&var, weight)| (var, Fp::from(weight)))
+                .collect()
+        };
+        let product = |forms: &[&[Var]], coefficient: u64| FactoredProduct {
+            left: form(forms[0]),
+            right: form(forms[1]),
+            extra: forms[2..].iter().map(|vars| form(vars)).collect(),
+            coefficient: Fp::from(coefficient),
+        };
+        let polys = [
+            Poly::default(),
+            Poly {
+                constant: Fp::from(3),
+                linear: form(&[0, 1, 2]),
+                products: Vec::new(),
+            },
+            Poly {
+                constant: Fp::ZERO,
+                linear: form(&[4]),
+                products: vec![
+                    product(&[&[0], &[1, 2]], 5),
+                    product(&[&[0, 3], &[1], &[2, 4, 5], &[6]], 7),
+                ],
+            },
+        ];
+        let mut counted = room::Room::default();
+        for poly in polys {
+            counted.add(room::Room::of(&poly));
+            compiler.emit(poly).unwrap();
+        }
+        // With the room made first, writing the polynomials grows no table.
+        let mut made = test_compiler(
+            Relation::compile(&binary_data(false), InstanceShape::unbounded([])).unwrap(),
+            Fp::NUM_BITS as u8,
+        );
+        made.make_room(counted);
+        let written = &compiler.relation;
+        let lens = [
+            (written.equations.len(), made.relation.equations.capacity()),
+            (written.terms.len(), made.relation.terms.capacity()),
+            (written.products.len(), made.relation.products.capacity()),
+            (
+                written.factor_bounds.len(),
+                made.relation.factor_bounds.capacity(),
+            ),
+            (
+                compiler.product_degrees.len(),
+                made.product_degrees.capacity(),
+            ),
+        ];
+        assert_eq!(lens.map(|(len, _)| len), [3, 14, 2, 8, 2]);
+        for (len, capacity) in lens {
+            // A quarter more than what was counted, at least.
+            assert!(capacity >= len + len / 4);
         }
     }
 
@@ -3066,7 +3687,7 @@ mod tests {
         // which puts the first where the second was.
         let bindings = vec![(0, width, Atom::Cell(0)), (width, width, Atom::Cell(1))];
         compiler.bind_separated_binary(bindings, 128).unwrap();
-        let first = compiler.sources[0].unwrap();
+        let first = compiler.sources.get(0).unwrap();
         let start = compiler.relation.slots[first as usize].bit();
         for i in 0..width {
             let Value::Var(view) = compiler.bit(Value::Var(first), i) else {
@@ -3174,6 +3795,46 @@ mod tests {
                 .unwrap();
             assert!(!packed_satisfied(&relation, &packed, &[]));
         }
+    }
+
+    #[cfg(feature = "multicore")]
+    #[test]
+    fn prepared_witness_resumes_after_placing_binary_slots() {
+        let data = binary_data(false);
+        let mut builder = BinaryCircuit::builder();
+        let wires: Vec<_> = (0..Fp::NUM_BITS)
+            .map(|_| builder.input().unwrap())
+            .collect();
+        builder.bind((0, 0), &wires).unwrap();
+        let (left, right) = wires.as_chunks::<WORD_BITS>().0.split_at(1);
+        builder.add_words(&[&left[0], &right[0]]).unwrap();
+        let relation = Relation::compile_binary(
+            &data,
+            InstanceShape::unbounded([]),
+            builder.build().unwrap(),
+            false,
+            Some(128),
+        )
+        .unwrap();
+        let mut inputs = vec![false; wires.len()];
+        inputs[0] = true;
+        let advice = |_| Some(Fp::ONE);
+        let (expected, expected_values, expected_operands) =
+            relation.witness_from_advice(&[], &inputs, advice).unwrap();
+
+        let reads = core::cell::Cell::new(0);
+        let finish = relation.prepare_arithmetic_witness(&[], |cell| {
+            reads.set(reads.get() + 1);
+            advice(cell)
+        });
+        let prepared_reads = reads.get();
+        assert_eq!(prepared_reads, 1);
+        let binary = relation.binary.evaluate_packed(&inputs).unwrap();
+        let (packed, values, operands) = finish(binary).unwrap();
+        assert_eq!(reads.get(), prepared_reads);
+        assert_eq!(packed.words, expected.words);
+        assert_eq!(values, expected_values);
+        assert_eq!(operands, expected_operands);
     }
 
     #[test]
@@ -3960,7 +4621,7 @@ mod tests {
             }));
             // Only the last equation, the canonical check's final comparison, fails.
             assert_eq!(
-                failing(&relation, &values, &[]),
+                relation.failing(&values, &[]),
                 [relation.equations.len() - 1]
             );
         }

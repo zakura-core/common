@@ -16,10 +16,10 @@ use crate::{
 
 mod compress_selectors;
 
-/// A constraint system whose selectors are compressed, the values of the
-/// fixed columns that took their place, and for each selector the index of
-/// its column, how many selectors share the column and its number among them.
-type WithSelectorColumns<T, F> = (T, Vec<Vec<F>>, Vec<(usize, usize, usize)>);
+/// A constraint system whose selectors are compressed, the fixed columns
+/// that took their place, and for each selector the index of its column,
+/// how many selectors share the column and its number among them.
+type WithSelectorColumns<T, C> = (T, Vec<C>, Vec<(usize, usize, usize)>);
 
 #[cfg(feature = "unstable-circuit-fixtures")]
 mod fixture;
@@ -346,6 +346,16 @@ impl TableColumn {
     }
 }
 
+/// Where a floor planner put a region.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PlacedRegion {
+    /// The row at which the region starts.
+    pub start: usize,
+    /// The next free row of the planner's constants column once the region
+    /// is placed, before the region's own constants are assigned.
+    pub constants: usize,
+}
+
 /// This trait allows a [`Circuit`] to direct some backend to assign a witness
 /// for a constraint system.
 pub trait Assignment<F: Field> {
@@ -384,6 +394,30 @@ pub trait Assignment<F: Field> {
     /// The default is `false`.
     fn skips_advice(&self) -> bool {
         false
+    }
+
+    /// Where a planner put the region with this index when the same circuit
+    /// was last synthesized, if this assignment remembers.
+    ///
+    /// A floor planner runs the assignment of a region once to find the
+    /// shape of the region, which places it, and again to assign its cells.
+    /// A circuit's layout does not depend on its witness, so a planner that
+    /// is told where a region went may place it there and run it once. An
+    /// assignment answers for every region of a circuit or for none.
+    ///
+    /// The default is `None`.
+    fn placed_region(&self, index: usize) -> Option<PlacedRegion> {
+        let _ = index;
+        None
+    }
+
+    /// Tells the assignment where a planner put the region with this index,
+    /// for [`Assignment::placed_region`] to answer the next time. A planner
+    /// calls it for each region that it places itself, in order.
+    ///
+    /// The default does nothing.
+    fn region_placed(&mut self, index: usize, placed: PlacedRegion) {
+        let _ = (index, placed);
     }
 
     /// Enables a selector at the given row.
@@ -437,6 +471,34 @@ pub trait Assignment<F: Field> {
         let end = row.checked_add(len).ok_or(Error::BoundsFailure)?;
         for (index, row) in (row..end).enumerate() {
             self.assign_advice(|| annotation(index), column, row, || to(index))?;
+        }
+        Ok(())
+    }
+
+    /// Assigns the low bits of `bits` across one row of advice: bit `i`, as
+    /// zero or one, to `columns[i]`. A column past the 64th gets zero.
+    ///
+    /// The annotation closure receives an index into `columns`. The default
+    /// implementation delegates to [`Self::assign_advice`], one column after
+    /// another in the order given.
+    fn assign_advice_bits<A, AR>(
+        &mut self,
+        annotation: A,
+        columns: &[Column<Advice>],
+        row: usize,
+        bits: Value<u64>,
+    ) -> Result<(), Error>
+    where
+        A: Fn(usize) -> AR,
+        AR: Into<String>,
+    {
+        for (index, column) in columns.iter().enumerate() {
+            self.assign_advice(
+                || annotation(index),
+                *column,
+                row,
+                || bits.map(|bits| super::assigned::bit::<F>(bits, index)),
+            )?;
         }
         Ok(())
     }
@@ -1605,25 +1667,38 @@ impl<F: Field> ConstraintSystem<F> {
     pub(crate) fn compress_selectors(
         self,
         selectors: Vec<Vec<bool>>,
-    ) -> WithSelectorColumns<Self, F> {
-        self.compress_selectors_into(selectors, true)
+    ) -> WithSelectorColumns<Self, Vec<F>> {
+        self.compress_selectors_with(selectors, |selectors, max_degree, column| {
+            compress_selectors::process(selectors, max_degree, true, column)
+        })
     }
 
     /// [`Self::compress_selectors`], with each new fixed column given up to
-    /// the last row that one of its selectors is enabled on. The rows after
-    /// that are zero.
-    pub(crate) fn compress_selectors_to_last_row(
+    /// the last row that one of its selectors is enabled on, as its values
+    /// and the place among them of the value of each of those rows. The
+    /// first value is zero, and the rows after those are zero.
+    #[cfg(feature = "unstable-hinoki")]
+    pub(crate) fn compress_selectors_as_places(
         self,
         selectors: Vec<Vec<bool>>,
-    ) -> WithSelectorColumns<Self, F> {
-        self.compress_selectors_into(selectors, false)
+    ) -> WithSelectorColumns<Self, compress_selectors::ValuesAndPlaces<F>> {
+        self.compress_selectors_with(selectors, |selectors, max_degree, column| {
+            compress_selectors::process_as_places(selectors, max_degree, column)
+        })
     }
 
-    fn compress_selectors_into(
+    /// [`Self::compress_selectors`], with the new columns that `process`
+    /// makes of the selectors, the greatest degree of a gate, and what
+    /// allocates a column.
+    fn compress_selectors_with<C>(
         mut self,
         selectors: Vec<Vec<bool>>,
-        whole_columns: bool,
-    ) -> WithSelectorColumns<Self, F> {
+        process: impl FnOnce(
+            Vec<compress_selectors::SelectorDescription>,
+            usize,
+            &mut dyn FnMut() -> Expression<F>,
+        ) -> (Vec<C>, Vec<compress_selectors::SelectorAssignment<F>>),
+    ) -> WithSelectorColumns<Self, C> {
         // The number of provided selector assignments must be the number we
         // counted for this constraint system.
         assert_eq!(selectors.len(), self.num_selectors);
@@ -1644,7 +1719,7 @@ impl<F: Field> ConstraintSystem<F> {
         let max_degree = self.degree();
 
         let mut new_columns = vec![];
-        let (polys, selector_assignment) = compress_selectors::process(
+        let (polys, selector_assignment) = process(
             selectors
                 .into_iter()
                 .zip(degrees)
@@ -1658,8 +1733,7 @@ impl<F: Field> ConstraintSystem<F> {
                 )
                 .collect(),
             max_degree,
-            whole_columns,
-            || {
+            &mut || {
                 let column = self.fixed_column();
                 new_columns.push(column);
                 Expression::Fixed(FixedQuery {

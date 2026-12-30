@@ -1,8 +1,9 @@
 //! Ironwood JoinSplit proofs for payments from [ZIP 2005] notes.
 //!
-//! A payment checks a Bonsai signature over the transaction digest. Each input
-//! address commits to the signing key. A key switch moves up to ten legacy notes
-//! into two outputs under a separate authorization proof.
+//! A payment checks either the spending key of its inputs, or a Bonsai signature over the
+//! transaction digest and a range of its inputs by the key that each input address commits
+//! to. It doesn't show which. A key switch moves up to ten legacy notes into two outputs
+//! under a separate authorization proof.
 //!
 //! Both share these checks:
 //!
@@ -16,8 +17,13 @@
 //! - exposes the signed sum of input note values minus output note values, over
 //!   the integers.
 //!
-//! The original spending-key relation remains an internal reference for circuit
-//! tests and benchmarks. Wallets and validators use the Bonsai and key switch APIs.
+//! Each input is at an external or internal address of one account, chosen privately. A
+//! private bit can put one one-time key of the account, such as that of a swap's refund
+//! address, in the place of its internal key ([`viewing_keys`]).
+//!
+//! The original relation, which takes only a spending key, remains an internal reference
+//! for circuit tests and benchmarks. Wallets and validators use the payment and key switch
+//! APIs.
 //!
 //! # Relation to the Action circuit
 //!
@@ -33,7 +39,7 @@
 //!   over the BLAKE2b chip. The key switch authorization circuit uses them too;
 //! - `note` encodes the fields of a note and derives its ZIP 2005 randomness;
 //! - `tree` is the rehashed tree, outside the circuit;
-//! - `bonsai_payment` binds the signature check to the payment.
+//! - `bonsai_payment` holds the payment, and binds its signature check.
 //!
 //! The pinned fixtures are under `src/circuit_data`. The fixed bases, the Sinsemilla
 //! domains, the note and key types, `AddChip` and `assign_free_advice` come from the
@@ -50,11 +56,17 @@
 //!   in each window but the last, which adds completely.
 //! - `[ivk] g_d` uses the variable-base multiplication of the Action circuit, whose
 //!   incomplete additions the range of the scalar keeps from exceptional cases.
-//! - Every other addition is complete. In particular, [SinsemillaCommit] adds
-//!   `[r] R` to the hash by the group law, as in native Orchard. This covers
-//!   doubling and cancellation without a discrete-log assumption. The
-//!   [JoinSplit cost model] assumes a distinct-x check here too, which would
-//!   exclude these defined commitments.
+//! - A commitment adds `[r] R` to its hash by an incomplete addition of two
+//!   nonidentity points with distinct x-coordinates, as the [JoinSplit statement]
+//!   has it. [SinsemillaCommit] adds by the group law there, so this excludes
+//!   three commitments that it defines: the hash equal to `[r] R`, the hash equal
+//!   to its negative, and `[r] R` the identity. They have no witness. A note's
+//!   `rcm` is a hash of the whole note, and `rivk` and the message of `CommitIvk`
+//!   both come from `sk`, so nobody can choose a message that meets one. A key
+//!   switch validity proof takes those keys as witnesses, so one could choose
+//!   them to meet a case and have no proof. The authorization proof that it is
+//!   verified with derives the same keys from `sk`.
+//! - Every other addition is complete.
 //!
 //! A note also enters as the preimage of its `rcm`, which the BLAKE2b and reduction
 //! chips constrain. The Hinoki proof checks BLAKE2b in the same binary trace as
@@ -64,8 +76,8 @@
 //!
 //! # What the model leaves open
 //!
-//! - It covers the keys that derive `rivk` from `sk`. The `qsk` branch of ZIP 2005 is
-//!   not constrained.
+//! - A payment covers the keys that derive `rivk` from `sk` or from a Bonsai key. The `qsk`
+//!   branch of ZIP 2005 is not constrained.
 //! - ZIP 2005 leaves the hash of the rehashed tree open. This model uses BLAKE2s-256.
 //! - The proof binds `SigHash` through the transcript. A transaction validator
 //!   must supply the expected digest and check that the anchor is accepted.
@@ -90,7 +102,7 @@
 //! ```
 //!
 //! [IronwoodJoinSplit]: https://zcash.github.io/pqzcash/interim-pq-protocol/shielded/ironwood-joinsplit.html
-//! [JoinSplit cost model]: https://zcash.github.io/pqzcash/interim-pq-protocol/shielded/ironwood-joinsplit.html#elliptic-curve-operations
+//! [JoinSplit statement]: https://zcash.github.io/pqzcash/interim-pq-protocol/shielded/ironwood-joinsplit.html#elliptic-curve-operations
 //! [SinsemillaCommit]: https://zips.z.cash/protocol/protocol.pdf#concretesinsemillacommit
 //! [ZIP 2005]: https://zips.z.cash/zip-2005
 //! [`KeySwitchValidityKey`]: super::key_switch::validity::KeySwitchValidityKey
@@ -124,7 +136,7 @@ use crate::{
 };
 
 use self::{
-    keys::{legacy_key_limbs, rivk_limbs, spend_validating_key_x},
+    keys::{legacy_key_limbs, rivk_digest, spend_validating_key_x},
     note::{
         POINT_BITS, PSI_WORD, RHO_WORD, VALUE_WORD, base_bits, bind_point_encoding, note_commit,
         note_hash_limbs, qr_preimage, qr_preimage_from_parts,
@@ -152,6 +164,16 @@ pub use witness::JoinSplitWitness;
 #[cfg(test)]
 pub(super) mod tests;
 
+/// Keeps independent test key builds from growing large buffers together.
+/// Each build can still use its usual worker pool.
+#[cfg(test)]
+fn keygen_test_guard() -> std::sync::MutexGuard<'static, ()> {
+    use std::sync::{Mutex, PoisonError};
+
+    static KEYGEN: Mutex<()> = Mutex::new(());
+    KEYGEN.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 pub(super) type Cell = AssignedCell<Fp, Fp>;
 
 /// The byte length of the canonical encoding of a Pallas field element.
@@ -160,7 +182,9 @@ pub(super) const WORD_BYTES: usize = size_of::<u64>();
 pub(super) const FIELD_WORDS: usize = FIELD_BYTES / WORD_BYTES;
 pub(super) const WORD_BITS: usize = u64::BITS as usize;
 
-use crate::hardware_wallet::{KEY_BYTES, KEY_SWITCH_INPUTS, KEY_SWITCH_OUTPUTS};
+use crate::hardware_wallet::{
+    KEY_BYTES, KEY_SWITCH_INPUTS, KEY_SWITCH_OUTPUTS, ONE_TIME_RIVK_DOMAIN, OneTimeKeyId,
+};
 
 /// Circuit domain size for the BLAKE2b layout with one lane per note, for a JoinSplit
 /// of `inputs` and `outputs`. Using another size fails to compile. Only the smallest
@@ -208,6 +232,30 @@ pub(super) const BALANCE_ROW: usize = 0;
 /// The initial point and the blinding base of an Orchard Sinsemilla commitment domain.
 pub(super) fn commit_bases(domain: OrchardCommitDomains) -> (pallas::Affine, pallas::Affine) {
     (domain.hash_domain().Q(), domain.r().generator())
+}
+
+/// Work out what the circuit needs of each generator that it multiplies by
+/// a scalar, in the order that it comes to them: the spend authorization
+/// base, the blinding bases of the two commitments, and the nullifier base.
+///
+/// A key is built from a synthesis of the circuit, and nothing else of a
+/// key waits for the synthesis as its field side does. This is run on a
+/// thread of its own from the start of a key, so that the synthesis finds
+/// each generator worked out when it comes to it.
+#[cfg(feature = "multicore")]
+pub(super) fn prepare_fixed_bases() {
+    use crate::constants::fixed_bases::spend_auth_g;
+    // Every scalar is of a field of this many bits, or a few more that are
+    // in the same windows.
+    let bits = Scalar::NUM_BITS as usize;
+    for generator in [
+        spend_auth_g::generator(),
+        commit_bases(OrchardCommitDomains::CommitIvk).1,
+        commit_bases(OrchardCommitDomains::NoteCommit).1,
+        OrchardBaseFieldBases::NullifierK.generator(),
+    ] {
+        CompleteCurveConfig::prepare_multiply(generator, bits);
+    }
 }
 
 /// Region containing exactly the computed root's three 96-bit limbs.
@@ -460,7 +508,8 @@ pub(crate) struct InputNote {
     g_d: Value<pallas::Affine>,
     /// The path from the leaf of the note to the anchor of the rehashed tree.
     path: Option<RecoveryPath>,
-    /// The scope of the incoming viewing key that the address of the note is under.
+    /// The scope of the incoming viewing key that the address of the note is under, of the
+    /// two that [`viewing_keys`] derives.
     scope: Value<Scope>,
 }
 
@@ -563,27 +612,67 @@ pub(super) fn derive_keys<const N: usize>(
 }
 
 /// Derive `nk` as a field element, and the incoming viewing key of each scope.
+///
+/// A statement with `one_time` has a private bit that puts a one-time key of the account in
+/// the place of its internal key. It allows any [`OneTimeKeyId`], since every one-time
+/// `rivk` is a hash of `rivk_ext`, `ak` and `nk`.
 pub(super) fn viewing_keys<const N: usize, const M: usize>(
     config: &Config<N, M>,
     mut layouter: impl Layouter<Fp>,
     keys: &KeyWords,
+    one_time: Option<Value<Option<OneTimeKeyId>>>,
 ) -> Result<(Cell, [Cell; 2]), Error> {
     let Config {
         reduction, curve, ..
     } = config;
-    let randomness_hash = &config.input_hashes[1];
     let nk = reduction.base_from_words(layouter.namespace(|| "nk"), &keys.nk)?;
-    let internal_rivk = rivk_limbs(
-        randomness_hash,
-        reduction,
+    let mut digest = rivk_digest(
+        &config.input_hashes[1],
         layouter.namespace(|| "internal rivk"),
         INTERNAL_RIVK_DOMAIN,
         &keys.rivk,
         &keys.ak,
         &keys.nk,
+        &[],
     )?;
+    if let Some(one_time) = one_time {
+        // With more than two inputs, no other key hash uses this lane.
+        let one_time_digest = rivk_digest(
+            &config.input_hashes[N - 1],
+            layouter.namespace(|| "one-time rivk"),
+            ONE_TIME_RIVK_DOMAIN,
+            &keys.rivk,
+            &keys.ak,
+            &keys.nk,
+            &one_time
+                .map(|id| id.map_or([0; _], |id| id.0))
+                .transpose_array(),
+        )?;
+        let choice = layouter.assign_region(
+            || "one-time key choice",
+            |mut region| {
+                region.witness(
+                    || "one-time key choice",
+                    config.advices[0],
+                    0,
+                    || one_time.map(|key| Fp::from(u64::from(key.is_some()))),
+                )
+            },
+        )?;
+        // This checks that the choice is a bit. A payment of 5 notes has no rows for a
+        // second reduction, so it comes before the reduction.
+        digest = CheckedWord::select(
+            &config.payment.mux_chip(),
+            layouter.namespace(|| "select the second rivk"),
+            &choice,
+            &digest,
+            &one_time_digest,
+        )?;
+    }
+    let internal_rivk =
+        reduction.reduce::<Scalar>(layouter.namespace(|| "second rivk mod Fq"), &digest)?;
 
-    // `ivk = Commit^ivk_rivk(ak, nk)` for each scope, and neither may be zero. The two
+    // `ivk = Commit^ivk_rivk(ak, nk)` for each key, and neither may be zero. The two
     // commitments share the Sinsemilla hash of `ak` and `nk`.
     let ak_bits = reduction.limb_bits(layouter.namespace(|| "ak bits"), &keys.ak)?;
     let nk_bits = reduction.limb_bits(layouter.namespace(|| "nk bits"), &keys.nk)?;
@@ -830,7 +919,7 @@ impl<const N: usize, const BINARY_BLAKE2B: bool> Circuit<Fp>
         config.curve.load(&mut layouter)?;
         let sk = self.sk.as_ref().map(|sk| *sk.to_bytes());
         let keys = derive_keys(&config, layouter.namespace(|| "shared keys"), sk)?;
-        let (nk, ivks) = viewing_keys(&config, layouter.namespace(|| "viewing keys"), &keys)?;
+        let (nk, ivks) = viewing_keys(&config, layouter.namespace(|| "viewing keys"), &keys, None)?;
         join_split(&config, layouter, &nk, &ivks, &self.inputs, &self.outputs)
     }
 }

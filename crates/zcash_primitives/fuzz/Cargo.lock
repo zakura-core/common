@@ -1339,6 +1339,7 @@ name = "zakura-orchard"
 version = "8.0.0-alpha.10"
 dependencies = [
  "blake2b_simd",
+ "blake2s_simd",
  "corez",
  "getset",
  "hex",
@@ -1350,8 +1351,11 @@ dependencies = [
  "serde",
  "subtle",
  "tracing",
+ "zakura-hinoki",
+ "zakura-jubjub",
  "zakura-note-encryption",
  "zakura-orchard-legacy",
+ "zakura-sapling-crypto",
  "zcash_spec",
  "zeroize",
  "zip32",
@@ -1393,6 +1397,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "zakura-pq-model"
+version = "0.0.0"
+dependencies = [
+ "blake2b_simd",
+ "corez",
+ "zakura-note-encryption",
+ "zakura-orchard",
+ "zakura-primitives",
+ "zakura-protocol",
+ "zakura-transparent",
+ "zakura-zcash-script",
+]
+
+[[package]]
 name = "zakura-primitives"
 version = "8.0.0-alpha.10"
 dependencies = [
@@ -1429,6 +1447,7 @@ dependencies = [
  "zakura-address",
  "zakura-keys",
  "zakura-orchard",
+ "zakura-pq-model",
  "zakura-primitives",
  "zakura-protocol",
  "zakura-sapling-crypto",

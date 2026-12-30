@@ -242,7 +242,7 @@ impl BinaryMasks {
 pub(super) struct CommittedWitness {
     message: Vec<F>,
     oracle: Oracle,
-    mixer_seed: Seed,
+    masking_seed: Seed,
     binary_masks: Vec<F>,
 }
 
@@ -263,12 +263,12 @@ impl CommittedWitness {
         let binary_masks = mask_layout.sample()?;
         message.truncate(mask_layout.witness_words);
         message.extend_from_slice(&binary_masks);
-        let (message, mixer_seed) = policy.prepare_message(&message)?;
+        let (message, masking_seed) = policy.prepare_message(&message)?;
         let oracle = policy.initial_params().commit(&message, None);
         Some(Self {
             message,
             oracle,
-            mixer_seed,
+            masking_seed,
             binary_masks,
         })
     }
@@ -278,7 +278,7 @@ impl CommittedWitness {
     }
 
     pub(super) fn binding(&self, policy: &Policy) -> Binding {
-        policy.bind(self.root().0, &self.message, self.mixer_seed)
+        policy.bind(self.root().0, &self.message, self.masking_seed)
     }
 }
 
@@ -354,7 +354,11 @@ impl Opening<'_> {
         padded: &Packed,
         committed: &CommittedWitness,
     ) -> Result<PairedProof, &'static str> {
+        #[cfg(feature = "std")]
+        let trace = std::env::var_os("HALO2_FULL_BITZ_TRACE").is_some();
         let mut reduction = self.exchange(FP64_REDUCTION_DOMAIN, Wire::new());
+        #[cfg(feature = "std")]
+        reduction.transcript.track_nonce_search(trace);
         let arithmetic = bitz::reduce(
             &mut reduction,
             layout,
@@ -366,12 +370,18 @@ impl Opening<'_> {
             }),
         )
         .ok_or("masked fp64 bridge failed")?;
+        #[cfg(feature = "std")]
+        reduction.transcript.report_nonce_search("bitz");
         let reduction = reduction.into_bytes();
         let mut opening = self.exchange("Halo2 BitZ ring switch v1", Wire::new());
+        #[cfg(feature = "std")]
+        opening.transcript.track_nonce_search(trace);
         opening.transcript.absorb_slice(&reduction);
         let binary = self
             .masked_binary_claim(&mut opening, Some(&committed.binary_masks))
             .ok_or("masked binary gate sumcheck failed")?;
+        #[cfg(feature = "std")]
+        opening.transcript.report_nonce_search("binary_claim");
         let claim = batch(&mut opening, arithmetic, binary);
         // The trace test is the first check that reads the binary claim. An
         // honest prover fails it when the claim is false, which a binary gate
@@ -384,6 +394,8 @@ impl Opening<'_> {
             Some((padded, &committed.binary_masks)),
         )
         .ok_or("ring switch failed, as when a binary gate or cell binding does not hold")?;
+        #[cfg(feature = "std")]
+        opening.transcript.report_nonce_search("ring_switch");
         let claim = PackedClaim {
             root: self.root.0,
             binding: self.binding,

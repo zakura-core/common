@@ -22,7 +22,6 @@ use super::{
 const WORD_BITS: usize = u64::BITS as usize;
 const BLOCK_BITS: usize = BLOCK_BYTES * u8::BITS as usize;
 
-#[cfg(feature = "unstable-hinoki-temporary-products")]
 #[path = "blake2b_temporary.rs"]
 pub mod temporary;
 
@@ -82,7 +81,8 @@ fn hash_in(
     let mut h = hash_blocks(circuit, initial, 0, message, layout)?;
     // The last compression of a committed layout committed the digest already, and
     // in its own block. Committing it again would put a copy in the block after.
-    if !matches!(layout, CompressionLayout::Committed) {
+    // One with temporary carries committed it too.
+    if !layout.commits_digest() {
         for word in &mut h {
             *word = commit_word(circuit, word.clone())?;
         }
@@ -241,28 +241,179 @@ pub fn hash_256s_node_at(
     [left, right]: [&[BinaryWire]; 2],
     has_right: &BinaryWire,
 ) -> Result<[[BinaryWire; 32]; 8], &'static str> {
-    const CHILD_BITS: usize = BLOCK_WORDS * 32 / 2;
-    if left.len() != CHILD_BITS || right.len() != CHILD_BITS {
-        return Err("a BLAKE2s tree node has 32-byte children");
-    }
-    for wire in left.iter().chain(right).chain([has_right]) {
-        circuit.validate(wire)?;
-    }
-    let mut h = domain.initial_state(circuit, position)?;
-    // Give the layer byte and position fixed slots so all levels share rounds.
-    for bit in &mut h[4][..u8::BITS as usize] {
-        *bit = circuit.assign(core::mem::take(bit), None)?;
-    }
-    h[5] = commit_word(circuit, h[5].clone())?;
-    compress(
-        circuit,
-        &mut h,
-        &[left, right].concat(),
-        CHILD_BITS / u8::BITS as usize,
-        true,
-        CompressionLayout::Recovery(has_right),
+    PreparedNode::new(circuit, domain, position, [left, right], has_right)?.compress(circuit)
+}
+
+/// Route a BLAKE2s authentication path one level toward the root.
+///
+/// Pass the position with this and all lower direction bits cleared.
+/// Allocates the sibling's presence flag and then its digest, in
+/// least-significant-bit-first order within each byte. If the incoming
+/// digest is the right child, both children are hashed regardless of the
+/// presence flag. Otherwise a missing sibling leaves only the left child.
+///
+/// Preparation can be copied at the same domain and layer. Compression
+/// can be reused across layers.
+///
+/// The prepared state is internal to the gadget.
+///
+/// ```compile_fail
+/// use halo2_gadgets::utilities::hinoki::blake2b::binary::PreparedNode;
+/// ```
+///
+/// # Errors
+/// Returns an error for foreign wires or a full builder.
+pub fn hash_256s_path_level(
+    circuit: &mut BinaryCircuitBuilder,
+    domain: TreeDomain,
+    position: &[BinaryWire; 32],
+    direction: &BinaryWire,
+    digest: &[[BinaryWire; 32]; DIGEST_WORDS],
+) -> Result<[[BinaryWire; 32]; DIGEST_WORDS], &'static str> {
+    let (words, _) = domain.personalization.as_chunks::<{ size_of::<u32>() }>();
+    let [low, high] = words else {
+        unreachable!("BLAKE2s personalization occupies two words");
+    };
+    let parameters = [
+        usize::from(domain.layer),
+        u32::from_le_bytes(*low) as usize,
+        u32::from_le_bytes(*high) as usize,
+    ];
+    let inputs = [
+        digest.as_flattened(),
+        &position[..],
+        core::slice::from_ref(direction),
+    ];
+    let mut wires = alloc::vec![BinaryWire::default(); PreparedNode::WIRES];
+    circuit.repeated_block_with_inputs(&parameters, &inputs, &mut wires, prepare_path_level)?;
+    PreparedNode::from_wires(wires).compress(circuit)
+}
+
+const BLAKE2S_CHILD_BITS: usize = DIGEST_WORDS * u32::BITS as usize;
+
+/// Prepare the node from the level's inputs and allocate its sibling.
+fn prepare_path_level(
+    circuit: &mut BinaryCircuitBuilder,
+    parameters: &[usize],
+    inputs: &[&[BinaryWire]],
+    outputs: &mut [BinaryWire],
+) -> Result<(), &'static str> {
+    #[cfg(test)]
+    PATH_LEVEL_PREPARATIONS.with(|count| count.set(count.get() + 1));
+    let (&[layer, low, high], &[digest, position, [direction]]) = (parameters, inputs) else {
+        unreachable!("a path level has its domain, digest, position and direction");
+    };
+    let mut personalization = [0; 8];
+    let (words, _) = personalization.as_chunks_mut::<{ size_of::<u32>() }>();
+    words[0] = (low as u32).to_le_bytes();
+    words[1] = (high as u32).to_le_bytes();
+    let domain = TreeDomain {
+        personalization,
+        layer: layer as u8,
+    };
+    let position = position.try_into().expect("a position is one word");
+    let present = circuit.input()?;
+    // A right child always uses the full block: direction OR present.
+    let full = circuit.assign(
+        direction.clone().xor(&present)?,
+        Some([direction.clone(), present]),
     )?;
-    Ok(h)
+    let mut children = Vec::with_capacity(2 * BLAKE2S_CHILD_BITS);
+    for _ in 0..BLAKE2S_CHILD_BITS {
+        children.push(circuit.input()?);
+    }
+    for (i, digest) in digest.iter().enumerate() {
+        let sibling = &children[i];
+        let difference = digest.clone().xor(sibling)?;
+        let swap = circuit.assign(BinaryWire::default(), Some([difference, direction.clone()]))?;
+        let left = digest.clone().xor(&swap)?;
+        let right = sibling.clone().xor(&swap)?;
+        children[i] = left;
+        children.push(right);
+    }
+    let (left, right) = children.split_at(BLAKE2S_CHILD_BITS);
+    let node = PreparedNode::new(circuit, domain, position, [left, right], &full)?;
+    for (output, wire) in outputs
+        .iter_mut()
+        .zip(node.block.into_iter().chain(node.state))
+    {
+        *output = wire;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+std::thread_local! {
+    static PATH_LEVEL_PREPARATIONS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+}
+
+/// The wires read by the compression at the end of a tree node.
+struct PreparedNode {
+    block: Vec<BinaryWire>,
+    state: Vec<BinaryWire>,
+}
+
+impl PreparedNode {
+    const WIRES: usize = 2 * BLOCK_WORDS * u32::BITS as usize;
+
+    fn new(
+        circuit: &mut BinaryCircuitBuilder,
+        domain: TreeDomain,
+        position: &[BinaryWire; 32],
+        [left, right]: [&[BinaryWire]; 2],
+        has_right: &BinaryWire,
+    ) -> Result<Self, &'static str> {
+        if left.len() != BLAKE2S_CHILD_BITS || right.len() != BLAKE2S_CHILD_BITS {
+            return Err("a BLAKE2s tree node has 32-byte children");
+        }
+        for wire in left.iter().chain(right).chain([has_right]) {
+            circuit.validate(wire)?;
+        }
+        let mut h = domain.initial_state(circuit, position)?;
+        // Give the layer byte and position fixed slots so all levels share rounds.
+        for bit in &mut h[4][..u8::BITS as usize] {
+            *bit = circuit.assign(core::mem::take(bit), None)?;
+        }
+        h[5] = commit_word(circuit, h[5].clone())?;
+        let (block, state, words) = prepare(
+            circuit,
+            &mut h,
+            &[left, right].concat(),
+            BLAKE2S_CHILD_BITS / u8::BITS as usize,
+            true,
+            CompressionLayout::Recovery(has_right),
+        )?;
+        debug_assert_eq!(words, BLOCK_WORDS);
+        Ok(Self { block, state })
+    }
+
+    /// Reassemble the wires returned by the gadget's preparation block.
+    fn from_wires(mut block: Vec<BinaryWire>) -> Self {
+        debug_assert_eq!(block.len(), Self::WIRES);
+        let state = block.split_off(Self::WIRES / 2);
+        Self { block, state }
+    }
+
+    /// Compress the node, and return its digest as [`hash_256s_node_at`]
+    /// does.
+    ///
+    /// # Errors
+    ///
+    /// Rejects foreign wires or a full builder.
+    fn compress(
+        self,
+        circuit: &mut BinaryCircuitBuilder,
+    ) -> Result<[[BinaryWire; 32]; 8], &'static str> {
+        let Self { block, state } = self;
+        let mut h: State<32> =
+            core::array::from_fn(|word| core::array::from_fn(|bit| state[word * 32 + bit].clone()));
+        let layout = CompressionLayout::Committed;
+        // The gates before the compression are not part of the block that
+        // repeats.
+        circuit.projection_boundary();
+        compress_prepared(circuit, &mut h, &block, &state, BLOCK_WORDS, true, layout)?;
+        Ok(h)
+    }
 }
 
 type State<const W: usize = WORD_BITS> = [Word<W>; DIGEST_WORDS];
@@ -366,8 +517,18 @@ enum CompressionLayout<'a> {
     /// after each compression but not before the first. A later block then
     /// reads these compressions only through committed slots.
     Committed,
-    #[cfg(feature = "unstable-hinoki-temporary-products")]
     Temporary(temporary::Block<'a>),
+}
+
+impl CompressionLayout<'_> {
+    /// Whether the last compression of a hash in this layout commits every bit
+    /// of the digest.
+    fn commits_digest(self) -> bool {
+        matches!(
+            self,
+            Self::Committed | Self::Temporary(temporary::Block::Full)
+        )
+    }
 }
 
 fn hash_blocks<const W: usize>(
@@ -409,9 +570,35 @@ fn compress<const W: usize>(
     last: bool,
     layout: CompressionLayout<'_>,
 ) -> Result<(), &'static str> {
-    let mut block: [Word<W>; BLOCK_WORDS] = array::from_fn(|word| {
-        array::from_fn(|bit| bits.get(word * W + bit).cloned().unwrap_or_default())
-    });
+    let (block, state, words) = prepare(circuit, h, bits, count, last, layout)?;
+    if matches!(layout, CompressionLayout::Recovery(_)) {
+        circuit.projection_boundary();
+    }
+    compress_prepared(circuit, h, &block, &state, words, last, layout)
+}
+
+/// The message block and the state that the compression of `bits` reads,
+/// and how many words of the block it mixes, with the gates that `layout`
+/// puts before the compression. The block of
+/// [`CompressionLayout::Recovery`] is left open.
+#[allow(clippy::type_complexity)]
+fn prepare<const W: usize>(
+    circuit: &mut BinaryCircuitBuilder,
+    h: &mut State<W>,
+    bits: &[BinaryWire],
+    count: usize,
+    last: bool,
+    layout: CompressionLayout<'_>,
+) -> Result<(Vec<BinaryWire>, Vec<BinaryWire>, usize), &'static str> {
+    // The message and the state are each written once, where they stay: a
+    // wire is too large to build somewhere else and then move a word, and
+    // again a block, at a time.
+    let mut block_wires = Vec::with_capacity(BLOCK_WORDS * W);
+    block_wires.extend_from_slice(bits.get(..BLOCK_WORDS * W).unwrap_or(bits));
+    block_wires.resize(BLOCK_WORDS * W, BinaryWire::default());
+    let block: &mut [Word<W>; BLOCK_WORDS] = (block_wires.as_chunks_mut::<W>().0)
+        .try_into()
+        .expect("the block has sixteen words");
     let iv = if W == 32 {
         let mut iv = IV_S;
         iv[COUNTER_WORD] ^= count as u32;
@@ -423,13 +610,14 @@ fn compress<const W: usize>(
     } else {
         compression_iv(count, last)
     };
-    let mut state: [Word<W>; BLOCK_WORDS] = array::from_fn(|i| {
-        if i < DIGEST_WORDS {
-            h[i].clone()
-        } else {
-            constant_word(iv[i - DIGEST_WORDS])
-        }
-    });
+    let mut state_wires = Vec::with_capacity(BLOCK_WORDS * W);
+    state_wires.extend_from_slice(h.as_flattened());
+    for word in iv {
+        state_wires.extend((0..W).map(|bit| BinaryWire::constant(word >> bit & 1 != 0)));
+    }
+    let state: &mut [Word<W>; BLOCK_WORDS] = (state_wires.as_chunks_mut::<W>().0)
+        .try_into()
+        .expect("the state has sixteen words");
     let words = match layout {
         CompressionLayout::Recovery(full) => {
             // Ironwood leaves always include rho. Reuse its wires directly when
@@ -444,7 +632,6 @@ fn compress<const W: usize>(
             for bit in &mut counter[5..=6] {
                 *bit = circuit.assign(bit.clone().xor(full)?, None)?;
             }
-            circuit.projection_boundary();
             BLOCK_WORDS
         }
         CompressionLayout::Aligned if bits.len() == BLOCK_WORDS * W => {
@@ -457,25 +644,36 @@ fn compress<const W: usize>(
             circuit.projection_boundary();
             BLOCK_WORDS
         }
-        #[cfg(feature = "unstable-hinoki-temporary-products")]
-        CompressionLayout::Temporary(plan) => {
-            plan.prepare(circuit, &mut block, &mut state, h, bits.len())?
-        }
+        CompressionLayout::Temporary(plan) => plan.prepare(circuit, block, state, h, bits.len())?,
         _ => BLOCK_WORDS,
     };
+    Ok((block_wires, state_wires, words))
+}
+
+/// Compress the message `block`, of which `words` words are mixed, from
+/// the chaining value `h` and `state`, as [`prepare`] left them, and put
+/// the next chaining value in `h`.
+fn compress_prepared<const W: usize>(
+    circuit: &mut BinaryCircuitBuilder,
+    h: &mut State<W>,
+    block: &[BinaryWire],
+    state: &[BinaryWire],
+    words: usize,
+    last: bool,
+    layout: CompressionLayout<'_>,
+) -> Result<(), &'static str> {
     let all = DIGEST_WORDS * W;
     let [derived, committed, temporary] = match layout {
         CompressionLayout::Standard => [0; 3],
         // Keep intermediate bits as one expression when chaining blocks.
         CompressionLayout::Chained if !last => [1, 0, 0],
-        #[cfg(feature = "unstable-hinoki-temporary-products")]
         CompressionLayout::Temporary(plan) => [0, plan.committed_bits(all), 1],
         _ => [0, all, 0],
     };
     let parameters = [derived, committed, temporary];
-    let inputs = [&block[..words], &h[..], &state[..]].map(<[Word<W>]>::as_flattened);
-    let mut next = array::from_fn(|_| constant_word(0));
-    let outputs = next.as_flattened_mut();
+    let inputs = [&block[..words * W], h.as_flattened(), state];
+    let mut next = vec![BinaryWire::constant(false); DIGEST_WORDS * W];
+    let outputs = &mut next[..];
     let standard = matches!(layout, CompressionLayout::Standard);
     if standard && !circuit.compression_blocks() {
         mix_and_feed_forward::<W>(circuit, &parameters, &inputs, outputs)?;
@@ -487,7 +685,8 @@ fn compress<const W: usize>(
         }
         circuit.repeated_block(&parameters, &inputs, outputs, compression_body(W))?;
     }
-    *h = next;
+    // The next chaining value takes the place of this one, a bit at a time.
+    h.as_flattened_mut().swap_with_slice(&mut next);
     Ok(())
 }
 
@@ -543,7 +742,6 @@ fn mix<const W: usize>(
         return Err("a mix takes four words of the state");
     };
     let mixing = match kind {
-        #[cfg(feature = "unstable-hinoki-temporary-products")]
         TEMPORARY_MIX | LAST_TEMPORARY_MIX => Mixing::Temporary {
             final_use: kind == LAST_TEMPORARY_MIX,
         },
@@ -557,8 +755,9 @@ fn mix<const W: usize>(
     let mut state = [a.clone(), b.clone(), c.clone(), d.clone()];
     let message = [word::<W>(first), word::<W>(second)];
     mixing.mix(circuit, &mut state, [0, 1, 2, 3], message, rotations)?;
-    for (output, bit) in outputs.iter_mut().zip(state.into_iter().flatten()) {
-        *output = bit;
+    // Each word is exchanged with what its output held, a word at a time.
+    for (output, word) in outputs.as_chunks_mut::<W>().0.iter_mut().zip(&mut state) {
+        core::mem::swap(output, word);
     }
     Ok(())
 }
@@ -582,9 +781,9 @@ fn mix_and_feed_forward<const W: usize>(
     // A standard mix differs from the one before it in its wires and in
     // little else, so each kind of mix is built once and then repeated.
     // A mix that may get a word addition is not, since a part that gets
-    // one is built every time. With temporary products the words of the
-    // state keep the sums they are, which gain wires with every mix, so no
-    // two mixes are alike.
+    // one is built every time. With temporary products a mix is repeated
+    // too: the word it keeps XORing is named, so its inputs have the forms
+    // that an earlier mix of its place had.
     let mut mixed = vec![BinaryWire::default(); MIX_COLUMNS[0].len() * W];
     for round in 0..rounds {
         let order = SIGMA[round % SIGMA.len()];
@@ -600,13 +799,15 @@ fn mix_and_feed_forward<const W: usize>(
             let message = pair.map(|i| block.get(i).map_or(&[][..], |word| &word[..]));
             let [a, b, c, d] = positions.map(|word| &state[word][..]);
             let inputs = [a, b, c, d, message[0], message[1]];
-            if mixing == STANDARD_MIX && circuit.word_additions_left() == [0; 2] {
+            if mixing != STANDARD_MIX || circuit.word_additions_left() == [0; 2] {
                 circuit.repeated_part(&[mixing], &inputs, &mut mixed, mix::<W>)?;
             } else {
                 mix::<W>(circuit, &[mixing], &inputs, &mut mixed)?;
             }
+            // A word is exchanged with the one it replaces, which the next
+            // mix overwrites: that moves it whole and drops nothing.
             for (word, bits) in positions.into_iter().zip(mixed.as_chunks_mut::<W>().0) {
-                state[word] = array::from_fn(|bit| core::mem::take(&mut bits[bit]));
+                core::mem::swap(&mut state[word], bits);
             }
         }
     }
@@ -681,6 +882,22 @@ impl CapturedHash {
     pub fn bind_grouped(&self, circuit: &mut BinaryCircuitBuilder) -> Result<(), &'static str> {
         self.bind_in(circuit, CompressionLayout::Committed)
             .map(drop)
+    }
+
+    /// Bind the hash as in [`Self::bind`], with temporary carries in its additions,
+    /// as [`temporary::hash`] has them.
+    ///
+    /// The hash checks the same relation over the same inputs and cells. Every
+    /// second carry of an addition is a temporary product, which takes no committed
+    /// bit, and each compression is a block that reads committed slots only. It
+    /// takes no word addition. The key digest and the proofs differ from those of
+    /// [`Self::bind`].
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`Self::bind`].
+    pub fn bind_temporary(&self, circuit: &mut BinaryCircuitBuilder) -> Result<(), &'static str> {
+        self.bind_in(circuit, temporary::FULL).map(drop)
     }
 
     /// The cells that [`Self::bind`] binds, each with the number of bits
@@ -1285,6 +1502,141 @@ mod capture_tests {
         }
     }
 
+    /// The hashes with temporary carries are the hashes of [`CapturedHash::bind`]:
+    /// of the captured preimages, under their personalization, to the captured
+    /// digests. The lengths are those of the PRFexpand calls of a payment, and
+    /// those on both sides of the end of a block.
+    #[test]
+    fn hashes_with_temporary_carries_bind_the_captured_preimages_and_digests() {
+        // Messages of two blocks take more rows than the other tests have.
+        const ROW_LOG: u32 = 13;
+        const LENGTHS: [usize; 8] = [
+            33,
+            65,
+            65,
+            97,
+            BLOCK_BYTES - 1,
+            BLOCK_BYTES,
+            BLOCK_BYTES + 1,
+            169,
+        ];
+        let message = |call: usize| -> Vec<u8> {
+            (0..LENGTHS[call])
+                .map(|byte| (byte as u8).wrapping_mul(call as u8 + 3) ^ 0x5a)
+                .collect()
+        };
+        let honest = Captured {
+            regions: vec![(0, (0..LENGTHS.len()).map(message).collect())],
+            forged: None,
+        };
+        let (lanes, _) = Captured::configure(&mut ConstraintSystem::default());
+        let capture = lanes[0].binary_capture().unwrap();
+        let hashes = CapturedHashes::from_circuit(ROW_LOG, &honest, capture).unwrap();
+        let lengths: Vec<_> = hashes.iter().map(CapturedHash::message_bytes).collect();
+        assert_eq!(lengths, LENGTHS);
+        let temporary = |hashes: &[CapturedHash]| {
+            let mut builder = BinaryCircuitBuilder::new()
+                .with_constant_folding()
+                .require_aligned_projection();
+            for hash in hashes {
+                hash.bind_temporary(&mut builder).unwrap();
+            }
+            builder.build().unwrap()
+        };
+        let key_of = |hashes: &[CapturedHash]| {
+            HinokiKey::from_circuit_with_separated_binary(
+                ROW_LOG,
+                &honest,
+                DOMAIN,
+                InstanceShape::new([vec![InstanceValue::Field; honest.instance().len()]]),
+                temporary(hashes),
+                PROFILE,
+            )
+        };
+        let binary = temporary(&hashes);
+        // The inputs are the bits of the preimages and the cells are the captured
+        // ones, as they are for `bind`, in fewer bits.
+        let plain = bind(&hashes);
+        assert_eq!(binary.input_count(), honest.inputs().len());
+        assert_eq!(binary.input_count(), plain.input_count());
+        let cells = |circuit: &BinaryCircuit| {
+            let mut cells: Vec<_> = circuit.bindings().collect();
+            cells.sort_unstable();
+            cells
+        };
+        assert_eq!(cells(&binary), cells(&plain));
+        let key = key_of(&hashes).unwrap();
+        // The claimed digests are those of the native hash.
+        assert!(accepts(&key, &honest, &honest.inputs()));
+
+        // This relation alone accepts any digest, so only the binding can reject one.
+        let forge = |call: usize, digest| {
+            let forged = Captured {
+                forged: Some((call, digest)),
+                ..honest.clone()
+            };
+            MockProver::run(ROW_LOG, &forged, vec![forged.instance()])
+                .unwrap()
+                .assert_satisfied();
+            forged
+        };
+        for call in 0..LENGTHS.len() {
+            // A digest that differs from the hash in one bit of one word.
+            let mut digest = digest_words(&message(call));
+            digest[call % DIGEST_WORDS] ^= 1 << (9 * call);
+            let forged = forge(call, digest);
+            assert!(!accepts(&key, &forged, &honest.inputs()), "call {call}");
+            // The hash of a preimage that differs from the captured one in its
+            // first byte, in its last, or on either side of the end of a block.
+            let last = LENGTHS[call] - 1;
+            for byte in [0, BLOCK_BYTES - 1, BLOCK_BYTES, last] {
+                if byte > last {
+                    continue;
+                }
+                let mut other = message(call);
+                other[byte] ^= 0x10;
+                let forged = forge(call, digest_words(&other));
+                let mut given: Vec<_> = honest.messages().cloned().collect();
+                given[call] = other;
+                // The prover may give the binary circuit either preimage.
+                for inputs in [honest.inputs(), binary_inputs(&given)] {
+                    assert!(!accepts(&key, &forged, &inputs), "call {call} byte {byte}");
+                }
+            }
+        }
+        // Two calls of one length have the same gates. Each still hashes its own cells.
+        assert_eq!(LENGTHS[1], LENGTHS[2]);
+        let mut exchanged: Vec<_> = honest.messages().cloned().collect();
+        exchanged.swap(1, 2);
+        assert!(!accepts(&key, &honest, &binary_inputs(&exchanged)));
+        // A hash bound to other cells is not the hash that the field circuit claims.
+        let misbind: [fn(&mut CapturedHash); 2] = [
+            |hash| hash.digest.swap(0, 1),
+            |hash| hash.preimage.swap(0, 1),
+        ];
+        for (case, misbind) in misbind.into_iter().enumerate() {
+            for call in [0, LENGTHS.len() - 1] {
+                let mut misbound = hashes.clone();
+                misbind(&mut misbound[call]);
+                let key = key_of(&misbound).unwrap();
+                assert!(
+                    !accepts(&key, &honest, &honest.inputs()),
+                    "case {case} call {call}"
+                );
+            }
+        }
+        // The cells carry the personalization that the field circuit hashed under.
+        // A hash under another has no key.
+        for call in [0, LENGTHS.len() - 1] {
+            let mut other = hashes.clone();
+            other[call].personalization[PERSONALIZATION_BYTES - 1] ^= 1;
+            assert_eq!(
+                key_of(&other).err().unwrap(),
+                "binary binding context differs from the configured advice column"
+            );
+        }
+    }
+
     #[test]
     fn binding_can_return_the_message_inputs_in_bit_order() {
         let circuit = Captured {
@@ -1594,7 +1946,7 @@ mod tests {
     fn tree_nodes_require_two_digest_sized_inputs() {
         let mut builder = BinaryCircuitBuilder::new();
         let position = constant_word(0);
-        let child_bits = BLOCK_WORDS * 32 / 2;
+        let child_bits = BLAKE2S_CHILD_BITS;
         let child = alloc::vec![BinaryWire::default(); child_bits];
         for len in [0, child_bits - 1, child_bits + 1] {
             let other = alloc::vec![BinaryWire::default(); len];
@@ -1704,6 +2056,86 @@ mod tests {
                 },
             );
             assert_eq!(actual, message_bits(&expected).collect::<Vec<_>>());
+        }
+    }
+
+    #[test]
+    fn copied_and_fresh_path_levels_match_native_roots() {
+        const DIGEST_BYTES: usize = BLAKE2S_CHILD_BITS / u8::BITS as usize;
+        const PERSONALIZATION: [u8; 8] = *b"testTree";
+
+        let cases = [
+            (PERSONALIZATION, [3, 4], 0x8123_4560u32, [false, true], 2),
+            (PERSONALIZATION, [3, 4], 0x1234_5671, [false, false], 0),
+            (*b"bestTree", [3, 4], 0x2345_6782, [true, false], 2),
+            (*b"testNode", [3, 4], 0x3456_7893, [true, true], 2),
+            (PERSONALIZATION, [5, 4], 0x4567_89a0, [true, false], 1),
+        ];
+        let mut builder = BinaryCircuitBuilder::new().with_constant_folding();
+        let mut inputs = Vec::new();
+        let mut roots = Vec::new();
+        for (case, (personalization, layers, position, flags, builds)) in
+            cases.into_iter().enumerate()
+        {
+            PATH_LEVEL_PREPARATIONS.with(|count| count.set(0));
+            let mut expected = array::from_fn::<_, DIGEST_BYTES, _>(|i| (i + case) as u8);
+            inputs.extend(message_bits(&expected));
+            let mut digest = array::from_fn(|_| array::from_fn(|_| builder.input().unwrap()));
+            let mut address: Word<32> = array::from_fn(|_| builder.input().unwrap());
+            inputs.extend((0..u32::BITS).map(|bit| position >> bit & 1 == 1));
+
+            let mut node_position = position;
+            for (depth, (layer, present)) in layers.into_iter().zip(flags).enumerate() {
+                let direction = core::mem::take(&mut address[depth]);
+                let domain = TreeDomain {
+                    personalization,
+                    layer,
+                };
+                digest = hash_256s_path_level(&mut builder, domain, &address, &direction, &digest)
+                    .unwrap();
+
+                let sibling =
+                    array::from_fn::<_, DIGEST_BYTES, _>(|i| u8::MAX - (i + case + depth) as u8);
+                inputs.push(present);
+                inputs.extend(message_bits(&sibling));
+
+                let mask = 1 << depth;
+                let right = node_position & mask != 0;
+                node_position &= !mask;
+                let mut salt = [0; blake2s_simd::SALTBYTES];
+                let (height, start) = salt.split_at_mut(size_of::<u32>());
+                height.copy_from_slice(&u32::from(layer).to_le_bytes());
+                start.copy_from_slice(&node_position.to_le_bytes());
+                let mut state = blake2s_simd::Params::new()
+                    .personal(&personalization)
+                    .salt(&salt)
+                    .to_state();
+                if right {
+                    state.update(&sibling).update(&expected);
+                } else {
+                    state.update(&expected);
+                    if present {
+                        state.update(&sibling);
+                    }
+                }
+                expected.copy_from_slice(state.finalize().as_bytes());
+            }
+            assert_eq!(
+                PATH_LEVEL_PREPARATIONS.with(core::cell::Cell::get),
+                builds,
+                "preparation callbacks for path {case}",
+            );
+            let slots = digest.map(|word| word.map(|bit| builder.wire_index(&bit).unwrap()));
+            roots.push((slots, expected));
+        }
+        let bits = builder.build().unwrap().evaluate(&inputs).unwrap();
+        for (case, (slots, expected)) in roots.into_iter().enumerate() {
+            let actual: Vec<_> = slots.into_iter().flatten().map(|slot| bits[slot]).collect();
+            assert_eq!(
+                actual,
+                message_bits(&expected).collect::<Vec<_>>(),
+                "path {case}"
+            );
         }
     }
 

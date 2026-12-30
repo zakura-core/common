@@ -4,9 +4,12 @@ use crate::transaction::{
     sighash_v7::{SpentOutputs, pq_shielded_digest},
     v7::{BundleId, PqTxOut},
 };
-use orchard::circuit::{
-    KeySwitchAuthKey, KeySwitchOrchardKey, KeySwitchValidityKey, SaplingRecoveryKey,
-    ironwood_joinsplit::BonsaiJoinSplitVerifier,
+use orchard::{
+    PreQuantumSpendLimit,
+    circuit::{
+        KeySwitchAuthKey, KeySwitchOrchardKey, KeySwitchValidityKey, SaplingRecoveryKey,
+        ironwood_joinsplit::BonsaiJoinSplitVerifier,
+    },
 };
 use transparent::bundle::TxOut;
 
@@ -20,9 +23,13 @@ pub enum Verifier<'a> {
         /// The final root of the network's Sapling recovery tree. The Sapling proof holds
         /// for whatever tree its maker built, so a withdrawal that names another root fails.
         frozen_root: [u8; 32],
+        /// The limit that consensus sets for the withdrawal. The transaction does not carry
+        /// it, and its proof holds for the one that its maker used, so a withdrawal made
+        /// under another limit fails.
+        pre_quantum_spend_limit: PreQuantumSpendLimit,
     },
-    /// An Ironwood payment signed with a Bonsai key. Verification requires a key for
-    /// each JoinSplit size in the payment.
+    /// An Ironwood payment, authorized by a spending key or a Bonsai signature. Verification
+    /// requires a key for each JoinSplit size in the payment.
     IronwoodPayment {
         /// For JoinSplits with two inputs.
         two: Option<&'a BonsaiJoinSplitVerifier<2>>,
@@ -47,7 +54,7 @@ impl Transaction {
     }
 
     /// Verify all proofs against the same transaction. A Sapling withdrawal must also
-    /// name the frozen root that `keys` carries.
+    /// name the frozen root that `keys` carries, and hold under its spend limit.
     ///
     /// The caller checks the rest against chain state: activation, expiry, fee policy,
     /// that any Ironwood anchor is a root of the Ironwood recovery tree, that a key
@@ -65,11 +72,13 @@ impl Transaction {
     /// Verify the proofs as [`Self::verify_pq_shielded`] does, for a transaction that can have
     /// transparent inputs. The caller looks up the coins that they spend, and supplies those
     /// of the legacy inputs and those of the post-quantum inputs in input order. Returns
-    /// false if either list does not have one coin for each input.
+    /// false if either list does not have one coin for each input, or if the transparent
+    /// value pool delta is not the value of these coins less that of the outputs. The
+    /// proofs sign the delta and the coins as separate values, so without this a signer
+    /// could state a delta that its coins do not fund, and its notes would hold the rest.
     ///
-    /// This does not verify the inputs' scripts, or that the transparent value pool delta is
-    /// the value of these coins less that of the outputs. The caller checks both, as in any
-    /// other v7 transaction.
+    /// This does not verify the inputs' scripts. The caller checks them, as in any other
+    /// v7 transaction.
     pub fn verify_pq_shielded_with_coins(
         &self,
         keys: Verifier<'_>,
@@ -79,6 +88,12 @@ impl Transaction {
         let Ok(spent) = SpentOutputs::from_previous(self, transparent_coins, pq_coins) else {
             return false;
         };
+        if self
+            .check_transparent_delta(transparent_coins, pq_coins)
+            .is_err()
+        {
+            return false;
+        }
         let joinsplit_sighash =
             pq_shielded_digest(BundleId::IRONWOOD_JOINSPLIT, self.txid(), &spent);
         self.verify_pq_shielded_digest(keys, joinsplit_sighash)
@@ -95,8 +110,9 @@ impl Transaction {
                 Verifier::SaplingWithdrawal {
                     sapling,
                     frozen_root,
+                    pre_quantum_spend_limit,
                 },
-            ) => withdrawal.verify(self.txid(), sapling, frozen_root),
+            ) => withdrawal.verify(self.txid(), sapling, frozen_root, pre_quantum_spend_limit),
             (
                 Some(Operation::KeySwitch { ironwood, orchard }),
                 Verifier::KeySwitch {

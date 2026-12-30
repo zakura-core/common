@@ -10,6 +10,7 @@ use alloc::vec::Vec;
 use core::{borrow::Borrow, marker::PhantomData};
 
 use super::rigidity::{self, Witness};
+use crate::utilities::cond_swap::{CondSwapChip, CondSwapInstructions};
 use bitvec::view::BitViewSized;
 use ff::{Field, FieldBits, PrimeField, PrimeFieldBits};
 use halo2_proofs::{
@@ -47,6 +48,29 @@ impl core::ops::Deref for CheckedBit {
 #[derive(Clone, Debug)]
 pub struct CheckedWord(pub(crate) Cell);
 
+impl CheckedWord {
+    /// Select each word of `left` when the bit `choice` is clear and of `right` when it is
+    /// set. One bit selects every word, so the result is one of the two.
+    pub fn select<const WORDS: usize>(
+        chip: &CondSwapChip<pallas::Base>,
+        mut layouter: impl Layouter<pallas::Base>,
+        choice: &Cell,
+        left: &[Self; WORDS],
+        right: &[Self; WORDS],
+    ) -> Result<[Self; WORDS], Error> {
+        let mut words = left.clone();
+        for (word, right) in words.iter_mut().zip(right) {
+            word.0 = chip.mux(
+                &mut layouter,
+                choice.clone(),
+                word.0.clone(),
+                right.0.clone(),
+            )?;
+        }
+        Ok(words)
+    }
+}
+
 impl core::ops::Deref for CheckedWord {
     type Target = Cell;
 
@@ -79,6 +103,18 @@ impl<F> CanonicalWords<F> {
             words,
             field: PhantomData,
         }
+    }
+
+    /// Select `left` when the bit `choice` is clear and `right` when it is set. One bit
+    /// selects every limb, so the result is one of the two canonical integers.
+    pub fn select(
+        chip: &CondSwapChip<pallas::Base>,
+        layouter: impl Layouter<pallas::Base>,
+        choice: &AssignedCell<pallas::Base, pallas::Base>,
+        left: &Self,
+        right: &Self,
+    ) -> Result<Self, Error> {
+        CheckedWord::select(chip, layouter, choice, &left.words, &right.words).map(Self::new)
     }
 }
 
@@ -418,7 +454,7 @@ impl ReductionConfig {
                 for (i, limb) in limbs.iter().enumerate() {
                     let offset = i * WORD_BITS.div_ceil(BITS_PER_ROW);
                     let limb = limb.copy_advice(|| "limb", &mut region, self.target, offset)?;
-                    self.assign_bits(&mut region, offset, &limb, WORD_BITS)?;
+                    self.assign_bits(&mut region, offset, &limb, WORD_BITS, |_| ())?;
                 }
                 Ok(())
             },
@@ -504,11 +540,9 @@ impl ReductionConfig {
                 for (i, limb) in limbs.iter().enumerate() {
                     let offset = i * WORD_BITS.div_ceil(BITS_PER_ROW);
                     let limb = limb.copy_advice(|| "limb", &mut region, self.target, offset)?;
-                    bits.extend(
-                        self.assign_bits(&mut region, offset, &limb, WORD_BITS)?
-                            .into_iter()
-                            .map(CheckedBit),
-                    );
+                    self.assign_bits(&mut region, offset, &limb, WORD_BITS, |bit| {
+                        bits.push(CheckedBit(bit))
+                    })?;
                 }
                 Ok(bits)
             },
@@ -536,7 +570,7 @@ impl ReductionConfig {
                             offset,
                             || words.map(|words| pallas::Base::from(words[index])),
                         )?;
-                        self.assign_bits(&mut region, offset, &limb, WORD_BITS)?;
+                        self.assign_bits(&mut region, offset, &limb, WORD_BITS, |_| ())?;
                         Ok(CheckedWord(limb))
                     })
                     .collect::<Result<Vec<_>, Error>>()?;
@@ -545,35 +579,47 @@ impl ReductionConfig {
         )
     }
 
+    /// Decompose `word` into `width` checked bits, least significant first,
+    /// and hand each one to `keep`.
     fn assign_bits(
         &self,
         region: &mut Region<'_, pallas::Base>,
         offset: usize,
         word: &Cell,
         width: usize,
-    ) -> Result<Vec<Cell>, Error> {
+        mut keep: impl FnMut(Cell),
+    ) -> Result<(), Error> {
         let selector = if width == WORD_BITS {
             self.range
         } else {
             self.carry_range
         };
         selector.enable(region, offset)?;
-        let encoding = word.value().map(|value| value.to_repr());
-        let mut bits = Vec::with_capacity(width);
+        // No more bits are asked for than the low half of the encoding has.
+        let low = word.value().map(|value| {
+            let low = value.to_repr().first_chunk().copied();
+            u128::from_le_bytes(low.expect("an encoding of two limbs or more"))
+        });
         for row in 0..width.div_ceil(BITS_PER_ROW) {
             self.bit.enable(region, offset + row)?;
+            let first = row * BITS_PER_ROW;
+            if first + BITS_PER_ROW <= width {
+                // A whole row of bits goes down as one integer.
+                let bits = low.map(|low| (low >> first) as u64);
+                region
+                    .witness_bits(|| "decomposition bit", &self.bits, offset + row, bits)?
+                    .into_iter()
+                    .for_each(&mut keep);
+                continue;
+            }
             for (column, advice) in self.bits.into_iter().enumerate() {
-                let i = row * BITS_PER_ROW + column;
+                let i = first + column;
                 if i < width {
-                    bits.push(region.witness(
+                    keep(region.witness(
                         || "decomposition bit",
                         advice,
                         offset + row,
-                        || {
-                            encoding.map(|bytes| {
-                                pallas::Base::from(u64::from((bytes[i / 8] >> (i % 8)) & 1))
-                            })
-                        },
+                        || low.map(|low| pallas::Base::from((low >> i) as u64 & 1)),
                     )?);
                 } else {
                     region.assign_advice_from_constant(
@@ -585,7 +631,7 @@ impl ReductionConfig {
                 }
             }
         }
-        Ok(bits)
+        Ok(())
     }
 
     fn enforce_rows(
@@ -662,7 +708,7 @@ impl ReductionConfig {
                 for (i, cell) in carries.iter().enumerate() {
                     let offset = i * CARRY_BITS.div_ceil(BITS_PER_ROW);
                     let cell = cell.copy_advice(|| "carry", &mut region, self.target, offset)?;
-                    self.assign_bits(&mut region, offset, &cell, CARRY_BITS)?;
+                    self.assign_bits(&mut region, offset, &cell, CARRY_BITS, |_| ())?;
                 }
                 Ok(())
             },

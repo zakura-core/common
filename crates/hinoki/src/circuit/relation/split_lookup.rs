@@ -1,7 +1,7 @@
 #[cfg(feature = "std")]
 use super::Compiler;
 use super::{BitProduct, LookupKind, Poly, Step, Value, Var, table_index};
-use alloc::{boxed::Box, collections::BTreeMap, vec::Vec};
+use alloc::{boxed::Box, vec::Vec};
 use ff::Field;
 use pasta_curves::pallas::Base as Fp;
 
@@ -69,7 +69,12 @@ pub(crate) struct SelectionRow {
 }
 
 impl SplitSelection {
-    pub(crate) fn absorb(&self, h: &mut blake2s_simd::State) {
+    /// Write what the key digest reads of the selection.
+    ///
+    /// A row is some thirty slots of a byte and a number each, and a
+    /// relation has thousands of rows. The writer gathers them, where a
+    /// hasher would be called for each byte.
+    pub(crate) fn absorb(&self, h: &mut crate::transcript::BufferedHasher<'_>) {
         h.update(&(self.rows.len() as u64).to_le_bytes());
         for coordinates in self.coefficients.iter() {
             for coefficient in coordinates.iter().flatten() {
@@ -87,7 +92,7 @@ impl SplitSelection {
         }
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-check"))]
     pub(super) fn evaluate(&self, equations: &mut [Fp], witness: &[Fp]) {
         let value = |slot: Option<Var>| slot.map_or(Fp::ZERO, |slot| witness[slot as usize]);
         // Each Boolean-index indicator is a linear form in subset monomials.
@@ -139,6 +144,12 @@ pub(crate) fn monomial_coefficients<const N: usize>(coefficients: &mut [[Fp; N]]
     }
 }
 
+/// The product of each two bits that has one, by the lesser and then the
+/// greater. A table has tens of thousands, and is only ever asked for one.
+#[cfg(feature = "std")]
+type BitProducts =
+    std::collections::HashMap<(Var, Var), Var, crate::circuit::binary_circuit::FormBuild>;
+
 /// Each subset product is a bit. A constant one is carried by the unit slot.
 fn selection_slots<const N: usize>(
     subsets: &[Value],
@@ -174,7 +185,11 @@ impl Compiler {
         let offset = usize::from(matches!(kind, LookupKind::Tagged));
         let mut rows = Vec::with_capacity(inputs.len());
         let mut outputs = Vec::with_capacity(inputs.len());
-        let mut products = BTreeMap::new();
+        // A query has at most a product for each subset of two bits or
+        // more: four of each side, and eleven of the high bits.
+        const PRODUCTS: usize = 2 * (SIDE_SUBSETS - SIDE_BITS - 1) + HIGH_SUBSETS - HIGH_BITS - 1;
+        let mut products = BitProducts::default();
+        products.reserve(inputs.len() * PRODUCTS);
         for row in inputs {
             let [low, middle, high] = self.lookup_subsets(kind, row, &mut products)?;
             outputs.push([row[offset + 1], row[offset + 2]]);
@@ -217,7 +232,7 @@ impl Compiler {
         &mut self,
         kind: LookupKind,
         row: [Value; 4],
-        products: &mut BTreeMap<(Var, Var), Var>,
+        products: &mut BitProducts,
     ) -> Result<[Vec<Value>; 3], &'static str> {
         let tagged = matches!(kind, LookupKind::Tagged);
         let index = self.bounded_lookup_value(row[usize::from(tagged)], INDEX_BITS)?;
@@ -262,7 +277,7 @@ impl Compiler {
         &mut self,
         bits: &[Value],
         empty: Value,
-        products: &mut BTreeMap<(Var, Var), Var>,
+        products: &mut BitProducts,
     ) -> Result<Vec<Value>, &'static str> {
         let mut subsets = Vec::with_capacity(1 << bits.len());
         subsets.push(empty);

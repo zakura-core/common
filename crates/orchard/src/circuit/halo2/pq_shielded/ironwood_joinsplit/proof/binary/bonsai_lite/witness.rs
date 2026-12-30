@@ -5,7 +5,7 @@
 
 use super::{
     BYTES, CHAINS, DIGEST_DOMAIN, FORS_BYTES, FORS_HEIGHT, HEIGHTS, KEY, MESSAGE_DOMAIN, SIG_BYTES,
-    SIGHASH_BYTES, TREES, WOTS_DOMAIN, context_header, hashes, runs,
+    TREES, WOTS_DOMAIN, context_header, hashes, runs,
 };
 use alloc::vec::Vec;
 use core::array::from_fn;
@@ -139,7 +139,7 @@ impl Tree<'_> {
 /// more than 255 bytes panics, as it does in the gates.
 pub(in super::super::super) fn pack(
     context: &[u8],
-    tx: &[u8; SIGHASH_BYTES],
+    tx: &[u8],
     pk: &[u8; KEY],
     sig: &[u8; SIG_BYTES],
 ) -> [u8; SIG_BYTES] {

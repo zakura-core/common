@@ -3641,12 +3641,17 @@ dependencies = [
  "bech32",
  "bip0039",
  "bip32",
+ "blake2b_simd",
  "bs58",
  "byteorder",
+ "chacha20",
+ "chacha20poly1305",
  "corez",
  "group",
  "hex",
+ "libcrux-ml-kem",
  "nonempty",
+ "num-bigint 0.4.8",
  "proptest",
  "rand 0.10.2",
  "rand_chacha 0.10.0",
@@ -3654,8 +3659,10 @@ dependencies = [
  "secp256k1",
  "secrecy",
  "serde_json",
+ "sha2 0.10.9",
  "subtle",
  "zakura-address",
+ "zakura-note-encryption",
  "zakura-orchard",
  "zakura-protocol",
  "zakura-sapling-crypto",
@@ -3760,6 +3767,29 @@ dependencies = [
  "serde_json",
  "static_assertions",
  "subtle",
+]
+
+[[package]]
+name = "zakura-pq-model"
+version = "0.0.0"
+dependencies = [
+ "blake2b_simd",
+ "blake2s_simd",
+ "corez",
+ "hex",
+ "proptest",
+ "rand 0.10.2",
+ "serde",
+ "serde_json",
+ "zakura-jubjub",
+ "zakura-note-encryption",
+ "zakura-orchard",
+ "zakura-primitives",
+ "zakura-protocol",
+ "zakura-sapling-crypto",
+ "zakura-transparent",
+ "zakura-zcash-script",
+ "zip32",
 ]
 
 [[package]]

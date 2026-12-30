@@ -20,7 +20,9 @@ use crate::{
     target_endian = "little"
 ))]
 mod batch {
-    pub(super) use crate::transcript::blake2s_neon::{BATCH_SIZE, hash_padded};
+    pub(super) use crate::transcript::blake2s_neon::{
+        BATCH_SIZE, hash_blocks as hash_whole_blocks, hash_padded,
+    };
 
     pub(super) fn enabled() -> bool {
         true
@@ -29,32 +31,10 @@ mod batch {
 
 #[cfg(all(target_arch = "x86_64", feature = "merkle-batches"))]
 mod batch {
-    use blake2s_simd::{PERSONALBYTES, Params, many};
-
     // Fill all eight AVX2 lanes with independent messages.
-    pub(super) const BATCH_SIZE: usize = 8;
-
-    pub(super) fn enabled() -> bool {
-        many::degree() == BATCH_SIZE
-    }
-
-    pub(super) fn hash_padded<const PADDED: usize>(
-        input: &[[u8; PADDED]; BATCH_SIZE],
-        len: usize,
-        personal: &[u8; PERSONALBYTES],
-        out: &mut [super::Hash; BATCH_SIZE],
-    ) {
-        let mut params = Params::new();
-        params.personal(personal);
-        // The library pads each message. Exclude the staging buffer's padding.
-        let mut jobs = input
-            .each_ref()
-            .map(|bytes| many::HashManyJob::new(&params, &bytes[..len]));
-        many::hash_many(&mut jobs);
-        for (digest, job) in out.iter_mut().zip(jobs) {
-            *digest = *job.to_hash().as_array();
-        }
-    }
+    pub(super) use crate::transcript::blake2s_avx2::{
+        BATCH_SIZE, batches as enabled, hash_blocks as hash_whole_blocks, hash_padded,
+    };
 }
 
 pub(crate) type Hash = [u8; blake2s_simd::OUTBYTES];
@@ -134,8 +114,14 @@ impl Code {
         let twiddles = basis.twiddles(log);
         let top = TopStage::new(&basis, message, log, self.log_inv_rate);
         let mut leaves = vec![[0; size_of::<Hash>()]; self.positions()];
-        let scratch = || vec![F::ZERO; message.len()];
-        let hash_coset = |block: &mut Vec<F>, (coset, leaves): (usize, &mut [Hash])| {
+        // A coset is encoded in a block as long as the message. The blocks
+        // are kept for the cosets that follow, so the commitment makes as
+        // many as there are workers encoding at once, not one for each coset.
+        let blocks = Mutex::new(Vec::<Vec<F>>::new());
+        let hash_coset = |(coset, leaves): (usize, &mut [Hash])| {
+            let kept = lock(&blocks).pop();
+            let mut block = kept.unwrap_or_else(|| vec![F::ZERO; message.len()]);
+            let block = &mut block;
             let first_row = coset * rows_per_coset;
             let offset = F::from_bits(first_row as u128);
             if let Some(top) = &top {
@@ -146,19 +132,19 @@ impl Code {
             }
             let salts = salt_seed.map(|seed| row_salts(&seed, first_row, rows_per_coset));
             hash_leaves(block, salts.as_deref(), self.lanes(), leaves);
+            lock(&blocks).push(core::mem::take(block));
         };
         #[cfg(feature = "multicore")]
         leaves
             .par_chunks_mut(rows_per_coset)
             .enumerate()
-            .for_each_init(scratch, hash_coset);
+            .for_each(hash_coset);
         #[cfg(not(feature = "multicore"))]
-        {
-            let mut scratch = scratch();
-            for coset in leaves.chunks_mut(rows_per_coset).enumerate() {
-                hash_coset(&mut scratch, coset);
-            }
-        }
+        leaves
+            .chunks_mut(rows_per_coset)
+            .enumerate()
+            .for_each(hash_coset);
+        drop(blocks);
 
         Oracle::new(
             self,
@@ -204,14 +190,21 @@ impl Code {
         let lanes = self.lanes();
         let log = self.message_log - self.lanes_log;
         let basis = NovelBasis::new(log);
-        let mut weights_scratch = if crate::binary_field::opt_f_enabled() {
-            vec![F::ZERO; 1 << log]
-        } else {
-            Vec::new()
+        let scratch = || {
+            let weights = if crate::binary_field::opt_f_enabled() {
+                vec![F::ZERO; 1 << log]
+            } else {
+                Vec::new()
+            };
+            (weights, Vec::new())
         };
-        let mut evaluate = |position: usize, log: usize, coefficients: &[F], output: &mut [F]| {
+        let evaluate = |position: usize,
+                        log: usize,
+                        coefficients: &[F],
+                        output: &mut [F],
+                        scratch: &mut [F]| {
             if crate::binary_field::opt_f_enabled() {
-                let weights = &mut weights_scratch[..1 << log];
+                let weights = &mut scratch[..1 << log];
                 basis.scaled_at_into(log, F::from_bits(position as u128), F::ONE, weights);
                 binary_field::evaluate_rows_kernel(coefficients, weights, lanes, output);
                 return;
@@ -227,58 +220,81 @@ impl Code {
                 *value = sum.sum();
             }
         };
+        let evaluate_coset =
+            |(weights, folded): &mut (Vec<F>, Vec<F>),
+             (queries, output): (&[(usize, usize)], &mut [F])| {
+                let rows = queries.iter().zip(output.chunks_exact_mut(lanes));
+                if log == 0 || (queries.len() == 1 && top.is_none()) {
+                    for (&(position, _), output) in rows {
+                        evaluate(position, log, message, output, weights);
+                    }
+                    return;
+                }
+                // The highest basis coordinate is constant on each half of
+                // this coset. Share its contraction across the queried rows.
+                let half = 1 << (log - 1);
+                let (lo, hi) = message.split_at(message.len() / 2);
+                let mut upper_half = false;
+                if let Some(top) = top {
+                    folded.resize(lo.len(), F::ZERO);
+                    top.lower(lo, queries[0].0 >> log, folded);
+                } else {
+                    upper_half = queries[0].0 & half != 0;
+                    let at = basis.subspace(log - 1, F::from_bits(queries[0].0 as u128));
+                    if binary_field::opt_f_enabled() {
+                        folded.resize(lo.len(), F::ZERO);
+                        binary_field::mul_add_scalar_into(lo, hi, folded, at);
+                    } else {
+                        folded.clear();
+                        folded.extend(lo.iter().zip(hi).map(|(&a, &b)| a + b * at));
+                    }
+                }
+                for (&(position, _), output) in rows {
+                    if (position & half != 0) != upper_half {
+                        for (value, &coefficient) in folded.iter_mut().zip(hi) {
+                            *value += coefficient;
+                        }
+                        upper_half = !upper_half;
+                    }
+                    evaluate(position, log - 1, folded, output, weights);
+                }
+            };
+
+        // A coset owns its contraction and a disjoint range of output rows.
         let mut ordered: Vec<_> = positions.iter().copied().zip(0..positions.len()).collect();
         ordered.sort_unstable();
         let mut values = vec![F::ZERO; positions.len() * lanes];
-        let mut folded = Vec::new();
-        for queries in ordered.chunk_by(|a, b| a.0 >> log == b.0 >> log) {
-            if log == 0 || (queries.len() == 1 && top.is_none()) {
-                for &(position, index) in queries {
-                    evaluate(
-                        position,
-                        log,
-                        message,
-                        &mut values[index * lanes..][..lanes],
-                    );
-                }
-                continue;
-            }
-            // The highest basis coordinate is constant on each half of
-            // this coset. Share its contraction across the queried rows.
-            let half = 1 << (log - 1);
-            let (lo, hi) = message.split_at(message.len() / 2);
-            let mut upper_half = false;
-            if let Some(top) = top {
-                // The commitment kept this contraction for every coset.
-                folded.resize(lo.len(), F::ZERO);
-                top.lower(lo, queries[0].0 >> log, &mut folded);
-            } else {
-                upper_half = queries[0].0 & half != 0;
-                let at = basis.subspace(log - 1, F::from_bits(queries[0].0 as u128));
-                if binary_field::opt_f_enabled() {
-                    folded.resize(lo.len(), F::ZERO);
-                    binary_field::mul_add_scalar_into(lo, hi, &mut folded, at);
-                } else {
-                    folded.clear();
-                    folded.extend(lo.iter().zip(hi).map(|(&a, &b)| a + b * at));
-                }
-            }
-            for &(position, index) in queries {
-                if (position & half != 0) != upper_half {
-                    for (value, &coefficient) in folded.iter_mut().zip(hi) {
-                        *value += coefficient;
-                    }
-                    upper_half = !upper_half;
-                }
-                evaluate(
-                    position,
-                    log - 1,
-                    &folded,
-                    &mut values[index * lanes..][..lanes],
-                );
+        let mut remaining = values.as_mut_slice();
+        let jobs: Vec<_> = ordered
+            .chunk_by(|a, b| a.0 >> log == b.0 >> log)
+            .map(|queries| {
+                let (output, rest) =
+                    core::mem::take(&mut remaining).split_at_mut(queries.len() * lanes);
+                remaining = rest;
+                (queries, output)
+            })
+            .collect();
+        let parallel = cfg!(feature = "multicore")
+            && crate::multicore::current_num_threads() > 1
+            && jobs.len() > 1
+            && positions.len().saturating_mul(message.len()) >= (1 << 16);
+        if parallel {
+            #[cfg(feature = "multicore")]
+            jobs.into_par_iter().for_each_init(scratch, evaluate_coset);
+        } else {
+            let mut scratch = scratch();
+            for job in jobs {
+                evaluate_coset(&mut scratch, job);
             }
         }
-        values
+        if positions.is_sorted() {
+            return values;
+        }
+        let mut restored = vec![F::ZERO; values.len()];
+        for (&(_, index), row) in ordered.iter().zip(values.chunks_exact(lanes)) {
+            restored[index * lanes..][..lanes].copy_from_slice(row);
+        }
+        restored
     }
 }
 
@@ -477,13 +493,15 @@ impl TopStage {
             return None;
         }
         let (_, upper) = message.split_at(message.len() / 2);
+        // One index bit's products are a slice times a scalar, which the
+        // field's kernels batch. The bits go to the workers one each.
         let products = (0..cosets_log)
+            .into_par_iter()
             .map(|bit| {
                 let twiddle = basis.subspace(log - 1, F::from_bits(1 << (log + bit)));
-                upper
-                    .into_par_iter()
-                    .map(|&value| value * twiddle)
-                    .collect()
+                let mut products = vec![F::ZERO; upper.len()];
+                binary_field::mul_scalar_into(upper, &mut products, twiddle);
+                products
             })
             .collect();
         Some(Self { products })
@@ -855,11 +873,19 @@ fn hash_leaves_batched<const LANES: usize, const PADDED: usize>(
         .as_chunks::<{ batch::BATCH_SIZE }>();
     let (leaves, leaf_tail) = leaves.as_chunks_mut::<{ batch::BATCH_SIZE }>();
     let tail_start = rows.len() * batch::BATCH_SIZE;
+    // A row without a salt that fills whole blocks is hashed where it lies:
+    // its bytes in memory are the bytes that a leaf hashes.
+    let in_place =
+        salts.is_none() && (LANES * size_of::<F>()).is_multiple_of(blake2s_simd::BLOCKBYTES);
     leaves
         .into_par_iter()
         .zip(rows)
         .enumerate()
         .for_each(|(group, (out, rows))| {
+            if in_place {
+                let input = rows.each_ref().map(|row| F::slice_bytes(row));
+                return batch::hash_whole_blocks(input, personal, out);
+            }
             let input: [[u8; PADDED]; batch::BATCH_SIZE] = core::array::from_fn(|i| {
                 let mut bytes = [0; PADDED];
                 if let Some(salt) = salt(group * batch::BATCH_SIZE + i) {
@@ -1433,6 +1459,27 @@ mod tests {
             &opened,
             &proof
         ));
+    }
+
+    #[cfg(feature = "multicore")]
+    #[test]
+    fn parallel_queries_keep_scattered_row_order() {
+        let code = Code {
+            message_log: 13,
+            lanes_log: 4,
+            log_inv_rate: 2,
+        };
+        let message: Vec<_> = (0..1 << code.message_log)
+            .map(|i: u128| F::from_bits((i + 1).wrapping_mul(0x9912_ab43_dc67_8fc2_aa52_1829)))
+            .collect();
+        let positions = [513, 16, 130, 513, 65, 520, code.positions() - 1, 500, 0];
+        let expected = code.commit_encoded(&message).rows(&positions);
+        let streamed = code.commit(&message, None);
+        let pool = maybe_rayon::ThreadPoolBuilder::new()
+            .num_threads(4)
+            .build()
+            .unwrap();
+        assert_eq!(pool.install(|| streamed.rows(&positions)), expected);
     }
 
     #[test]

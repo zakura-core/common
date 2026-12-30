@@ -39,6 +39,10 @@ pub(super) fn withdrawal() -> Transaction {
 #[test]
 fn withdrawal_funds_only_the_pq_output_and_fee() {
     let tx = sent(&withdrawal());
+    assert_eq!(
+        tx.pq_shielded_heap_bytes(),
+        Some(core::mem::size_of::<PqTxOut>() + 1)
+    );
     assert!(matches!(tx.pq_shielded(),
         Some(super::super::pq_shielded::Operation::SaplingWithdrawal { withdrawal, output })
         if withdrawal.statement() == statement() && *output == destination()));
@@ -144,7 +148,10 @@ fn reject_mixed_bundles_extra_outputs_and_missing_proofs_at_decode() {
 mod proofs {
     use super::*;
     use crate::transaction::v7::pq_shielded::Verifier;
-    use orchard::circuit::{ClosedPoolPath, SaplingRecoveryKey, SaplingRecoveryWitness};
+    use orchard::{
+        PreQuantumSpendLimit,
+        circuit::{ClosedPoolPath, RecoveryAnchor, SaplingRecoveryKey, SaplingRecoveryWitness},
+    };
     use rand::{SeedableRng, rngs::StdRng};
     use sapling::{
         Rseed,
@@ -176,13 +183,22 @@ mod proofs {
         )
     }
 
+    /// The value of each note.
+    const NOTE: u64 = 100_000;
+
+    /// The public type of a limit of `zatoshis`.
+    fn limit(zatoshis: u64) -> PreQuantumSpendLimit {
+        PreQuantumSpendLimit::from_zatoshis(zatoshis).unwrap()
+    }
+
+    /// Two notes under their account's parent, or a single one under the account's own key.
     fn witness(rng: &mut StdRng, single: bool) -> SaplingRecoveryWitness {
         let parent = ExtendedSpendingKey::master(&[9; 32]);
         let child = parent.derive_child(zip32::ChildIndex::hardened(1));
         let notes = [1, 2].map(|i| {
             sapling::Note::from_parts(
                 child.default_address().1,
-                sapling::value::NoteValue::from_raw(100_000),
+                sapling::value::NoteValue::from_raw(NOTE),
                 Rseed::AfterZip212([i; 32]),
             )
         });
@@ -194,7 +210,8 @@ mod proofs {
         }));
         let inputs = core::array::from_fn(|i| (notes[i].clone(), zip32::Scope::External, path[i]));
         if single {
-            SaplingRecoveryWitness::single(&parent, 1, root, inputs[0].clone(), rng).unwrap()
+            let anchor = RecoveryAnchor::from_bytes(root);
+            SaplingRecoveryWitness::single_exported(&child, anchor, inputs[0].clone(), rng).unwrap()
         } else {
             SaplingRecoveryWitness::new(&parent, 1, root, inputs).unwrap()
         }
@@ -205,7 +222,8 @@ mod proofs {
     fn recover_one_or_two_notes_into_a_pq_transparent_output() {
         let sapling = SaplingRecoveryKey::compile().unwrap();
         let mut rng = StdRng::seed_from_u64(43);
-        for single in [false, true] {
+        // The largest limit is above every amount of money.
+        for (single, public) in [(false, NOTE), (true, NOTE), (true, i64::MAX as u64)] {
             let witness = witness(&mut rng, single);
             let statement = witness.effects();
             let key = bonsai::SigningKey::from_seed(
@@ -221,15 +239,21 @@ mod proofs {
             let output = PqTxOut::new(value, ParameterSet::Bonsai, commitment);
             let effects = Effects::new(header(), statement, output, FEE).unwrap();
             let txid = effects.txid();
-            let proof = sapling.prove(&witness, effects.sighash()).unwrap();
+            let proof = sapling
+                .prove(&witness, limit(public), effects.sighash())
+                .unwrap();
             let tx = sent(&effects.authorize(proof).unwrap());
             assert_eq!(tx.txid(), txid);
             assert_eq!(tx.sapling_withdrawal().unwrap().statement(), statement);
             assert_eq!(tx.pq_parts().unwrap().outputs(), &[output]);
-            assert!(tx.verify_pq_shielded(Verifier::SaplingWithdrawal {
-                sapling: &sapling,
-                frozen_root: statement.root,
-            }));
+            for other in [public, 0, NOTE - 1, NOTE + 1] {
+                let keys = Verifier::SaplingWithdrawal {
+                    sapling: &sapling,
+                    frozen_root: statement.root,
+                    pre_quantum_spend_limit: limit(other),
+                };
+                assert_eq!(tx.verify_pq_shielded(keys), other == public, "{other}");
+            }
         }
     }
 }

@@ -13,21 +13,21 @@ use alloc::{vec, vec::Vec};
 
 use super::{Affine, BinaryCircuit, Wire, word_additions::Addition};
 
-const WORD: usize = u64::BITS as usize;
+pub(super) const WORD: usize = u64::BITS as usize;
 
 // The operations of a program, each followed by its operands.
 /// The index of a word addition.
-const ADDITION: u32 = 0;
+pub(super) const ADDITION: u32 = 0;
 /// A count of consecutive derived forms, then the first form.
-const DERIVED: u32 = 1;
+pub(super) const DERIVED: u32 = 1;
 /// A count of consecutive gates, the derived forms before each with whether
 /// the gates have a product in the top bit, the first output and the stride
 /// of the outputs. Then the first gate's forms, each with its lags: the
 /// derived forms, the linear form and the factors.
-const GATES: u32 = 2;
+pub(super) const GATES: u32 = 2;
 
 /// The top bit of a form's wire count holds its constant.
-const FLAG: u32 = 1 << (u32::BITS - 1);
+pub(super) const FLAG: u32 = 1 << (u32::BITS - 1);
 
 /// The low `len` bits of a word, for at most a whole word.
 fn low(len: usize) -> u64 {
@@ -44,7 +44,7 @@ fn all(bit: bool) -> u64 {
 }
 
 /// The signed distance from one table index to another.
-fn distance(from: u32, to: u32) -> i64 {
+pub(super) fn distance(from: u32, to: u32) -> i64 {
     i64::from(to) - i64::from(from)
 }
 
@@ -285,7 +285,7 @@ impl Visit<'_> {
 
 /// A circuit's evaluation schedule, with consecutive gates and derived forms
 /// that read alike grouped.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Program(Vec<u32>);
 
 /// Appends a circuit's schedule to a program, in evaluation order.
@@ -621,6 +621,12 @@ impl Compiler<'_> {
 }
 
 impl Program {
+    /// A program from its operations, which are those that [`Self::new`]
+    /// appends for a circuit.
+    pub(super) fn of_operations(code: Vec<u32>) -> Self {
+        Self(code)
+    }
+
     pub(super) fn new(circuit: &BinaryCircuit) -> Result<Self, &'static str> {
         // A program addresses a witness bit or a derived value in a word.
         circuit
@@ -1123,6 +1129,45 @@ mod tests {
             blocks > 300 && adding > 20 && tail > 500 && additions > adding,
             "{totals:?}"
         );
+    }
+
+    /// The steps of a shape make its program by comparing forms register by
+    /// register, up to a length. A block with a longer form takes the
+    /// program that the tables of its circuit make, and it evaluates the
+    /// block as the gates do.
+    #[test]
+    fn a_block_with_a_long_form_takes_the_program_of_its_tables() {
+        let mut g = BinaryCircuitBuilder::new().with_word_additions(4, 0);
+        let [a, b]: [Word; 2] = [(); 2].map(|()| (0..64).map(|_| g.input().unwrap()).collect());
+        g.projection_boundary();
+        for round in 0..3 {
+            let mut long = BinaryWire::constant(round == 1);
+            for bit in &a[round..round + 40] {
+                long = long.xor(bit).unwrap();
+            }
+            let long = g.derive(long).unwrap();
+            let mut sum = add(&mut g, &a, &b, true);
+            sum[round] = g.and(&sum[round], &long).unwrap();
+            for bit in &sum {
+                g.assign(bit.clone(), None).unwrap();
+            }
+            g.projection_boundary();
+        }
+        // A block without a long form, whose steps make its program.
+        for bit in add(&mut g, &b, &a, false) {
+            g.assign(bit, None).unwrap();
+        }
+        let circuit = g.build().unwrap();
+        let inputs: Vec<bool> = (0..128).map(|i| i % 3 == 0 || i % 7 == 2).collect();
+        check(&circuit, &inputs);
+        let plan = circuit
+            .projection
+            .as_ref()
+            .expect("a circuit held as blocks");
+        let [blocks, programs, ..] = plan.word_blocks(&circuit.additions);
+        assert_eq!(programs, blocks);
+        let long = plan.blocks_with_a_long_form();
+        assert!(long >= 3 && long < blocks, "{long} of {blocks}");
     }
 
     #[test]

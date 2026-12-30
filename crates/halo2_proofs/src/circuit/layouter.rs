@@ -18,7 +18,7 @@ use ff::Field;
 pub use super::table_layouter::TableLayouter;
 
 use super::{Cell, RegionIndex, Value};
-use crate::plonk::{Advice, Any, Assigned, Column, Error, Fixed, Instance, Selector};
+use crate::plonk::{Advice, Any, Assigned, Column, Error, Fixed, Instance, Selector, bit};
 
 /// Helper trait for implementing a custom [`Layouter`].
 ///
@@ -86,6 +86,31 @@ pub trait RegionLayouter<F: Field>: fmt::Debug {
             self.assign_advice(&|| annotation(index), column, offset, &mut || to(index))?;
         }
         Ok(())
+    }
+
+    /// Assigns the low bits of `bits` across one row of advice: bit `i`, as
+    /// zero or one, to `columns[i]` at `offset`. A column past the 64th gets
+    /// zero.
+    ///
+    /// Returns the cell in the first column, and [`Error::BoundsFailure`] when
+    /// there is no column. The annotation closure receives an index into
+    /// `columns`. The default implementation delegates to
+    /// [`Self::assign_advice`], one column after another in the order given.
+    fn assign_advice_bits<'v>(
+        &'v mut self,
+        annotation: &'v (dyn Fn(usize) -> String + 'v),
+        columns: &'v [Column<Advice>],
+        offset: usize,
+        bits: Value<u64>,
+    ) -> Result<Cell, Error> {
+        let mut first = None;
+        for (index, column) in columns.iter().enumerate() {
+            let cell = self.assign_advice(&|| annotation(index), *column, offset, &mut || {
+                bits.map(|bits| Assigned::from(bit::<F>(bits, index)))
+            })?;
+            first.get_or_insert(cell);
+        }
+        first.ok_or(Error::BoundsFailure)
     }
 
     /// Assigns rational advice with an untrusted previous-batch equality hint.

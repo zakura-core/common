@@ -2,7 +2,8 @@
 //!
 //! A key switch moves old notes to addresses that commit to a Bonsai key.
 //! It can include [Orchard spends](super::orchard_key_switch). A payment
-//! spends Ironwood notes using a Bonsai signature checked inside its proofs.
+//! spends Ironwood notes with their spending key or a Bonsai signature, checked inside its
+//! proofs.
 //! Both use the [PQ shielded reader](crate::transaction::Transaction::from_v7_envelope_with_pq_shielded).
 //!
 //! Reading checks structure only. Enable `pq-shielded-verification` to verify the
@@ -228,6 +229,26 @@ impl JoinSplit {
     }
 }
 impl IronwoodJoinSplits {
+    pub(super) fn heap_bytes(&self) -> usize {
+        use super::pq_shielded::{proof_bytes, vec_bytes};
+        // TransactionData boxes the Ironwood bundle.
+        core::mem::size_of::<Self>()
+            + vec_bytes(&self.joinsplits)
+            + self
+                .joinsplits
+                .iter()
+                .map(|js| vec_bytes(&js.nullifiers) + vec_bytes(&js.outputs))
+                .sum::<usize>()
+            + vec_bytes(&self.payloads)
+            + self
+                .payloads
+                .iter()
+                .map(OpaquePayload::heap_bytes)
+                .sum::<usize>()
+            + proof_bytes(&self.proofs)
+            + self.authorization.as_ref().map_or(0, Vec::capacity)
+    }
+
     pub(super) fn from_encrypted(
         encrypted: Vec<EncryptedJoinSplit>,
         commitment: Option<[u8; 64]>,
@@ -343,8 +364,8 @@ impl<A: crate::transaction::Authorization> TransactionData<A> {
         }
     }
 
-    /// Whether this is a payment that a Bonsai key signed, the only kind of transaction with
-    /// JoinSplits that can also have a transparent bundle.
+    /// Whether this is a payment, the only kind of transaction with JoinSplits that can also
+    /// have a transparent bundle.
     pub(in crate::transaction) fn is_bonsai_payment(&self) -> bool {
         (self.ironwood_joinsplits()).is_some_and(|bundle| bundle.commitment.is_none())
     }

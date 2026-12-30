@@ -119,6 +119,11 @@ impl KeySwitchValidityKey {
             binary::paths::<KEY_SWITCH_INPUTS>(part_builder(blocks))
         });
         std::thread::scope(|scope| {
+            // As for a payment: the generators that the synthesis
+            // multiplies are got ready beside it.
+            if maybe_rayon::current_num_threads() > 1 {
+                scope.spawn(super::super::ironwood_joinsplit::prepare_fixed_bases);
+            }
             ahead.build_on(scope, |announced| binary::announce(blocks, list, announced));
             maybe_rayon::join(|| Self::compile_with(|| paths.take()), || paths.run()).0
         })
@@ -130,11 +135,19 @@ impl KeySwitchValidityKey {
         paths: impl FnOnce() -> Result<binary::Paths, &'static str> + Send,
     ) -> Result<Self, String> {
         let circuit = KeySwitchValidity::unknown();
-        let config = KeySwitchValidity::configure(&mut ConstraintSystem::default());
+        // Configured once, for finding the cells and for the key.
+        let mut cs = ConstraintSystem::default();
+        let config = KeySwitchValidity::configure(&mut cs);
         let lengths = preimages::validity_lengths();
         let k = const { row_log(KEY_SWITCH_INPUTS, KEY_SWITCH_OUTPUTS) };
-        let layout =
-            Layout::<KEY_SWITCH_INPUTS>::discover(k, &circuit, &config.join_split, Some(&lengths))?;
+        let (configured, config) = ((cs, config.clone()), &config.join_split);
+        let layout = Layout::<KEY_SWITCH_INPUTS>::discover_configured(
+            k,
+            &circuit,
+            configured,
+            config,
+            Some(&lengths),
+        )?;
         let primary = primary_len(KEY_SWITCH_INPUTS, KEY_SWITCH_OUTPUTS);
         let mut columns = shape_columns(1, primary - ROOT_LIMBS, 0, BALANCE_ROW + 1);
         columns.push(vec![InstanceValue::Unsigned(u64::BITS as u8); DIGEST_WORDS]);
@@ -154,8 +167,7 @@ impl KeySwitchValidityKey {
                     layout.leaves,
                     layout.roots,
                     &layout.hashes,
-                    0,
-                    PRF_WORD_BUDGET,
+                    binary::Additions::Words(PRF_WORD_BUDGET),
                     None,
                 )?;
                 recipe = Some(made);
@@ -181,7 +193,13 @@ impl KeySwitchValidityKey {
     ) -> Result<Proof, String> {
         let fvk = witness.viewing_key();
         self.prove_circuit(
-            &KeySwitchValidity::new(fvk, extra, trapdoor, witness.notes()),
+            &KeySwitchValidity::new(
+                fvk,
+                extra,
+                trapdoor,
+                witness.one_time_key(),
+                witness.notes(),
+            ),
             &preimages::capture_validity(witness, commitment_preimage(fvk, extra, trapdoor))?,
             &columns(
                 &witness.instance(sighash),
@@ -278,6 +296,9 @@ fn columns(instance: &KeySwitchInstance, commitment: &KeyCommitment) -> Vec<Vec<
     columns
 }
 
+#[cfg(all(test, feature = "test-rigidity"))]
+mod statement_tests;
+
 #[cfg(test)]
 mod tests {
     use std::fs;
@@ -313,7 +334,7 @@ mod tests {
         note_encryption::testing::fake_compact_action,
         pq_shielded::{
             KeySwitchOrchardWitness, OrchardRecoveryTree,
-            ironwood_joinsplit::tests::wallet::{SIGHASH, Wallet},
+            ironwood_joinsplit::tests::wallet::{REFUND, SIGHASH, Wallet},
         },
         value::{NoteValue, ValueSum},
     };
@@ -341,6 +362,26 @@ mod tests {
         });
         let notes = inputs.each_ref().map(|(note, _)| *note);
         (wallet.spend(inputs, 1).unwrap(), notes)
+    }
+
+    // As for a payment: a generator that a key did not prepare would be
+    // worked out by the synthesis, which the key waits for.
+    #[cfg(feature = "multicore")]
+    #[test]
+    fn the_statement_multiplies_only_the_generators_that_a_key_prepares() {
+        use crate::backend::halo2_gadgets::ecc::chip::CompleteCurveConfig;
+        super::super::super::ironwood_joinsplit::prepare_fixed_bases();
+        let circuit = KeySwitchValidity::unknown();
+        let config = KeySwitchValidity::configure(&mut ConstraintSystem::default());
+        let lengths = preimages::validity_lengths();
+        let k = const { row_log(KEY_SWITCH_INPUTS, KEY_SWITCH_OUTPUTS) };
+        let prepared = CompleteCurveConfig::multiplications_prepared_here();
+        Layout::<KEY_SWITCH_INPUTS>::discover(k, &circuit, &config.join_split, Some(&lengths))
+            .unwrap();
+        assert_eq!(
+            CompleteCurveConfig::multiplications_prepared_here(),
+            prepared
+        );
     }
 
     /// The key is built where its parts build their own blocks, which is
@@ -470,11 +511,11 @@ mod tests {
         assert!(!key.verify_validity(&honest.instance, &honest.commitment, &raw));
     }
 
-    /// A wallet with more notes than fit one JoinSplit, and one in the Orchard pool,
-    /// switches them all with one authorization.
+    /// A wallet with more notes than fit one JoinSplit, some of them of a one-time key, and
+    /// one in the Orchard pool, switches them all with one authorization.
     #[test]
     fn one_authorization_covers_every_proof_of_its_transaction() {
-        let mut wallet = Wallet::new();
+        let mut wallet = Wallet::new().with_one_time_key(REFUND);
         let witnesses: [Witness; 2] =
             [0, KEY_SWITCH_INPUTS].map(|first| wallet.witness_from(first));
         let (extra, trapdoor) = opening(&wallet.sk, &witnesses[0]);
@@ -572,6 +613,8 @@ mod tests {
         assert!(!verify(&foreign, &[&first], &[&recovery]));
     }
 
+    mod combined;
+
     /// The circuit and hash inputs of a key switch, and its public inputs.
     struct Honest {
         circuit: KeySwitchValidity,
@@ -591,7 +634,13 @@ mod tests {
             let (extra, trapdoor) = opening(&wallet.sk, witness);
             let preimage = commitment_preimage(&wallet.fvk, &extra, &trapdoor);
             Self {
-                circuit: KeySwitchValidity::new(&wallet.fvk, &extra, &trapdoor, witness.notes()),
+                circuit: KeySwitchValidity::new(
+                    &wallet.fvk,
+                    &extra,
+                    &trapdoor,
+                    witness.one_time_key(),
+                    witness.notes(),
+                ),
                 preimages: preimages::capture_validity(witness, preimage).unwrap(),
                 instance: witness.instance(SIGHASH),
                 commitment: KeyCommitment::derive(&wallet.fvk, &extra, &trapdoor),

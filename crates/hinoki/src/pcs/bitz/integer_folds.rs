@@ -1,4 +1,4 @@
-//! Integer row folds and their product encoding in the binary field.
+//! Integer column folds and their product encoding in the binary field.
 
 use crate::LazyLock;
 use alloc::{vec, vec::Vec};
@@ -6,7 +6,7 @@ use alloc::{vec, vec::Vec};
 use super::super::gkr::Images;
 use super::super::{F, FOLD_LOG, Packed, Shape, SumClaimGf, equality_table};
 use crate::fp64_field::Fq2;
-use crate::multicore::prelude::*;
+use crate::multicore::{TheBestReduce, prelude::*};
 
 pub(super) fn row_images<const N: usize>(powers: &Powers, weights: &[Vec<u128>; N]) -> [Vec<F>; N] {
     if crate::binary_field::opt_f_enabled() {
@@ -155,7 +155,7 @@ pub(super) fn split_equality(point: &[F]) -> (Vec<F>, Vec<F>, usize) {
     (equality_table(low), equality_table(high), split)
 }
 
-pub(super) fn row_claim(
+pub(super) fn fold_claim(
     shape: Shape,
     images: Images<'_>,
     point: &[F],
@@ -193,35 +193,58 @@ pub(super) fn integer_folds_prefix<const N: usize>(
     columns: usize,
 ) -> Vec<[u128; N]> {
     let words = shape.rows() / 64;
-    if crate::multicore::current_num_threads() == 1 && columns >= 16 {
+    if columns >= 16 {
         const NIBBLE_BITS: usize = 4;
         const NIBBLES: usize = u64::BITS as usize / NIBBLE_BITS;
         const ENTRIES: usize = 1 << NIBBLE_BITS;
-        let mut sums = vec![[0; N]; columns];
-        let mut tables = [[[0; N]; ENTRIES]; NIBBLES];
-        for word in 0..words {
-            for (nibble, table) in tables.iter_mut().enumerate() {
-                let first_row = word * u64::BITS as usize + nibble * NIBBLE_BITS;
-                for i in 0..NIBBLE_BITS {
-                    let addend = weights.each_ref().map(|v| v[first_row + i]);
-                    for mask in 0..1 << i {
-                        table[mask | (1 << i)] =
-                            core::array::from_fn(|fold| table[mask][fold] + addend[fold]);
+        // The words of a column that a task sums, for every column. One
+        // worker takes them all in one task.
+        let task_words = if crate::multicore::current_num_threads() == 1 {
+            words.max(1)
+        } else {
+            64
+        };
+        let zero = || vec![[0; N]; columns];
+        // The sixty-four rows of a word are the same for every column, so
+        // their weights are summed once for each pattern of four rows.
+        let sum_words = |task: usize| {
+            let mut sums = zero();
+            let mut tables = [[[0; N]; ENTRIES]; NIBBLES];
+            for word in task * task_words..words.min((task + 1) * task_words) {
+                for (nibble, table) in tables.iter_mut().enumerate() {
+                    let first_row = word * u64::BITS as usize + nibble * NIBBLE_BITS;
+                    for i in 0..NIBBLE_BITS {
+                        let addend = weights.each_ref().map(|v| v[first_row + i]);
+                        for mask in 0..1 << i {
+                            table[mask | (1 << i)] =
+                                core::array::from_fn(|fold| table[mask][fold] + addend[fold]);
+                        }
+                    }
+                }
+                for (column, sum) in sums.iter_mut().enumerate() {
+                    let mut selected = witness.words[column * words + word];
+                    for table in &tables {
+                        let mask = selected as usize & (ENTRIES - 1);
+                        for (sum, &addend) in sum.iter_mut().zip(&table[mask]) {
+                            *sum += addend;
+                        }
+                        selected >>= NIBBLE_BITS;
                     }
                 }
             }
-            for (column, sum) in sums.iter_mut().enumerate() {
-                let mut selected = witness.words[column * words + word];
-                for table in &tables {
-                    let mask = selected as usize & (ENTRIES - 1);
-                    for (sum, &addend) in sum.iter_mut().zip(&table[mask]) {
+            sums
+        };
+        return (0..words.div_ceil(task_words))
+            .into_par_iter()
+            .map(sum_words)
+            .the_best_reduce(zero, |mut sums, other| {
+                for (sum, addend) in sums.iter_mut().zip(other) {
+                    for (sum, addend) in sum.iter_mut().zip(addend) {
                         *sum += addend;
                     }
-                    selected >>= NIBBLE_BITS;
                 }
-            }
-        }
-        return sums;
+                sums
+            });
     }
     (0..columns)
         .into_par_iter()

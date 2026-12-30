@@ -7,7 +7,7 @@
 //! the device itself, without `std`.
 
 use alloc::vec::Vec;
-use core::fmt;
+use core::{fmt, ops::Range};
 
 use zeroize::Zeroize;
 
@@ -88,6 +88,8 @@ pub(crate) const SIGNATURE_BYTES: usize = (NODE
     / 8;
 /// The signing context of a payment. Not assigned yet.
 pub(crate) const CONTEXT: &[u8] = b"Zcash Ironwood spend";
+/// The byte length of [`payment_message`].
+pub const PAYMENT_MESSAGE_BYTES: usize = 32 + 2 * size_of::<u16>();
 /// The BLAKE2b personalization that derives `qk` from a Bonsai Lite public key, in
 /// [`bonsai_qk`]. Not assigned yet.
 pub(crate) const BONSAI_QK_PERSONALIZATION: &[u8; 16] = b"ZcashBonsaiLt_qk";
@@ -97,6 +99,32 @@ pub(crate) const BONSAI_QK_PERSONALIZATION: &[u8; 16] = b"ZcashBonsaiLt_qk";
 /// one `rivk_ext` from both kinds of `qk` is a collision in `PRF^expand` reduced to a
 /// scalar, even if the two are equal. Not assigned yet.
 pub(crate) const QK_RIVK_DOMAIN: u8 = 0x0e;
+/// The `PRF^expand` domain that derives the `rivk` of a one-time key. Not assigned yet.
+pub(crate) const ONE_TIME_RIVK_DOMAIN: u8 = 0x85;
+/// The byte length of a [`OneTimeKeyId`]: a purpose byte, then a little-endian 64-bit index.
+pub(crate) const ONE_TIME_SUFFIX_BYTES: usize = 1 + size_of::<u64>();
+
+/// What a one-time key is for. The key's derivation hashes the discriminant.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OneTimePurpose {
+    /// The refund of a swap.
+    Refund = 0,
+    /// An incoming payment.
+    Receive = 1,
+}
+
+/// Names a one-time key of an account. See [`one_time_viewing_key`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OneTimeKeyId(pub(crate) [u8; ONE_TIME_SUFFIX_BYTES]);
+
+impl OneTimeKeyId {
+    /// The key at `index` among those for `purpose`.
+    pub fn new(purpose: OneTimePurpose, index: u64) -> Self {
+        let mut bytes = [purpose as u8; ONE_TIME_SUFFIX_BYTES];
+        bytes[1..].copy_from_slice(&index.to_le_bytes());
+        Self(bytes)
+    }
+}
 
 /// The commitment `C` to a wallet's keys and to `extra`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -274,6 +302,37 @@ pub fn bonsai_viewing_key(
     FullViewingKey::from_bytes(&keys)
 }
 
+/// The viewing key of the one-time address that `id` names, for the account of `fvk`.
+///
+/// It keeps `ak` and `nk`, and hashes `rivk_ext` as the internal key does, with another
+/// domain and `id` at the end. The one-time address is an external address of the result.
+///
+/// Returns `None` if an incoming viewing key would be zero, as [`bonsai_viewing_key`] does.
+pub fn one_time_viewing_key(fvk: &FullViewingKey, id: OneTimeKeyId) -> Option<FullViewingKey> {
+    let mut keys = fvk.to_bytes();
+    let (ak_nk, rivk) = keys.split_last_chunk_mut().expect("three 32-byte keys");
+    *rivk = to_scalar(prf_expand(rivk, &[&[ONE_TIME_RIVK_DOMAIN], ak_nk, &id.0])).to_repr();
+    FullViewingKey::from_bytes(&keys)
+}
+
+/// The message that a Bonsai key signs for a payment, under the context of [`BONSAI_V2`]:
+/// the transaction's `SigHash`, and then the start and the end of `inputs` in little-endian
+/// order.
+///
+/// `inputs` are positions among the inputs of all the transaction's Ironwood JoinSplits, in
+/// order. The signature authorizes those inputs and no others. A signer that has checked
+/// every JoinSplit can sign the whole range. One that shares the transaction with another
+/// wallet must sign only the inputs of the JoinSplits that it checked.
+pub fn payment_message(sighash: &[u8; 32], inputs: &Range<u16>) -> [u8; PAYMENT_MESSAGE_BYTES] {
+    let mut message = [0; PAYMENT_MESSAGE_BYTES];
+    let (digest, range) = message.split_at_mut(sighash.len());
+    digest.copy_from_slice(sighash);
+    let (start, end) = range.split_at_mut(size_of::<u16>());
+    start.copy_from_slice(&inputs.start.to_le_bytes());
+    end.copy_from_slice(&inputs.end.to_le_bytes());
+    message
+}
+
 /// The quantum intermediate key `qk` for a Bonsai key: the first 32 bytes of its hash
 /// under [`BONSAI_QK_PERSONALIZATION`].
 pub(crate) fn bonsai_qk(public_key: &[u8; PUBLIC_KEY_BYTES]) -> [u8; KEY_BYTES] {
@@ -359,6 +418,26 @@ pub const BONSAI_V2: BonsaiProfile = BonsaiProfile {
     context: CONTEXT,
 };
 
+/// Generators for property testing.
+#[cfg(any(test, feature = "test-dependencies"))]
+#[cfg_attr(docsrs, doc(cfg(feature = "test-dependencies")))]
+pub mod testing {
+    use proptest::prelude::*;
+
+    use super::{ONE_TIME_SUFFIX_BYTES, OneTimeKeyId};
+
+    prop_compose! {
+        /// Any bytes, since the circuits also take a purpose that [`OneTimePurpose`] lacks.
+        ///
+        /// [`OneTimePurpose`]: super::OneTimePurpose
+        pub fn arb_one_time_key_id()(
+            bytes in any::<[u8; ONE_TIME_SUFFIX_BYTES]>()
+        ) -> OneTimeKeyId {
+            OneTimeKeyId(bytes)
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use rand::{SeedableRng, rngs::StdRng};
@@ -408,6 +487,57 @@ mod tests {
         let changed = bonsai_viewing_key(&fvk, &public_key).unwrap().to_bytes();
         assert_eq!(changed[..64], fvk.to_bytes()[..64]);
         assert_eq!(changed[64..], BONSAI_RIVK);
+    }
+
+    /// The vectors of the wallet library that hands out these addresses, for the first
+    /// [`keys`](crate::test_vectors::keys) vector.
+    #[test]
+    fn one_time_viewing_key_matches_the_wallet_library() {
+        let fvk = FullViewingKey::from(&SpendingKey::from_bytes(test_vectors()[0].sk).unwrap());
+        let check = |purpose, index, rivk: &str| {
+            let id = OneTimeKeyId::new(purpose, index);
+            let key = one_time_viewing_key(&fvk, id).unwrap().to_bytes();
+            assert_eq!(key[..64], fvk.to_bytes()[..64]);
+            assert_eq!(hex::encode(&key[64..]), rivk);
+        };
+        check(
+            OneTimePurpose::Refund,
+            0,
+            "c62d1d453d308975c1d53ab90e2a42f903c9876d1e483ca2f658962b4598b51a",
+        );
+        check(
+            OneTimePurpose::Refund,
+            1,
+            "b6090a2d7127881a1c28d8d510febf7b5a71165c5df522fc0fe26577ba5f8b2a",
+        );
+        check(
+            OneTimePurpose::Refund,
+            u64::MAX,
+            "f174448c90c42c4a2fe76d4f9fd295788785baff9d8ef4c9f6b857de7f149538",
+        );
+        check(
+            OneTimePurpose::Receive,
+            0,
+            "10e384d13e762fb4d3c1053309eb9c646346fd4e74d47a440866fee16dba6516",
+        );
+        check(
+            OneTimePurpose::Receive,
+            1,
+            "2643cde3b73a021d31078bbd15b31ee9b2a1292a0093566ea482eafd2ed18c3a",
+        );
+        check(
+            OneTimePurpose::Receive,
+            u64::MAX,
+            "79ba5df3624911169a4abb49d39eeeac86be805b3a38296ce6af20c40e2a9b00",
+        );
+    }
+
+    /// A device that signs without this crate has to lay out the same bytes.
+    #[test]
+    fn payment_message_is_the_digest_then_the_range() {
+        let message = payment_message(&[7; 32], &(0x0102..0x0304));
+        assert_eq!(message[..32], [7; 32]);
+        assert_eq!(message[32..], [0x02, 0x01, 0x04, 0x03]);
     }
 
     /// The phone and the device derive the same commitment for a key switch, and another

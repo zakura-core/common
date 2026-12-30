@@ -1,6 +1,6 @@
 //! Circuit checks for IronwoodJoinSplit.
 
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock, PoisonError};
 
 use crate::backend::ff::{Field, PrimeField};
 use crate::backend::group::Curve;
@@ -19,7 +19,7 @@ use crate::{
 
 use super::{
     BALANCE_COLUMN, BALANCE_ROW, Fp, Instance, IronwoodJoinSplit, KEY_BYTES, NULLIFIER_ROW,
-    PRIMARY_COLUMN, primary_len,
+    PRIMARY_COLUMN, keygen_test_guard, primary_len,
     proof::RecoveryKey,
     row_log,
     testing::{
@@ -28,37 +28,86 @@ use super::{
     },
 };
 
+#[cfg(feature = "test-rigidity")]
+pub(in super::super) mod claims;
 mod fixtures;
+#[cfg(feature = "test-rigidity")]
+pub(in super::super) mod mutations;
+// Keep access to private circuit layout and path fields in the fixture module.
+#[cfg(feature = "test-rigidity")]
+pub(in super::super) mod layout {
+    use crate::pq_shielded::ironwood_joinsplit::{self as joinsplit, FIELD_BYTES, RecoveryPath};
+    pub(in crate::pq_shielded) const ROOT_ROW: usize = joinsplit::ROOT_ROW;
+    pub(in crate::pq_shielded) const BALANCE_COLUMN: usize = joinsplit::BALANCE_COLUMN;
+    pub(in crate::pq_shielded) const SIGHASH_WORD_BYTES: usize = joinsplit::SIGHASH_WORD_BYTES;
+    pub(in crate::pq_shielded) const SIGHASH_WORDS: usize = joinsplit::SIGHASH_WORDS;
+
+    pub(in crate::pq_shielded) fn commitment_row(inputs: usize) -> usize {
+        joinsplit::commitment_row(inputs)
+    }
+
+    pub(in crate::pq_shielded) fn with_leaf(
+        path: &RecoveryPath,
+        cmx: &[u8],
+        rho: &[u8],
+    ) -> RecoveryPath {
+        let mut path = path.clone();
+        path.leaf[..FIELD_BYTES].copy_from_slice(cmx);
+        path.leaf[FIELD_BYTES..].copy_from_slice(rho);
+        path
+    }
+}
 mod roots;
 pub(crate) mod wallet;
 
 /// Share the pinned two-note key across tests that vary only the witness.
 pub(super) fn recovery_key() -> &'static RecoveryKey<NOTES> {
     static KEY: OnceLock<RecoveryKey<NOTES>> = OnceLock::new();
-    KEY.get_or_init(|| RecoveryKey::from_circuit(&IronwoodJoinSplit::unknown()).unwrap())
+    KEY.get_or_init(|| {
+        let _guard = keygen_test_guard();
+        RecoveryKey::from_circuit(&IronwoodJoinSplit::unknown()).unwrap()
+    })
 }
 
 fn five_note_recovery_key() -> &'static RecoveryKey<5> {
     static KEY: OnceLock<RecoveryKey<5>> = OnceLock::new();
-    KEY.get_or_init(|| RecoveryKey::from_circuit(&IronwoodJoinSplit::unknown()).unwrap())
+    KEY.get_or_init(|| {
+        let _guard = keygen_test_guard();
+        RecoveryKey::from_circuit(&IronwoodJoinSplit::unknown()).unwrap()
+    })
+}
+
+/// Runs a mock prover with BLAKE2b in the field circuit. Each mock allocates
+/// dense columns for this larger circuit, so keep only one live at a time.
+fn check_native_blake2b(
+    circuit: &IronwoodJoinSplit<NOTES>,
+    instance: &Instance<NOTES>,
+    check: impl FnOnce(&MockProver<Fp>),
+) {
+    static NATIVE_MOCK: Mutex<()> = Mutex::new(());
+    let _guard = NATIVE_MOCK.lock().unwrap_or_else(PoisonError::into_inner);
+    let prover =
+        MockProver::run(row_log(NOTES, NOTES), circuit, instance.to_halo2_instance()).unwrap();
+    check(&prover);
 }
 
 #[test]
 fn joinsplits_inputs_from_both_address_scopes() {
     let (circuit, instance) = join_split_fixture();
-    let instances = instance.to_halo2_instance();
-    MockProver::run(row_log(NOTES, NOTES), &circuit, instances)
-        .unwrap()
-        .assert_satisfied();
+    check_native_blake2b(&circuit, &instance, MockProver::assert_satisfied);
 }
 
 #[test]
 fn zero_value_input_can_omit_membership() {
     let (circuit, instance) = fixture_with_values([9, 0], [6, 3], ValueSum::zero());
     let circuit = circuit.with_blake2b::<true>();
-    let instances = instance.to_halo2_instance();
-    let fixture = MockProver::run(row_log(NOTES, NOTES), &circuit, instances.clone()).unwrap();
-    fixture.assert_satisfied();
+    MockProver::run(
+        row_log(NOTES, NOTES),
+        &circuit,
+        instance.to_halo2_instance(),
+    )
+    .unwrap()
+    .assert_satisfied();
     let key = recovery_key();
     let proof = key.prove(&circuit, &instance).unwrap();
     assert!(key.verify(&instance, &proof));
@@ -86,9 +135,13 @@ fn makes_notes_from_inputs_without_value() {
 fn rejects_wrong_membership_for_a_nonzero_input() {
     let (circuit, instance) = join_split_fixture();
     let mut circuit = circuit.with_blake2b::<true>();
-    let instances = instance.to_halo2_instance();
-    let fixture = MockProver::run(row_log(NOTES, NOTES), &circuit, instances.clone()).unwrap();
-    fixture.assert_satisfied();
+    MockProver::run(
+        row_log(NOTES, NOTES),
+        &circuit,
+        instance.to_halo2_instance(),
+    )
+    .unwrap()
+    .assert_satisfied();
     let key = recovery_key();
     circuit.inputs[1].path.as_mut().unwrap().position ^= 1;
     let result = key.prove(&circuit, &instance);
@@ -252,38 +305,27 @@ fn rejects_a_diversified_base_that_the_note_does_not_encode() {
         });
     circuit.inputs[0].scope = Value::known(Scope::Internal);
     circuit.inputs[0].g_d = substitute;
-    let prover = MockProver::run(
-        row_log(NOTES, NOTES),
-        &circuit,
-        instance.to_halo2_instance(),
-    )
-    .unwrap();
-    assert!(only_copies_fail(&prover));
+    check_native_blake2b(&circuit, &instance, |prover| {
+        assert!(only_copies_fail(prover));
+    });
 }
 
 #[test]
 fn rejects_wrong_scope_and_requires_the_same_key_for_both_inputs() {
     let (mut circuit, instance) = join_split_fixture();
-    let instances = instance.to_halo2_instance();
     // The second note is still in the tree and under the right spending key.
     circuit.inputs[1].scope = Value::known(Scope::External);
-    assert!(
-        MockProver::run(row_log(NOTES, NOTES), &circuit, instances.clone())
-            .unwrap()
-            .verify()
-            .is_err()
-    );
+    check_native_blake2b(&circuit, &instance, |prover| {
+        assert!(prover.verify().is_err());
+    });
 
     circuit.inputs[1].scope = Value::known(Scope::Internal);
     // A fixed valid spending key unrelated to the fixture's notes.
     const WRONG_SPENDING_KEY: [u8; KEY_BYTES] = [0x2a; KEY_BYTES];
     circuit.sk = Value::known(SpendingKey::from_bytes(WRONG_SPENDING_KEY).unwrap());
-    assert!(
-        MockProver::run(row_log(NOTES, NOTES), &circuit, instances)
-            .unwrap()
-            .verify()
-            .is_err()
-    );
+    check_native_blake2b(&circuit, &instance, |prover| {
+        assert!(prover.verify().is_err());
+    });
 }
 
 #[test]
@@ -339,16 +381,9 @@ fn rejects_an_output_seed_that_does_not_match_its_commitment() {
     for index in 0..NOTES {
         let (mut circuit, instance) = join_split_fixture();
         circuit.outputs[index].rseed = circuit.outputs[(index + 1) % NOTES].rseed;
-        assert!(
-            MockProver::run(
-                row_log(NOTES, NOTES),
-                &circuit,
-                instance.to_halo2_instance()
-            )
-            .unwrap()
-            .verify()
-            .is_err()
-        );
+        check_native_blake2b(&circuit, &instance, |prover| {
+            assert!(prover.verify().is_err());
+        });
     }
 }
 
@@ -361,16 +396,9 @@ fn rejects_an_output_value_that_does_not_match_its_commitment() {
         // Keep the public balance consistent with the changed value, so only
         // the fixed output commitment can reject it.
         instance.value_balance = ValueSum::from_raw(FIXTURE_BALANCE - VALUE_INCREASE as i64);
-        assert!(
-            MockProver::run(
-                row_log(NOTES, NOTES),
-                &circuit,
-                instance.to_halo2_instance()
-            )
-            .unwrap()
-            .verify()
-            .is_err()
-        );
+        check_native_blake2b(&circuit, &instance, |prover| {
+            assert!(prover.verify().is_err());
+        });
     }
 }
 

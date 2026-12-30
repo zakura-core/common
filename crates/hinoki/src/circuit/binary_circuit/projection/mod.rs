@@ -1,4 +1,4 @@
-//! Optional reverse evaluation of the binary projection.
+//! Block-based evaluation of the binary circuit and its projection.
 //!
 //! Each block numbers its constant, witness slots, derived forms and imports
 //! in that order. Only the builder can create block boundaries. Every import
@@ -10,11 +10,17 @@ mod blocks;
 mod compile;
 mod execute;
 mod schedule;
+mod witness_batches;
 
 #[cfg(feature = "parallel-projection")]
 pub(super) use aligned::parallel::Tail;
-pub(crate) use aligned::slots::SlotOrder;
-pub(super) use compile::{Compiler, locate, locate_near};
+pub(crate) use aligned::slots::{BytePatterns, SlotOrder};
+pub(crate) use aligned::{RegionWeights, TemporaryWeights};
+pub(crate) use blocks::{ProductRuns, RunCursor};
+pub(super) use blocks::{step_header, without_factors};
+#[cfg(test)]
+pub(super) use compile::WITHOUT_PARTS;
+pub(super) use compile::{Compiler, locate_near, without_parts};
 pub use compile::{is_off_the_pool, off_the_pool};
 pub(crate) use execute::ProjectedSlots;
 
@@ -61,6 +67,12 @@ pub(crate) struct Plan {
     incoming: OnceLock<Vec<Incoming>>,
     // Each block's shape as a program that evaluates it a word at a time.
     words: OnceLock<Vec<Option<Arc<blocks::Words>>>>,
+    witness_batches: OnceLock<Option<witness_batches::Schedule>>,
+    // Where the gates of the products are, for the prover's gate sumcheck.
+    product_runs: OnceLock<Option<blocks::ProductRuns>>,
+    // The blocks as the jobs that evaluate them on all workers.
+    #[cfg(feature = "multicore")]
+    witness_jobs: OnceLock<Option<witness_batches::Jobs>>,
 }
 
 const MAX_BATCH: usize = 8;
@@ -85,7 +97,7 @@ pub(super) struct Block {
     gate: usize,
     product: usize,
     // Each entry names the block and local register receiving this weight.
-    pub(super) imports: Vec<(usize, usize)>,
+    pub(super) imports: Vec<Import>,
     shape: Arc<blocks::Shape>,
     gates: Program,
     definitions: Program,
@@ -94,20 +106,38 @@ pub(super) struct Block {
     layered: Arc<[u32]>,
 }
 
+/// A block and a local register of it, as a block keeps what it imports.
+///
+/// Both fit: a register is an operand of a step, which is 32 bits or fewer,
+/// and the builder refuses a circuit of more blocks than 32 bits count.
+pub(super) type Import = (u32, u32);
+
+/// A block and a local register of it as an [`Import`].
+#[inline]
+pub(super) fn import((owner, register): (usize, usize)) -> Import {
+    (owner as u32, register as u32)
+}
+
 // Repeated hash blocks share whole sequences of checked instruction pages.
 // Addresses and imports are still specific to each occurrence.
 type Program = Arc<[Arc<[u32]>]>;
 
 impl Plan {
-    // Both evaluators run blocks in reverse, so a weight sent to a block
-    // that is not earlier would arrive after that block has finished and be
-    // lost. The compiler only creates backward imports; refuse any other
-    // plan once here, while the circuit is built, instead of on each proof.
+    /// The blocks with all that they hold, to compare two plans by.
+    #[cfg(test)]
+    pub(super) fn blocks_as_text(&self) -> alloc::string::String {
+        alloc::format!("{:?}", self.blocks)
+    }
+
+    // In reverse projection, a weight sent to a block that is not earlier
+    // would arrive after that block has finished. The compiler only creates
+    // backward imports. Check this once, while the circuit is built.
     fn new(blocks: Vec<Block>, end: Boundary) -> Self {
+        assert!(u32::try_from(blocks.len()).is_ok(), "too many blocks");
         for (source, block) in blocks.iter().enumerate() {
             for &(owner, _) in &block.imports {
                 assert!(
-                    owner < source,
+                    (owner as usize) < source,
                     "projection block {source} imports from block {owner}, which is not earlier"
                 );
             }
@@ -124,6 +154,10 @@ impl Plan {
             schedules: Default::default(),
             incoming: Default::default(),
             words: Default::default(),
+            witness_batches: Default::default(),
+            product_runs: Default::default(),
+            #[cfg(feature = "multicore")]
+            witness_jobs: Default::default(),
         }
     }
 }
@@ -145,11 +179,34 @@ const LEFT_FEEDBACK: u32 = 1;
 const RIGHT_FEEDBACK: u32 = 2;
 const COMPACT_FEEDBACK: u32 = 3;
 
+/// Transpose a square matrix of bits with a row in the low bits of each
+/// word: a power of two of rows, at most a word's bits. Swaps the
+/// off-diagonal blocks of every square of twice the size, from the halves
+/// of the matrix down to single bits.
+fn transpose(rows: &mut [u64]) {
+    const WORD_BITS: usize = u64::BITS as usize;
+    let side = rows.len();
+    debug_assert!(side.is_power_of_two() && side <= WORD_BITS);
+    let mut half = side / 2;
+    // The low `half` bits of every `2 * half`.
+    let mut mask = u64::MAX >> (WORD_BITS - side) >> half;
+    while half != 0 {
+        for low in (0..side).filter(|row| row & half == 0) {
+            let swap = (rows[low] >> half ^ rows[low + half]) & mask;
+            rows[low + half] ^= swap;
+            rows[low] ^= swap << half;
+        }
+        half /= 2;
+        mask ^= mask << half;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn block(slots: Range<usize>, derived: Range<usize>, imports: Vec<(usize, usize)>) -> Block {
+        let imports = imports.into_iter().map(import).collect();
         Block {
             slots,
             derived,

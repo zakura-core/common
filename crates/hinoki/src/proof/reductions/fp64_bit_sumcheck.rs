@@ -5,6 +5,7 @@
 //! receiving the XOR-masked column sums.
 
 use alloc::{vec, vec::Vec};
+use core::ops::Range;
 use ff::PrimeField;
 use pasta_curves::pallas::Base as Fp;
 
@@ -17,7 +18,8 @@ use super::{
 };
 use crate::{
     circuit::relation::{Packed, Relation, WordShape},
-    fp64_field::Fq2,
+    fp64_field::{Fq2, Fq2Products},
+    multicore::{TheBestReduce, prelude::*},
     pcs::{
         Shape,
         bitz::{self, COLUMNS, LIMB_BITS, LIMBS},
@@ -42,6 +44,61 @@ impl SumcheckField for Fq2 {
 
     fn challenge(transcript: &mut Blake2sTranscript) -> Self {
         Self::sample(transcript)
+    }
+
+    fn dot_round_slice(left: &[Self], right: &[Self]) -> [Self; 2] {
+        // A worker's share of the tables. Even, so that it holds whole pairs.
+        const SHARE: usize = 2048;
+        #[cfg(feature = "multicore")]
+        let shares = left.par_chunks(SHARE).zip(right.par_chunks(SHARE));
+        #[cfg(not(feature = "multicore"))]
+        let shares = left.chunks(SHARE).zip(right.chunks(SHARE));
+        shares
+            .map(|(a, b)| Self::dot_sums(a, b))
+            .the_best_reduce(|| [Self::ZERO; 2], |a, b| [a[0] + b[0], a[1] + b[1]])
+    }
+
+    /// Fold both tables in place and sum the next round's products, which
+    /// are reduced once.
+    fn fold_dot_round_slice(left: &mut Vec<Self>, right: &mut Vec<Self>, at: Self) -> [Self; 2] {
+        let len = left.len();
+        let mut sums = [Fq2Products::default(); 2];
+        let interpolate = |a: Self, b: Self| a + at * (b - a);
+        let get = |table: &[Self], i: usize| table.get(i).copied().unwrap_or(Self::ZERO);
+        // Each step reads four entries of a table and writes the two that
+        // take the place of the first two read by a later step, or its own.
+        for i in 0..len.div_ceil(4) {
+            let j = 4 * i;
+            let a0 = interpolate(left[j], get(left, j + 1));
+            let b0 = interpolate(right[j], get(right, j + 1));
+            left[2 * i] = a0;
+            right[2 * i] = b0;
+            let mut a1 = Self::ZERO;
+            let mut b1 = Self::ZERO;
+            if j + 2 < len {
+                a1 = interpolate(left[j + 2], get(left, j + 3));
+                b1 = interpolate(right[j + 2], get(right, j + 3));
+                left[2 * i + 1] = a1;
+                right[2 * i + 1] = b1;
+            }
+            sums[0].add(a0, b0);
+            sums[1].add(a1 - a0, b1 - b0);
+        }
+        let next = len.div_ceil(2);
+        left.truncate(next);
+        right.truncate(next);
+        sums.map(Fq2Products::sum)
+    }
+
+    fn dot_sums(left: &[Self], right: &[Self]) -> [Self; 2] {
+        let mut sums = [Fq2Products::default(); 2];
+        for (a, b) in left.chunks(2).zip(right.chunks(2)) {
+            let a1 = a.get(1).copied().unwrap_or(Self::ZERO);
+            let b1 = b.get(1).copied().unwrap_or(Self::ZERO);
+            sums[0].add(a[0], b[0]);
+            sums[1].add(a1 - a[0], b1 - b[0]);
+        }
+        sums.map(Fq2Products::sum)
     }
 }
 
@@ -137,23 +194,73 @@ impl Layout {
         self.chunks.discard_chunk_index();
     }
 
-    fn limbs(&self) -> impl Iterator<Item = (usize, usize)> + '_ {
+    /// Consecutive slots with their limbs, in runs that a worker takes whole.
+    fn slot_runs(&self) -> Vec<(Range<usize>, Range<usize>)> {
+        const SLOTS: usize = 4096;
+        let mut limb = 0;
         self.limb_counts
-            .iter()
+            .chunks(SLOTS)
             .enumerate()
-            .flat_map(|(slot, &count)| (0..usize::from(count)).map(move |digit| (slot, digit)))
+            .map(|(run, counts)| {
+                let start = limb;
+                limb += counts.iter().map(|&n| usize::from(n)).sum::<usize>();
+                (run * SLOTS..run * SLOTS + counts.len(), start..limb)
+            })
+            .collect()
     }
 
-    fn column_sums(&self, digits: &[[u32; LIMBS]], witness: &Packed) -> [u64; COLUMNS] {
-        let mut sums = [0; COLUMNS];
-        for ((slot, digit), word) in self.limbs().zip(self.chunks.intervals()) {
-            let value = witness.read(word);
-            let columns = &mut sums[digit..digit + LIMBS];
-            for (&digit, sum) in digits[slot].iter().zip(columns) {
-                *sum += value * u64::from(digit);
-            }
+    /// The slot and digit of each limb of a run, in the order of its limbs.
+    fn run_limbs(&self, slots: Range<usize>) -> impl Iterator<Item = (usize, usize)> + '_ {
+        slots.flat_map(|slot| {
+            (0..usize::from(self.limb_counts[slot])).map(move |digit| (slot, digit))
+        })
+    }
+
+    fn column_sums(
+        &self,
+        runs: &[(Range<usize>, Range<usize>)],
+        digits: &[[u32; LIMBS]],
+        witness: &Packed,
+    ) -> [u64; COLUMNS] {
+        runs.into_par_iter()
+            .map(|(slots, limbs)| {
+                let mut sums = [0; COLUMNS];
+                for ((slot, digit), limb) in self.run_limbs(slots.clone()).zip(limbs.clone()) {
+                    let value = witness.read(self.chunks.interval(limb));
+                    let columns = &mut sums[digit..digit + LIMBS];
+                    for (&digit, sum) in digits[slot].iter().zip(columns) {
+                        *sum += value * u64::from(digit);
+                    }
+                }
+                sums
+            })
+            .the_best_reduce(
+                || [0; COLUMNS],
+                |a, b| core::array::from_fn(|i| a[i] + b[i]),
+            )
+    }
+
+    /// The weight of each limb, slot by slot.
+    fn limb_weights(
+        &self,
+        runs: &[(Range<usize>, Range<usize>)],
+        digits: &[[u32; LIMBS]],
+        mixes: &[[u128; 2]; COLUMNS],
+    ) -> Vec<Fq2> {
+        let mut weights = vec![Fq2::ZERO; self.chunks.intervals().len()];
+        let mut rest = weights.as_mut_slice();
+        let mut parts = Vec::with_capacity(runs.len());
+        for (slots, limbs) in runs {
+            let (part, tail) = rest.split_at_mut(limbs.len());
+            parts.push((slots.clone(), part));
+            rest = tail;
         }
-        sums
+        parts.into_par_iter().for_each(|(slots, part)| {
+            for ((slot, digit), weight) in self.run_limbs(slots).zip(part) {
+                *weight = limb_weight(&digits[slot], mixes, digit);
+            }
+        });
+        weights
     }
 
     fn mixes(
@@ -181,17 +288,14 @@ impl Layout {
         masks: &[[Fq2; 2]],
         transcript: &mut Blake2sTranscript,
     ) -> Option<(Proof, Terminal)> {
-        let digit_table: Vec<_> = pallas_weights.iter().map(digits).collect();
-        let clear = self.column_sums(&digit_table, witness);
+        let digit_table: Vec<_> = pallas_weights.into_par_iter().map(digits).collect();
+        let runs = self.slot_runs();
+        let clear = self.column_sums(&runs, &digit_table, witness);
         let mask = (1 << self.column_bits) - 1;
         let columns = core::array::from_fn(|i| clear[i] ^ (column_pads[i] & mask));
         let mixes = self.mixes(&columns, transcript)?;
         let coordinates = mixes.map(Fq2::coordinates);
-        let mut weights = Vec::with_capacity(self.chunks.intervals().len());
-        weights.extend(
-            self.limbs()
-                .map(|(slot, digit)| limb_weight(&digit_table[slot], &coordinates, digit)),
-        );
+        let weights = self.limb_weights(&runs, &digit_table, &coordinates);
         let target = combine_columns(&clear, &mixes);
         let (rounds, point, [weight, _]) = self
             .chunks
@@ -274,8 +378,9 @@ impl Layout {
 fn limb_weight(digits: &[u32; LIMBS], mixes: &[[u128; 2]; COLUMNS], start: usize) -> Fq2 {
     let mut weighted = [0; 2];
     for (&digit, mix) in digits.iter().zip(&mixes[start..start + LIMBS]) {
-        weighted[0] += u128::from(digit) * mix[0];
-        weighted[1] += u128::from(digit) * mix[1];
+        // A mix coordinate is below 2^64, so each product is one multiplication.
+        weighted[0] += u128::from(digit) * u128::from(mix[0] as u64);
+        weighted[1] += u128::from(digit) * u128::from(mix[1] as u64);
     }
     Fq2::from_coordinates(weighted)
 }
@@ -405,4 +510,42 @@ fn layout_refuses_intervals_the_limbs_leave_over() {
         Layout::new(vec![2], chunks(), 40).err(),
         Some("fp64 limbs and bit intervals differ in number")
     );
+}
+
+/// The round kernels of the small field keep their products unreduced. They
+/// give what reduced arithmetic gives, for tables of every length modulo 4
+/// and for the largest elements.
+#[test]
+fn deferred_round_kernels_match_reduced_arithmetic() {
+    use super::sumcheck::{dot_round, fold, fold_dot_round};
+
+    let top = u128::from(crate::fp64_field::MODULUS - 1);
+    let element = |i: usize| match i % 5 {
+        0 => Fq2::from_coordinates([top, top]),
+        1 => Fq2::from_coordinates([top - i as u128, 0]),
+        _ => Fq2::from_coordinates([(i * i) as u128 + 3, top - 7 * i as u128]),
+    };
+    let reduced = |left: &[Fq2], right: &[Fq2]| {
+        let mut sums = [Fq2::ZERO; 2];
+        for (a, b) in left.chunks(2).zip(right.chunks(2)) {
+            let a1 = a.get(1).copied().unwrap_or(Fq2::ZERO);
+            let b1 = b.get(1).copied().unwrap_or(Fq2::ZERO);
+            sums[0] = sums[0] + a[0] * b[0];
+            sums[1] = sums[1] + (a1 - a[0]) * (b1 - b[0]);
+        }
+        sums
+    };
+    let at = Fq2::from_coordinates([top - 2, 5]);
+    for len in (0..=9).chain([2047, 2048, 2049, 4099]) {
+        let left: Vec<_> = (0..len).map(element).collect();
+        let right: Vec<_> = (0..len).map(|i| element(3 * i + 1)).collect();
+        assert_eq!(dot_round(&left, &right), reduced(&left, &right), "{len}");
+        assert_eq!(Fq2::dot_sums(&left, &right), reduced(&left, &right));
+
+        let folded = [fold(left.clone(), at), fold(right.clone(), at)];
+        let (mut a, mut b) = (left, right);
+        let coefficients = fold_dot_round(&mut a, &mut b, at);
+        assert_eq!([a, b], folded, "{len}");
+        assert_eq!(coefficients, reduced(&folded[0], &folded[1]), "{len}");
+    }
 }

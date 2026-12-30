@@ -7,7 +7,7 @@ use alloc::{
 use pasta_curves::pallas::Base as Fp;
 
 use crate::{
-    circuit::relation::Packed,
+    circuit::relation::{Packed, Witness},
     pcs::{CommittedWitness, bitz::COLUMNS},
 };
 #[cfg(any(feature = "std", feature = "device-prover"))]
@@ -17,7 +17,8 @@ use halo2_proofs::plonk::{
 };
 
 use super::{
-    HinokiKey, HinokiProof, TRANSCRIPT_TAG, open_claim, opening_row_factors, opening_weights,
+    HinokiKey, HinokiProof, Prover, TRANSCRIPT_TAG, open_claim, opening_row_factors,
+    opening_weights,
     reductions::{masked_pallas, sumcheck::grind},
 };
 
@@ -44,13 +45,76 @@ impl HinokiKey {
         // example from that proof's circuit.
         let stock = self.relation.binary.compact.is_none();
         let _mode = stock.then(crate::lowmem::LowMemory::leave);
-        stage("fp64 synthesis start");
-        let advice = self.circuit_advice(circuit, instance, &self.advice_selection)?;
-        stage("fp64 synthesis");
-        let selection = &self.advice_selection;
-        self.prove_with_advice(instance, inputs, move |cell| {
-            selection.rank(cell).map(|rank| advice[rank])
-        })
+        let synthesize = || {
+            stage("fp64 synthesis start");
+            let selection = &self.advice_selection;
+            let advice = self.circuit_advice(circuit, instance, selection)?;
+            stage("fp64 synthesis");
+            Ok::<_, String>(move |cell| selection.rank(cell).map(|rank| advice[rank]))
+        };
+        #[cfg(feature = "multicore")]
+        {
+            // Leave small proofs on the calling thread.
+            const MIN_BINARY_BITS: usize = 1 << 16;
+            if stock
+                && self.relation.binary.bit_count() >= MIN_BINARY_BITS
+                && crate::multicore::current_num_threads() > 1
+                && self.accepts_instance(instance)
+            {
+                let witness = self.witness_beside_synthesis(instance, inputs, synthesize)?;
+                return Prover::prove_witness(self, instance, witness);
+            }
+        }
+        self.prove_with_advice(instance, inputs, synthesize()?)
+    }
+
+    #[cfg(feature = "multicore")]
+    #[inline(never)]
+    fn witness_beside_synthesis<A: Fn(usize) -> Option<Fp>>(
+        &self,
+        instance: &[&[Fp]],
+        inputs: &[bool],
+        synthesize: impl FnOnce() -> Result<A, String>,
+    ) -> Result<Witness, String> {
+        let evaluate = || {
+            let _mode = crate::lowmem::LowMemory::leave();
+            self.relation.binary.evaluate_packed(inputs)
+        };
+        let prepare = || {
+            let advice = synthesize()?;
+            #[cfg(debug_assertions)]
+            self.relation.check_copy_advice(instance, &advice)?;
+            Ok::<_, String>(self.relation.prepare_arithmetic_witness(instance, advice))
+        };
+        // A separate worker inherits the caller's CPU affinity. Keep work
+        // inside an explicitly installed pool and leave room for the caller
+        // and the evaluator before starting another thread.
+        let spare_worker = cfg!(target_os = "linux")
+            && maybe_rayon::current_thread_index().is_none()
+            && std::thread::available_parallelism().is_ok_and(|cpus| {
+                cpus.get().saturating_sub(1) > crate::multicore::current_num_threads()
+            });
+        let (finish, binary) = if spare_worker {
+            std::thread::scope(|scope| {
+                let worker = std::thread::Builder::new().spawn_scoped(scope, evaluate);
+                let finish = prepare();
+                let binary = worker.ok().map(|worker| match worker.join() {
+                    Ok(binary) => binary,
+                    Err(panic) => std::panic::resume_unwind(panic),
+                });
+                (finish, binary)
+            })
+        } else {
+            let mut binary = None;
+            let finish = maybe_rayon::in_place_scope(|scope| {
+                scope.spawn(|_| binary = Some(evaluate()));
+                prepare()
+            });
+            (finish, binary)
+        };
+        let finish = finish?;
+        let binary = binary.unwrap_or_else(evaluate)?;
+        Ok(finish(binary)?)
     }
 
     /// Prove from the circuit's synthesized advice: `advice` returns the
@@ -63,9 +127,17 @@ impl HinokiKey {
     ) -> Result<HinokiProof, String> {
         #[cfg(debug_assertions)]
         self.relation.check_copy_advice(instance, &advice)?;
-        let (mut witness, values, operands) = self
+        let witness = self
             .relation
             .witness_from_advice(instance, inputs, advice)?;
+        Prover::prove_witness(self, instance, witness)
+    }
+
+    pub(crate) fn prove_witness(
+        &self,
+        instance: &[&[Fp]],
+        (mut witness, values, operands): Witness,
+    ) -> Result<HinokiProof, String> {
         stage("fp64 witness");
         witness.words.resize((1 << self.shape.log_bits()) / 64, 0);
         let padding = self
@@ -78,8 +150,12 @@ impl HinokiKey {
         let binding = commitment.binding(&self.beep);
         stage("fp64 commit");
         let mut transcript = self.transcript(instance, root, &binding);
+        #[cfg(feature = "std")]
+        transcript.track_nonce_search(std::env::var_os("HALO2_FULL_BITZ_TRACE").is_some());
         transcript.absorb_slice(TRANSCRIPT_TAG);
         let nonce = grind(&mut transcript);
+        #[cfg(feature = "std")]
+        transcript.report_nonce_search("initial");
         let mut batch = self.batch(instance, &mut transcript);
         let (pallas, bridge) = masked_pallas::prove(
             self.pallas,
@@ -91,6 +167,8 @@ impl HinokiKey {
         )
         .ok_or("masked Pallas gate and lookup checks failed")?;
         drop(values);
+        #[cfg(feature = "std")]
+        transcript.report_nonce_search("pallas");
         stage("fp64 Pallas reductions");
         let column_start = self.opening.column_start() / 64;
         let arithmetic_witness =
@@ -111,6 +189,8 @@ impl HinokiKey {
             .ok_or("masked fp64 bit sumcheck failed")?;
         drop(batch);
         drop(arithmetic_witness);
+        #[cfg(feature = "std")]
+        transcript.report_nonce_search("bit_sumcheck");
         stage("fp64 bit sumcheck");
         let mut context = [0; 32];
         transcript.fill_sampling_bytes(&mut context);

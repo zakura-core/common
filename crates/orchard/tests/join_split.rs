@@ -10,7 +10,7 @@ use orchard::{
             BonsaiAuthorization, BonsaiJoinSplitKey, JoinSplitInstance, JoinSplitWitness,
         },
     },
-    hardware_wallet::{BONSAI_V2, DeviceSecrets, bonsai_viewing_key},
+    hardware_wallet::{BONSAI_V2, DeviceSecrets, bonsai_viewing_key, payment_message},
     keys::{Diversifier, FullViewingKey, Scope, SpendingKey},
     note::{ExtractedNoteCommitment, RandomSeed, Rho},
     value::NoteValue,
@@ -48,7 +48,7 @@ fn a_switched_note_pays_with_a_signature() {
     });
     let outputs = [9, 0].map(|value| (address(&new), NoteValue::from_raw(value)));
     let switch =
-        JoinSplitWitness::<10, 2>::new(old.clone(), tree.anchor(), inputs, outputs, &mut rng)
+        JoinSplitWitness::<10, 2>::new(old.clone(), None, tree.anchor(), inputs, outputs, &mut rng)
             .unwrap();
     let extra = KeyCommitmentExtra::for_key_switch(&switch.nullifiers()[0]);
     let trapdoor = secrets.trapdoor_secret.trapdoor(&extra);
@@ -78,15 +78,17 @@ fn a_switched_note_pays_with_a_signature() {
         (notes[index], path)
     });
     let outputs = [8, 0].map(|value| (address(&new), NoteValue::from_raw(value)));
-    let payment = JoinSplitWitness::<2>::new(new, tree.anchor(), inputs, outputs, &mut rng);
+    let payment = JoinSplitWitness::<2>::new(new, None, tree.anchor(), inputs, outputs, &mut rng);
     let payment = payment.unwrap();
     let sighash = [5; 32];
+    let message = payment_message(&sighash, &(0..2));
     let authorization = BonsaiAuthorization {
         public_key: signer.public_key(),
-        signature: signer.sign(&sighash, BONSAI_V2.context).unwrap(),
+        inputs: 0..2,
+        signature: signer.sign(&message, BONSAI_V2.context).unwrap(),
     };
     let key = BonsaiJoinSplitKey::<2>::new().unwrap();
-    let proof = key.prove(&authorization, &payment, sighash).unwrap();
+    let proof = key.prove(&authorization, &payment, sighash, 0).unwrap();
 
     // A validator reads these fields from the transaction.
     let instance = JoinSplitInstance::from_parts(
@@ -97,7 +99,7 @@ fn a_switched_note_pays_with_a_signature() {
         payment.value_balance(),
     );
     assert_eq!(payment.value_balance(), 1);
-    assert!(key.into_verifier().verify(&instance, &proof));
+    assert!(key.into_verifier().verify(&instance, 0, &proof));
 }
 
 /// A wallet that follows the chain without the whole tree has only the siblings.

@@ -1,6 +1,7 @@
 //! A wallet whose notes the tests spend through the public interface.
 
 use alloc::{string::String, vec::Vec};
+use core::ops::Range;
 
 use rand::{SeedableRng, rngs::StdRng};
 use zpq_blake2_144::{KeyMode, SigningKey};
@@ -10,7 +11,10 @@ use super::super::{
 };
 use crate::{
     NoteVersion,
-    hardware_wallet::{CONTEXT, DeviceSecrets, bonsai_viewing_key},
+    hardware_wallet::{
+        CONTEXT, DeviceSecrets, OneTimeKeyId, bonsai_viewing_key, one_time_viewing_key,
+        payment_message,
+    },
     keys::{Diversifier, FullViewingKey, Scope, SpendingKey},
     note::{Note, Nullifier, Rho},
     value::NoteValue,
@@ -24,8 +28,12 @@ const VALUES: [u64; 12] = [9, 5, 8, 3, 7, 2, 6, 4, 11, 1, 12, 10];
 /// The signed net value that every witness here leaves.
 pub const FEE: u64 = 1;
 
-/// The signature over [`SIGHASH`] of the Bonsai key that the device of `sk` derives.
-pub fn bonsai_authorization(sk: &SpendingKey) -> BonsaiAuthorization {
+/// A one-time key for a refund, at an index whose bytes differ.
+pub const REFUND: OneTimeKeyId = OneTimeKeyId([0, 1, 2, 3, 4, 5, 6, 7, 8]);
+
+/// The signature over [`SIGHASH`] and `inputs` of the Bonsai key that the device of `sk`
+/// derives.
+pub fn bonsai_authorization(sk: &SpendingKey, inputs: Range<u16>) -> BonsaiAuthorization {
     let mut secrets = DeviceSecrets::derive(sk);
     let key = SigningKey::from_seed(
         KeyMode::Regular,
@@ -34,7 +42,10 @@ pub fn bonsai_authorization(sk: &SpendingKey) -> BonsaiAuthorization {
     );
     BonsaiAuthorization {
         public_key: key.public_key(),
-        signature: key.sign(&SIGHASH, CONTEXT).unwrap(),
+        signature: key
+            .sign(&payment_message(&SIGHASH, &inputs), CONTEXT)
+            .unwrap(),
+        inputs,
     }
 }
 
@@ -42,6 +53,9 @@ pub fn bonsai_authorization(sk: &SpendingKey) -> BonsaiAuthorization {
 pub struct Wallet {
     pub sk: SpendingKey,
     pub fvk: FullViewingKey,
+    /// The one-time key that has the notes at odd positions. Without one they are at
+    /// internal addresses.
+    pub one_time: Option<OneTimeKeyId>,
     notes: Vec<Note>,
     tree: RecoveryTree,
     pub rng: StdRng,
@@ -51,7 +65,7 @@ impl Wallet {
     pub fn new() -> Self {
         let mut rng = StdRng::seed_from_u64(1);
         let sk = SpendingKey::random(&mut rng);
-        Self::with_viewing_key(sk, FullViewingKey::from(&sk), rng)
+        Self::with_viewing_key(sk, FullViewingKey::from(&sk), None, rng)
     }
 
     /// A wallet at addresses that commit to its Bonsai key, and the signature of that key
@@ -59,21 +73,40 @@ impl Wallet {
     pub fn with_bonsai_key() -> (Self, BonsaiAuthorization) {
         let mut rng = StdRng::seed_from_u64(1);
         let sk = SpendingKey::random(&mut rng);
-        let authorization = bonsai_authorization(&sk);
+        let authorization = bonsai_authorization(&sk, 0..5);
         let fvk = bonsai_viewing_key(&FullViewingKey::from(&sk), &authorization.public_key);
-        (Self::with_viewing_key(sk, fvk.unwrap(), rng), authorization)
+        (
+            Self::with_viewing_key(sk, fvk.unwrap(), None, rng),
+            authorization,
+        )
     }
 
-    /// A wallet whose notes are at addresses of `fvk`.
-    pub fn with_viewing_key(sk: SpendingKey, fvk: FullViewingKey, mut rng: StdRng) -> Self {
+    /// The wallet of the same keys, with `one_time` for its notes at odd positions.
+    pub fn with_one_time_key(self, one_time: OneTimeKeyId) -> Self {
+        Self::with_viewing_key(self.sk, self.fvk, Some(one_time), self.rng)
+    }
+
+    /// A wallet whose notes are at addresses of `fvk`, and of `one_time` if there is one.
+    pub fn with_viewing_key(
+        sk: SpendingKey,
+        fvk: FullViewingKey,
+        one_time: Option<OneTimeKeyId>,
+        mut rng: StdRng,
+    ) -> Self {
+        let second = one_time.map(|id| one_time_viewing_key(&fvk, id).unwrap());
         let (_, _, other) = Note::dummy(&mut rng, None, NoteVersion::V3);
         let notes: Vec<_> = VALUES
             .into_iter()
             .zip([Scope::External, Scope::Internal].into_iter().cycle())
             .map(|(value, scope)| {
                 let rho = Rho::from_nf_old(Nullifier::dummy(&mut rng));
+                let diversifier = Diversifier::from_bytes([1; 11]);
+                let recipient = match (scope, &second) {
+                    (Scope::Internal, Some(key)) => key.address(diversifier, Scope::External),
+                    _ => fvk.address(diversifier, scope),
+                };
                 Note::new(
-                    fvk.address(Diversifier::from_bytes([1; 11]), scope),
+                    recipient,
                     NoteValue::from_raw(value),
                     rho,
                     NoteVersion::V3,
@@ -86,6 +119,7 @@ impl Wallet {
         Self {
             sk,
             fvk,
+            one_time,
             notes,
             tree,
             rng,
@@ -131,6 +165,8 @@ impl Wallet {
             (recipient, NoteValue::from_raw(value))
         });
         let anchor = self.tree.anchor();
-        JoinSplitWitness::new(self.fvk.clone(), anchor, inputs, outputs, &mut self.rng)
+        let fvk = self.fvk.clone();
+        let rng = &mut self.rng;
+        JoinSplitWitness::new(fvk, self.one_time, anchor, inputs, outputs, rng)
     }
 }

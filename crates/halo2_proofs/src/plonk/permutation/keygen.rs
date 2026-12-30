@@ -241,6 +241,38 @@ impl CopyCycles {
         }
     }
 
+    /// The cells of the copy cycle of the cell at `row` of `column`, from
+    /// that cell on, in the order that [`Self::next`] gives them, or `None`
+    /// if the cell is alone in its cycle.
+    ///
+    /// Following a cycle with [`Self::next`] looks each cell up among all
+    /// the cells of the circuit. This looks the first one up, and follows
+    /// the cycle among the cells that a copy names.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the cell is not one of the permutation.
+    pub fn cycle(
+        &self,
+        column: usize,
+        row: usize,
+    ) -> Option<impl Iterator<Item = (usize, usize)> + '_> {
+        assert!(column < self.columns && row < self.rows);
+        let first = self.numbers[column * self.rows + row].checked_sub(1)?;
+        if self.next[first as usize] == first {
+            return None;
+        }
+        let rows = self.rows;
+        let mut at = Some(first);
+        Some(core::iter::from_fn(move || {
+            let number = at?;
+            let next = self.next[number as usize];
+            at = (next != first).then_some(next);
+            let cell = self.cells[number as usize];
+            Some((cell / rows, cell % rows))
+        }))
+    }
+
     /// The cells that a copy names, by column and then row. Every cell
     /// whose cycle has another cell is one of them.
     pub fn named(&self) -> impl Iterator<Item = (usize, usize)> + '_ {
@@ -585,8 +617,9 @@ mod tests {
     use pasta_curves::Fp;
 
     /// The cycles that are kept for the copied cells are the ones that the
-    /// tables of every cell hold, cell for cell, and the cells that they
-    /// list are every cell that a copy named, in order.
+    /// tables of every cell hold, cell for cell, whether a cycle is followed
+    /// a cell at a time or whole, and the cells that they list are every
+    /// cell that a copy named, in order.
     #[test]
     fn the_cycles_of_the_copied_cells_are_those_of_the_tables() {
         const ROWS: usize = 64;
@@ -626,6 +659,16 @@ mod tests {
             for (column, mapping) in tables.mapping.iter().enumerate() {
                 for (row, &target) in mapping.iter().enumerate() {
                     assert_eq!(cycles.next(column, row), target);
+                    // The cycle of a cell is the cells that following it
+                    // from the cell gives, and no cycle for a cell alone.
+                    let mut followed = vec![(column, row)];
+                    let mut at = target;
+                    while at != (column, row) {
+                        followed.push(at);
+                        at = cycles.next(at.0, at.1);
+                    }
+                    let cycle = cycles.cycle(column, row).map(Iterator::collect::<Vec<_>>);
+                    assert_eq!(cycle, (followed.len() > 1).then_some(followed));
                 }
             }
             let expected: Vec<_> = (0..named.len())

@@ -37,7 +37,7 @@ pub enum Operation<'a> {
         /// Additional spends from Orchard, when present.
         orchard: Option<&'a OrchardKeySwitch>,
     },
-    /// Spend Ironwood notes with a Bonsai signature checked inside the proofs.
+    /// Spend Ironwood notes with a spending key or a Bonsai signature, which the proofs check.
     Payment {
         /// The JoinSplits authorized by the payment.
         ironwood: &'a IronwoodJoinSplits,
@@ -49,6 +49,35 @@ pub enum Operation<'a> {
 }
 
 impl Transaction {
+    /// Heap bytes owned by this signed PQ shielded transaction, including spare
+    /// capacity. Returns `None` for other transactions. A node retaining this
+    /// transaction alongside its own index must account for the inline
+    /// [`Transaction`] and the index separately. Excludes allocator overhead.
+    pub fn pq_shielded_heap_bytes(&self) -> Option<usize> {
+        let shielded = match self.pq_shielded()? {
+            Operation::SaplingWithdrawal { withdrawal, .. } => withdrawal.proof.capacity(),
+            Operation::Payment { ironwood, .. } => ironwood.heap_bytes(),
+            Operation::KeySwitch { ironwood, orchard } => {
+                ironwood.heap_bytes() + orchard.map_or(0, OrchardKeySwitch::heap_bytes)
+            }
+        };
+        let legacy = self.transparent_bundle().map_or(0, |bundle| {
+            vec_bytes(&bundle.vin)
+                + vec_bytes(&bundle.vout)
+                + bundle
+                    .vin
+                    .iter()
+                    .map(|input| script_bytes(input.script_sig()))
+                    .sum::<usize>()
+                + bundle
+                    .vout
+                    .iter()
+                    .map(|output| script_bytes(output.script_pubkey()))
+                    .sum::<usize>()
+        });
+        Some(shielded + legacy + self.pq_parts().map_or(0, PqParts::heap_bytes))
+    }
+
     /// Returns the PQ shielded operation, or `None` for an ordinary transaction.
     ///
     /// This only identifies the structure checked at construction or decoding.
@@ -77,4 +106,16 @@ impl Transaction {
             }
         })
     }
+}
+
+pub(super) fn vec_bytes<T>(items: &alloc::vec::Vec<T>) -> usize {
+    items.capacity() * core::mem::size_of::<T>()
+}
+
+pub(super) fn script_bytes(script: &transparent::address::Script) -> usize {
+    script.0.0.capacity()
+}
+
+pub(super) fn proof_bytes(proofs: &alloc::vec::Vec<orchard::Proof>) -> usize {
+    vec_bytes(proofs) + proofs.iter().map(orchard::Proof::heap_bytes).sum::<usize>()
 }

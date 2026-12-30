@@ -41,12 +41,6 @@ pub(in crate::proof) fn eq_table<S: SumcheckField>(point: &[S]) -> Vec<S> {
     table
 }
 
-pub(in crate::proof) fn sample_eq(transcript: &mut Blake2sTranscript, log: usize) -> (Vec<Fp>, Fp) {
-    let point = (0..log).map(|_| sample(transcript)).collect::<Vec<_>>();
-    let low = point.first().copied().unwrap_or(Fp::ZERO);
-    (eq_table(&point), low)
-}
-
 fn work(transcript: &mut Blake2sTranscript) -> blake2s_simd::State {
     let mut seed = [0; 32];
     transcript.fill_sampling_bytes(&mut seed);
@@ -95,9 +89,11 @@ fn first_nonce(_: &[u8; 32]) -> Option<u64> {
 pub(in crate::proof) fn grind(transcript: &mut Blake2sTranscript) -> u64 {
     let mut seed = [0; 32];
     transcript.fill_sampling_bytes(&mut seed);
-    let nonce = first_nonce(&seed).unwrap_or_else(|| {
-        let work = work_from(&seed);
-        (0..).find(|&n| valid_work(&work, n)).unwrap()
+    let nonce = transcript.time_nonce_search(|| {
+        first_nonce(&seed).unwrap_or_else(|| {
+            let work = work_from(&seed);
+            (0..).find(|&n| valid_work(&work, n)).unwrap()
+        })
     });
     transcript.absorb_slice(&nonce.to_le_bytes());
     nonce
@@ -128,6 +124,18 @@ pub(in crate::proof) trait SumcheckField:
 
     fn fold_dot_round_slice(left: &mut Vec<Self>, right: &mut Vec<Self>, at: Self) -> [Self; 2] {
         scalar_fold_dot_round(left, right, at)
+    }
+
+    /// The two coefficients of a round over one worker's share of the tables.
+    fn dot_sums(left: &[Self], right: &[Self]) -> [Self; 2] {
+        let mut sums = [Self::SC_ZERO; 2];
+        for (a, b) in left.chunks(2).zip(right.chunks(2)) {
+            let a1 = a.get(1).copied().unwrap_or(Self::SC_ZERO);
+            let b1 = b.get(1).copied().unwrap_or(Self::SC_ZERO);
+            sums[0] = sums[0] + a[0] * b[0];
+            sums[1] = sums[1] + (a1 - a[0]) * (b1 - b[0]);
+        }
+        sums
     }
 }
 
@@ -312,6 +320,55 @@ fn scalar_fold_dot_round<S: SumcheckField>(left: &mut Vec<S>, right: &mut Vec<S>
     [constant, quadratic]
 }
 
+/// The longest tables that a round of [`prove_dot_with`] folds on the
+/// calling thread. Asking the workers costs more than such a round takes.
+const SHORT_ROUND: usize = 1 << 12;
+
+/// [`fold_dot_round`] on all workers. The folded tables go to `folded`
+/// instead of the front of `left` and `right`, so that each worker writes
+/// a part of them that no other reads.
+fn fold_dot_round_into<S: SumcheckField>(
+    left: &[S],
+    right: &[S],
+    folded: &mut [Vec<S>; 2],
+    at: S,
+) -> [S; 2] {
+    // The folded values of a task. Even, so that a task holds whole pairs.
+    const CHUNK: usize = 1024;
+    let next = left.len().div_ceil(2);
+    let [folded_left, folded_right] = folded;
+    for table in [&mut *folded_left, &mut *folded_right] {
+        table.truncate(next);
+        table.resize(next, S::SC_ZERO);
+    }
+    let fold = |values: &[S], folded: &mut [S]| {
+        for (i, value) in folded.iter_mut().enumerate() {
+            let lo = values[2 * i];
+            let hi = values.get(2 * i + 1).copied().unwrap_or(S::SC_ZERO);
+            *value = lo + at * (hi - lo);
+        }
+    };
+    let round = |(chunk, (a, b)): (usize, (&mut [S], &mut [S]))| {
+        let start = 2 * chunk * CHUNK;
+        let end = (start + 2 * a.len()).min(left.len());
+        fold(&left[start..end], a);
+        fold(&right[start..end], b);
+        S::dot_sums(a, b)
+    };
+    #[cfg(feature = "multicore")]
+    let chunks = folded_left
+        .par_chunks_mut(CHUNK)
+        .zip(folded_right.par_chunks_mut(CHUNK));
+    #[cfg(not(feature = "multicore"))]
+    let chunks = folded_left
+        .chunks_mut(CHUNK)
+        .zip(folded_right.chunks_mut(CHUNK));
+    chunks
+        .enumerate()
+        .map(round)
+        .the_best_reduce(|| [S::SC_ZERO; 2], |a, b| [a[0] + b[0], a[1] + b[1]])
+}
+
 pub(in crate::proof) fn prove_dot_with<S: SumcheckField>(
     mut left: Vec<S>,
     mut right: Vec<S>,
@@ -322,16 +379,19 @@ pub(in crate::proof) fn prove_dot_with<S: SumcheckField>(
     let mut rounds = Vec::new();
     let mut point = Vec::new();
     let serial = crate::multicore::current_num_threads() == 1;
+    // The tables that a round on all workers folds into. Each round swaps
+    // them with the tables it read, which are long enough for the next.
+    let mut folded = [Vec::new(), Vec::new()];
     let mut coefficients = dot_round(&left, &right);
     while left.len() > 1 {
         let (round, at) = prove_round(message(rounds.len(), coefficients), transcript);
         claim = eval_round(claim, coefficients, at);
-        if serial {
+        if serial || left.len() <= SHORT_ROUND {
             coefficients = fold_dot_round(&mut left, &mut right, at);
         } else {
-            left = fold(left, at);
-            right = fold(right, at);
-            coefficients = dot_round(&left, &right);
+            coefficients = fold_dot_round_into(&left, &right, &mut folded, at);
+            core::mem::swap(&mut left, &mut folded[0]);
+            core::mem::swap(&mut right, &mut folded[1]);
         }
         rounds.push(round);
         point.push(at);

@@ -89,8 +89,12 @@ pub(super) struct Rewrites {
     /// shape only while the shape is alive.
     held: Vec<Arc<Shape>>,
     /// A shape with definitions in place of some of its cells, by the
-    /// address of the shape and what [`Self::defined`] says of the rest.
-    defined: Memo<(usize, Box<[Cell]>), Rewritten>,
+    /// address of the shape in two halves and then what [`Self::defined`]
+    /// says of the rest.
+    defined: Memo<Box<[Cell]>, Rewritten>,
+    /// The cells and the key of the last gate that [`Self::defined`] was
+    /// asked for. The next is written over them.
+    last: (Vec<Cell>, Vec<Cell>),
 }
 
 impl Rewrites {
@@ -133,16 +137,20 @@ impl Rewrites {
         cells: &[Cell],
         definitions: &BTreeMap<Cell, Vec<(Cell, Fp)>>,
         weights: &super::CellMap<Cell>,
-        defined: &[bool],
+        defined: &super::cells::Flags,
     ) -> Gate {
         // The cells of the gate, and after them the cells of the
         // definitions that are not among those before them.
-        let mut all = cells.to_vec();
+        let (mut all, mut key) = core::mem::take(&mut self.last);
+        all.clear();
+        all.extend_from_slice(cells);
         // For each cell with a definition: its number, the number of its
         // weights, and the number of each cell of the definition in `all`.
-        let mut key = Vec::new();
+        key.clear();
+        let of_shape = address(shape) as u64;
+        key.extend([of_shape as Cell, (of_shape >> 32) as Cell]);
         for (number, cell) in cells.iter().enumerate() {
-            if !defined.get(*cell as usize).copied().unwrap_or(false) {
+            if !defined.get(*cell as usize) {
                 continue;
             }
             let Some(terms) = definitions.get(cell) else {
@@ -159,13 +167,14 @@ impl Rewrites {
                 key.push(at as Cell);
             }
         }
-        let key = (address(shape), key.into_boxed_slice());
-        if let Some(known) = self.defined.get(&key) {
-            return known.gate(&all);
+        if let Some(known) = self.defined.get(&key[..]) {
+            let gate = known.gate(&all);
+            self.last = (all, key);
+            return gate;
         }
         // Build it over the numbers of the cells in `all`.
         let numbered: BTreeMap<Cell, Vec<(Cell, Fp)>> = (cells.iter().enumerate())
-            .filter(|(_, cell)| defined.get(**cell as usize).copied().unwrap_or(false))
+            .filter(|(_, cell)| defined.get(**cell as usize))
             .filter_map(|(number, cell)| {
                 let terms = (definitions.get(cell)?.iter())
                     .map(|(term, weight)| {
@@ -176,16 +185,17 @@ impl Rewrites {
                 Some((number as Cell, terms))
             })
             .collect();
-        let mut has = alloc::vec![false; cells.len()];
+        let mut has = super::cells::Flags::new(cells.len());
         for &number in numbered.keys() {
-            has[number as usize] = true;
+            has.set(number as usize);
         }
         let mut expr = shape.expr.clone();
         expr.substitute_linear(&numbered, &has);
         let rewritten = self.shape_of(expr);
         self.hold(shape);
         let gate = rewritten.gate(&all);
-        self.defined.insert(key, rewritten);
+        self.defined.insert(key.as_slice().into(), rewritten);
+        self.last = (all, key);
         gate
     }
 }

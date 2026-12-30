@@ -9,7 +9,7 @@ use crate::LazyLock;
 use alloc::{vec, vec::Vec};
 
 use super::super::{BitLinearMap, Exchange, F, PACKING_LOG, dot};
-use crate::multicore::prelude::*;
+use super::{PackedPoint, PackedWeights};
 
 const LANES: usize = 1 << PACKING_LOG;
 pub(in crate::pcs) const MASK_WORDS: usize = LANES + 2;
@@ -73,7 +73,7 @@ impl TraceBasis {
 /// field-linear form in the auxiliary sumcheck masks.
 pub(super) struct Claim<'a> {
     pub(super) target: F,
-    pub(super) word_weights: &'a [F],
+    pub(super) point: PackedPoint,
     pub(super) lane_weights: &'a [F; LANES],
     pub(super) sumcheck_weights: &'a [F],
 }
@@ -82,7 +82,7 @@ pub(super) fn reduce(
     exchange: &mut Exchange<'_>,
     claim: Claim<'_>,
     prover: Option<(&[F; LANES], &[F])>,
-) -> Option<(Vec<F>, F)> {
+) -> Option<(PackedWeights, F)> {
     let basis = &*BASIS;
     let rho = F::from_bits(1 << basis.trace.trailing_zeros());
     let prover = prover.map(|(slices, masks)| {
@@ -105,21 +105,7 @@ pub(super) fn reduce(
         // Q_{word,k} is a bit-linear map of the word weight. Evaluate it
         // against the existing tensor slices locally. None of those slices
         // are sent to the verifier.
-        if crate::binary_field::opt_f_enabled() {
-            accumulate_shifted(&mut values, claim.lane_weights, &basis.dual, slices);
-        } else {
-            for (i, &slice) in slices.iter().enumerate() {
-                let beta = F::from_bits(1 << i);
-                for (&weight, &dual) in claim.lane_weights.iter().zip(&basis.dual) {
-                    let contribution = dual * slice;
-                    let mut coordinates = (beta * weight).bits();
-                    while coordinates != 0 {
-                        values[coordinates.trailing_zeros() as usize] += contribution;
-                        coordinates &= coordinates - 1;
-                    }
-                }
-            }
-        }
+        accumulate_shifted(&mut values, claim.lane_weights, &basis.dual, slices);
         (values, seeds, blind[0])
     });
     let mut values = [F::ZERO; LANES];
@@ -178,31 +164,18 @@ pub(super) fn reduce(
             })
             .collect::<Vec<_>>()
     };
-    let packed_map = BitLinearMap::new(&packed_map);
     let mask_multiplier = dot(&basis.dual, &gamma);
-    let mut weights = if crate::binary_field::opt_f_enabled() {
-        packed_map.apply_slice(claim.word_weights)
-    } else {
-        claim
-            .word_weights
-            .into_par_iter()
-            .map(|word| packed_map.at(0, &word.to_bytes()))
-            .collect::<Vec<_>>()
-    };
+    let mut masks = vec![F::ZERO; claim.sumcheck_weights.len()];
     if crate::binary_field::opt_f_enabled() {
-        let base = weights.len();
-        weights.resize(base + claim.sumcheck_weights.len(), F::ZERO);
-        crate::binary_field::mul_scalar_into(
-            claim.sumcheck_weights,
-            &mut weights[base..],
-            mask_multiplier,
-        );
+        crate::binary_field::mul_scalar_into(claim.sumcheck_weights, &mut masks, mask_multiplier);
     } else {
-        weights.extend(claim.sumcheck_weights.iter().map(|&w| w * mask_multiplier));
+        for (mask, &weight) in masks.iter_mut().zip(claim.sumcheck_weights) {
+            *mask = weight * mask_multiplier;
+        }
     }
-    weights.extend(delta.iter().zip(&gamma).map(|(&d, &g)| g + eta * d));
-    weights.extend([eta, F::ONE]);
-    Some((weights, target))
+    masks.extend(delta.iter().zip(&gamma).map(|(&d, &g)| g + eta * d));
+    masks.extend([eta, F::ONE]);
+    Some((PackedWeights::new(claim.point, packed_map, masks), target))
 }
 
 /// Add the slice contributions with one rolling row of shifted weights.
@@ -214,17 +187,22 @@ fn accumulate_shifted(
     dual: &[F; LANES],
     slices: &[F; LANES],
 ) {
+    // A shifted weight has about 64 coordinates. Its 16 bytes each add the
+    // contribution to one of 256 sums instead, and the sums of a byte are
+    // split by bit at the end. On the heap: 64 KiB.
+    let mut sums = vec![[F::ZERO; 256]; LANES / 8];
     let mut shifted = *lane_weights;
     for &slice in slices {
         for (weight, &dual) in shifted.iter_mut().zip(dual) {
             let contribution = dual * slice;
-            let mut coordinates = weight.bits();
-            while coordinates != 0 {
-                values[coordinates.trailing_zeros() as usize] += contribution;
-                coordinates &= coordinates - 1;
+            for (sums, byte) in sums.iter_mut().zip(weight.to_bytes()) {
+                sums[usize::from(byte)] += contribution;
             }
             *weight = weight.mul_by_x();
         }
+    }
+    for (sums, values) in sums.iter_mut().zip(values.as_chunks_mut::<8>().0) {
+        super::add_sums_by_bit(sums, values);
     }
 }
 

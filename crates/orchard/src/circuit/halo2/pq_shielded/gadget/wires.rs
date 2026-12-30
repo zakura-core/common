@@ -1,4 +1,4 @@
-//! Helpers over binary wires that the statements with a static tree share.
+//! Helpers over binary wires that the statements share.
 
 use alloc::vec::Vec;
 use core::array;
@@ -33,4 +33,21 @@ pub(crate) fn constants(bytes: &[u8]) -> Vec<BinaryWire> {
 /// The words of a 32-byte string.
 pub(crate) fn words(bits: &[BinaryWire]) -> [Word; KEY_WORDS] {
     array::from_fn(|word| array::from_fn(|bit| bits[word * WORD_BITS + bit].clone()))
+}
+
+/// The sum of two integers of as many bits, with one more bit for its carry.
+pub(crate) fn add(
+    circuit: &mut BinaryCircuitBuilder,
+    left: &[BinaryWire],
+    right: &[BinaryWire],
+) -> Result<Vec<BinaryWire>, &'static str> {
+    let mut carry = BinaryWire::constant(false);
+    let mut sum = Vec::with_capacity(left.len() + 1);
+    for (left, right) in left.iter().zip(right) {
+        sum.push(circuit.derive(left.clone().xor(right)?.xor(&carry)?)?);
+        let majority = circuit.and(&left.clone().xor(&carry)?, &right.clone().xor(&carry)?)?;
+        carry = circuit.derive(majority.xor(&carry)?)?;
+    }
+    sum.push(carry);
+    Ok(sum)
 }

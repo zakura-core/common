@@ -1,0 +1,23 @@
+# Mutation testing of the functions that verify the proofs of a PQ shielded transaction, by the
+# tests that make real proofs. .cargo/mutants.toml has the rest. Run it in the same way, with
+# `--config .cargo/mutants-verifiers.toml`.
+examine_globs = [
+    "crates/zcash_primitives/src/transaction/v7/ironwood_joinsplit/*.rs",
+    "crates/zcash_primitives/src/transaction/v7/orchard_key_switch.rs",
+    "crates/zcash_primitives/src/transaction/v7/pq_shielded/*.rs",
+    "crates/zcash_primitives/src/transaction/v7/sapling_withdrawal.rs",
+]
+examine_re = ["::verify", "has_all_proofs", "JoinSplit::instance", "OrchardKeySwitch::proofs"]
+test_package = ["zakura-primitives"]
+features = ["pq-shielded-transaction"]
+profile = "release"
+additional_cargo_test_args = [
+    "--lib",
+    "--test",
+    "pq_shielded_verification",
+    "--",
+    "ironwood_joinsplit::proofs",
+    "a_bundle_without_its_proofs_does_not_verify",
+    "sapling_withdrawal::proofs",
+    "verify_signed_sapling_withdrawal",
+]
