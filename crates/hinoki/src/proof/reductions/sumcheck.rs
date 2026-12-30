@@ -138,6 +138,24 @@ pub(in crate::proof) trait SumcheckField:
         scalar_fold_dot_round(left, right, at)
     }
 
+    /// Fold a worker's share into separate buffers and evaluate its next round.
+    fn fold_dot_chunk_into(
+        left: &[Self],
+        right: &[Self],
+        folded_left: &mut [Self],
+        folded_right: &mut [Self],
+        at: Self,
+    ) -> [Self; 2] {
+        for (input, output) in [(left, &mut *folded_left), (right, &mut *folded_right)] {
+            for (i, value) in output.iter_mut().enumerate() {
+                let low = input[2 * i];
+                let high = input.get(2 * i + 1).copied().unwrap_or(Self::SC_ZERO);
+                *value = low + at * (high - low);
+            }
+        }
+        Self::dot_sums(folded_left, folded_right)
+    }
+
     fn fold_slice(values: Vec<Self>, at: Self) -> Vec<Self> {
         #[cfg(feature = "multicore")]
         let pairs = values.par_chunks(2);
@@ -380,19 +398,10 @@ fn fold_dot_round_into<S: SumcheckField>(
         table.truncate(next);
         table.resize(next, S::SC_ZERO);
     }
-    let fold = |values: &[S], folded: &mut [S]| {
-        for (i, value) in folded.iter_mut().enumerate() {
-            let lo = values[2 * i];
-            let hi = values.get(2 * i + 1).copied().unwrap_or(S::SC_ZERO);
-            *value = lo + at * (hi - lo);
-        }
-    };
     let round = |(chunk, (a, b)): (usize, (&mut [S], &mut [S]))| {
         let start = 2 * chunk * CHUNK;
         let end = (start + 2 * a.len()).min(left.len());
-        fold(&left[start..end], a);
-        fold(&right[start..end], b);
-        S::dot_sums(a, b)
+        S::fold_dot_chunk_into(&left[start..end], &right[start..end], a, b, at)
     };
     #[cfg(feature = "multicore")]
     let chunks = folded_left
@@ -411,6 +420,7 @@ fn fold_dot_round_into<S: SumcheckField>(
 pub(in crate::proof) fn prove_dot_with<S: SumcheckField>(
     mut left: Vec<S>,
     mut right: Vec<S>,
+    first: Option<[S; 2]>,
     mut claim: S,
     transcript: &mut Blake2sTranscript,
     mut message: impl FnMut(usize, [S; 2]) -> [S; 2],
@@ -421,7 +431,7 @@ pub(in crate::proof) fn prove_dot_with<S: SumcheckField>(
     // The tables that a round on all workers folds into. Each round swaps
     // them with the tables it read, which are long enough for the next.
     let mut folded = [Vec::new(), Vec::new()];
-    let mut coefficients = dot_round(&left, &right);
+    let mut coefficients = first.unwrap_or_else(|| dot_round(&left, &right));
     while left.len() > 1 {
         let (round, at) = prove_round(message(rounds.len(), coefficients), transcript);
         claim = eval_round(claim, coefficients, at);
@@ -488,7 +498,14 @@ mod tests {
     fn dot_sumcheck_accepts_only_a_zero_claim_for_empty_tables() {
         let prove = |claim| {
             let mut transcript = Blake2sTranscript::with_domain("empty dot sumcheck test");
-            prove_dot_with(vec![], vec![], claim, &mut transcript, |_, message| message)
+            prove_dot_with(
+                vec![],
+                vec![],
+                None,
+                claim,
+                &mut transcript,
+                |_, message| message,
+            )
         };
         let (rounds, point, terminal) = prove(Fp::ZERO).unwrap();
         assert!(rounds.is_empty() && point.is_empty());

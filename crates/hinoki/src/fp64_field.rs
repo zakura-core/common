@@ -135,18 +135,6 @@ impl Fq2 {
         self + self
     }
 
-    /// Add `value * 2^shift` to a sum that [`Self::from_coordinates`] reduces.
-    /// The shift is below 64. Each term adds less than 2^70 to a coordinate.
-    #[inline]
-    pub(crate) fn add_shifted(sum: &mut [u128; 2], value: Self, shift: u32) {
-        debug_assert!(shift < u64::BITS);
-        for (sum, coordinate) in sum.iter_mut().zip(value.0) {
-            let shifted = u128::from(coordinate.0) << shift;
-            // 2^64 is 59 modulo q.
-            *sum += u128::from(shifted as u64) + u128::from(RADIX_RESIDUE) * (shifted >> 64);
-        }
-    }
-
     pub(crate) fn to_bytes(self) -> [u8; 16] {
         let mut bytes = [0; 16];
         let (a, b) = bytes.split_at_mut(8);
@@ -221,6 +209,14 @@ impl Mul for Fq2 {
 pub(crate) struct Fq2Products([[u128; 2]; 2]);
 
 impl Fq2Products {
+    /// Add a field element without multiplying it by one.
+    #[inline]
+    pub(crate) fn add_value(&mut self, value: Fq2) {
+        for (sum, coordinate) in self.0.iter_mut().zip(value.0) {
+            sum[0] += u128::from(coordinate.0);
+        }
+    }
+
     #[inline]
     pub(crate) fn add(&mut self, a: Fq2, b: Fq2) {
         let [a, b] = [a, b].map(|value| value.0.map(|coordinate| u128::from(coordinate.0)));
@@ -243,6 +239,15 @@ impl Fq2Products {
             let product = u128::from(coordinate.0) * u128::from(by);
             sum[0] += u128::from(product as u64);
             sum[1] += product >> 64;
+        }
+    }
+
+    /// Merge unreduced sums from independent shares.
+    #[inline]
+    pub(crate) fn merge(&mut self, other: Self) {
+        for ([low, high], [other_low, other_high]) in self.0.iter_mut().zip(other.0) {
+            *low += other_low;
+            *high += other_high;
         }
     }
 
@@ -293,16 +298,18 @@ mod tests {
         }
         assert_eq!(scaled.sum(), expected);
 
-        for shift in [0, 1, 31, 32, 63] {
-            let mut sum = [0u128; 2];
+        for shift in [0, 1, 31, 32, 63, 64] {
+            let mut sum = Fq2Products::default();
             let mut expected = Fq2::ZERO;
             for _ in 0..40 {
+                let mut share = Fq2Products::default();
                 for &value in &values {
-                    Fq2::add_shifted(&mut sum, value, shift);
+                    share.add_value(value.scale_pow2(shift));
                     expected = expected + value.scale(1 << shift);
                 }
+                sum.merge(share);
             }
-            assert_eq!(Fq2::from_coordinates(sum), expected, "shift {shift}");
+            assert_eq!(sum.sum(), expected, "shift {shift}");
         }
     }
 
