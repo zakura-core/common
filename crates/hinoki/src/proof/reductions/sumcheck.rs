@@ -41,12 +41,6 @@ pub(in crate::proof) fn eq_table<S: SumcheckField>(point: &[S]) -> Vec<S> {
     table
 }
 
-pub(in crate::proof) fn sample_eq(transcript: &mut Blake2sTranscript, log: usize) -> (Vec<Fp>, Fp) {
-    let point = (0..log).map(|_| sample(transcript)).collect::<Vec<_>>();
-    let low = point.first().copied().unwrap_or(Fp::ZERO);
-    (eq_table(&point), low)
-}
-
 fn work(transcript: &mut Blake2sTranscript) -> blake2s_simd::State {
     let mut seed = [0; 32];
     transcript.fill_sampling_bytes(&mut seed);

@@ -62,9 +62,10 @@ fn product_terms(groups: &[Group]) -> usize {
         .unwrap_or(0)
 }
 
-/// Lookup selections can require more rounds than the product groups.
 /// Build the first `len` entries of `eq_table(point)` in the same order.
-fn product_weights(point: &[Fp], len: usize) -> Vec<Fp> {
+/// Lookup selections can require more rounds than the product groups, and
+/// a relation seldom has a power of two of equations.
+pub(in crate::proof) fn product_weights(point: &[Fp], len: usize) -> Vec<Fp> {
     if len == 0 {
         return Vec::new();
     }
@@ -75,6 +76,34 @@ fn product_weights(point: &[Fp], len: usize) -> Vec<Fp> {
     for (i, &x) in low.iter().enumerate() {
         let half = 1 << i;
         let (left, right) = weights[..len.min(2 * half)].split_at_mut(half);
+        // The last few coordinates double a long table, a pair of entries
+        // at a time: the workers share those.
+        #[cfg(feature = "multicore")]
+        if right.len() >= LONG_TABLE && current_num_threads() > 1 {
+            const ENTRIES_PER_PIECE: usize = 1 << 10;
+            let (paired, alone) = left.split_at_mut(right.len());
+            let low = Fp::ONE - x;
+            maybe_rayon::join(
+                || {
+                    (paired.par_chunks_mut(ENTRIES_PER_PIECE))
+                        .zip(right.par_chunks_mut(ENTRIES_PER_PIECE))
+                        .for_each(|(left, right)| {
+                            for (a, b) in left.iter_mut().zip(right) {
+                                *b = *a * x;
+                                *a -= *b;
+                            }
+                        })
+                },
+                || {
+                    alone.par_chunks_mut(ENTRIES_PER_PIECE).for_each(|left| {
+                        for a in left {
+                            *a *= low;
+                        }
+                    })
+                },
+            );
+            continue;
+        }
         for (a, b) in left.iter_mut().zip(right.iter_mut()) {
             *b = *a * x;
             *a -= *b;
@@ -87,19 +116,54 @@ fn product_weights(point: &[Fp], len: usize) -> Vec<Fp> {
     weights
 }
 
+/// The shortest table that the workers share.
+pub(super) const LONG_TABLE: usize = 1 << 12;
+
 struct ProverTables {
     gates: Vec<Vec<Vec<Fp>>>,
     selections: Vec<lookup_selection::Prover>,
 }
 
 impl ProverTables {
+    /// Whether a round is given to the workers. It is while a table of the
+    /// gates is long. The workers are then asked once for all the groups and
+    /// selections of the round, not once for each long table: waking them
+    /// costs as much as a short table does.
+    #[cfg(feature = "multicore")]
+    fn shared(&self) -> bool {
+        current_num_threads() > 1
+            && (self.gates.iter().flatten()).any(|table| table.len() >= LONG_TABLE)
+    }
+
     fn coefficients(&self, degree: usize) -> Vec<Fp> {
-        let mut coefficients = vec![Fp::ZERO; degree];
-        for group in &self.gates {
-            add_coefficients(group, &mut coefficients);
+        // The coefficients of a group or selection, added to `coefficients`.
+        let add = |part: usize, coefficients: &mut [Fp]| match self.gates.get(part) {
+            Some(group) => add_coefficients(group, coefficients),
+            None => self.selections[part - self.gates.len()].add_coefficients(coefficients),
+        };
+        let parts = self.gates.len() + self.selections.len();
+        #[cfg(feature = "multicore")]
+        if self.shared() {
+            return (0..parts)
+                .into_par_iter()
+                .map(|part| {
+                    let mut coefficients = vec![Fp::ZERO; degree];
+                    add(part, &mut coefficients);
+                    coefficients
+                })
+                .reduce(
+                    || vec![Fp::ZERO; degree],
+                    |mut sums, part| {
+                        for (sum, value) in sums.iter_mut().zip(part) {
+                            *sum += value;
+                        }
+                        sums
+                    },
+                );
         }
-        for selection in &self.selections {
-            selection.add_coefficients(&mut coefficients);
+        let mut coefficients = vec![Fp::ZERO; degree];
+        for part in 0..parts {
+            add(part, &mut coefficients);
         }
         coefficients
     }
@@ -108,13 +172,30 @@ impl ProverTables {
         // The workers fold a long table into a new one. A short table is
         // not worth scheduling, and one worker has nobody to share with:
         // those are folded where they are, without a new vector for each.
-        let shared = crate::multicore::current_num_threads() > 1;
+        #[cfg(feature = "multicore")]
+        if self.shared() {
+            let tables: Vec<_> = self.gates.iter_mut().flatten().collect();
+            let selections = &mut self.selections;
+            maybe_rayon::join(
+                || {
+                    tables.into_par_iter().for_each(|table| {
+                        if table.len() >= LONG_TABLE {
+                            *table = fold(core::mem::take(table), at);
+                        } else {
+                            lookup_selection::fold_in_place(table, at);
+                        }
+                    })
+                },
+                || {
+                    selections
+                        .par_iter_mut()
+                        .for_each(|selection| selection.fold(at))
+                },
+            );
+            return;
+        }
         for table in self.gates.iter_mut().flatten() {
-            if shared && table.len() >= 4096 {
-                *table = fold(core::mem::take(table), at);
-            } else {
-                lookup_selection::fold_in_place(table, at);
-            }
+            lookup_selection::fold_in_place(table, at);
         }
         for selection in &mut self.selections {
             selection.fold(at);
@@ -210,31 +291,37 @@ impl Layout {
     }
 
     fn tables(&self, relation: &Relation, batch: &Batch, witness: &[Fp]) -> ProverTables {
-        let gates = self
-            .groups
-            .iter()
-            .map(|group| {
-                let mut factors: Vec<_> = (0..group.degree)
-                    .map(|_| Vec::with_capacity(group.terms + group.bit_groups))
-                    .collect();
-                if let Some(run) = group.run.map(|run| relation.product_run(run)) {
-                    Self::materialize_run(run, relation, batch, witness, &mut factors);
+        let gates = |group: &Group| {
+            let mut factors: Vec<_> = (0..group.degree)
+                .map(|_| Vec::with_capacity(group.terms + group.bit_groups))
+                .collect();
+            if let Some(run) = group.run.map(|run| relation.product_run(run)) {
+                Self::materialize_run(run, relation, batch, witness, &mut factors);
+            }
+            if group.bit_groups != 0 {
+                for bits in bit_product_groups(&relation.bit_products) {
+                    factors[0].push(witness[bits[0].right as usize]);
+                    factors[1].push(weighted_bit_sum(bits, &batch.equations, witness));
                 }
-                if group.bit_groups != 0 {
-                    for bits in bit_product_groups(&relation.bit_products) {
-                        factors[0].push(witness[bits[0].right as usize]);
-                        factors[1].push(weighted_bit_sum(bits, &batch.equations, witness));
-                    }
-                }
-                factors
-            })
-            .collect();
-        let selections = relation
-            .selections
-            .iter()
-            .map(|selected| lookup_selection::Prover::new(selected, batch, witness))
-            .collect();
-        ProverTables { gates, selections }
+            }
+            factors
+        };
+        let selection = |selected| lookup_selection::Prover::new(selected, batch, witness);
+        // The groups and selections are filled beside one another. A short
+        // run of products then takes a worker of its own, and a long one
+        // still shares its pieces among those that are free.
+        #[cfg(feature = "multicore")]
+        if current_num_threads() > 1 {
+            let (gates, selections) = maybe_rayon::join(
+                || self.groups.par_iter().map(gates).collect(),
+                || relation.selections.par_iter().map(selection).collect(),
+            );
+            return ProverTables { gates, selections };
+        }
+        ProverTables {
+            gates: self.groups.iter().map(gates).collect(),
+            selections: relation.selections.iter().map(selection).collect(),
+        }
     }
 
     fn materialize_run(
@@ -642,6 +729,53 @@ mod tests {
             for len in 0..=full.len() {
                 assert_eq!(product_weights(point, len), full[..len]);
             }
+        }
+    }
+
+    #[test]
+    fn product_weights_of_a_long_table_match_its_prefixes() {
+        // The workers share the coordinates that double 4,096 entries or
+        // more, with and without entries that have no sibling.
+        let point: Vec<_> = (0..14).map(|i| Fp::from(3 * i + 2)).collect();
+        let full = eq_table(&point);
+        for len in [4096, 8191, 8192, 8193, 12_289, 16_384] {
+            assert_eq!(product_weights(&point, len), full[..len]);
+        }
+        // Coordinates past those of the entries are zero in each of them.
+        let short = product_weights(&point, 4096);
+        assert_eq!(short.len(), 4096);
+    }
+
+    #[test]
+    fn round_coefficients_and_folds_are_those_of_each_group() {
+        // One table is long enough for the workers to share the round.
+        let table = |len: usize, seed: u64| -> Vec<Fp> {
+            (0..len as u64)
+                .map(|i| Fp::from(i * 37 + seed).square())
+                .collect()
+        };
+        let gates = vec![
+            vec![table(5001, 1), table(5001, 2)],
+            vec![table(300, 3), table(300, 4), table(300, 5)],
+            vec![table(3, 6), table(3, 7), table(3, 8), table(3, 9)],
+        ];
+        let mut tables = ProverTables {
+            gates: gates.clone(),
+            selections: vec![],
+        };
+        let mut expected = gates;
+        for round in 0..4 {
+            let mut coefficients = vec![Fp::ZERO; 4];
+            for group in &expected {
+                add_coefficients(group, &mut coefficients);
+            }
+            assert_eq!(tables.coefficients(4), coefficients);
+            let at = Fp::from(round + 5);
+            for table in expected.iter_mut().flatten() {
+                *table = fold(core::mem::take(table), at);
+            }
+            tables.fold(at);
+            assert_eq!(tables.gates, expected);
         }
     }
 
