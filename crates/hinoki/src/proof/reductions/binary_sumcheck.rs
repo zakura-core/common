@@ -1255,6 +1255,22 @@ pub(crate) struct ProjectedColumns<'a> {
 
 #[cfg(feature = "std")]
 impl ProjectedColumns<'_> {
+    /// The columns that have weights, and the scale of the whole projection.
+    pub(crate) fn range(&self) -> (core::ops::Range<usize>, Gf) {
+        (self.columns.clone(), self.scale)
+    }
+
+    /// Visit the weights of `column` as runs by first row, leaving out the
+    /// shared slots. A row's weight is the sum of what is visited for it.
+    pub(crate) fn for_each_run(&self, column: usize, mut visit: impl FnMut(usize, &[Gf])) {
+        for &(row, run) in &self.fragments[column - self.columns.start] {
+            visit(row, run);
+        }
+        for (row, weight) in &self.additions[column - self.columns.start] {
+            visit(*row, core::slice::from_ref(weight));
+        }
+    }
+
     /// Supply disjoint columns of the prepared projection. Low row
     /// coordinates can be bound before writing their destination.
     pub(crate) fn with<T>(

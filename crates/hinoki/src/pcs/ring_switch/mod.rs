@@ -288,11 +288,13 @@ fn bit_sumcheck_dense(
         // that ends the packed rounds takes the path below, which unpacks
         // the tables and materializes the prepared binary columns.
         // Without the field kernels the fused pass is worth its single worker
-        // per table only when the tables are shared out.
+        // per table when the tables are shared out, and when there is one
+        // worker, which loses nothing by it.
         #[cfg(feature = "multicore")]
-        let fuse_dense = use_table_par(combined.len(), row_len);
+        let fuse_dense =
+            use_table_par(combined.len(), row_len) || crate::multicore::current_num_threads() == 1;
         #[cfg(not(feature = "multicore"))]
-        let fuse_dense = false;
+        let fuse_dense = true;
         let kernels = crate::binary_field::opt_f_enabled();
         if (kernels || fuse_dense) && row_len > 2 {
             let tables = &mut combined;
@@ -460,6 +462,37 @@ fn column_words(shape: Shape, witness: &Packed, column: usize) -> &[u64] {
     &witness.words[column * words..(column + 1) * words]
 }
 
+/// Add the weights of the rows from `row` on to the sums of their places in
+/// their blocks of rows, in the sums of each block's witness bits. `bits`
+/// gives the witness bits of the block that has a row.
+#[cfg(feature = "std")]
+fn add_run_patterns(
+    patterns: &mut [[F; PACKED_ROW_BLOCK]],
+    bits: impl Fn(usize) -> usize,
+    row: usize,
+    run: &[F],
+) {
+    // The rows before the first whole block, the whole blocks, and the rows
+    // after the last.
+    let head = run.len().min(row.wrapping_neg() % PACKED_ROW_BLOCK);
+    let (head, rest) = run.split_at(head);
+    let (blocks, tail) = rest.as_chunks::<PACKED_ROW_BLOCK>();
+    for (i, &weight) in head.iter().enumerate() {
+        patterns[bits(row)][(row + i) % PACKED_ROW_BLOCK] += weight;
+    }
+    let first = row + head.len();
+    for (i, weights) in blocks.iter().enumerate() {
+        let sums = &mut patterns[bits(first + i * PACKED_ROW_BLOCK)];
+        for (sum, &weight) in sums.iter_mut().zip(weights) {
+            *sum += weight;
+        }
+    }
+    let last = first + blocks.len() * PACKED_ROW_BLOCK;
+    for (i, &weight) in tail.iter().enumerate() {
+        patterns[bits(last)][i] += weight;
+    }
+}
+
 #[cfg(feature = "std")]
 fn projected_patterns(
     binary: &BinaryWeights<'_>,
@@ -468,24 +501,24 @@ fn projected_patterns(
     witness: &Packed,
 ) -> (F, Vec<[F; PACKED_ROW_BLOCK]>) {
     const COLUMNS_PER_TASK: usize = 4;
-    columns.with(&[F::ONE], |range, scale, write| {
+    let (range, scale) = columns.range();
+    {
+        // The sums read the weights where the projection keeps them. A
+        // column of them is not written out first.
         let mut patterns = (0..range.len().div_ceil(COLUMNS_PER_TASK))
             .into_par_iter()
             .map(|block| {
                 let first = range.start + block * COLUMNS_PER_TASK;
                 let mut patterns = vec![[F::ZERO; PACKED_ROW_BLOCK]; BYTE_PATTERNS];
-                let mut weights = vec![F::ZERO; shape.rows()];
                 for column in first..(first + COLUMNS_PER_TASK).min(range.end) {
-                    write(column, &mut weights);
-                    let bytes = column_words(shape, witness, column)
-                        .iter()
-                        .flat_map(|word| word.to_le_bytes());
-                    for (bits, weights) in bytes.zip(weights.as_chunks::<PACKED_ROW_BLOCK>().0) {
-                        let sums = &mut patterns[usize::from(bits)];
-                        for (sum, &weight) in sums.iter_mut().zip(weights) {
-                            *sum += weight;
-                        }
-                    }
+                    let words = column_words(shape, witness, column);
+                    let bits = |row: usize| {
+                        let shift = row % 64 / PACKED_ROW_BLOCK * PACKED_ROW_BLOCK;
+                        usize::from((words[row / 64] >> shift) as u8)
+                    };
+                    columns.for_each_run(column, |row, run| {
+                        add_run_patterns(&mut patterns, bits, row, run);
+                    });
                 }
                 patterns
             })
@@ -520,7 +553,7 @@ fn projected_patterns(
             }
         }
         (scale, sums)
-    })
+    }
 }
 
 #[cfg(feature = "std")]
@@ -1278,6 +1311,37 @@ mod tests {
                     assert_eq!(crate::multicore::current_num_threads(), workers);
                     check();
                 });
+        }
+    }
+
+    #[cfg(feature = "std")]
+    #[test]
+    fn run_patterns_match_the_sum_over_single_rows() {
+        let rows = 96;
+        let bits = |row: usize| (row / PACKED_ROW_BLOCK * 37 + 5) % BYTE_PATTERNS;
+        let weight =
+            |row: usize| F::from_bits(0x9e37_79b9_7f4a_7c15u128.rotate_left(row as u32) | 1);
+        // Runs that start and end inside a block, on its edges, and within
+        // one block.
+        for (row, len) in [
+            (0, 96),
+            (3, 2),
+            (3, 5),
+            (3, 6),
+            (5, 40),
+            (8, 16),
+            (13, 83),
+            (95, 1),
+        ] {
+            let run: Vec<_> = (row..row + len).map(weight).collect();
+            let mut expected = vec![[F::ZERO; PACKED_ROW_BLOCK]; BYTE_PATTERNS];
+            for row in row..row + len {
+                expected[bits(row)][row % PACKED_ROW_BLOCK] += weight(row);
+            }
+            let mut patterns = vec![[F::ZERO; PACKED_ROW_BLOCK]; BYTE_PATTERNS];
+            add_run_patterns(&mut patterns, bits, row, &run);
+            assert!(row + len <= rows);
+            assert_eq!(patterns, expected);
         }
     }
 
