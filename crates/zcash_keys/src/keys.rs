@@ -1339,6 +1339,8 @@ impl UnifiedFullViewingKey {
     /// Derives a Unified Incoming Viewing Key from this Unified Full Viewing Key.
     pub fn to_unified_incoming_viewing_key(&self) -> UnifiedIncomingViewingKey {
         UnifiedIncomingViewingKey {
+            #[cfg(feature = "hybrid-kem")]
+            hybrid: None,
             #[cfg(feature = "transparent-inputs")]
             transparent: self.transparent.as_ref().map(|t| match t {
                 TransparentFvk::P2pkh(k) => TransparentIvk::P2pkh(
@@ -1616,6 +1618,8 @@ impl UnifiedFullViewingKey {
 /// A [ZIP 316](https://zips.z.cash/zip-0316) unified incoming viewing key.
 #[derive(Clone)]
 pub struct UnifiedIncomingViewingKey {
+    #[cfg(feature = "hybrid-kem")]
+    hybrid: Option<crate::hybrid::HybridIncomingViewingKey>,
     #[cfg(feature = "transparent-inputs")]
     transparent: Option<TransparentIvk>,
     #[cfg(feature = "sapling")]
@@ -1678,6 +1682,29 @@ impl PartialEq for UnifiedIncomingViewingKey {
 impl Eq for UnifiedIncomingViewingKey {}
 
 impl UnifiedIncomingViewingKey {
+    #[cfg(feature = "hybrid-kem")]
+    pub(crate) fn from_pq_hybrid_ironwood(key: crate::hybrid::HybridIncomingViewingKey) -> Self {
+        Self {
+            hybrid: Some(key),
+            #[cfg(feature = "transparent-inputs")]
+            transparent: None,
+            #[cfg(feature = "sapling")]
+            sapling: None,
+            orchard: None,
+            unknown: vec![],
+            unconverted_typecodes: vec![],
+            expiry_height: None,
+            expiry_time: None,
+            unknown_metadata: vec![],
+        }
+    }
+
+    /// External PQHybridIronwood authority. Unsupported schemes remain opaque.
+    #[cfg(feature = "hybrid-kem")]
+    pub fn pq_hybrid_ironwood(&self) -> Option<&crate::hybrid::HybridIncomingViewingKey> {
+        self.hybrid.as_ref()
+    }
+
     /// Construct a new unified incoming viewing key.
     ///
     /// This method is only available when the `test-dependencies` feature is enabled,
@@ -1696,6 +1723,8 @@ impl UnifiedIncomingViewingKey {
         unknown_metadata: Vec<(u32, Vec<u8>)>,
     ) -> UnifiedIncomingViewingKey {
         UnifiedIncomingViewingKey {
+            #[cfg(feature = "hybrid-kem")]
+            hybrid: None,
             #[cfg(feature = "transparent-inputs")]
             transparent: transparent.map(TransparentIvk::P2pkh),
             #[cfg(feature = "sapling")]
@@ -1743,6 +1772,8 @@ impl UnifiedIncomingViewingKey {
     fn from_container(uivk: &unified::Uivk) -> Result<Self, Typecode> {
         #[cfg(feature = "orchard")]
         let mut orchard = None;
+        #[cfg(feature = "hybrid-kem")]
+        let mut hybrid = None;
         #[cfg(feature = "sapling")]
         let mut sapling = None;
         #[cfg(feature = "transparent-inputs")]
@@ -1797,6 +1828,16 @@ impl UnifiedIncomingViewingKey {
                     #[cfg(not(feature = "transparent-inputs"))]
                     unknown.push((u32::from(unified::Typecode::P2SH), data.to_vec()));
                 }
+                #[cfg(feature = "hybrid-kem")]
+                Uitem::Data(unified::Ivk::Unknown { typecode, data })
+                    if *typecode == unified::hybrid::TYPECODE
+                        && data.first() == Some(&unified::hybrid::INLINE_ML_KEM_1024) =>
+                {
+                    hybrid = Some(
+                        crate::hybrid::HybridIncomingViewingKey::from_bytes(data)
+                            .ok_or(Typecode::PQ_HYBRID_IRONWOOD)?,
+                    );
+                }
                 Uitem::Data(unified::Ivk::Unknown { typecode, data }) => {
                     unknown.push((*typecode, data.clone()));
                 }
@@ -1813,6 +1854,8 @@ impl UnifiedIncomingViewingKey {
         }
 
         Ok(Self {
+            #[cfg(feature = "hybrid-kem")]
+            hybrid,
             #[cfg(feature = "transparent-inputs")]
             transparent,
             #[cfg(feature = "sapling")]
@@ -1871,6 +1914,11 @@ impl UnifiedIncomingViewingKey {
                 typecode: *typecode,
                 data: data.clone(),
             }
+        }));
+        #[cfg(feature = "hybrid-kem")]
+        let data_items = data_items.chain(self.hybrid.as_ref().map(|key| unified::Ivk::Unknown {
+            typecode: unified::hybrid::TYPECODE,
+            data: key.to_bytes().to_vec(),
         }));
         #[cfg(feature = "orchard")]
         let data_items = data_items.chain(
@@ -2008,6 +2056,12 @@ impl UnifiedIncomingViewingKey {
     /// For unknown items, exact equality of (typecode, data) is required. Future
     /// revisions may apply more specific semantics for known metadata typecodes.
     pub fn subsumes(&self, other: &UnifiedIncomingViewingKey) -> bool {
+        #[cfg(feature = "hybrid-kem")]
+        if let Some(key) = other.pq_hybrid_ironwood() {
+            return self
+                .pq_hybrid_ironwood()
+                .is_some_and(|ours| ours.to_bytes() == key.to_bytes());
+        }
         #[cfg(feature = "orchard")]
         match (other.orchard(), &self.orchard) {
             (Some(e), Some(n)) if e != n => {
@@ -2056,6 +2110,19 @@ impl UnifiedIncomingViewingKey {
         _j: DiversifierIndex,
         request: UnifiedAddressRequest,
     ) -> Result<UnifiedAddress, AddressGenerationError> {
+        #[cfg(feature = "hybrid-kem")]
+        if let (Some(key), UnifiedAddressRequest::AllAvailableKeys) =
+            (self.pq_hybrid_ironwood(), request)
+        {
+            let (low, high) = _j.as_bytes().split_at(4);
+            if high.iter().any(|&byte| byte != 0) {
+                return Err(AddressGenerationError::DiversifierSpaceExhausted);
+            }
+            let index = u32::from_le_bytes(low.try_into().expect("four index bytes"));
+            return Ok(UnifiedAddress::from_pq_hybrid_ironwood_receiver(
+                key.receiver_at(index),
+            ));
+        }
         let request = self
             .receiver_requirements(request)
             .map_err(|_| AddressGenerationError::NoSatisfiableReceiver)?;
@@ -2782,7 +2849,7 @@ mod tests {
                     data: vec![1; 33],
                 }),
                 Uitem::Data(Ivk::Unknown {
-                    typecode: 0x05,
+                    typecode: 0x06,
                     data: vec![5; 20],
                 }),
             ],
@@ -3170,8 +3237,8 @@ mod tests {
 
         // A data typecode that this crate does not know. Metadata typecodes start at 0xC0, so
         // this is a data item: a pool that postdates this crate. This crate parses 0x04 as
-        // `PQ_FORMAT_0_TYPECODE`, so the test uses 0x05.
-        const FUTURE_POOL_TYPECODE: u32 = 0x05;
+        // `PQ_FORMAT_0_TYPECODE`, so the test uses 0x06, beyond hybrid Ironwood.
+        const FUTURE_POOL_TYPECODE: u32 = 0x06;
 
         let account_privkey =
             AccountPrivKey::from_seed(&MAIN_NETWORK, &seed(), AccountId::ZERO).unwrap();

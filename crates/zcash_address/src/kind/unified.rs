@@ -187,7 +187,7 @@ pub enum DataTypecode {
     /// A post-quantum transparent receiver of output format 0: a scheme byte and a 32-byte
     /// commitment to the script that may spend the output.
     PqTransparent,
-    /// A provisional Ironwood receiver. This code remains opaque in viewing keys.
+    /// A provisional Ironwood receiver or incoming key. Full viewing keys remain opaque.
     #[cfg(feature = "hybrid-kem")]
     PQHybridIronwood,
     /// An unknown data typecode.
@@ -315,7 +315,7 @@ impl Typecode {
     pub const P2SH: Typecode = Typecode::Data(DataTypecode::P2sh);
     /// Sapling data typecode.
     pub const SAPLING: Typecode = Typecode::Data(DataTypecode::Sapling);
-    /// Provisional hybrid Ironwood address item.
+    /// Provisional hybrid Ironwood address or incoming viewing key item.
     #[cfg(feature = "hybrid-kem")]
     pub const PQ_HYBRID_IRONWOOD: Typecode = Typecode::Data(DataTypecode::PQHybridIronwood);
     /// Orchard data typecode.
@@ -780,6 +780,8 @@ pub(crate) mod private {
 
         /// Whether this container type is an Address container (as opposed to a viewing key).
         const IS_ADDRESS: bool;
+        #[cfg(feature = "hybrid-kem")]
+        const IS_UIVK: bool = false;
 
         /// Implementations of this method should act as unchecked constructors
         /// of the container type; the caller is guaranteed to check the
@@ -998,7 +1000,9 @@ pub(crate) mod private {
                 }
 
                 #[cfg(feature = "hybrid-kem")]
-                if Self::IS_ADDRESS && t == Typecode::PQ_HYBRID_IRONWOOD {
+                if (Self::IS_ADDRESS || Self::IS_UIVK)
+                    && t.typecode_value() == super::hybrid::TYPECODE
+                {
                     if revision != Revision::R2 {
                         return Err(ParseError::NotDefinedInRevision {
                             typecode: t,
@@ -2043,7 +2047,7 @@ mod tests {
 
 #[cfg(test)]
 #[test]
-fn hybrid_typecode_is_address_only() {
+fn hybrid_typecode_preserves_opaque_full_keys_and_future_schemes() {
     let Typecode::Data(tc) = Typecode::try_from(5u32).unwrap() else {
         panic!()
     };

@@ -104,10 +104,22 @@ impl SealedItem for Ivk {
             DataTypecode::Sapling => data.try_into().map(Ivk::Sapling),
             DataTypecode::Orchard => data.try_into().map(Ivk::Orchard),
             #[cfg(feature = "hybrid-kem")]
-            DataTypecode::PQHybridIronwood => Ok(Ivk::Unknown {
-                typecode: u32::from(typecode),
-                data,
-            }),
+            DataTypecode::PQHybridIronwood => {
+                // As for PQ transparent, retain the wire bytes here. The keys
+                // crate validates and interprets the supported external IVK.
+                if data.is_empty()
+                    || (data[0] == super::hybrid::INLINE_ML_KEM_1024
+                        && data.len() != super::hybrid::IVK_LEN)
+                {
+                    return Err(ParseError::InvalidEncoding(
+                        "Invalid PQHybridIronwood IVK length".into(),
+                    ));
+                }
+                Ok(Ivk::Unknown {
+                    typecode: u32::from(typecode),
+                    data,
+                })
+            }
             DataTypecode::Unknown(tc) => Ok(Ivk::Unknown { typecode: tc, data }),
         }
         .map_err(|e| {
@@ -207,6 +219,8 @@ impl SealedContainer for Uivk {
     const REGTEST_R2_TI: &'static str = constants::regtest::HRP_UNIFIED_IVK_R2;
 
     const IS_ADDRESS: bool = false;
+    #[cfg(feature = "hybrid-kem")]
+    const IS_UIVK: bool = true;
 
     fn from_inner(revision: Revision, items: Vec<Uitem<Ivk>>) -> Self {
         Self { revision, items }
@@ -768,13 +782,13 @@ mod tests {
         let items = vec![
             pq_item(pq_receivers(1)),
             Uitem::Data(Ivk::Unknown {
-                typecode: 0x05,
+                typecode: 0x06,
                 data: vec![5; 20],
             }),
         ];
         assert_eq!(
             Uivk::try_from_items(Revision::R2, items.clone()),
-            Err(ParseError::InvalidPqCompanion(DataTypecode::Unknown(0x05)))
+            Err(ParseError::InvalidPqCompanion(DataTypecode::Unknown(0x06)))
         );
         let encoded = encode_unchecked(NetworkType::Main, items.clone());
         let rebuilt = Uivk::try_from_decoded_items(Revision::R2, items).unwrap();

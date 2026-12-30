@@ -1,8 +1,10 @@
 //! Experimental hybrid Ironwood receiver and account key derivation.
+use crate::keys::UnifiedIncomingViewingKey;
 use blake2b_simd::Params;
 use core::fmt;
 use libcrux_ml_kem::mlkem1024::{self, MlKem1024KeyPair};
-use orchard::keys::{FullViewingKey, Scope};
+use orchard::keys::{FullViewingKey, IncomingViewingKey, PreparedIncomingViewingKey, Scope};
+use secrecy::{ExposeSecret, Secret};
 use zcash_address::unified::hybrid::{self, RECEIVER_LEN as ADDRESS_LEN};
 const EK_LEN: usize = ADDRESS_LEN - hybrid::DATA_OFFSET;
 
@@ -61,6 +63,67 @@ impl PQHybridIronwood {
     }
 }
 
+/// External-only viewing authority for the post-switch account. This also
+/// reveals ordinary payments to its external Ironwood addresses. It contains
+/// no change, outgoing recovery or nullifier key.
+#[derive(Clone)]
+pub struct HybridIncomingViewingKey {
+    external: IncomingViewingKey,
+    root: Secret<[u8; 32]>,
+}
+
+impl HybridIncomingViewingKey {
+    /// Encode the secret item payload for a Revision 2 UIVK.
+    pub fn to_bytes(&self) -> [u8; hybrid::IVK_LEN] {
+        let mut raw = [0; hybrid::IVK_LEN];
+        raw[0] = hybrid::INLINE_ML_KEM_1024;
+        raw[1..65].copy_from_slice(&self.external.to_bytes());
+        raw[65..].copy_from_slice(self.root.expose_secret());
+        raw
+    }
+
+    /// Parse the supported scheme and validate the external Orchard IVK.
+    pub fn from_bytes(raw: &[u8]) -> Option<Self> {
+        let (&hybrid::INLINE_ML_KEM_1024, rest) = raw.split_first()? else {
+            return None;
+        };
+        let (ivk, root) = rest.split_first_chunk()?;
+        Some(Self {
+            external: IncomingViewingKey::from_bytes(ivk).into_option()?,
+            root: Secret::new(root.try_into().ok()?),
+        })
+    }
+
+    /// Build a standalone incoming key for export. Treat the result as secret.
+    pub fn to_uivk(&self) -> UnifiedIncomingViewingKey {
+        UnifiedIncomingViewingKey::from_pq_hybrid_ironwood(self.clone())
+    }
+
+    /// The classical half of external incoming note decryption.
+    pub fn prepare(&self) -> PreparedIncomingViewingKey {
+        self.external.prepare()
+    }
+
+    /// Derive an external receiver with the corresponding decapsulation key.
+    pub fn derive(&self, index: u32) -> (PQHybridIronwood, MlKem1024KeyPair) {
+        let pair = mlkem1024::generate_key_pair(external_seed(self.root.expose_secret(), index));
+        let receiver = PQHybridIronwood {
+            ironwood: self.external.address_at(index),
+            ek: *pair.pk(),
+        };
+        (receiver, pair)
+    }
+
+    /// Derive an external receiver. Coordinate issuance with the owner's scan window.
+    pub fn receiver_at(&self, index: u32) -> PQHybridIronwood {
+        self.derive(index).0
+    }
+}
+
+fn external_seed(root: &[u8; 32], index: u32) -> [u8; 64] {
+    blake2b(b"ZakuraIwDivKemSd", &[root, &[0], &index.to_le_bytes()])
+}
+
 /// Views every hybrid payment that an account receives and sends, and can spend none. All of it
 /// comes from the account's full viewing key, so whoever has that has this too.
 #[derive(Clone)]
@@ -77,6 +140,18 @@ impl HybridViewingKey {
     /// The account's viewing key for ordinary payments after a key switch, which this extends.
     pub fn payment_viewing_key(&self) -> &FullViewingKey {
         &self.payment
+    }
+
+    /// Delegate only the external branch. The parent and change keys stay private.
+    pub fn to_incoming_viewing_key(&self) -> HybridIncomingViewingKey {
+        HybridIncomingViewingKey {
+            external: self.payment.to_ivk(Scope::External),
+            root: Secret::new(self.external_root()),
+        }
+    }
+
+    fn external_root(&self) -> [u8; 32] {
+        blake2b(b"ZakuraIwHybExt01", &[&self.root()])
     }
 
     /// Derives the receiver and matching key pair together for scanning.
@@ -117,11 +192,13 @@ impl HybridViewingKey {
     }
 
     fn kem_seed(&self, (scope, index): AddressIndex) -> [u8; 64] {
-        let scope = [u8::from(scope == Scope::Internal)];
-        blake2b(
-            b"ZakuraIwDivKemSd",
-            &[&self.root(), &scope, &index.to_le_bytes()],
-        )
+        match scope {
+            Scope::External => external_seed(&self.external_root(), index),
+            Scope::Internal => blake2b(
+                b"ZakuraIwDivKemSd",
+                &[&self.root(), &[1], &index.to_le_bytes()],
+            ),
+        }
     }
 
     /// The secret of the counter that tags the account's change.
@@ -136,6 +213,60 @@ mod tests {
     use crate::address::UnifiedAddress;
     use zcash_address::unified::{Revision, Typecode, hybrid};
     use zcash_protocol::consensus::{MAIN_NETWORK, NetworkType, TEST_NETWORK};
+
+    #[test]
+    fn a_hybrid_uivk_delegates_the_external_branch() {
+        use crate::keys::UnifiedAddressRequest;
+        use zcash_address::unified::{Encoding, Ivk, Uitem, Uivk};
+        let sk = orchard::keys::SpendingKey::from_bytes([7; 32]).unwrap();
+        let full = HybridViewingKey::new(FullViewingKey::from(&sk));
+        let incoming = full.to_incoming_viewing_key();
+        let uivk = incoming.to_uivk();
+        let encoded = uivk.encode(&MAIN_NETWORK).unwrap();
+        assert!(uivk.encode_revision(&MAIN_NETWORK, Revision::R0).is_err());
+        assert!(UnifiedIncomingViewingKey::decode(&TEST_NETWORK, &encoded).is_err());
+        let parsed = UnifiedIncomingViewingKey::decode(&MAIN_NETWORK, &encoded).unwrap();
+        assert_eq!(parsed, uivk);
+        assert!(parsed.orchard().is_none());
+        assert_eq!(parsed.encode(&MAIN_NETWORK).unwrap(), encoded);
+        for index in [0u32, 300, u32::MAX] {
+            let addr = parsed
+                .address(index.into(), UnifiedAddressRequest::AllAvailableKeys)
+                .unwrap();
+            let actual = addr.pq_hybrid_ironwood().unwrap();
+            assert_eq!(actual, &full.receiver_at((Scope::External, index)));
+            assert_ne!(actual, &full.receiver_at((Scope::Internal, index)));
+        }
+        let item = |data| {
+            Uitem::Data(Ivk::Unknown {
+                typecode: hybrid::TYPECODE,
+                data,
+            })
+        };
+        for n in [0, 1, 96, 98] {
+            assert!(Uivk::try_from_items(Revision::R2, vec![item(vec![0; n])]).is_err());
+        }
+        let key = |data| {
+            Uivk::try_from_items(Revision::R2, vec![item(data)])
+                .unwrap()
+                .encode(&NetworkType::Main)
+        };
+        assert!(UnifiedIncomingViewingKey::decode(&MAIN_NETWORK, &key(vec![0; 97])).is_err());
+        let future = key(vec![255, 1]);
+        let other = UnifiedIncomingViewingKey::decode(&MAIN_NETWORK, &future).unwrap();
+        assert!(other.pq_hybrid_ironwood().is_none());
+        assert_eq!(other.encode(&MAIN_NETWORK).unwrap(), future);
+        assert!(
+            Uivk::try_from_items(
+                Revision::R2,
+                vec![
+                    item(incoming.to_bytes().to_vec()),
+                    Uitem::Data(Ivk::Orchard([0; 64]))
+                ]
+            )
+            .is_err()
+        );
+    }
 
     #[test]
     fn hybrid_receiver_is_indivisible() {

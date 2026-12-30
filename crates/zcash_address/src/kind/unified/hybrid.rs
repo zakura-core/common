@@ -12,6 +12,8 @@ use zcash_protocol::consensus::NetworkType;
 pub const TYPECODE: u32 = 0x05;
 /// The only supported scheme carries the complete ML-KEM-1024 public key.
 pub const INLINE_ML_KEM_1024: u8 = 0x00;
+/// Inline incoming key: scheme, external Orchard IVK and external hybrid root.
+pub const IVK_LEN: usize = 1 + 64 + 32;
 /// Offset of the scheme byte after the raw Ironwood address.
 pub const SCHEME_OFFSET: usize = 43;
 /// Offset of the scheme-specific data.
