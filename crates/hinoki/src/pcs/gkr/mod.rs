@@ -921,7 +921,8 @@ struct ExtraLanes<'a> {
 /// The first product joins two blocks of lanes. Subsequent layers put that
 /// coordinate below the row coordinates, so the packed witness routines still
 /// process an ordinary witness row table. The auxiliary lanes contribute
-/// corrections to each row sumcheck and are materialized after the row folds.
+/// corrections to each row sumcheck and are materialized after the column
+/// folds.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn reduce_witness_with_auxiliary(
     exchange: &mut Exchange<'_>,
