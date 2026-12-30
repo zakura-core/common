@@ -12,7 +12,7 @@
 # `1.97.1-bookworm` when Debian ships a point release. Refresh with
 #   docker buildx imagetools inspect rust:1.97.1-bookworm --format '{{.Manifest.Digest}}'
 # Dependabot's docker entry in .github/dependabot.yml proposes the refresh.
-FROM rust:1.100.1-bookworm@sha256:e8e9a26557403bec5a37ba8b0c3f57ec0992f984ade7dee820071ab418a86b85
+FROM rust:1.100.1-bookworm@sha256:ee8a3230f0354f37138a93947f3e75893448215e160623e125340aa2da114b1d
 ENV DEBIAN_FRONTEND=noninteractive
 
 # libfontconfig1-dev is for halo2's dev-graph feature (plotters). python3 runs

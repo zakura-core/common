@@ -562,15 +562,15 @@ mod tests {
         };
         assert_eq!(
             hex::encode(hash_ironwood_opaque_payload(&entry(1)).as_bytes()),
-            "f38d4b4dec7be47ca3c504c2649c1bf8332e1231f0437f073b6233959501773e"
+            "ef17bf1353ed2753b6ea9ab984488570f6549d08629d98dfa4cd9a43e9248ee9"
         );
         assert_eq!(
             list(nonempty![entry(1)]),
-            "4e893098cb53cee9dc033f81ed333f3f3b896c20ab7619ca3fa8d73a582f2e0c"
+            "fc10a5e6c8534f3138e7cf82d51a8c868c52efc64d7cc6221c92715d1d7a6989"
         );
         assert_eq!(
             list(nonempty![entry(1), entry(2)]),
-            "315b47e076c7f79998371cb16593d7c575182162bcf12f62756b80a4d586e677"
+            "09fae0b3a41b1c87c6a9224097692417812e63d80d6dfd74afa32ed5a4bd6d61"
         );
         assert_ne!(
             list(nonempty![entry(2), entry(1)]),

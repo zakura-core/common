@@ -22,7 +22,6 @@ use super::{
 const WORD_BITS: usize = u64::BITS as usize;
 const BLOCK_BITS: usize = BLOCK_BYTES * u8::BITS as usize;
 
-#[cfg(feature = "unstable-hinoki-temporary-products")]
 #[path = "blake2b_temporary.rs"]
 pub mod temporary;
 
@@ -82,7 +81,8 @@ fn hash_in(
     let mut h = hash_blocks(circuit, initial, 0, message, layout)?;
     // The last compression of a committed layout committed the digest already, and
     // in its own block. Committing it again would put a copy in the block after.
-    if !matches!(layout, CompressionLayout::Committed) {
+    // One with temporary carries committed it too.
+    if !layout.commits_digest() {
         for word in &mut h {
             *word = commit_word(circuit, word.clone())?;
         }
@@ -517,8 +517,18 @@ enum CompressionLayout<'a> {
     /// after each compression but not before the first. A later block then
     /// reads these compressions only through committed slots.
     Committed,
-    #[cfg(feature = "unstable-hinoki-temporary-products")]
     Temporary(temporary::Block<'a>),
+}
+
+impl CompressionLayout<'_> {
+    /// Whether the last compression of a hash in this layout commits every bit
+    /// of the digest.
+    fn commits_digest(self) -> bool {
+        matches!(
+            self,
+            Self::Committed | Self::Temporary(temporary::Block::Full)
+        )
+    }
 }
 
 fn hash_blocks<const W: usize>(
@@ -634,7 +644,6 @@ fn prepare<const W: usize>(
             circuit.projection_boundary();
             BLOCK_WORDS
         }
-        #[cfg(feature = "unstable-hinoki-temporary-products")]
         CompressionLayout::Temporary(plan) => plan.prepare(circuit, block, state, h, bits.len())?,
         _ => BLOCK_WORDS,
     };
@@ -658,7 +667,6 @@ fn compress_prepared<const W: usize>(
         CompressionLayout::Standard => [0; 3],
         // Keep intermediate bits as one expression when chaining blocks.
         CompressionLayout::Chained if !last => [1, 0, 0],
-        #[cfg(feature = "unstable-hinoki-temporary-products")]
         CompressionLayout::Temporary(plan) => [0, plan.committed_bits(all), 1],
         _ => [0, all, 0],
     };
@@ -734,7 +742,6 @@ fn mix<const W: usize>(
         return Err("a mix takes four words of the state");
     };
     let mixing = match kind {
-        #[cfg(feature = "unstable-hinoki-temporary-products")]
         TEMPORARY_MIX | LAST_TEMPORARY_MIX => Mixing::Temporary {
             final_use: kind == LAST_TEMPORARY_MIX,
         },
@@ -875,6 +882,22 @@ impl CapturedHash {
     pub fn bind_grouped(&self, circuit: &mut BinaryCircuitBuilder) -> Result<(), &'static str> {
         self.bind_in(circuit, CompressionLayout::Committed)
             .map(drop)
+    }
+
+    /// Bind the hash as in [`Self::bind`], with temporary carries in its additions,
+    /// as [`temporary::hash`] has them.
+    ///
+    /// The hash checks the same relation over the same inputs and cells. Every
+    /// second carry of an addition is a temporary product, which takes no committed
+    /// bit, and each compression is a block that reads committed slots only. It
+    /// takes no word addition. The key digest and the proofs differ from those of
+    /// [`Self::bind`].
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`Self::bind`].
+    pub fn bind_temporary(&self, circuit: &mut BinaryCircuitBuilder) -> Result<(), &'static str> {
+        self.bind_in(circuit, temporary::FULL).map(drop)
     }
 
     /// The cells that [`Self::bind`] binds, each with the number of bits
@@ -1476,6 +1499,141 @@ mod capture_tests {
                     assert!(!accepts(&key, &forged, &inputs), "call {call} byte {byte}");
                 }
             }
+        }
+    }
+
+    /// The hashes with temporary carries are the hashes of [`CapturedHash::bind`]:
+    /// of the captured preimages, under their personalization, to the captured
+    /// digests. The lengths are those of the PRFexpand calls of a payment, and
+    /// those on both sides of the end of a block.
+    #[test]
+    fn hashes_with_temporary_carries_bind_the_captured_preimages_and_digests() {
+        // Messages of two blocks take more rows than the other tests have.
+        const ROW_LOG: u32 = 13;
+        const LENGTHS: [usize; 8] = [
+            33,
+            65,
+            65,
+            97,
+            BLOCK_BYTES - 1,
+            BLOCK_BYTES,
+            BLOCK_BYTES + 1,
+            169,
+        ];
+        let message = |call: usize| -> Vec<u8> {
+            (0..LENGTHS[call])
+                .map(|byte| (byte as u8).wrapping_mul(call as u8 + 3) ^ 0x5a)
+                .collect()
+        };
+        let honest = Captured {
+            regions: vec![(0, (0..LENGTHS.len()).map(message).collect())],
+            forged: None,
+        };
+        let (lanes, _) = Captured::configure(&mut ConstraintSystem::default());
+        let capture = lanes[0].binary_capture().unwrap();
+        let hashes = CapturedHashes::from_circuit(ROW_LOG, &honest, capture).unwrap();
+        let lengths: Vec<_> = hashes.iter().map(CapturedHash::message_bytes).collect();
+        assert_eq!(lengths, LENGTHS);
+        let temporary = |hashes: &[CapturedHash]| {
+            let mut builder = BinaryCircuitBuilder::new()
+                .with_constant_folding()
+                .require_aligned_projection();
+            for hash in hashes {
+                hash.bind_temporary(&mut builder).unwrap();
+            }
+            builder.build().unwrap()
+        };
+        let key_of = |hashes: &[CapturedHash]| {
+            HinokiKey::from_circuit_with_separated_binary(
+                ROW_LOG,
+                &honest,
+                DOMAIN,
+                InstanceShape::new([vec![InstanceValue::Field; honest.instance().len()]]),
+                temporary(hashes),
+                PROFILE,
+            )
+        };
+        let binary = temporary(&hashes);
+        // The inputs are the bits of the preimages and the cells are the captured
+        // ones, as they are for `bind`, in fewer bits.
+        let plain = bind(&hashes);
+        assert_eq!(binary.input_count(), honest.inputs().len());
+        assert_eq!(binary.input_count(), plain.input_count());
+        let cells = |circuit: &BinaryCircuit| {
+            let mut cells: Vec<_> = circuit.bindings().collect();
+            cells.sort_unstable();
+            cells
+        };
+        assert_eq!(cells(&binary), cells(&plain));
+        let key = key_of(&hashes).unwrap();
+        // The claimed digests are those of the native hash.
+        assert!(accepts(&key, &honest, &honest.inputs()));
+
+        // This relation alone accepts any digest, so only the binding can reject one.
+        let forge = |call: usize, digest| {
+            let forged = Captured {
+                forged: Some((call, digest)),
+                ..honest.clone()
+            };
+            MockProver::run(ROW_LOG, &forged, vec![forged.instance()])
+                .unwrap()
+                .assert_satisfied();
+            forged
+        };
+        for call in 0..LENGTHS.len() {
+            // A digest that differs from the hash in one bit of one word.
+            let mut digest = digest_words(&message(call));
+            digest[call % DIGEST_WORDS] ^= 1 << (9 * call);
+            let forged = forge(call, digest);
+            assert!(!accepts(&key, &forged, &honest.inputs()), "call {call}");
+            // The hash of a preimage that differs from the captured one in its
+            // first byte, in its last, or on either side of the end of a block.
+            let last = LENGTHS[call] - 1;
+            for byte in [0, BLOCK_BYTES - 1, BLOCK_BYTES, last] {
+                if byte > last {
+                    continue;
+                }
+                let mut other = message(call);
+                other[byte] ^= 0x10;
+                let forged = forge(call, digest_words(&other));
+                let mut given: Vec<_> = honest.messages().cloned().collect();
+                given[call] = other;
+                // The prover may give the binary circuit either preimage.
+                for inputs in [honest.inputs(), binary_inputs(&given)] {
+                    assert!(!accepts(&key, &forged, &inputs), "call {call} byte {byte}");
+                }
+            }
+        }
+        // Two calls of one length have the same gates. Each still hashes its own cells.
+        assert_eq!(LENGTHS[1], LENGTHS[2]);
+        let mut exchanged: Vec<_> = honest.messages().cloned().collect();
+        exchanged.swap(1, 2);
+        assert!(!accepts(&key, &honest, &binary_inputs(&exchanged)));
+        // A hash bound to other cells is not the hash that the field circuit claims.
+        let misbind: [fn(&mut CapturedHash); 2] = [
+            |hash| hash.digest.swap(0, 1),
+            |hash| hash.preimage.swap(0, 1),
+        ];
+        for (case, misbind) in misbind.into_iter().enumerate() {
+            for call in [0, LENGTHS.len() - 1] {
+                let mut misbound = hashes.clone();
+                misbind(&mut misbound[call]);
+                let key = key_of(&misbound).unwrap();
+                assert!(
+                    !accepts(&key, &honest, &honest.inputs()),
+                    "case {case} call {call}"
+                );
+            }
+        }
+        // The cells carry the personalization that the field circuit hashed under.
+        // A hash under another has no key.
+        for call in [0, LENGTHS.len() - 1] {
+            let mut other = hashes.clone();
+            other[call].personalization[PERSONALIZATION_BYTES - 1] ^= 1;
+            assert_eq!(
+                key_of(&other).err().unwrap(),
+                "binary binding context differs from the configured advice column"
+            );
         }
     }
 

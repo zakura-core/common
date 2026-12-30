@@ -10,7 +10,7 @@ use super::{
     assigned::evaluate_columns,
     circuit::{
         Advice, Any, Assignment, Circuit, Column, ConstraintSystem, Fixed, FloorPlanner, Instance,
-        Selector,
+        PlacedRegion, Selector,
     },
 };
 use crate::{circuit::Value, plonk::Assigned};
@@ -20,7 +20,20 @@ struct WitnessCollection<'a, F: Field, Storage> {
     advice: Storage,
     instances: &'a [&'a [F]],
     usable_rows: RangeTo<usize>,
+    placement: Placement<'a>,
     _marker: core::marker::PhantomData<F>,
+}
+
+/// What a collection knows of where the circuit's regions go. Only a build
+/// with `std` remembers them, so each build makes some of these and not others.
+#[allow(dead_code)]
+enum Placement<'a> {
+    /// Nothing, and it does not listen.
+    Unknown,
+    /// What the planner has said so far in this run.
+    Learning(Vec<PlacedRegion>),
+    /// Every region, from an earlier run, and how many the planner asked for.
+    Known(&'a [PlacedRegion], core::cell::Cell<usize>),
 }
 
 trait AdviceStorage<F> {
@@ -35,6 +48,11 @@ pub struct AdviceSelection {
     masks: Vec<u64>,
     ranks: Vec<u32>,
     len: usize,
+    /// Where the planner put each region of the circuit, once a first
+    /// synthesis has found out. A circuit's layout does not depend on its
+    /// witness, so later ones run each region once.
+    #[cfg(feature = "std")]
+    placed: std::sync::OnceLock<Vec<PlacedRegion>>,
 }
 
 impl AdviceSelection {
@@ -65,6 +83,8 @@ impl AdviceSelection {
             masks,
             ranks,
             len: rank as usize,
+            #[cfg(feature = "std")]
+            placed: std::sync::OnceLock::new(),
         }
     }
 
@@ -118,6 +138,13 @@ where
     if !selection.rows.is_power_of_two() || cs.num_advice_columns != selection.columns {
         return Err(Error::BoundsFailure);
     }
+    #[cfg(feature = "std")]
+    let placement = match selection.placed.get() {
+        Some(placed) => Placement::Known(placed, core::cell::Cell::new(0)),
+        None => Placement::Learning(Vec::new()),
+    };
+    #[cfg(not(feature = "std"))]
+    let placement = Placement::Unknown;
     let mut witness = WitnessCollection {
         k: selection.rows.trailing_zeros(),
         advice: SelectedAdvice {
@@ -126,9 +153,22 @@ where
         },
         instances,
         usable_rows: ..unusable_rows_start,
+        placement,
         _marker: core::marker::PhantomData,
     };
     C::FloorPlanner::synthesize(&mut witness, circuit, config, cs.constants)?;
+    match witness.placement {
+        // A circuit that stops short of its regions is not the one remembered.
+        Placement::Known(placed, asked) if asked.get() != placed.len() => {
+            return Err(Error::Synthesis);
+        }
+        #[cfg(feature = "std")]
+        Placement::Learning(placed) => {
+            // Another thread may have got there first, with the same answer.
+            let _ = selection.placed.set(placed);
+        }
+        _ => {}
+    }
     let [values] = evaluate_columns(vec![witness.advice.values])
         .try_into()
         .expect("one column of selected advice");
@@ -146,6 +186,21 @@ impl<'a, F: Field, Storage: AdviceStorage<F>> Assignment<F> for WitnessCollectio
 
     fn exit_region(&mut self) {
         // Do nothing; we don't care about regions in this context.
+    }
+
+    fn placed_region(&self, index: usize) -> Option<PlacedRegion> {
+        let Placement::Known(placed, asked) = &self.placement else {
+            return None;
+        };
+        asked.set(asked.get().max(index + 1));
+        placed.get(index).copied()
+    }
+
+    fn region_placed(&mut self, index: usize, placed: PlacedRegion) {
+        if let Placement::Learning(so_far) = &mut self.placement {
+            debug_assert_eq!(index, so_far.len());
+            so_far.push(placed);
+        }
     }
 
     fn enable_selector<A, AR>(&mut self, _: A, _: &Selector, _: usize) -> Result<(), Error>
@@ -192,6 +247,34 @@ impl<'a, F: Field, Storage: AdviceStorage<F>> Assignment<F> for WitnessCollectio
         let value = to().into_field().assign()?;
         if let Some(slot) = self.advice.slot(column.index(), row)? {
             *slot = value;
+        }
+
+        Ok(())
+    }
+
+    fn assign_advice_bits<A, AR>(
+        &mut self,
+        _: A,
+        columns: &[Column<Advice>],
+        row: usize,
+        bits: Value<u64>,
+    ) -> Result<(), Error>
+    where
+        A: Fn(usize) -> AR,
+        AR: Into<String>,
+    {
+        if columns.is_empty() {
+            return Ok(());
+        }
+        if !self.usable_rows.contains(&row) {
+            return Err(Error::not_enough_rows_available(self.k));
+        }
+
+        let bits = bits.assign()?;
+        for (index, column) in columns.iter().enumerate() {
+            if let Some(slot) = self.advice.slot(column.index(), row)? {
+                *slot = Assigned::from(super::assigned::bit::<F>(bits, index));
+            }
         }
 
         Ok(())
@@ -260,6 +343,7 @@ mod tests {
             },
             instances: &[&[Fp::from(9)], &[]],
             usable_rows: ..10,
+            placement: Placement::Unknown,
             _marker: std::marker::PhantomData,
         };
         let read = |column, row| {
@@ -293,6 +377,7 @@ mod tests {
             },
             instances: &[] as &[&[Fp]],
             usable_rows: ..127,
+            placement: Placement::Unknown,
             _marker: core::marker::PhantomData,
         };
         let column = Column::<Advice>::new(1, Advice);
@@ -314,5 +399,161 @@ mod tests {
                 .collect::<Vec<_>>(),
             [Fp::ZERO, Fp::ZERO, Fp::from(2)]
         );
+    }
+
+    /// `regions` regions of three rows, each with a cell from a constant.
+    /// `runs` counts the times a region ran.
+    struct Stack<'a> {
+        regions: u64,
+        runs: &'a core::cell::Cell<usize>,
+    }
+
+    impl Circuit<Fp> for Stack<'_> {
+        type Config = [Column<Advice>; 2];
+        type FloorPlanner = crate::circuit::SimpleFloorPlanner;
+
+        fn without_witnesses(&self) -> Self {
+            Self { ..*self }
+        }
+
+        fn configure(meta: &mut ConstraintSystem<Fp>) -> Self::Config {
+            let columns = [meta.advice_column(), meta.advice_column()];
+            let constants = meta.fixed_column();
+            meta.enable_constant(constants);
+            meta.enable_equality(columns[0]);
+            columns
+        }
+
+        fn synthesize(
+            &self,
+            [a, b]: Self::Config,
+            mut layouter: impl crate::circuit::Layouter<Fp>,
+        ) -> Result<(), Error> {
+            for region in 0..self.regions {
+                layouter.assign_region(
+                    || "three rows",
+                    |mut cells| {
+                        self.runs.set(self.runs.get() + 1);
+                        cells.assign_advice_from_constant(|| "", a, 0, Fp::from(7))?;
+                        cells.assign_advice(|| "", a, 2, || Value::known(Fp::from(10 + region)))?;
+                        cells.assign_advice(|| "", b, 0, || Value::known(Fp::from(20 + region)))?;
+                        Ok(())
+                    },
+                )?;
+            }
+            Ok(())
+        }
+    }
+
+    /// The first synthesis finds where the regions go. Later ones return the
+    /// same advice, in release builds from one run of each region, and
+    /// refuse a circuit with another number of regions.
+    #[test]
+    fn a_later_synthesis_puts_the_regions_where_the_first_did() {
+        let selection = AdviceSelection::new(16, 32, 0..32);
+        let runs = core::cell::Cell::new(0);
+        let advice = |regions| {
+            let circuit = Stack {
+                regions,
+                runs: &runs,
+            };
+            synthesize_selected_advice(&circuit, &[], 12, &selection)
+        };
+        let first = advice(3).unwrap();
+        assert_eq!(runs.take(), 6);
+        for region in 0..3 {
+            let row = 3 * region as usize;
+            assert_eq!(first[row], Fp::from(7));
+            assert_eq!(first[row + 2], Fp::from(10 + region));
+            assert_eq!(first[16 + row], Fp::from(20 + region));
+        }
+        assert_eq!(advice(3).unwrap(), first);
+        assert_eq!(runs.take(), if cfg!(debug_assertions) { 6 } else { 3 });
+        for regions in [2, 4] {
+            assert!(matches!(advice(regions), Err(Error::Synthesis)));
+        }
+    }
+
+    /// One row of bits in three columns, asked for whole or cell by cell.
+    struct BitRow {
+        whole: bool,
+        bits: Value<u64>,
+        offset: usize,
+    }
+
+    impl Circuit<Fp> for BitRow {
+        type Config = [Column<Advice>; 3];
+        type FloorPlanner = crate::circuit::SimpleFloorPlanner;
+
+        fn without_witnesses(&self) -> Self {
+            Self {
+                bits: Value::unknown(),
+                ..*self
+            }
+        }
+
+        fn configure(meta: &mut ConstraintSystem<Fp>) -> Self::Config {
+            core::array::from_fn(|_| meta.advice_column())
+        }
+
+        fn synthesize(
+            &self,
+            columns: Self::Config,
+            mut layouter: impl crate::circuit::Layouter<Fp>,
+        ) -> Result<(), Error> {
+            layouter.assign_region(
+                || "bits",
+                |mut region| {
+                    if self.whole {
+                        region.assign_advice_bits(|_| "", &columns, self.offset, self.bits)?;
+                        return Ok(());
+                    }
+                    for (index, column) in columns.into_iter().enumerate() {
+                        let bit = self.bits.map(|bits| Fp::from((bits >> index) & 1));
+                        region.assign_advice(|| "", column, self.offset, || bit)?;
+                    }
+                    Ok(())
+                },
+            )
+        }
+    }
+
+    #[test]
+    fn a_row_of_bits_is_collected_as_its_cells_are_one_by_one() {
+        // Row 1 of the first and the last column is read, and of the middle
+        // one is not.
+        let selection = AdviceSelection::new(8, 24, [1, 17].into_iter());
+        let collect = |whole, bits, offset| {
+            let circuit = BitRow {
+                whole,
+                bits,
+                offset,
+            };
+            synthesize_selected_advice(&circuit, &[], 6, &selection)
+        };
+        for bits in [0b000, 0b001, 0b010, 0b100, 0b101, u64::MAX] {
+            let whole = collect(true, Value::known(bits), 1).unwrap();
+            assert_eq!(whole, collect(false, Value::known(bits), 1).unwrap());
+            assert_eq!(whole, [bits & 1, (bits >> 2) & 1].map(Fp::from));
+        }
+        for whole in [true, false] {
+            assert!(matches!(
+                collect(whole, Value::unknown(), 1),
+                Err(Error::Synthesis)
+            ));
+            assert!(matches!(
+                collect(whole, Value::known(1), 6),
+                Err(Error::NotEnoughRowsAvailable { .. })
+            ));
+        }
+    }
+
+    #[test]
+    fn a_bit_past_the_sixty_fourth_is_zero() {
+        use super::super::assigned::bit;
+
+        assert_eq!(bit::<Fp>(1 << 63, 63), Fp::ONE);
+        assert_eq!(bit::<Fp>(!(1 << 63), 63), Fp::ZERO);
+        assert_eq!(bit::<Fp>(u64::MAX, 64), Fp::ZERO);
     }
 }

@@ -29,7 +29,7 @@ pub(super) fn domain(label: &str) -> State {
     state
 }
 
-/// The calling transcript or mixer has already absorbed the domain and inputs.
+/// Expands a state that has already absorbed the domain and inputs.
 pub(super) fn expand(state: &State) -> Reader {
     Reader::new(&[], state.finalize().as_array())
 }

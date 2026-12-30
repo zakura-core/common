@@ -179,12 +179,21 @@ impl Prover {
 
     pub(super) fn fold(&mut self, at: Fp) {
         let [low, middle, high] = &mut self.factors;
+        // The high values start as one for each query and row of the table,
+        // which is long enough for the workers to share.
+        let fold_high = |high: &mut Vec<Fp>| {
+            if high.len() >= super::LONG_TABLE && crate::multicore::current_num_threads() > 1 {
+                *high = super::fold(core::mem::take(high), at);
+            } else {
+                fold_in_place(high, at);
+            }
+        };
         if self.round < SIDE_BITS {
             fold_indicator(low, &self.addresses, self.round, at);
-            fold_in_place(high, at);
+            fold_high(high);
         } else if self.round < 2 * SIDE_BITS {
             fold_indicator(middle, &self.addresses, self.round, at);
-            fold_in_place(high, at);
+            fold_high(high);
             if self.round + 1 == SELECTION_LOG {
                 for (coef, &weight) in high.iter_mut().zip(&self.weights) {
                     *coef *= weight;

@@ -6,12 +6,12 @@
 
 use super::{
     AffineBuilder, BinaryCircuitBuilder, BinaryWire, FormBuild, Wire, Wires,
-    projection::{Block, Boundary, locate, locate_near},
+    projection::{Block, Boundary, import, locate_near},
     word_additions::{Addition, Bit},
 };
 use std::{
     collections::HashMap,
-    sync::{Arc, Condvar, Mutex},
+    sync::{Arc, Condvar, Mutex, OnceLock},
 };
 
 /// The gates of a block, given its parameters and inputs. A function pointer
@@ -500,8 +500,11 @@ pub(super) struct Template {
     /// already where the block is copied: any other names a wire that the
     /// copy is the first to have.
     outside: Vec<u32>,
-    /// The slot of each of the others, by its form.
-    inside: HashMap<AffineBuilder, u32, FormBuild>,
+    /// Whether another of them has a wire of the block.
+    has_inside: bool,
+    /// The slot of each of those others, by its form. Few blocks are asked
+    /// for one, so the table is made when the first is.
+    inside: OnceLock<HashMap<AffineBuilder, u32, FormBuild>>,
     /// The distinct wires of the inputs, as the block was built.
     input_wires: Vec<Wire>,
     /// The word additions of the block, as it was built.
@@ -523,6 +526,28 @@ pub(super) struct CopiedBlock {
     template: Arc<Template>,
     /// The distinct wires of the copy's inputs.
     inputs: Vec<Wire>,
+}
+
+impl Template {
+    /// Whether `wire` is a wire of the block as it was built.
+    fn holds(&self, wire: &Wire) -> bool {
+        let start = self.range[0];
+        match *wire {
+            Wire::Witness(slot) => slot as usize >= start.bits,
+            Wire::Derived(index) => index as usize >= start.derived,
+        }
+    }
+
+    /// The slot of each committed operand that has a wire of the block, by
+    /// its form.
+    fn inside(&self) -> &HashMap<AffineBuilder, u32, FormBuild> {
+        self.inside.get_or_init(|| {
+            (self.operands.iter())
+                .filter(|(form, _)| form.wires.iter().any(|wire| self.holds(wire)))
+                .cloned()
+                .collect()
+        })
+    }
 }
 
 impl CopiedBlock {
@@ -549,7 +574,7 @@ impl CopiedBlock {
             constant: form.constant,
             wires: wires.into_iter().collect(),
         };
-        let slot = self.template.inside.get(&built)?;
+        let slot = self.template.inside().get(&built)?;
         Some(slot - from.bits as u32 + self.slots.start)
     }
 }
@@ -952,10 +977,16 @@ impl BinaryCircuitBuilder {
             return None;
         }
         let indices = inputs.indices();
+        // A wire is mostly of the block that the one before it is of.
+        let mut near = usize::MAX;
         let places: HashMap<_, _, FormBuild> = inputs
             .wires
             .iter()
-            .map(|&wire| locate(blocks, wire))
+            .map(|&wire| {
+                let place = locate_near(blocks, wire, near);
+                near = place.0;
+                place
+            })
             .zip(0..)
             .collect();
         let local = |wire: &Wire| match *wire {
@@ -1001,10 +1032,7 @@ impl BinaryCircuitBuilder {
             .filter(|((form, _), _)| !form.wires.iter().any(inside))
             .map(|(_, index)| index)
             .collect();
-        let within = (log.committed.iter())
-            .filter(|(form, _)| form.wires.iter().any(inside))
-            .cloned()
-            .collect();
+        let has_inside = outside.len() != log.committed.len();
         // The body made these after the block began, so each is a slot of it.
         let made_inputs = (self.circuit.inputs[made_inputs..].iter())
             .map(|&slot| (slot as usize).checked_sub(start.bits).map(|at| at as u32))
@@ -1013,7 +1041,8 @@ impl BinaryCircuitBuilder {
             made_inputs,
             additions,
             outside,
-            inside: within,
+            has_inside,
+            inside: OnceLock::new(),
             input_wires: inputs.wires,
             operands: log.committed,
             spent,
@@ -1023,7 +1052,7 @@ impl BinaryCircuitBuilder {
             imports: blocks[block]
                 .imports
                 .iter()
-                .map(|place| places.get(place).copied())
+                .map(|&(owner, register)| places.get(&(owner as usize, register as usize)).copied())
                 .collect::<Option<_>>()?,
             outputs: output_ends,
             output_wires,
@@ -1103,7 +1132,7 @@ impl BinaryCircuitBuilder {
             .map(|&input| {
                 let place = locate_near(blocks, inputs[input], near);
                 near = place.0;
-                place
+                import(place)
             })
             .collect();
         // The block is in this builder's compiler if this builder built it
@@ -1150,7 +1179,7 @@ impl BinaryCircuitBuilder {
         self.mark_nonlinear_from(derived, &template.nonlinear);
         self.word_operand_uses += template.operands.len();
         self.word_operands.extend(operands);
-        if !template.inside.is_empty() {
+        if template.has_inside {
             self.copies.push(CopiedBlock {
                 slots: start.bits as u32..end.bits as u32,
                 derived: start.derived as u32..end.derived as u32,

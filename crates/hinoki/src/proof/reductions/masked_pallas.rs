@@ -4,7 +4,7 @@
 
 use alloc::{vec, vec::Vec};
 use ff::{Field, PrimeField};
-use pasta_curves::pallas::Base as Fp;
+use pasta_curves::{deferred::DeferredField, pallas::Base as Fp};
 
 use super::super::{Batch, proof_encoding::take};
 
@@ -408,12 +408,12 @@ fn reduce(
     exchange.finish(claim)
 }
 
-/// The sum of the values, each times its weight.
+/// The sum of the values, each times its weight. The products of a piece
+/// are reduced once, as their sum.
 fn weighted_sum(weights: &[Fp], values: &[Fp]) -> Fp {
     let sum = |(weights, values): (&[Fp], &[Fp])| -> Fp {
-        (weights.iter().zip(values))
-            .map(|(&weight, &value)| weight * value)
-            .sum()
+        let len = weights.len().min(values.len());
+        Fp::inner_product(&weights[..len], &values[..len])
     };
     #[cfg(feature = "multicore")]
     {
@@ -464,6 +464,21 @@ pub(in crate::proof) fn verify(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn weighted_sum_adds_each_product() {
+        // Long enough for the workers to share, and odd.
+        for len in [0, 1, 2, 33, (1 << 14) + 1] {
+            let weights: Vec<_> = (0..len)
+                .map(|i| Fp::from(i as u64 * 97 + 5).square())
+                .collect();
+            let values: Vec<_> = (0..len + 3)
+                .map(|i| -Fp::from(i as u64 * 131 + 11))
+                .collect();
+            let expected: Fp = weights.iter().zip(&values).map(|(w, v)| w * v).sum();
+            assert_eq!(weighted_sum(&weights, &values), expected);
+        }
+    }
 
     #[test]
     fn batched_products_check_each_committed_product() {

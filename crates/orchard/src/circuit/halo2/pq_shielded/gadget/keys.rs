@@ -5,7 +5,7 @@ use crate::constants::fixed_bases::spend_auth_g::generator as spend_auth_generat
 use crate::backend::halo2_gadgets::{
     ecc::chip::CompleteCurveConfig,
     utilities::hinoki::{
-        blake2b::{Blake2bConfig, Blake2bHasher},
+        blake2b::{Blake2bConfig, Blake2bHasher, DIGEST_WORDS},
         reduction::{CanonicalWords, CheckedWord, ReductionConfig},
     },
 };
@@ -78,28 +78,29 @@ pub(crate) fn legacy_key_limbs(
     })
 }
 
-/// Derive incoming-viewing-key randomness from `key`, `ak` and `nk`, under `domain`: the
-/// internal one from `rivk_ext`, or `rivk_ext` from `qk`.
-pub(crate) fn rivk_limbs(
+/// Hash `key`, `ak` and `nk` under `domain` to incoming-viewing-key randomness, for the
+/// caller to reduce: the internal or a one-time one from `rivk_ext`, or `rivk_ext` from
+/// `qk`. The message of a one-time one ends with `suffix`, whose bytes the prover chooses.
+pub(crate) fn rivk_digest(
     hash: &Blake2bConfig,
-    reduction: &ReductionConfig,
     mut layouter: impl Layouter<Fp>,
     domain: u8,
     key: &[CheckedWord],
     ak_words: &[CheckedWord],
     nk_words: &[CheckedWord],
-) -> Result<CanonicalWords<Scalar>, Error> {
-    let digest = layouter.assign_region(
+    suffix: &[Value<u8>],
+) -> Result<[CheckedWord; DIGEST_WORDS], Error> {
+    layouter.assign_region(
         || "rivk PRF",
         |mut region| {
             let mut hasher = Blake2bHasher::new(hash, &mut region)?;
             let key = hasher.encode_words(key.iter())?;
             let ak = hasher.encode_words(ak_words.iter())?;
             let nk = hasher.encode_words(nk_words.iter())?;
-            prf_expand(&mut hasher, &key, domain, &[&ak, &nk])
+            let suffix = hasher.assign_preimage(suffix)?;
+            prf_expand(&mut hasher, &key, domain, &[&ak, &nk, &suffix])
         },
-    )?;
-    reduction.reduce::<Scalar>(layouter.namespace(|| "rivk mod Fq"), &digest)
+    )
 }
 
 #[cfg(all(test, feature = "pq-shielded-proofs"))]
