@@ -1281,6 +1281,72 @@ mod tests {
         }
     }
 
+    #[test]
+    fn packed_column_round_matches_dense() {
+        let shape = Shape::new(7, 2).unwrap();
+        let mut witness = Packed::new(1 << shape.log_bits());
+        for (i, word) in witness.words.iter_mut().enumerate() {
+            *word = (i as u64 + 17).wrapping_mul(0xa2b6_0434_7e5a_a946);
+        }
+        let weights: Vec<_> = (0..shape.rows())
+            .map(|i| F::from_bits((i as u128 + 1) * 0x8185_c027))
+            .collect();
+        for col in 0..shape.columns() {
+            let mut columns = vec![F::ZERO; shape.columns()];
+            columns[col] = F::from_bits((col as u128 + 1) * 0x2a7b);
+            let mut dense = combine_columns(shape, &columns, &witness);
+            let mut weights = weights.clone();
+            let mut packed = RowWitness::new(shape, &columns, &witness);
+            assert!(matches!(packed, RowWitness::Packed { .. }));
+            assert_eq!(packed.round(&weights), round(&dense, &weights));
+            let mut point = Vec::new();
+            for i in 0..PACKED_ROW_ROUNDS {
+                let challenge = F::from_bits(0x7753_39ea << i);
+                point.push(challenge);
+                bind(&mut dense, challenge);
+                bind(&mut weights, challenge);
+                let lookup = BitLinearMap::new(&equality_table(&point)).into_first_table();
+                packed.advance(
+                    challenge,
+                    (point.len() == PACKED_ROW_ROUNDS).then_some(&lookup),
+                );
+                assert_eq!(
+                    packed.packed_round(&weights, point.len(), &lookup),
+                    round(&dense, &weights)
+                );
+            }
+            let RowWitness::Dense(values) = packed else {
+                unreachable!();
+            };
+            assert_eq!(values, dense);
+        }
+    }
+
+    #[test]
+    fn mask_rounds_match_the_sum_over_the_boolean_tail() {
+        const DIMENSION: usize = 4;
+        let pads = [13, 17, 19, 23, 31, 37, 41, 43].map(F::from_bits);
+        let point = [5, 3, 11, 47].map(F::from_bits);
+        let evaluate = |point: &[F]| dot(&pads, &sumcheck_mask_weights(point));
+        let mut target = F::ZERO;
+        for (i, &x) in point.iter().enumerate() {
+            let round = |at| {
+                (0..1 << (DIMENSION - i - 1)).fold(F::ZERO, |sum, tail| {
+                    let mut input = point;
+                    input[i] = at;
+                    for (j, value) in input[i + 1..].iter_mut().enumerate() {
+                        *value = F::from_bits(tail >> j & 1);
+                    }
+                    sum + evaluate(&input)
+                })
+            };
+            assert_eq!(round(F::ZERO) + round(F::ONE), target);
+            target = pads[2 * i] + x * (target + (x + F::ONE) * pads[2 * i + 1]);
+            assert_eq!(round(x), target);
+        }
+        assert_eq!(target, evaluate(&point));
+    }
+
     fn test_witness(shape: Shape) -> Packed {
         let mut witness = Packed::new(1 << shape.log_bits());
         for (i, word) in witness.words.iter_mut().enumerate() {
@@ -1376,71 +1442,5 @@ mod tests {
             }
         }
         assert_eq!(transpose_bytes(y), x);
-    }
-
-    #[test]
-    fn packed_column_round_matches_dense() {
-        let shape = Shape::new(7, 2).unwrap();
-        let mut witness = Packed::new(1 << shape.log_bits());
-        for (i, word) in witness.words.iter_mut().enumerate() {
-            *word = (i as u64 + 17).wrapping_mul(0xa2b6_0434_7e5a_a946);
-        }
-        let weights: Vec<_> = (0..shape.rows())
-            .map(|i| F::from_bits((i as u128 + 1) * 0x8185_c027))
-            .collect();
-        for col in 0..shape.columns() {
-            let mut columns = vec![F::ZERO; shape.columns()];
-            columns[col] = F::from_bits((col as u128 + 1) * 0x2a7b);
-            let mut dense = combine_columns(shape, &columns, &witness);
-            let mut weights = weights.clone();
-            let mut packed = RowWitness::new(shape, &columns, &witness);
-            assert!(matches!(packed, RowWitness::Packed { .. }));
-            assert_eq!(packed.round(&weights), round(&dense, &weights));
-            let mut point = Vec::new();
-            for i in 0..PACKED_ROW_ROUNDS {
-                let challenge = F::from_bits(0x7753_39ea << i);
-                point.push(challenge);
-                bind(&mut dense, challenge);
-                bind(&mut weights, challenge);
-                let lookup = BitLinearMap::new(&equality_table(&point)).into_first_table();
-                packed.advance(
-                    challenge,
-                    (point.len() == PACKED_ROW_ROUNDS).then_some(&lookup),
-                );
-                assert_eq!(
-                    packed.packed_round(&weights, point.len(), &lookup),
-                    round(&dense, &weights)
-                );
-            }
-            let RowWitness::Dense(values) = packed else {
-                unreachable!();
-            };
-            assert_eq!(values, dense);
-        }
-    }
-
-    #[test]
-    fn mask_rounds_match_the_sum_over_the_boolean_tail() {
-        const DIMENSION: usize = 4;
-        let pads = [13, 17, 19, 23, 31, 37, 41, 43].map(F::from_bits);
-        let point = [5, 3, 11, 47].map(F::from_bits);
-        let evaluate = |point: &[F]| dot(&pads, &sumcheck_mask_weights(point));
-        let mut target = F::ZERO;
-        for (i, &x) in point.iter().enumerate() {
-            let round = |at| {
-                (0..1 << (DIMENSION - i - 1)).fold(F::ZERO, |sum, tail| {
-                    let mut input = point;
-                    input[i] = at;
-                    for (j, value) in input[i + 1..].iter_mut().enumerate() {
-                        *value = F::from_bits(tail >> j & 1);
-                    }
-                    sum + evaluate(&input)
-                })
-            };
-            assert_eq!(round(F::ZERO) + round(F::ONE), target);
-            target = pads[2 * i] + x * (target + (x + F::ONE) * pads[2 * i + 1]);
-            assert_eq!(round(x), target);
-        }
-        assert_eq!(target, evaluate(&point));
     }
 }
