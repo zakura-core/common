@@ -955,9 +955,75 @@ impl<'a> RowWitness<'a> {
     }
 }
 
+/// The bits of eight bytes with rows and columns exchanged: bit `j` of byte
+/// `i` becomes bit `i` of byte `j`.
+fn transpose_bytes(mut x: u64) -> u64 {
+    let mut swap = |shift: u32, mask: u64| {
+        let t = (x ^ (x >> shift)) & mask;
+        x ^= t ^ (t << shift);
+    };
+    swap(7, 0x00aa_00aa_00aa_00aa);
+    swap(14, 0x0000_cccc_0000_cccc);
+    swap(28, 0x0000_0000_f0f0_f0f0);
+    x
+}
+
+/// Up to eight weighted columns, and the sum of the weights of each subset.
+struct ColumnGroup {
+    columns: [Option<usize>; 8],
+    sums: [F; 256],
+}
+
+impl ColumnGroup {
+    fn all(weights: &[F]) -> Vec<Self> {
+        let active: Vec<_> = (weights.iter().enumerate())
+            .filter(|&(_, &weight)| weight != F::ZERO)
+            .collect();
+        active
+            .chunks(8)
+            .map(|group| {
+                let mut columns = [None; 8];
+                let mut group_weights = [F::ZERO; 8];
+                for (i, &(column, &weight)) in group.iter().enumerate() {
+                    columns[i] = Some(column);
+                    group_weights[i] = weight;
+                }
+                Self {
+                    columns,
+                    sums: subset_sums(&group_weights),
+                }
+            })
+            .collect()
+    }
+
+    /// Add to each of `rows` the weights of the columns that have its bit,
+    /// where `rows` begin at witness word `first` of each column.
+    fn add_to(&self, rows: &mut [F], column_words: usize, first: usize, witness: &Packed) {
+        for (i, rows) in rows.as_chunks_mut::<64>().0.iter_mut().enumerate() {
+            let words = self.columns.map(|column| {
+                column.map_or(0, |column| witness.words[column * column_words + first + i])
+            });
+            if words == [0; 8] {
+                continue;
+            }
+            for (byte, rows) in rows.as_chunks_mut::<8>().0.iter_mut().enumerate() {
+                // One byte of each column, then one byte for each row.
+                let by_column = words.map(|word| (word >> (8 * byte)) as u8);
+                let by_row = transpose_bytes(u64::from_le_bytes(by_column)).to_le_bytes();
+                for (row, bits) in rows.iter_mut().zip(by_row) {
+                    *row += self.sums[usize::from(bits)];
+                }
+            }
+        }
+    }
+}
+
+/// For each row, the sum of the weights of the columns whose witness bit is
+/// set in that row. Eight columns at a time give one lookup for a row.
 fn combine_columns(shape: Shape, weights: &[F], witness: &Packed) -> Vec<F> {
     let mut values = vec![F::ZERO; shape.rows()];
     let words = shape.rows() / 64;
+    let groups = ColumnGroup::all(weights);
     #[cfg(feature = "multicore")]
     {
         // A chunk of output rows reads whole witness words and takes 64 KiB.
@@ -968,71 +1034,107 @@ fn combine_columns(shape: Shape, weights: &[F], witness: &Packed) -> Vec<F> {
                 .par_chunks_mut(ROWS)
                 .enumerate()
                 .for_each(|(chunk, rows)| {
-                    for (column, &weight) in
-                        weights.iter().enumerate().filter(|&(_, &w)| w != F::ZERO)
-                    {
-                        let first = column * words + chunk * (ROWS / 64);
-                        let source = &witness.words[first..][..ROWS / 64];
-                        for (i, &bits) in source.iter().enumerate() {
-                            for bit in set_bits(u128::from(bits)) {
-                                rows[i * 64 + bit] += weight;
-                            }
-                        }
+                    for group in &groups {
+                        group.add_to(rows, words, chunk * (ROWS / 64), witness);
                     }
                 });
             return values;
         }
     }
-    // One worker keeps its own copy of the loop. Sharing a closure with the
-    // chunks above measured slower here.
-    for (column, &weight) in weights
-        .iter()
-        .enumerate()
-        .filter(|&(_, &weight)| weight != F::ZERO)
-    {
-        for (i, &bits) in witness.words[column * words..][..words].iter().enumerate() {
-            for bit in set_bits(u128::from(bits)) {
-                values[i * 64 + bit] += weight;
-            }
-        }
+    for group in &groups {
+        group.add_to(&mut values, words, 0, witness);
     }
     values
 }
 
+/// The sum of `weights[j]` over the set bits `j` of each byte value.
+fn subset_sums(weights: &[F; 8]) -> [F; 256] {
+    let mut sums = [F::ZERO; 256];
+    for byte in 1..256usize {
+        sums[byte] = sums[byte & (byte - 1)] + weights[byte.trailing_zeros() as usize];
+    }
+    sums
+}
+
+/// The inner product of each witness column with the equality table of
+/// `point`.
+///
+/// The table is the outer product of the table of the six lowest coordinates,
+/// one witness word, and the table of the rest. A word's sum against the low
+/// table is eight lookups, one for each of its bytes, and the high table
+/// weighs the words.
 fn folded_rows(shape: Shape, point: &[F], witness: &Packed) -> Vec<F> {
-    let weights = equality_table(point);
+    const WORD_LOG: usize = u64::BITS.ilog2() as usize;
     let words = shape.rows() / 64;
+    // A shape has a whole word of rows at least.
+    let (low, high) = point.split_at(WORD_LOG);
+    let low = equality_table(low);
+    let high = equality_table(high);
+    let (bytes, _) = low.as_chunks::<8>();
+    let lookup: Vec<[F; 256]> = bytes.iter().map(subset_sums).collect();
+    let lookup: &[[F; 256]; 8] = lookup.as_slice().try_into().unwrap();
     witness
         .words
         .par_chunks_exact(words)
         .map(|column| {
-            column.iter().zip(weights.as_chunks::<64>().0).fold(
-                F::ZERO,
-                |mut sum, (&bits, weights)| {
-                    for bit in set_bits(u128::from(bits)) {
-                        sum += weights[bit];
-                    }
-                    sum
-                },
-            )
+            let mut sum = ProductSum::default();
+            for (&bits, &weight) in column.iter().zip(&high) {
+                if bits == 0 {
+                    continue;
+                }
+                let mut word = F::ZERO;
+                for (table, byte) in lookup.iter().zip(bits.to_le_bytes()) {
+                    word += table[usize::from(byte)];
+                }
+                sum.add(word, weight);
+            }
+            sum.sum()
         })
         .collect()
 }
 
+/// Add to `by_bit[j]` the sum of `sums[byte]` over the bytes that have bit
+/// `j`. The sums are consumed.
+fn add_sums_by_bit(sums: &mut [F; 256], by_bit: &mut [F; 8]) {
+    // Take the bytes with the highest bit, then fold them onto the bytes
+    // without it, which leaves a table half as long.
+    for bit in (0..8).rev() {
+        let (without, with) = sums[..2 << bit].split_at_mut(1 << bit);
+        for (without, &with) in without.iter_mut().zip(&*with) {
+            by_bit[bit] += with;
+            *without += with;
+        }
+    }
+}
+
+/// For each bit of a field element, the sum of the packed witness words whose
+/// equality weight has that bit.
+///
+/// A weight has about 64 bits set. Its 16 bytes each add the word to one of
+/// 256 sums instead, and the sums of a byte are split by bit at the end.
 fn tensor_slices(eq: &[F], witness: &Packed) -> [F; LANES] {
-    const BLOCK: usize = 4096;
+    const BLOCK: usize = 1 << 13;
+    const BYTES: usize = LANES / 8;
     (0..eq.len().div_ceil(BLOCK))
         .into_par_iter()
         .map(|block| {
             let start = block * BLOCK;
-            let mut slices = [F::ZERO; LANES];
+            // On the heap: 64 KiB.
+            let mut sums = vec![[F::ZERO; 256]; BYTES];
             for (i, &weight) in eq.iter().enumerate().skip(start).take(BLOCK) {
-                let word = F::from_bits(
-                    u128::from(witness.words[2 * i]) | (u128::from(witness.words[2 * i + 1]) << 64),
-                );
-                for bit in set_bits(weight.bits()) {
-                    slices[bit] += word;
+                let bits =
+                    u128::from(witness.words[2 * i]) | (u128::from(witness.words[2 * i + 1]) << 64);
+                if bits == 0 {
+                    continue;
                 }
+                let word = F::from_bits(bits);
+                for (sums, byte) in sums.iter_mut().zip(weight.to_bytes()) {
+                    sums[usize::from(byte)] += word;
+                }
+            }
+            let mut slices = [F::ZERO; LANES];
+            for (sums, slices) in sums.iter_mut().zip(slices.as_chunks_mut::<8>().0) {
+                add_sums_by_bit(sums, slices);
             }
             slices
         })
@@ -1045,6 +1147,21 @@ fn tensor_slices(eq: &[F], witness: &Packed) -> [F; LANES] {
                 a
             },
         )
+}
+
+/// [`tensor_slices`] a weight bit at a time.
+#[cfg(test)]
+fn tensor_slices_by_bit(eq: &[F], witness: &Packed) -> [F; LANES] {
+    let mut slices = [F::ZERO; LANES];
+    for (i, &weight) in eq.iter().enumerate() {
+        let word = F::from_bits(
+            u128::from(witness.words[2 * i]) | (u128::from(witness.words[2 * i + 1]) << 64),
+        );
+        for bit in set_bits(weight.bits()) {
+            slices[bit] += word;
+        }
+    }
+    slices
 }
 
 fn set_bits(mut bits: u128) -> impl Iterator<Item = usize> {
@@ -1228,5 +1345,102 @@ mod tests {
             assert_eq!(round(x), target);
         }
         assert_eq!(target, evaluate(&point));
+    }
+
+    fn test_witness(shape: Shape) -> Packed {
+        let mut witness = Packed::new(1 << shape.log_bits());
+        for (i, word) in witness.words.iter_mut().enumerate() {
+            // Leave some words empty, as the unused columns of a witness are.
+            if i % 5 != 3 {
+                *word = (i as u64 + 17).wrapping_mul(0xa2b6_0434_7e5a_a946);
+            }
+        }
+        witness
+    }
+
+    fn test_point(len: usize) -> Vec<F> {
+        (0..len)
+            .map(|i| {
+                F::from_bits(
+                    0x9e37_79b9_7f4a_7c15_f39c_c060_5ced_c835u128.rotate_left(7 * i as u32) | 1,
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn folded_rows_match_the_sum_over_single_bits() {
+        for log_rows in [7, 9, 13] {
+            let shape = Shape::new(log_rows, 3).unwrap();
+            let witness = test_witness(shape);
+            let point = test_point(log_rows);
+            let weights = equality_table(&point);
+            let expected: Vec<_> = (0..shape.columns())
+                .map(|column| {
+                    (0..shape.rows()).fold(F::ZERO, |sum, row| {
+                        let bit = column * shape.rows() + row;
+                        if witness.words[bit / 64] >> (bit % 64) & 1 != 0 {
+                            sum + weights[row]
+                        } else {
+                            sum
+                        }
+                    })
+                })
+                .collect();
+            assert_eq!(folded_rows(shape, &point, &witness), expected);
+            assert_eq!(folded_rows_factored(shape, &point, &witness), expected);
+        }
+    }
+
+    #[test]
+    fn tensor_slices_match_the_sum_over_single_bits() {
+        // More words than one block of the sum holds.
+        for log_words in [0, 5, 14] {
+            let shape = Shape::new(PACKING_LOG, log_words).unwrap();
+            let witness = test_witness(shape);
+            let eq = equality_table(&test_point(log_words));
+            assert_eq!(
+                tensor_slices(&eq, &witness),
+                tensor_slices_by_bit(&eq, &witness)
+            );
+        }
+    }
+
+    #[test]
+    fn combined_columns_match_individual_bits_across_groups_of_eight() {
+        let shape = Shape::new(8, 5).unwrap();
+        let witness = test_witness(shape);
+        // Two whole groups and a part of a third, with gaps between columns.
+        let mut weights = vec![F::ZERO; shape.columns()];
+        for (i, column) in (0..shape.columns())
+            .filter(|c| c % 3 != 1)
+            .take(19)
+            .enumerate()
+        {
+            weights[column] = test_point(19)[i];
+        }
+        let values = combine_columns(shape, &weights, &witness);
+        for (row, &value) in values.iter().enumerate() {
+            let mut expected = F::ZERO;
+            for (column, &weight) in weights.iter().enumerate() {
+                let bit = column * shape.rows() + row;
+                if witness.words[bit / 64] >> (bit % 64) & 1 != 0 {
+                    expected += weight;
+                }
+            }
+            assert_eq!(value, expected);
+        }
+    }
+
+    #[test]
+    fn transposed_bytes_exchange_rows_and_columns() {
+        let x = 0x8f3a_c5d1_7e24_b609u64;
+        let y = transpose_bytes(x);
+        for i in 0..8 {
+            for j in 0..8 {
+                assert_eq!(x >> (8 * i + j) & 1, y >> (8 * j + i) & 1);
+            }
+        }
+        assert_eq!(transpose_bytes(y), x);
     }
 }
