@@ -33,7 +33,8 @@ mod tests {
         let incoming = recipient.to_incoming_viewing_key();
         let sender = key(8);
         let ovk = sender.payment_viewing_key().to_ovk(Scope::External);
-        let to = recipient.receiver_at((Scope::External, 300));
+        let index = 1u64 << 40;
+        let to = recipient.receiver_at(index, Scope::External);
         let rho = Rho::from_bytes(&[1; 32]).unwrap();
         let seed = RandomSeed::from_bytes([2; 32], &rho).unwrap();
         let note = Note::from_parts(
@@ -49,7 +50,7 @@ mod tests {
         let mut rng = rand_chacha::ChaCha12Rng::seed_from_u64(0);
         let (output, payload, _) = encrypt(&note, &memo, &to, &ovk, tag, &mut rng).unwrap();
         let candidate = Candidate::new(&output, rho, &payload);
-        let (address, kem) = incoming.derive(300);
+        let (address, kem) = incoming.derive(index);
         let (received, read_memo, _) = candidate
             .receive(&incoming.prepare(), &kem, address.ironwood())
             .unwrap();
