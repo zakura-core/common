@@ -1,4 +1,4 @@
-//! Opt-in ZIP 316 experiment A for hybrid Ironwood delivery on test networks.
+//! Opt-in ZIP 316 codec for hybrid Ironwood delivery from the hybrid-kem feature.
 //!
 //! Ordinary UA readers keep this item opaque. A hybrid sender accepts only a
 //! single receiver, so there is no fallback to ordinary delivery. Callers must
@@ -8,32 +8,26 @@ use super::{Address, Container, Encoding, R2AddressPrefix, Receiver, Revision, U
 use alloc::{string::String, vec};
 use zcash_protocol::consensus::NetworkType;
 
-/// Experimental assignment, unsuitable for permanent addresses.
-pub const TYPECODE: u32 = 0xfffa;
+/// Provisional receiver typecode, unsuitable for permanent addresses.
+pub const TYPECODE: u32 = 0x05;
 /// An Ironwood receiver followed by an ML-KEM-1024 encapsulation key.
 pub const RECEIVER_LEN: usize = 43 + 1568;
 
-/// Encode a hybrid-only Revision 2 UA. Mainnet is excluded from this experiment.
-pub fn encode(network: NetworkType, receiver: &[u8; RECEIVER_LEN]) -> Option<String> {
-    if network == NetworkType::Main {
-        return None;
-    }
+/// Encode a hybrid-only Revision 2 UA.
+pub fn encode(network: NetworkType, receiver: &[u8; RECEIVER_LEN]) -> String {
     let item = Receiver::Unknown {
         typecode: TYPECODE,
         data: receiver.to_vec(),
     };
     // The generic encoder cannot infer that an opaque receiver is shielded.
     Address::from_decoded_r2_items(R2AddressPrefix::ShieldedOnly, vec![Uitem::Data(item)])
-        .ok()
-        .map(|address| address.encode(&network))
+        .expect("one fixed-length shielded receiver is a valid Revision 2 UA")
+        .encode(&network)
 }
 
-/// Extract one hybrid receiver for the requested test network. Reject other
+/// Extract one hybrid receiver for the requested network. Reject other
 /// revisions, prefixes, metadata and companion receivers.
 pub fn decode(network: NetworkType, text: &str) -> Option<[u8; RECEIVER_LEN]> {
-    if network == NetworkType::Main {
-        return None;
-    }
     let (actual, revision, address) = Address::decode(text).ok()?;
     if actual != network
         || revision != Revision::R2
@@ -58,28 +52,25 @@ mod tests {
     use zcash_protocol::consensus::NetworkType::{Main, Regtest, Test};
 
     #[test]
-    fn test_networks_round_trip_without_a_fallback() {
+    fn all_networks_round_trip_without_a_fallback() {
         let raw = [7; RECEIVER_LEN];
-        for (network, prefix) in [(Test, "zutest1"), (Regtest, "zuregtest1")] {
-            let text = encode(network, &raw).unwrap();
+        for (network, prefix) in [(Main, "zu1"), (Test, "zutest1"), (Regtest, "zuregtest1")] {
+            let text = encode(network, &raw);
             assert!(text.starts_with(prefix));
             assert_eq!(decode(network, &text), Some(raw));
             let (_, _, ua) = Address::decode(&text).unwrap();
             assert!(matches!(
                 ua.items_as_parsed(),
-                [Uitem::Data(Receiver::Unknown {
-                    typecode: 0xfffa,
-                    ..
-                })]
+                [Uitem::Data(Receiver::Unknown { typecode: 0x05, .. })]
             ));
-            assert_eq!(decode(Main, &ua.encode(&Main)), None);
+            assert_eq!(decode(network, &text.to_uppercase()), Some(raw));
         }
-        assert_eq!(encode(Main, &raw), None);
-        assert_eq!(decode(Regtest, &encode(Test, &raw).unwrap()), None);
+        assert_eq!(decode(Test, &encode(Main, &raw)), None);
+        assert_eq!(decode(Regtest, &encode(Test, &raw)), None);
     }
 
     #[test]
-    fn reject_other_experiments_lengths_prefixes_and_companions() {
+    fn reject_other_typecodes_lengths_prefixes_and_companions() {
         let item = |typecode, len| {
             Uitem::Data(Receiver::Unknown {
                 typecode,
