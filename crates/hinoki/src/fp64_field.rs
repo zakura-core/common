@@ -206,6 +206,16 @@ impl Fq2Products {
         }
     }
 
+    /// Add `a` times the integer `by`.
+    #[inline]
+    pub(crate) fn add_scaled(&mut self, a: Fq2, by: u64) {
+        for (sum, coordinate) in self.0.iter_mut().zip(a.0) {
+            let product = u128::from(coordinate.0) * u128::from(by);
+            sum[0] += u128::from(product as u64);
+            sum[1] += product >> 64;
+        }
+    }
+
     #[inline]
     pub(crate) fn sum(self) -> Fq2 {
         Fq2(self.0.map(|[low, high]| {
@@ -241,6 +251,17 @@ mod tests {
         }
         assert_eq!(products.sum(), expected);
         assert_eq!(Fq2Products::default().sum(), Fq2::ZERO);
+
+        let mut scaled = Fq2Products::default();
+        let mut expected = Fq2::ZERO;
+        for round in 0..300u64 {
+            for &a in &values {
+                let by = [0, 1, round, u64::MAX][(round % 4) as usize];
+                scaled.add_scaled(a, by);
+                expected = expected + a.scale(u128::from(by));
+            }
+        }
+        assert_eq!(scaled.sum(), expected);
 
         for shift in [0, 1, 31, 32, 63] {
             let mut sum = [0u128; 2];
