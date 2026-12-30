@@ -11,7 +11,7 @@
 
 use alloc::{vec, vec::Vec};
 
-use super::{Affine, BinaryCircuit, Wire, word_additions::Addition};
+use super::{Affine, BinaryCircuit, TemporaryProduct, Wire, word_additions::Addition};
 
 pub(super) const WORD: usize = u64::BITS as usize;
 
@@ -25,17 +25,109 @@ pub(super) const DERIVED: u32 = 1;
 /// of the outputs. Then the first gate's forms, each with its lags: the
 /// derived forms, the linear form and the factors.
 pub(super) const GATES: u32 = 2;
+/// A count of consecutive derived wires that each hold a temporary product,
+/// followed by their linear, left-factor and right-factor forms.
+pub(super) const DERIVED_PRODUCT: u32 = 3;
+/// A run of consecutive gates where each gate has one temporary product at
+/// `temp_idx` among its `derived` preceding derived forms:
+/// `[GATES_TEMP, count, derived | (has_product ? FLAG : 0), temp_idx,
+///  first_output, output_stride, forms...]`.
+/// Each form carries both `out_lags` (bits 0..63 = output lag 1..64) and
+/// `temp_lags` (bit 0 = current gate's temp, bits 1..63 = temp lag 1..63).
+pub(super) const GATES_TEMP: u32 = 4;
+/// A count of consecutive pairs of derived forms (`2 * pairs` derived wires),
+/// followed by the even form and the odd form (both without lags).
+pub(super) const DERIVED_PAIR: u32 = 5;
+/// A count of consecutive pairs of pure affine gates (`2 * pairs` gates) with
+/// contiguous outputs starting at `first_output`, followed by the even and odd
+/// settled linear forms (both without lags).
+pub(super) const GATES_PAIR: u32 = 6;
+/// A single derived form without lags or strides (`1 u32` per wire).
+pub(super) const SINGLE_DERIVED: u32 = 7;
+/// A single derived wire with a temporary product (`1 u32` per wire).
+pub(super) const SINGLE_DERIVED_PRODUCT: u32 = 8;
+/// A single gate without preceding derived forms (`output | (has_product ? FLAG : 0)`,
+/// followed by 1 or 3 compact forms).
+pub(super) const SINGLE_GATE: u32 = 9;
+/// A specialized 2-bit full-adder carry chain (`DD*DG*`):
+/// `[CARRY2, count, first_output | (wrap_b0 ? FLAG : 0),
+///  Form(a_e), Form(b_e), Form(a_o), Form(b_o), (CompactForm(b0_at_0))]`.
+pub(super) const CARRY2: u32 = 10;
 
 /// The top bit of a form's wire count holds its constant.
 pub(super) const FLAG: u32 = 1 << (u32::BITS - 1);
 
+/// The low half of `bits` with a zero after every bit.
+#[inline]
+pub(crate) fn spread2(bits: u64) -> u64 {
+    let mut x = bits & 0xffff_ffff;
+    x = (x | (x << 16)) & 0x0000_ffff_0000_ffff;
+    x = (x | (x << 8)) & 0x00ff_00ff_00ff_00ff;
+    x = (x | (x << 4)) & 0x0f0f_0f0f_0f0f_0f0f;
+    x = (x | (x << 2)) & 0x3333_3333_3333_3333;
+    (x | (x << 1)) & 0x5555_5555_5555_5555
+}
+
+/// Even bit positions `0, 2, ..., 62` compacted into the low 32 bits.
+#[inline]
+fn compact2(bits: u64) -> u64 {
+    let mut x = bits & 0x5555_5555_5555_5555;
+    x = (x | (x >> 1)) & 0x3333_3333_3333_3333;
+    x = (x | (x >> 2)) & 0x0f0f_0f0f_0f0f_0f0f;
+    x = (x | (x >> 4)) & 0x00ff_00ff_00ff_00ff;
+    x = (x | (x >> 8)) & 0x0000_ffff_0000_ffff;
+    (x | (x >> 16)) & 0xffff_ffff
+}
+
+/// The low 21 bits of `bits` placed at positions `0, 3, 6, ..., 60`.
+#[inline]
+fn spread3(bits: u64) -> u64 {
+    let mut x = bits & 0x001f_ffff;
+    x = (x | (x << 32)) & 0x001f_0000_0000_ffff;
+    x = (x | (x << 16)) & 0x001f_0000_ff00_00ff;
+    x = (x | (x << 8)) & 0x100f_00f0_0f00_f00f;
+    x = (x | (x << 4)) & 0x10c3_0c30_c30c_30c3;
+    (x | (x << 2)) & 0x1249_2492_4924_9249
+}
+
+/// Bit positions `0, 3, 6, ..., 60` compacted into the low 21 bits.
+#[inline]
+fn compact3(bits: u64) -> u64 {
+    let mut x = bits & 0x1249_2492_4924_9249;
+    x = (x | (x >> 2)) & 0x10c3_0c30_c30c_30c3;
+    x = (x | (x >> 4)) & 0x100f_00f0_0f00_f00f;
+    x = (x | (x >> 8)) & 0x001f_0000_ff00_00ff;
+    x = (x | (x >> 16)) & 0x001f_0000_0000_ffff;
+    (x | (x >> 32)) & 0x001f_ffff
+}
+
+/// Bit positions `0, 4, 8, ..., 60` compacted into the low 16 bits.
+#[inline]
+fn compact4(bits: u64) -> u64 {
+    let mut x = bits & 0x1111_1111_1111_1111;
+    x = (x | (x >> 3)) & 0x0303_0303_0303_0303;
+    x = (x | (x >> 6)) & 0x000f_000f_000f_000f;
+    x = (x | (x >> 12)) & 0x0000_00ff_0000_00ff;
+    (x | (x >> 24)) & 0xffff
+}
+
 /// The low `len` bits of a word, for at most a whole word.
+#[inline(always)]
 fn low(len: usize) -> u64 {
-    if len >= WORD {
+    if len == 0 {
+        0
+    } else if len >= WORD {
         u64::MAX
     } else {
-        (1 << len) - 1
+        u64::MAX >> (WORD - len)
     }
+}
+
+/// The low `len` bits of a word, for `1 <= len <= WORD`.
+#[inline(always)]
+fn low_nonzero(len: usize) -> u64 {
+    debug_assert!((1..=WORD).contains(&len));
+    u64::MAX >> (WORD - len)
 }
 
 /// Every bit of a word set to `bit`.
@@ -154,18 +246,83 @@ impl Bits {
         }
     }
 
+    /// The `len` bits from `at`, for `1 <= len <= WORD`.
+    #[inline(always)]
+    fn window_nonzero(&self, at: usize, len: usize) -> u64 {
+        let shift = at % WORD;
+        let idx = at / WORD;
+        let above = self.0[idx + 1] << 1 << (WORD - 1 - shift);
+        (self.0[idx] >> shift | above) & low_nonzero(len)
+    }
+
     /// The bits that `count` consecutive members of a group read through a
     /// wire: the first reads `at` and each next one `by` further. At most a
     /// word.
     #[inline]
     fn gather(&self, at: usize, by: isize, count: usize) -> u64 {
-        if by == 1 {
-            return self.window(at, count);
+        if count == 0 {
+            return 0;
         }
-        (0..count).fold(0, |word, member| {
-            let at = at.wrapping_add_signed(by * member as isize);
-            word | u64::from(self.get(at)) << member
-        })
+        match by {
+            1 => self.window_nonzero(at, count),
+            3 => {
+                let c0 = count.min(21);
+                let mut res = compact3(self.window_nonzero(at, 3 * c0 - 2));
+                if count > 21 {
+                    let c1 = (count - 21).min(21);
+                    res |= compact3(self.window_nonzero(at + 63, 3 * c1 - 2)) << 21;
+                    if count > 42 {
+                        let c2 = (count - 42).min(21);
+                        res |= compact3(self.window_nonzero(at + 126, 3 * c2 - 2)) << 42;
+                        if count == 64 {
+                            res |= u64::from(self.get(at + 189)) << 63;
+                        }
+                    }
+                }
+                res
+            }
+            2 => {
+                let lo_n = count.min(32);
+                let mut res = compact2(self.window_nonzero(at, 2 * lo_n - 1));
+                if count > 32 {
+                    let hi_n = count - 32;
+                    res |= compact2(self.window_nonzero(at + 64, 2 * hi_n - 1)) << 32;
+                }
+                res
+            }
+            0 => all(self.get(at)) & low_nonzero(count),
+            -1 => self.window_nonzero(at + 1 - count, count).reverse_bits() >> (WORD - count),
+            6 => {
+                let mut res = 0u64;
+                let mut done = 0usize;
+                while done < count {
+                    let n = (count - done).min(11);
+                    res |=
+                        compact2(compact3(self.window_nonzero(at + done * 6, 6 * n - 5))) << done;
+                    done += 11;
+                }
+                res
+            }
+            4 => {
+                let mut res = 0u64;
+                let mut done = 0usize;
+                while done < count {
+                    let n = (count - done).min(16);
+                    res |= compact4(self.window_nonzero(at + done * 4, 4 * n - 3)) << done;
+                    done += 16;
+                }
+                res
+            }
+            -2 | -3 | -4 | -6 => {
+                let step = -by;
+                let start = at - (count - 1) * (step as usize);
+                self.gather(start, step, count).reverse_bits() >> (WORD - count)
+            }
+            _ => (0..count).fold(0, |word, member| {
+                let at = at.wrapping_add_signed(by * member as isize);
+                word | u64::from(self.get(at)) << member
+            }),
+        }
     }
 
     /// The first `len` bits, one to a `bool`.
@@ -198,18 +355,35 @@ struct Form<'a> {
     // The earlier outputs of a run that the form reads: bit `i` is set for
     // the output of the gate `i + 1` before.
     lags: u64,
+    // For `GATES_TEMP`: bit 0 is set for the current gate's temporary product,
+    // and bit `i` (`1..64`) is set for the temporary product `i` gates before.
+    temp_lags: u64,
     // For each wire, where the first member reads it and its stride.
     wires: &'a [u32],
 }
 
 impl<'a> Form<'a> {
-    /// Read a form at `*at`, which moves past it.
-    fn read(code: &'a [u32], at: &mut usize, lagged: bool) -> Self {
+    const EMPTY: Self = Self {
+        constant: false,
+        lags: 0,
+        temp_lags: 0,
+        wires: &[],
+    };
+
+    /// Read a form at `*at`, which moves past it. `lag_words` is 0 (none),
+    /// 1 (`lags`), or 2 (`lags` and `temp_lags`).
+    #[inline]
+    fn read(code: &'a [u32], at: &mut usize, lag_words: usize) -> Self {
         let head = code[*at];
         *at += 1;
         let mut lags = 0;
-        if lagged {
+        let mut temp_lags = 0;
+        if lag_words >= 1 {
             lags = u64::from(code[*at]) | u64::from(code[*at + 1]) << u32::BITS;
+            *at += 2;
+        }
+        if lag_words >= 2 {
+            temp_lags = u64::from(code[*at]) | u64::from(code[*at + 1]) << u32::BITS;
             *at += 2;
         }
         let wires = &code[*at..*at + 2 * (head & !FLAG) as usize];
@@ -217,69 +391,301 @@ impl<'a> Form<'a> {
         Self {
             constant: head & FLAG != 0,
             lags,
+            temp_lags,
             wires,
         }
+    }
+
+    /// Evaluate a single-member form (`start == 0, len == 1`).
+    #[inline]
+    fn bit(&self, bits: &Bits) -> bool {
+        let mut sum = self.constant;
+        let wires = self.wires.as_chunks::<2>().0;
+        for &[at, _] in wires {
+            sum ^= bits.get(at as usize);
+        }
+        sum
+    }
+
+    /// Evaluate a form at step `-1` (`at - by` for each wire).
+    #[inline]
+    fn bit_at_neg1(&self, bits: &Bits) -> bool {
+        let mut sum = self.constant;
+        let wires = self.wires.as_chunks::<2>().0;
+        for &[at, by] in wires {
+            let pos = (at as usize).wrapping_add_signed((by as i32 as isize).wrapping_neg());
+            sum ^= bits.get(pos);
+        }
+        sum
     }
 
     /// The sum of the settled wires for `len` members from `start`, a
     /// member to a bit.
     #[inline]
     fn word(&self, bits: &Bits, start: usize, len: usize) -> u64 {
-        let wires = self.wires.as_chunks::<2>().0;
-        let sum = wires.iter().fold(all(self.constant), |sum, &[at, by]| {
-            let by = by as i32 as isize;
-            let at = (at as usize).wrapping_add_signed(by * start as isize);
-            sum ^ bits.gather(at, by, len)
-        });
-        sum & low(len)
+        eval_wires(self.constant, self.wires, bits, start, len)
+    }
+
+    /// If `self`'s settled wires start with `prefix`'s settled wires, return
+    /// `(self.constant ^ prefix.constant, tail_wires)`.
+    #[inline]
+    fn tail_after(&self, prefix: &Self) -> Option<(bool, &'a [u32])> {
+        self.wires
+            .strip_prefix(prefix.wires)
+            .map(|tail| (self.constant ^ prefix.constant, tail))
+    }
+
+    /// Whether `self`'s settled wires equal `other`'s settled wires shifted
+    /// back by one step (`at + by == other.at` with the same `by` and constant).
+    #[inline]
+    fn is_lag1_of(&self, other: &Self) -> bool {
+        if self.constant != other.constant || self.wires.len() != other.wires.len() {
+            return false;
+        }
+        self.wires
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .zip(other.wires.as_chunks::<2>().0)
+            .all(|(&[at, by], &[at2, by2])| {
+                by == by2 && (at as usize).wrapping_add_signed(by as i32 as isize) == at2 as usize
+            })
+    }
+
+    /// Whether `self` evaluated at step `1` (`at + by`) has the exact same
+    /// wires and constant as `other` at step `0` (`other.at`), regardless of
+    /// `self`'s stride. Used when `count == 2` across a rotation wraparound.
+    #[inline]
+    fn step1_equals_step0(&self, other: &Self) -> bool {
+        if self.constant != other.constant || self.wires.len() != other.wires.len() {
+            return false;
+        }
+        self.wires
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .zip(other.wires.as_chunks::<2>().0)
+            .all(|(&[at, by], &[at2, _])| {
+                (at as usize).wrapping_add_signed(by as i32 as isize) == at2 as usize
+            })
     }
 }
 
+#[inline]
+fn eval_wires(constant: bool, wires: &[u32], bits: &Bits, start: usize, len: usize) -> u64 {
+    let wires = wires.as_chunks::<2>().0;
+    let init = all(constant);
+    let sum = match wires {
+        [] => init,
+        &[[at, by]] => {
+            let by = by as i32 as isize;
+            init ^ bits.gather(
+                (at as usize).wrapping_add_signed(by * start as isize),
+                by,
+                len,
+            )
+        }
+        &[[a0, b0], [a1, b1]] => {
+            let b0 = b0 as i32 as isize;
+            let b1 = b1 as i32 as isize;
+            init ^ bits.gather(
+                (a0 as usize).wrapping_add_signed(b0 * start as isize),
+                b0,
+                len,
+            ) ^ bits.gather(
+                (a1 as usize).wrapping_add_signed(b1 * start as isize),
+                b1,
+                len,
+            )
+        }
+        _ => wires.iter().fold(init, |sum, &[at, by]| {
+            let by = by as i32 as isize;
+            let at = (at as usize).wrapping_add_signed(by * start as isize);
+            sum ^ bits.gather(at, by, len)
+        }),
+    };
+    sum & low(len)
+}
+
+#[inline(always)]
+fn eval_compact_bit(code: &[u32], at: &mut usize, bits: &Bits) -> bool {
+    let head = code[*at];
+    let n = (head & !FLAG) as usize;
+    let start = *at + 1;
+    *at = start + n;
+    let init = head & FLAG != 0;
+    match &code[start..start + n] {
+        [] => init,
+        &[a] => init ^ bits.get(a as usize),
+        &[a, b] => init ^ bits.get(a as usize) ^ bits.get(b as usize),
+        &[a, b, c] => init ^ bits.get(a as usize) ^ bits.get(b as usize) ^ bits.get(c as usize),
+        slice => {
+            let mut sum = init;
+            for &wire in slice {
+                sum ^= bits.get(wire as usize);
+            }
+            sum
+        }
+    }
+}
+
+/// If `code[start..]` is a `GATES_TEMP` matching the 2-bit full-adder carry
+/// chain (`DD*DG*`), rewrite it in-place into the compact `CARRY2` op.
+pub(super) fn try_rewrite_carry2(code: &mut Vec<u32>, start: usize) {
+    if code.get(start) != Some(&GATES_TEMP) {
+        return;
+    }
+    let count = code[start + 1];
+    let derived = (code[start + 2] & !FLAG) as usize;
+    let has_product = code[start + 2] & FLAG != 0;
+    let temp_idx = code[start + 3] as usize;
+    let first_output = code[start + 4];
+    let output_stride = code[start + 5] as i32;
+    if derived != 3
+        || !has_product
+        || temp_idx != 1
+        || output_stride != 1
+        || first_output == 0
+        || first_output & FLAG != 0
+    {
+        return;
+    }
+    let mut pos = start + 6;
+    let f_b0 = Form::read(code, &mut pos, 2);
+    let f_tlin = Form::read(code, &mut pos, 2);
+    let f_tleft = Form::read(code, &mut pos, 2);
+    let f_tright = Form::read(code, &mut pos, 2);
+    let f_b2 = Form::read(code, &mut pos, 2);
+    let f_glin = Form::read(code, &mut pos, 2);
+    let f_gleft = Form::read(code, &mut pos, 2);
+    let f_gright = Form::read(code, &mut pos, 2);
+    if f_b0.lags != 0
+        || f_b0.temp_lags != 2
+        || f_tlin.lags != 0
+        || f_tlin.temp_lags != 0
+        || f_tleft.lags != 0
+        || f_tleft.temp_lags != 0
+        || f_tright.lags != 1
+        || f_tright.temp_lags != 0
+        || f_b2.lags != 1
+        || f_b2.temp_lags != 0
+        || f_glin.lags != 0
+        || f_glin.temp_lags != 0
+        || f_gleft.lags != 0
+        || f_gleft.temp_lags != 0
+        || f_gright.lags != 0
+        || f_gright.temp_lags != 1
+    {
+        return;
+    }
+    if f_tright.constant != f_tlin.constant
+        || f_tright.wires != f_tlin.wires
+        || f_b2.constant != f_tleft.constant
+        || f_b2.wires != f_tleft.wires
+        || f_gright.constant != f_glin.constant
+        || f_gright.wires != f_glin.wires
+    {
+        return;
+    }
+    let wrap_b0 = if f_b0.is_lag1_of(&f_gleft) {
+        false
+    } else if count == 2 && f_b0.step1_equals_step0(&f_gleft) {
+        true
+    } else {
+        return;
+    };
+    let Some((be_const, be_wires)) = f_tleft.tail_after(&f_tlin) else {
+        return;
+    };
+    let Some((bo_const, bo_wires)) = f_gleft.tail_after(&f_glin) else {
+        return;
+    };
+    let mut out = Vec::with_capacity(
+        10 + f_tlin.wires.len()
+            + be_wires.len()
+            + f_glin.wires.len()
+            + bo_wires.len()
+            + if wrap_b0 { f_b0.wires.len() / 2 + 1 } else { 0 },
+    );
+    out.extend([CARRY2, count, first_output | if wrap_b0 { FLAG } else { 0 }]);
+    for (constant, wires) in [
+        (f_tlin.constant, f_tlin.wires),
+        (be_const, be_wires),
+        (f_glin.constant, f_glin.wires),
+        (bo_const, bo_wires),
+    ] {
+        out.push((wires.len() / 2) as u32 | if constant { FLAG } else { 0 });
+        out.extend_from_slice(wires);
+    }
+    if wrap_b0 {
+        let b0_wires = f_b0.wires.as_chunks::<2>().0;
+        out.push(b0_wires.len() as u32 | if f_b0.constant { FLAG } else { 0 });
+        for &[at, _] in b0_wires {
+            out.push(at);
+        }
+    }
+    code.truncate(start);
+    code.extend_from_slice(&out);
+}
+
 /// What evaluating one gate reads: the derived forms scheduled before it,
-/// its linear form and the factors of its product, if it has one.
+/// its temporary products, its linear form and the factors of its product,
+/// if it has one.
 #[derive(Clone, Copy)]
 struct Visit<'a> {
     output: u32,
     // Whether a derivation step starts at this gate, with the forms it adds.
     stepped: bool,
+    derived_start: u32,
     derived: &'a [Affine],
+    hidden: &'a [TemporaryProduct],
     linear: &'a Affine,
     factors: &'a [Affine],
 }
 
 impl Visit<'_> {
-    /// Whether the two gates read the same forms, up to their bases.
-    fn alike(&self, other: &Self) -> bool {
-        let same = |(a, b): (&Affine, &Affine)| a.span == b.span;
-        self.stepped == other.stepped
-            && self.derived.len() == other.derived.len()
-            && self.factors.len() == other.factors.len()
-            && same((self.linear, other.linear))
-            && self.factors.iter().zip(other.factors).all(same)
-            && self.derived.iter().zip(other.derived).all(same)
-    }
-
-    /// Whether `next` is as far from this gate as it is from `before`, in
-    /// every table. The three gates are alike.
-    fn even(&self, before: &Self, next: &Self) -> bool {
-        let even = |((a, b), c): ((&Affine, &Affine), &Affine)| {
-            distance(a.bases[0], b.bases[0]) == distance(b.bases[0], c.bases[0])
-                && distance(a.bases[1], b.bases[1]) == distance(b.bases[1], c.bases[1])
-        };
-        distance(before.output, self.output) == distance(self.output, next.output)
-            && even(((before.linear, self.linear), next.linear))
-            && before
-                .factors
-                .iter()
-                .zip(self.factors)
-                .zip(next.factors)
-                .all(even)
-            && before
-                .derived
-                .iter()
-                .zip(self.derived)
-                .zip(next.derived)
-                .all(even)
+    /// Whether the two gates read forms with the same constants and wire kinds,
+    /// appending the per-wire strides into `strides`.
+    fn strides(&self, circuit: &BinaryCircuit, other: &Self, strides: &mut Vec<i64>) -> bool {
+        strides.clear();
+        if self.stepped != other.stepped
+            || self.derived.len() != other.derived.len()
+            || self.hidden.len() != other.hidden.len()
+            || self.factors.len() != other.factors.len()
+        {
+            return false;
+        }
+        for (a, b) in self.hidden.iter().zip(other.hidden) {
+            if a.derived_index - self.derived_start != b.derived_index - other.derived_start {
+                return false;
+            }
+        }
+        let mut h = 0;
+        for (d, (a, b)) in self.derived.iter().zip(other.derived).enumerate() {
+            if !circuit.form_strides(a, b, strides) {
+                return false;
+            }
+            if let Some(pa) = self
+                .hidden
+                .get(h)
+                .filter(|p| (p.derived_index - self.derived_start) as usize == d)
+            {
+                let pb = &other.hidden[h];
+                if !circuit.form_strides(&pa.factors[0], &pb.factors[0], strides)
+                    || !circuit.form_strides(&pa.factors[1], &pb.factors[1], strides)
+                {
+                    return false;
+                }
+                h += 1;
+            }
+        }
+        if !circuit.form_strides(self.linear, other.linear, strides) {
+            return false;
+        }
+        self.factors
+            .iter()
+            .zip(other.factors)
+            .all(|(a, b)| circuit.form_strides(a, b, strides))
     }
 }
 
@@ -292,11 +698,12 @@ pub(super) struct Program(Vec<u32>);
 struct Compiler<'a> {
     circuit: &'a BinaryCircuit,
     code: Vec<u32>,
-    // The next gate, derived form, derivation step, product and addition.
+    // The next gate, derived form, derivation step, product, hidden product and addition.
     gate: usize,
     derived: usize,
     step: usize,
     product: usize,
+    hidden: usize,
     addition: usize,
 }
 
@@ -306,13 +713,56 @@ struct Compiler<'a> {
 type Moving = (usize, usize, i64);
 
 impl BinaryCircuit {
+    /// Append the per-wire strides from `a` to `b` into `out`, if they have
+    /// the same constant, length, and wire kind at each position.
+    fn form_strides(&self, a: &Affine, b: &Affine, out: &mut Vec<i64>) -> bool {
+        if a.constant() != b.constant() {
+            return false;
+        }
+        let wa = self.wires(a);
+        let wb = self.wires(b);
+        if wa.len() != wb.len() {
+            return false;
+        }
+        let start = out.len();
+        if a.span == b.span {
+            let d0 = distance(a.bases[0], b.bases[0]);
+            let d1 = distance(a.bases[1], b.bases[1]);
+            for w in wa {
+                out.push(match w {
+                    Wire::Witness(_) => d0,
+                    Wire::Derived(_) => d1,
+                });
+            }
+            return true;
+        }
+        for (x, y) in wa.zip(wb) {
+            match (x, y) {
+                (Wire::Witness(i), Wire::Witness(j)) | (Wire::Derived(i), Wire::Derived(j)) => {
+                    out.push(distance(i, j));
+                }
+                _ => {
+                    out.truncate(start);
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
     /// The wires of `form`, as the first member of its group reads them,
-    /// with the stride of each kind from `by`.
-    fn moving<'a>(&'a self, form: &'a Affine, by: [i64; 2]) -> impl Iterator<Item = Moving> + 'a {
-        self.wires(form).map(move |wire| match wire {
-            Wire::Witness(index) => (0, index as usize, by[0]),
-            Wire::Derived(index) => (1, self.bits + index as usize, by[1]),
-        })
+    /// with per-wire strides from `by`.
+    fn moving_per_wire<'a>(
+        &'a self,
+        form: &'a Affine,
+        by: &'a [i64],
+    ) -> impl Iterator<Item = Moving> + 'a {
+        self.wires(form)
+            .zip(by)
+            .map(move |(wire, &stride)| match wire {
+                Wire::Witness(index) => (0, index as usize, stride),
+                Wire::Derived(index) => (1, self.bits + index as usize, stride),
+            })
     }
 }
 
@@ -347,23 +797,34 @@ impl Compiler<'_> {
         (through, has_product.then_some(self.product))
     }
 
-    /// The number of gates from the next that read the same forms, each
-    /// moved by a constant stride from the gate before. The additions before
-    /// the next gate are appended already.
-    fn run_len(&self) -> usize {
+    /// The number of gates from the next that read compatible forms, each
+    /// moved by a constant per-wire stride from the gate before, along with
+    /// those strides (when `len >= 2`).
+    fn run_len(&self, by: &mut Vec<i64>, next_by: &mut Vec<i64>) -> usize {
         let circuit = self.circuit;
-        let (mut derived, mut step, mut product) = (self.derived, self.step, self.product);
+        let (mut derived, mut step, mut product, mut hidden) =
+            (self.derived, self.step, self.product, self.hidden);
         let mut visit = |gate: usize| {
             let stepped = circuit
                 .derivation_steps
                 .get(step)
                 .filter(|&&(first, _)| first as usize == gate);
             let through = stepped.map_or(derived, |&(_, last)| last as usize + 1);
+            let hidden_start = hidden;
+            while circuit
+                .hidden
+                .get(hidden)
+                .is_some_and(|p| (p.derived_index as usize) < through)
+            {
+                hidden += 1;
+            }
             let has_product = circuit.products.get(product) == Some(&(gate as u32));
             let visit = Visit {
                 output: circuit.gates[gate].output,
                 stepped: stepped.is_some(),
+                derived_start: derived as u32,
                 derived: &circuit.derived[derived..through],
+                hidden: &circuit.hidden[hidden_start..hidden],
                 linear: &circuit.gates[gate].linear,
                 factors: if has_product {
                     &circuit.product_factors[product]
@@ -377,8 +838,9 @@ impl Compiler<'_> {
             visit
         };
         let mut last = visit(self.gate);
-        let mut before = None;
+        let mut apart = 0;
         let mut len = 1;
+        by.clear();
         while self.gate + len < circuit.gates.len() && len < u32::MAX as usize {
             let gate = self.gate + len;
             // An addition writes its outputs between two gates.
@@ -390,14 +852,40 @@ impl Compiler<'_> {
                 break;
             }
             let next = visit(gate);
-            if !last.alike(&next) || before.is_some_and(|before| !last.even(&before, &next)) {
+            let output = distance(last.output, next.output);
+            if !last.strides(circuit, &next, next_by)
+                || (len > 1 && (output != apart || *next_by != *by))
+            {
                 break;
             }
-            before = Some(last);
+            if len == 1 {
+                core::mem::swap(by, next_by);
+                apart = output;
+            }
             last = next;
             len += 1;
         }
         len
+    }
+
+    /// Append a compact single-bit form (one `u32` per wire, no stride or lags).
+    fn compact_form(&mut self, form: &Affine) -> Result<(), &'static str> {
+        let head = self.code.len();
+        self.code.push(0);
+        let mut wires = 0;
+        for wire in self.circuit.wires(form) {
+            let at = match wire {
+                Wire::Witness(index) => index as usize,
+                Wire::Derived(index) => self.circuit.bits + index as usize,
+            };
+            if at >= self.frontier() {
+                return Err("binary form reads a value before it is evaluated");
+            }
+            self.code.push(at as u32);
+            wires += 1;
+        }
+        self.code[head] = wires | if form.constant() { FLAG } else { 0 };
+        Ok(())
     }
 
     /// Append a form that is evaluated alone, with room for lags if `lagged`.
@@ -408,7 +896,11 @@ impl Compiler<'_> {
             self.code.extend([0; 2]);
         }
         let mut wires = 0;
-        for (_, at, _) in self.circuit.moving(form, [0; 2]) {
+        for wire in self.circuit.wires(form) {
+            let at = match wire {
+                Wire::Witness(index) => index as usize,
+                Wire::Derived(index) => self.circuit.bits + index as usize,
+            };
             if at >= self.frontier() {
                 return Err("binary form reads a value before it is evaluated");
             }
@@ -419,18 +911,18 @@ impl Compiler<'_> {
         Ok(())
     }
 
-    /// Append the first form of a group of `count`, each member moved `by`
-    /// from the one before, if every member reads settled wires or, in a
-    /// run of gates, earlier outputs of the run. Those are at `outputs`: the
-    /// first, and how far each is from the one before. Returns the form's
-    /// lags, or `None` with the program in an unspecified state.
+    /// Append the first form of a group of `count`, each member moved by
+    /// per-wire strides `by` from the one before, if every member reads settled
+    /// wires or, in a run of gates, earlier outputs of the run (and, when
+    /// `temps` is `Some`, the run's temporary products).
     fn moving_form(
         &mut self,
         form: &Affine,
-        by: [i64; 2],
+        by: &[i64],
         count: usize,
         outputs: Option<(usize, i64)>,
-    ) -> Option<u64> {
+        temps: Option<(usize, usize, bool)>,
+    ) -> Option<(u64, u64)> {
         let circuit = self.circuit;
         let last = count as i64 - 1;
         let reach = |at: usize, by: i64| {
@@ -443,9 +935,13 @@ impl Compiler<'_> {
         if outputs.is_some() {
             self.code.extend([0; 2]);
         }
+        if temps.is_some() {
+            self.code.extend([0; 2]);
+        }
         let mut wires = 0;
         let mut lags = 0u64;
-        for (kind, at, by) in circuit.moving(form, by) {
+        let mut temp_lags = 0u64;
+        for (kind, at, by) in circuit.moving_per_wire(form, by) {
             let (low, high) = reach(at, by);
             // No member of the group changes what a settled wire reads: a
             // derived value from before the group, or a witness bit that
@@ -460,6 +956,21 @@ impl Compiler<'_> {
             if settled && let Ok(by) = i32::try_from(by) {
                 self.code.extend([at as u32, by as u32]);
                 wires += 1;
+                continue;
+            }
+            if kind == 1 {
+                let (first_temp, stride, allow_cur) =
+                    temps.filter(|&(_, stride, _)| by == stride as i64)?;
+                let behind = first_temp.checked_sub(at)?;
+                let tlag = behind / stride;
+                if tlag >= WORD
+                    || tlag * stride != behind
+                    || (tlag == 0 && !allow_cur)
+                    || (temp_lags >> tlag) & 1 != 0
+                {
+                    return None;
+                }
+                temp_lags |= 1 << tlag;
                 continue;
             }
             // Otherwise it has to read the output of the gate a fixed
@@ -483,47 +994,244 @@ impl Compiler<'_> {
             self.code[head + 1] = lags as u32;
             self.code[head + 2] = (lags >> u32::BITS) as u32;
         }
-        Some(lags)
+        if temps.is_some() {
+            self.code[head + 3] = temp_lags as u32;
+            self.code[head + 4] = (temp_lags >> u32::BITS) as u32;
+        }
+        Some((lags, temp_lags))
     }
 
-    /// Append the derived forms up to `through`.
+    /// Append a settled form (no lags) for a group of `count` members, checking
+    /// that witness wires avoid `written_slots` (inclusive range) and derived
+    /// wires are strictly below `frontier`.
+    fn settled_form(
+        &mut self,
+        form: &Affine,
+        by: &[i64],
+        count: usize,
+        written_slots: Option<(i64, i64)>,
+    ) -> bool {
+        let circuit = self.circuit;
+        let last = count as i64 - 1;
+        let head = self.code.len();
+        self.code.push(0);
+        let mut wires = 0;
+        for (kind, at, by) in circuit.moving_per_wire(form, by) {
+            let end = at as i64 + by * last;
+            let (low, high) = (end.min(at as i64), end.max(at as i64));
+            let settled = low >= 0
+                && if kind == 0 {
+                    high < circuit.bits as i64
+                        && written_slots.is_none_or(|w| high < w.0 || low > w.1)
+                } else {
+                    high < self.frontier() as i64
+                };
+            if settled && let Ok(by) = i32::try_from(by) {
+                self.code.extend([at as u32, by as u32]);
+                wires += 1;
+            } else {
+                return false;
+            }
+        }
+        self.code[head] = wires | if form.constant() { FLAG } else { 0 };
+        true
+    }
+
+    /// Append the derived forms up to `through`, including any temporary
+    /// products among them.
     fn derive(&mut self, through: usize) -> Result<(), &'static str> {
         let circuit = self.circuit;
-        let strides =
-            |a: &Affine, b: &Affine| [0, 1].map(|kind| distance(a.bases[kind], b.bases[kind]));
+        let mut by = Vec::new();
+        let mut next_by = Vec::new();
+        let mut by_even = Vec::new();
+        let mut by_odd = Vec::new();
         while self.derived < through {
             let at = self.derived;
+            if let Some(product) = circuit
+                .hidden
+                .get(self.hidden)
+                .filter(|p| p.derived_index as usize == at)
+            {
+                self.code.push(SINGLE_DERIVED_PRODUCT);
+                self.compact_form(&circuit.derived[at])?;
+                self.compact_form(&product.factors[0])?;
+                self.compact_form(&product.factors[1])?;
+                self.derived += 1;
+                self.hidden += 1;
+                continue;
+            }
+            let stop = circuit
+                .hidden
+                .get(self.hidden)
+                .map_or(through, |p| (p.derived_index as usize).min(through));
             let first = &circuit.derived[at];
-            // Consecutive forms over the same wires, each moved by a
-            // constant stride from the one before, as the bits of a word
-            // are.
+            // Consecutive forms over the same wire kinds, each moved by a
+            // constant per-wire stride from the one before, as the bits of a
+            // word are.
             let mut len = 1;
-            let mut by = [0; 2];
-            if at + 1 < through && circuit.derived[at + 1].span == first.span {
-                by = strides(first, &circuit.derived[at + 1]);
+            by.clear();
+            if at + 1 < stop && circuit.form_strides(first, &circuit.derived[at + 1], &mut by) {
                 len = 2;
-                while at + len < through
-                    && circuit.derived[at + len].span == first.span
-                    && strides(&circuit.derived[at + len - 1], &circuit.derived[at + len]) == by
+                while at + len < stop {
+                    next_by.clear();
+                    if circuit.form_strides(
+                        &circuit.derived[at + len - 1],
+                        &circuit.derived[at + len],
+                        &mut next_by,
+                    ) && next_by == by
+                    {
+                        len += 1;
+                    } else {
+                        break;
+                    }
+                }
+            }
+            if len <= 2 && at + 3 < stop {
+                by_even.clear();
+                by_odd.clear();
+                if circuit.form_strides(first, &circuit.derived[at + 2], &mut by_even)
+                    && circuit.form_strides(
+                        &circuit.derived[at + 1],
+                        &circuit.derived[at + 3],
+                        &mut by_odd,
+                    )
                 {
-                    len += 1;
+                    let mut pairs = 2;
+                    while at + 2 * pairs + 1 < stop {
+                        next_by.clear();
+                        let ok_e = circuit.form_strides(
+                            &circuit.derived[at + 2 * pairs - 2],
+                            &circuit.derived[at + 2 * pairs],
+                            &mut next_by,
+                        ) && next_by == by_even;
+                        if !ok_e {
+                            break;
+                        }
+                        next_by.clear();
+                        let ok_o = circuit.form_strides(
+                            &circuit.derived[at + 2 * pairs - 1],
+                            &circuit.derived[at + 2 * pairs + 1],
+                            &mut next_by,
+                        ) && next_by == by_odd;
+                        if !ok_o {
+                            break;
+                        }
+                        pairs += 1;
+                    }
+                    let start = self.code.len();
+                    self.code.extend([DERIVED_PAIR, pairs as u32]);
+                    if self.settled_form(first, &by_even, pairs, None)
+                        && self.settled_form(&circuit.derived[at + 1], &by_odd, pairs, None)
+                    {
+                        self.derived += 2 * pairs;
+                        continue;
+                    }
+                    self.code.truncate(start);
                 }
             }
             let start = self.code.len();
             self.code.extend([DERIVED, len as u32]);
-            if len > 1 && self.moving_form(first, by, len, None).is_some() {
+            if len > 1 && self.moving_form(first, &by, len, None, None).is_some() {
                 self.derived += len;
                 continue;
             }
             // A form of the group reads another: append them one by one.
             self.code.truncate(start);
             for form in &circuit.derived[at..at + len] {
-                self.code.extend([DERIVED, 1]);
-                self.form(form, false)?;
+                self.code.push(SINGLE_DERIVED);
+                self.compact_form(form)?;
                 self.derived += 1;
             }
         }
         Ok(())
+    }
+
+    /// Try to emit a `GATES_PAIR` run of pure affine gates (no derived steps,
+    /// no products, no additions) with contiguous outputs and period-2 strides.
+    fn try_gate_pairs(&mut self) -> bool {
+        let circuit = self.circuit;
+        let g0 = self.gate;
+        if g0 + 3 >= circuit.gates.len() {
+            return false;
+        }
+        let plain = |gate: usize| {
+            circuit
+                .additions
+                .get(self.addition)
+                .is_none_or(|add| add.before_gate != gate)
+                && circuit
+                    .derivation_steps
+                    .get(self.step)
+                    .is_none_or(|&(first, _)| first as usize != gate)
+                && circuit.products.get(self.product) != Some(&(gate as u32))
+        };
+        let first_output = circuit.gates[g0].output as usize;
+        for k in 0..4 {
+            if !plain(g0 + k) || circuit.gates[g0 + k].output as usize != first_output + k {
+                return false;
+            }
+        }
+        let mut by_e = Vec::new();
+        let mut by_o = Vec::new();
+        if !circuit.form_strides(
+            &circuit.gates[g0].linear,
+            &circuit.gates[g0 + 2].linear,
+            &mut by_e,
+        ) || !circuit.form_strides(
+            &circuit.gates[g0 + 1].linear,
+            &circuit.gates[g0 + 3].linear,
+            &mut by_o,
+        ) {
+            return false;
+        }
+        let mut next_by = Vec::new();
+        let mut pairs = 2;
+        while g0 + 2 * pairs + 1 < circuit.gates.len() {
+            let ge = g0 + 2 * pairs;
+            let go = ge + 1;
+            if !plain(ge)
+                || !plain(go)
+                || circuit.gates[ge].output as usize != first_output + 2 * pairs
+                || circuit.gates[go].output as usize != first_output + 2 * pairs + 1
+            {
+                break;
+            }
+            next_by.clear();
+            if !circuit.form_strides(
+                &circuit.gates[ge - 2].linear,
+                &circuit.gates[ge].linear,
+                &mut next_by,
+            ) || next_by != by_e
+            {
+                break;
+            }
+            next_by.clear();
+            if !circuit.form_strides(
+                &circuit.gates[go - 2].linear,
+                &circuit.gates[go].linear,
+                &mut next_by,
+            ) || next_by != by_o
+            {
+                break;
+            }
+            pairs += 1;
+        }
+        let last_output = first_output + 2 * pairs - 1;
+        if last_output >= circuit.bits {
+            return false;
+        }
+        let written = Some((first_output as i64, last_output as i64));
+        let start = self.code.len();
+        self.code
+            .extend([GATES_PAIR, pairs as u32, first_output as u32]);
+        if self.settled_form(&circuit.gates[g0].linear, &by_e, pairs, written)
+            && self.settled_form(&circuit.gates[g0 + 1].linear, &by_o, pairs, written)
+        {
+            self.gate += 2 * pairs;
+            return true;
+        }
+        self.code.truncate(start);
+        false
     }
 
     /// Append the next gate, after the additions and the derived forms
@@ -541,27 +1249,50 @@ impl Compiler<'_> {
             return Err("binary gate output outside the evaluated bits");
         }
         let flag = if product.is_some() { FLAG } else { 0 };
-        self.code.extend([GATES, 1, flag, gate.output, 0]);
-        self.form(&gate.linear, true)?;
-        if let Some(product) = product {
-            let [left, right] = &circuit.product_factors[product];
-            self.form(left, true)?;
-            self.form(right, true)?;
-            self.product += 1;
+        if gate.output & FLAG == 0 {
+            self.code.extend([SINGLE_GATE, gate.output | flag]);
+            self.compact_form(&gate.linear)?;
+            if let Some(product) = product {
+                let [left, right] = &circuit.product_factors[product];
+                self.compact_form(left)?;
+                self.compact_form(right)?;
+                self.product += 1;
+            }
+        } else {
+            self.code.extend([GATES, 1, flag, gate.output, 0]);
+            self.form(&gate.linear, true)?;
+            if let Some(product) = product {
+                let [left, right] = &circuit.product_factors[product];
+                self.form(left, true)?;
+                self.form(right, true)?;
+                self.product += 1;
+            }
         }
         self.gate += 1;
         Ok(())
     }
 
-    /// Append the next `count` gates, which form a run, as one group.
-    /// Returns `false`, with nothing appended, if the run needs its gates
-    /// evaluated one by one.
-    fn run(&mut self, count: usize) -> bool {
+    /// Append the next `count` gates, which form a run with per-wire strides
+    /// `by`, as one group. Returns `false`, with nothing appended, if the run
+    /// needs its gates evaluated one by one.
+    fn run(&mut self, count: usize, by: &[i64]) -> bool {
         let circuit = self.circuit;
         let (through, product) = self.scheduled();
         let stepped = through.is_some();
         let through = through.unwrap_or(self.derived);
         let derived = through - self.derived;
+        let mut hidden_end = self.hidden;
+        while circuit
+            .hidden
+            .get(hidden_end)
+            .is_some_and(|p| (p.derived_index as usize) < through)
+        {
+            hidden_end += 1;
+        }
+        let hidden_per_gate = hidden_end - self.hidden;
+        if hidden_per_gate > 1 {
+            return false;
+        }
         let gate = &circuit.gates[self.gate];
         let after = &circuit.gates[self.gate + 1];
         let first_output = gate.output as usize;
@@ -577,44 +1308,102 @@ impl Compiler<'_> {
         }
         let flag = if product.is_some() { FLAG } else { 0 };
         let start = self.code.len();
-        self.code.extend([
-            GATES,
-            count as u32,
-            forms | flag,
-            gate.output,
-            output_stride as u32,
-        ]);
         let outputs = Some((first_output, apart));
-        let by = |first: &Affine, second: &Affine| {
-            [0, 1].map(|kind| distance(first.bases[kind], second.bases[kind]))
+        let mut pos = 0;
+        let mut next_by = |form: &Affine| {
+            let len = circuit.wires(form).len();
+            let slice = &by[pos..pos + len];
+            pos += len;
+            slice
         };
-        let second = &circuit.derived[through..through + derived];
-        let mut regular = circuit.derived[self.derived..through]
-            .iter()
-            .zip(second)
-            .all(|(first, second)| {
-                self.moving_form(first, by(first, second), count, outputs)
+        let regular = if hidden_per_gate == 0 {
+            self.code.extend([
+                GATES,
+                count as u32,
+                forms | flag,
+                gate.output,
+                output_stride as u32,
+            ]);
+            let mut regular = circuit.derived[self.derived..through].iter().all(|first| {
+                let form_by = next_by(first);
+                self.moving_form(first, form_by, count, outputs, None)
                     .is_some()
             });
-        // The gate's own forms may only read the output of the gate before.
-        let mut own = |first: &Affine, second: &Affine| {
-            self.moving_form(first, by(first, second), count, outputs)
-                .is_some_and(|lags| lags <= 1)
+            // The gate's own forms may only read the output of the gate before.
+            let mut own = |first: &Affine| {
+                let form_by = next_by(first);
+                self.moving_form(first, form_by, count, outputs, None)
+                    .is_some_and(|(lags, _)| lags <= 1)
+            };
+            regular = regular && own(&gate.linear);
+            if let Some(product) = product {
+                let first = &circuit.product_factors[product];
+                regular = regular && own(&first[0]) && own(&first[1]);
+            }
+            regular
+        } else {
+            let temp_first = &circuit.hidden[self.hidden];
+            let temp_idx = temp_first.derived_index as usize - self.derived;
+            let first_temp = self.frontier() + temp_idx;
+            self.code.extend([
+                GATES_TEMP,
+                count as u32,
+                forms | flag,
+                temp_idx as u32,
+                gate.output,
+                output_stride as u32,
+            ]);
+            let mut regular = true;
+            for (d, first) in circuit.derived[self.derived..through].iter().enumerate() {
+                if d == temp_idx {
+                    let temps = Some((first_temp, derived, false));
+                    let mut tform = |a: &Affine| {
+                        let form_by = next_by(a);
+                        self.moving_form(a, form_by, count, outputs, temps)
+                            .is_some_and(|(lags, tlags)| lags <= 1 && tlags == 0)
+                    };
+                    regular = regular
+                        && tform(first)
+                        && tform(&temp_first.factors[0])
+                        && tform(&temp_first.factors[1]);
+                } else {
+                    let form_by = next_by(first);
+                    let temps = Some((first_temp, derived, d > temp_idx));
+                    regular = regular
+                        && self
+                            .moving_form(first, form_by, count, outputs, temps)
+                            .is_some();
+                }
+                if !regular {
+                    break;
+                }
+            }
+            let temps = Some((first_temp, derived, true));
+            let mut own = |first: &Affine| {
+                let form_by = next_by(first);
+                self.moving_form(first, form_by, count, outputs, temps)
+                    .is_some_and(|(lags, tlags)| lags <= 1 && tlags <= 1)
+            };
+            regular = regular && own(&gate.linear);
+            if let Some(product) = product {
+                let first = &circuit.product_factors[product];
+                regular = regular && own(&first[0]) && own(&first[1]);
+            }
+            regular
         };
-        regular = regular && own(&gate.linear, &after.linear);
-        if let Some(product) = product {
-            let [first, second] = [0, 1].map(|i| &circuit.product_factors[product + i]);
-            regular = regular && own(&first[0], &second[0]) && own(&first[1], &second[1]);
-        }
         if !regular {
             self.code.truncate(start);
             return false;
+        }
+        if hidden_per_gate == 1 {
+            try_rewrite_carry2(&mut self.code, start);
         }
         // Every gate of a run has a derivation step, or none has, and
         // likewise for a product.
         self.derived += count * derived;
         self.step += if stepped { count } else { 0 };
         self.product += if product.is_some() { count } else { 0 };
+        self.hidden += count * hidden_per_gate;
         self.gate += count;
         true
     }
@@ -644,12 +1433,18 @@ impl Program {
             derived: 0,
             step: 0,
             product: 0,
+            hidden: 0,
             addition: 0,
         };
+        let mut by = Vec::new();
+        let mut next_by = Vec::new();
         while compiler.gate < circuit.gates.len() {
             compiler.additions();
-            let count = compiler.run_len();
-            if count < 2 || !compiler.run(count) {
+            let count = compiler.run_len(&mut by, &mut next_by);
+            if count <= 2 && compiler.try_gate_pairs() {
+                continue;
+            }
+            if count < 2 || !compiler.run(count, &by) {
                 for _ in 0..count {
                     compiler.single()?;
                 }
@@ -689,11 +1484,108 @@ impl Program {
         bits: &mut Bits,
         mut record: impl FnMut([bool; 2]),
     ) {
+        self.run_words(additions, slots, bits, |temporary, left, right, len| {
+            debug_assert!(!temporary);
+            for gate in 0..len {
+                record([left >> gate & 1 != 0, right >> gate & 1 != 0]);
+            }
+        });
+    }
+
+    /// Run the program on `bits`, delivering up to 64 product pairs at a time
+    /// to `record(temporary, left, right, len)`, where `temporary` is `false`
+    /// for gate products and `true` for temporary products.
+    pub(super) fn run_words(
+        &self,
+        additions: &[Addition],
+        slots: usize,
+        bits: &mut Bits,
+        mut record: impl FnMut(bool, u64, u64, usize),
+    ) {
+        #[inline]
+        fn write_derived_3(bits: &mut Bits, at: usize, len: usize, w0: u64, w1: u64, w2: u64) {
+            let c0 = len.min(21);
+            bits.write(
+                at,
+                3 * c0,
+                spread3(w0) | (spread3(w1) << 1) | (spread3(w2) << 2),
+            );
+            if len > 21 {
+                let c1 = (len - 21).min(21);
+                bits.write(
+                    at + 63,
+                    3 * c1,
+                    spread3(w0 >> 21) | (spread3(w1 >> 21) << 1) | (spread3(w2 >> 21) << 2),
+                );
+                if len > 42 {
+                    let c2 = (len - 42).min(21);
+                    bits.write(
+                        at + 126,
+                        3 * c2,
+                        spread3(w0 >> 42) | (spread3(w1 >> 42) << 1) | (spread3(w2 >> 42) << 2),
+                    );
+                    if len == 64 {
+                        bits.write(
+                            at + 189,
+                            3,
+                            (w0 >> 63) | ((w1 >> 63) << 1) | ((w2 >> 63) << 2),
+                        );
+                    }
+                }
+            }
+        }
+
+        #[inline]
+        fn write_derived_words(
+            bits: &mut Bits,
+            frontier: usize,
+            start: usize,
+            len: usize,
+            derived: usize,
+            words: &[u64],
+        ) {
+            match derived {
+                0 => {}
+                1 => bits.write(frontier + start, len, words[0]),
+                2 => {
+                    let at = frontier + start * 2;
+                    let w0 = words[0];
+                    let w1 = words[1];
+                    let lo = len.min(32);
+                    bits.write(at, 2 * lo, spread2(w0) | (spread2(w1) << 1));
+                    if len > 32 {
+                        let hi = len - 32;
+                        bits.write(
+                            at + 64,
+                            2 * hi,
+                            spread2(w0 >> 32) | (spread2(w1 >> 32) << 1),
+                        );
+                    }
+                }
+                3 => write_derived_3(
+                    bits,
+                    frontier + start * 3,
+                    len,
+                    words[0],
+                    words[1],
+                    words[2],
+                ),
+                _ => {
+                    for gate in 0..len {
+                        for (form, word) in words.iter().enumerate() {
+                            let at = frontier + (start + gate) * derived + form;
+                            bits.set(at, word >> gate & 1 != 0);
+                        }
+                    }
+                }
+            }
+        }
+
         let code = self.0.as_slice();
         // Where the next derived value goes.
         let mut frontier = slots;
-        let mut forms = Vec::new();
-        let mut words = Vec::new();
+        let mut forms_heap = Vec::new();
+        let mut words_heap = Vec::new();
         let mut at = 0;
         while at < code.len() {
             let operation = code[at];
@@ -706,12 +1598,85 @@ impl Program {
                 DERIVED => {
                     let count = code[at] as usize;
                     at += 1;
-                    let form = Form::read(code, &mut at, false);
-                    for start in (0..count).step_by(WORD) {
-                        let len = (count - start).min(WORD);
-                        bits.write(frontier + start, len, form.word(bits, start, len));
+                    let form = Form::read(code, &mut at, 0);
+                    if count == 1 {
+                        bits.set(frontier, form.bit(bits));
+                    } else {
+                        for start in (0..count).step_by(WORD) {
+                            let len = (count - start).min(WORD);
+                            bits.write(frontier + start, len, form.word(bits, start, len));
+                        }
                     }
                     frontier += count;
+                }
+                DERIVED_PRODUCT => {
+                    let count = code[at] as usize;
+                    at += 1;
+                    let linear = Form::read(code, &mut at, 0);
+                    let left_form = Form::read(code, &mut at, 0);
+                    let right_form = Form::read(code, &mut at, 0);
+                    if count == 1 {
+                        let l = left_form.bit(bits);
+                        let r = right_form.bit(bits);
+                        record(true, u64::from(l), u64::from(r), 1);
+                        bits.set(frontier, linear.bit(bits) ^ (l & r));
+                    } else {
+                        for start in (0..count).step_by(WORD) {
+                            let len = (count - start).min(WORD);
+                            let l = left_form.word(bits, start, len);
+                            let r = right_form.word(bits, start, len);
+                            record(true, l, r, len);
+                            let v = linear.word(bits, start, len) ^ (l & r);
+                            bits.write(frontier + start, len, v);
+                        }
+                    }
+                    frontier += count;
+                }
+                DERIVED_PAIR => {
+                    let pairs = code[at] as usize;
+                    at += 1;
+                    let even = Form::read(code, &mut at, 0);
+                    let odd = Form::read(code, &mut at, 0);
+                    for start in (0..pairs).step_by(WORD) {
+                        let len = (pairs - start).min(WORD);
+                        let e = even.word(bits, start, len);
+                        let o = odd.word(bits, start, len);
+                        let dst = frontier + start * 2;
+                        let lo = len.min(32);
+                        bits.write(dst, 2 * lo, spread2(e) | (spread2(o) << 1));
+                        if len > 32 {
+                            let hi = len - 32;
+                            bits.write(
+                                dst + 64,
+                                2 * hi,
+                                spread2(e >> 32) | (spread2(o >> 32) << 1),
+                            );
+                        }
+                    }
+                    frontier += 2 * pairs;
+                }
+                GATES_PAIR => {
+                    let pairs = code[at] as usize;
+                    let first_output = code[at + 1] as usize;
+                    at += 2;
+                    let even = Form::read(code, &mut at, 0);
+                    let odd = Form::read(code, &mut at, 0);
+                    for start in (0..pairs).step_by(WORD) {
+                        let len = (pairs - start).min(WORD);
+                        let e = even.word(bits, start, len);
+                        let o = odd.word(bits, start, len);
+                        let dst = first_output + start * 2;
+                        let lo = len.min(32);
+                        bits.write(dst, 2 * lo, spread2(e) | (spread2(o) << 1));
+                        if len > 32 {
+                            let hi = len - 32;
+                            bits.write(
+                                dst + 64,
+                                2 * hi,
+                                spread2(e >> 32) | (spread2(o >> 32) << 1),
+                            );
+                        }
+                    }
                 }
                 GATES => {
                     let count = code[at] as usize;
@@ -720,17 +1685,45 @@ impl Program {
                     let first_output = code[at + 2] as usize;
                     let output_stride = code[at + 3] as i32 as isize;
                     at += 4;
-                    forms.clear();
-                    for _ in 0..derived + if has_product { 3 } else { 1 } {
-                        forms.push(Form::read(code, &mut at, true));
+                    if count == 1 && derived == 0 {
+                        let linear = Form::read(code, &mut at, 1);
+                        let mut val = linear.bit(bits);
+                        if has_product {
+                            let l = Form::read(code, &mut at, 1).bit(bits);
+                            let r = Form::read(code, &mut at, 1).bit(bits);
+                            record(false, u64::from(l), u64::from(r), 1);
+                            val ^= l & r;
+                        }
+                        bits.set(first_output, val);
+                        continue;
                     }
+                    let total_forms = derived + if has_product { 3 } else { 1 };
+                    let mut forms_inline = [Form::EMPTY; 8];
+                    let forms: &[Form<'_>] = if total_forms <= forms_inline.len() {
+                        for slot in &mut forms_inline[..total_forms] {
+                            *slot = Form::read(code, &mut at, 1);
+                        }
+                        &forms_inline[..total_forms]
+                    } else {
+                        forms_heap.clear();
+                        for _ in 0..total_forms {
+                            forms_heap.push(Form::read(code, &mut at, 1));
+                        }
+                        &forms_heap
+                    };
                     let (before, own) = forms.split_at(derived);
                     let carried: [bool; 3] =
                         core::array::from_fn(|i| own.get(i).is_some_and(|form| form.lags != 0));
-                    // The outputs before the current gate, the most recent
-                    // in the top bit. The first gates of the run read the
-                    // slots before it in their place: a form with a lag of
-                    // three reads the third, second and first slot before.
+                    let left_tail = if has_product {
+                        own[1].tail_after(&own[0])
+                    } else {
+                        None
+                    };
+                    let right_tail = if has_product {
+                        own[2].tail_after(&own[0])
+                    } else {
+                        None
+                    };
                     let read = forms.iter().fold(0, |read, form| read | form.lags);
                     let furthest = WORD - read.leading_zeros() as usize;
                     let mut recent = (0..furthest).fold(0u64, |recent, lag| {
@@ -738,28 +1731,49 @@ impl Program {
                         let value = bits.get(first_output.wrapping_add_signed(-behind));
                         recent | u64::from(value) << (WORD - 1 - lag)
                     });
+                    let mut words_inline = [0u64; 8];
+                    let words: &mut [u64] = if derived <= words_inline.len() {
+                        &mut words_inline[..derived]
+                    } else {
+                        words_heap.resize(derived, 0);
+                        &mut words_heap[..derived]
+                    };
                     for start in (0..count).step_by(WORD) {
                         let len = (count - start).min(WORD);
-                        // Each form's sum over its settled wires.
-                        words.clear();
-                        words.extend(before.iter().map(|form| form.word(bits, start, len)));
+                        let mask = low(len);
                         let linear = own[0].word(bits, start, len);
-                        // Each output is an affine function of the output
-                        // before: `fixed ^ (passed & before)`.
                         let (mut fixed, mut passed) = (linear, all(carried[0]));
                         let mut factors = [0; 2];
                         if has_product {
-                            factors = [1, 2].map(|i| own[i].word(bits, start, len));
-                            let [left, right] = factors;
+                            let left = match left_tail {
+                                Some((false, &[])) => linear,
+                                Some((true, &[])) => linear ^ mask,
+                                Some((c, tail)) => linear ^ eval_wires(c, tail, bits, start, len),
+                                None => own[1].word(bits, start, len),
+                            };
+                            let right = match right_tail {
+                                Some((false, &[])) => linear,
+                                Some((true, &[])) => linear ^ mask,
+                                Some((c, tail)) => linear ^ eval_wires(c, tail, bits, start, len),
+                                None => own[2].word(bits, start, len),
+                            };
+                            factors = [left, right];
                             let [left_carried, right_carried] = [all(carried[1]), all(carried[2])];
                             fixed ^= left & right;
                             passed ^= (left & right_carried)
                                 ^ (right & left_carried)
                                 ^ (left_carried & right_carried);
                         }
-                        passed &= low(len);
-                        // Compose the function of every gate with those of
-                        // the gates before it, doubling the reach.
+                        for (dst, form) in words.iter_mut().zip(before) {
+                            *dst = if has_product && let Some((c, &[])) = form.tail_after(&own[1]) {
+                                if c { factors[0] ^ mask } else { factors[0] }
+                            } else if let Some((c, &[])) = form.tail_after(&own[0]) {
+                                if c { linear ^ mask } else { linear }
+                            } else {
+                                form.word(bits, start, len)
+                            };
+                        }
+                        passed &= mask;
                         if passed != 0 {
                             for reach in [1, 2, 4, 8, 16, 32] {
                                 fixed ^= passed & (fixed << reach);
@@ -767,37 +1781,25 @@ impl Program {
                             }
                         }
                         let previous = all(recent >> (WORD - 1) != 0);
-                        let outputs = (fixed ^ (passed & previous)) & low(len);
-                        // The output of the gate `lag` before each gate.
+                        let outputs = (fixed ^ (passed & previous)) & mask;
                         let lagged = |lag: usize| {
                             let within = if lag < WORD { outputs << lag } else { 0 };
-                            (within | recent >> (WORD - lag)) & low(len)
+                            (within | recent >> (WORD - lag)) & mask
                         };
                         if has_product {
                             let previous = lagged(1);
                             let left = factors[0] ^ (previous & all(carried[1]));
                             let right = factors[1] ^ (previous & all(carried[2]));
-                            for gate in 0..len {
-                                record([left >> gate & 1 != 0, right >> gate & 1 != 0]);
-                            }
+                            record(false, left, right, len);
                         }
-                        for (form, word) in before.iter().zip(&mut words) {
+                        for (form, word) in before.iter().zip(words.iter_mut()) {
                             let mut lags = form.lags;
                             while lags != 0 {
                                 *word ^= lagged(lags.trailing_zeros() as usize + 1);
                                 lags &= lags - 1;
                             }
                         }
-                        if derived == 1 {
-                            bits.write(frontier + start, len, words[0]);
-                        } else {
-                            for gate in 0..len {
-                                for (form, word) in words.iter().enumerate() {
-                                    let at = frontier + (start + gate) * derived + form;
-                                    bits.set(at, word >> gate & 1 != 0);
-                                }
-                            }
-                        }
+                        write_derived_words(bits, frontier, start, len, derived, words);
                         if output_stride == 1 {
                             bits.write(first_output + start, len, outputs);
                         } else {
@@ -807,10 +1809,323 @@ impl Program {
                                 bits.set(at, outputs >> gate & 1 != 0);
                             }
                         }
-                        // Only a whole word is followed by another.
                         recent = outputs;
                     }
                     frontier += count * derived;
+                }
+                GATES_TEMP => {
+                    let count = code[at] as usize;
+                    let derived = (code[at + 1] & !FLAG) as usize;
+                    let has_product = code[at + 1] & FLAG != 0;
+                    let temp_idx = code[at + 2] as usize;
+                    let first_output = code[at + 3] as usize;
+                    let output_stride = code[at + 4] as i32 as isize;
+                    at += 5;
+                    let derived_forms = derived + 2;
+                    let total_forms = derived_forms + if has_product { 3 } else { 1 };
+                    let mut forms_inline = [Form::EMPTY; 12];
+                    let forms: &[Form<'_>] = if total_forms <= forms_inline.len() {
+                        for slot in &mut forms_inline[..total_forms] {
+                            *slot = Form::read(code, &mut at, 2);
+                        }
+                        &forms_inline[..total_forms]
+                    } else {
+                        forms_heap.clear();
+                        for _ in 0..total_forms {
+                            forms_heap.push(Form::read(code, &mut at, 2));
+                        }
+                        &forms_heap
+                    };
+                    let (before_all, own) = forms.split_at(derived_forms);
+                    let (before_lo, rest) = before_all.split_at(temp_idx);
+                    let (temp_forms, before_hi) = rest.split_at(3);
+                    let t_left_tail = temp_forms[1].tail_after(&temp_forms[0]);
+                    let t_right_tail = temp_forms[2].tail_after(&temp_forms[0]);
+                    let g_left_tail = if has_product {
+                        own[1].tail_after(&own[0])
+                    } else {
+                        None
+                    };
+                    let g_right_tail = if has_product {
+                        own[2].tail_after(&own[0])
+                    } else {
+                        None
+                    };
+                    // In `DD*DG*` carry chains, `before_lo[0]` is `g_left` shifted
+                    // back by one gate, and `before_hi[0]` equals `t_left`.
+                    let before_lo0_lag_gleft =
+                        has_product && before_lo.first().is_some_and(|f| f.is_lag1_of(&own[1]));
+                    let mut prev_g_left_bit = if before_lo0_lag_gleft {
+                        u64::from(before_lo[0].bit(bits))
+                    } else {
+                        0
+                    };
+                    let before_hi0_eq_tleft = before_hi
+                        .first()
+                        .and_then(|f| f.tail_after(&temp_forms[1]))
+                        .filter(|(_, tail)| tail.is_empty())
+                        .map(|(c, _)| c);
+                    let t_carried: [u64; 3] =
+                        core::array::from_fn(|i| all(temp_forms[i].lags != 0));
+                    let g_out_carried: [u64; 3] = core::array::from_fn(|i| {
+                        all(own.get(i).is_some_and(|form| form.lags != 0))
+                    });
+                    let g_tmp_carried: [u64; 3] = core::array::from_fn(|i| {
+                        all(own.get(i).is_some_and(|form| form.temp_lags & 1 != 0))
+                    });
+                    let read_out = forms.iter().fold(0, |r, form| r | form.lags);
+                    let furthest_out = WORD - read_out.leading_zeros() as usize;
+                    let mut recent_out = (0..furthest_out).fold(0u64, |recent, lag| {
+                        let behind = output_stride * (lag as isize + 1);
+                        let value = bits.get(first_output.wrapping_add_signed(-behind));
+                        recent | u64::from(value) << (WORD - 1 - lag)
+                    });
+                    let read_temp = forms.iter().fold(0, |r, form| r | (form.temp_lags >> 1));
+                    let furthest_temp = WORD - read_temp.leading_zeros() as usize;
+                    let mut recent_temp = (0..furthest_temp).fold(0u64, |recent, lag| {
+                        let pos = frontier + temp_idx - (lag + 1) * derived;
+                        recent | u64::from(bits.get(pos)) << (WORD - 1 - lag)
+                    });
+                    let mut words_inline = [0u64; 8];
+                    let words: &mut [u64] = if derived <= words_inline.len() {
+                        &mut words_inline[..derived]
+                    } else {
+                        words_heap.resize(derived, 0);
+                        &mut words_heap[..derived]
+                    };
+                    for start in (0..count).step_by(WORD) {
+                        let len = (count - start).min(WORD);
+                        let mask = low(len);
+                        let t_lin = temp_forms[0].word(bits, start, len);
+                        let t_left = match t_left_tail {
+                            Some((false, &[])) => t_lin,
+                            Some((true, &[])) => t_lin ^ mask,
+                            Some((c, tail)) => t_lin ^ eval_wires(c, tail, bits, start, len),
+                            None => temp_forms[1].word(bits, start, len),
+                        };
+                        let t_right = match t_right_tail {
+                            Some((false, &[])) => t_lin,
+                            Some((true, &[])) => t_lin ^ mask,
+                            Some((c, tail)) => t_lin ^ eval_wires(c, tail, bits, start, len),
+                            None => temp_forms[2].word(bits, start, len),
+                        };
+                        let t_fixed = t_lin ^ (t_left & t_right);
+                        let t_passed = (t_carried[0]
+                            ^ (t_left & t_carried[2])
+                            ^ (t_right & t_carried[1])
+                            ^ (t_carried[1] & t_carried[2]))
+                            & mask;
+                        let lin_s = own[0].word(bits, start, len);
+                        let lin_a = lin_s ^ (g_tmp_carried[0] & t_fixed);
+                        let lin_b = g_out_carried[0] ^ (g_tmp_carried[0] & t_passed);
+                        let (mut fixed, mut passed) = (lin_a, lin_b);
+                        let mut g_factors = [(0u64, 0u64); 2];
+                        let mut g_left_s = 0u64;
+                        if has_product {
+                            let l_s = match g_left_tail {
+                                Some((false, &[])) => lin_s,
+                                Some((true, &[])) => lin_s ^ mask,
+                                Some((c, tail)) => lin_s ^ eval_wires(c, tail, bits, start, len),
+                                None => own[1].word(bits, start, len),
+                            };
+                            let r_s = match g_right_tail {
+                                Some((false, &[])) => lin_s,
+                                Some((true, &[])) => lin_s ^ mask,
+                                Some((c, tail)) => lin_s ^ eval_wires(c, tail, bits, start, len),
+                                None => own[2].word(bits, start, len),
+                            };
+                            g_left_s = l_s;
+                            let l_a = l_s ^ (g_tmp_carried[1] & t_fixed);
+                            let l_b = g_out_carried[1] ^ (g_tmp_carried[1] & t_passed);
+                            let r_a = r_s ^ (g_tmp_carried[2] & t_fixed);
+                            let r_b = g_out_carried[2] ^ (g_tmp_carried[2] & t_passed);
+                            g_factors = [(l_a, l_b), (r_a, r_b)];
+                            fixed ^= l_a & r_a;
+                            passed ^= (l_a & r_b) ^ (r_a & l_b) ^ (l_b & r_b);
+                        }
+                        if before_lo0_lag_gleft {
+                            words[0] = ((g_left_s << 1) | prev_g_left_bit) & mask;
+                            prev_g_left_bit = g_left_s >> (WORD - 1);
+                            for (dst, form) in words[1..temp_idx].iter_mut().zip(&before_lo[1..]) {
+                                *dst = form.word(bits, start, len);
+                            }
+                        } else {
+                            for (dst, form) in words[..temp_idx].iter_mut().zip(before_lo) {
+                                *dst = form.word(bits, start, len);
+                            }
+                        }
+                        if let Some(c) = before_hi0_eq_tleft {
+                            words[temp_idx + 1] = if c { t_left ^ mask } else { t_left };
+                            for (dst, form) in words[temp_idx + 2..].iter_mut().zip(&before_hi[1..])
+                            {
+                                *dst = form.word(bits, start, len);
+                            }
+                        } else {
+                            for (dst, form) in words[temp_idx + 1..].iter_mut().zip(before_hi) {
+                                *dst = form.word(bits, start, len);
+                            }
+                        }
+                        passed &= mask;
+                        if passed != 0 {
+                            for reach in [1, 2, 4, 8, 16, 32] {
+                                fixed ^= passed & (fixed << reach);
+                                passed &= passed << reach | low(reach);
+                            }
+                        }
+                        let previous = all(recent_out >> (WORD - 1) != 0);
+                        let outputs = (fixed ^ (passed & previous)) & mask;
+                        let lagged_out = |lag: usize| {
+                            let within = if lag < WORD { outputs << lag } else { 0 };
+                            (within | recent_out >> (WORD - lag)) & mask
+                        };
+                        let prev_out = lagged_out(1);
+                        let temps = (t_fixed ^ (t_passed & prev_out)) & mask;
+                        record(
+                            true,
+                            t_left ^ (prev_out & t_carried[1]),
+                            t_right ^ (prev_out & t_carried[2]),
+                            len,
+                        );
+                        if has_product {
+                            let [(l_a, l_b), (r_a, r_b)] = g_factors;
+                            record(false, l_a ^ (prev_out & l_b), r_a ^ (prev_out & r_b), len);
+                        }
+                        let lagged_temp = |lag: usize| {
+                            let within = if lag < WORD { temps << lag } else { 0 };
+                            (within | recent_temp >> (WORD - lag)) & mask
+                        };
+                        words[temp_idx] = temps;
+                        let (words_lo, words_rest) = words.split_at_mut(temp_idx);
+                        for (form, word) in before_lo
+                            .iter()
+                            .zip(words_lo.iter_mut())
+                            .chain(before_hi.iter().zip(words_rest[1..].iter_mut()))
+                        {
+                            let mut lags = form.lags;
+                            while lags != 0 {
+                                *word ^= lagged_out(lags.trailing_zeros() as usize + 1);
+                                lags &= lags - 1;
+                            }
+                            let mut tlags = form.temp_lags;
+                            if tlags & 1 != 0 {
+                                *word ^= temps;
+                            }
+                            tlags >>= 1;
+                            while tlags != 0 {
+                                *word ^= lagged_temp(tlags.trailing_zeros() as usize + 1);
+                                tlags &= tlags - 1;
+                            }
+                        }
+                        write_derived_words(bits, frontier, start, len, derived, words);
+                        if output_stride == 1 {
+                            bits.write(first_output + start, len, outputs);
+                        } else {
+                            for gate in 0..len {
+                                let offset = output_stride * (start + gate) as isize;
+                                let at = first_output.wrapping_add_signed(offset);
+                                bits.set(at, outputs >> gate & 1 != 0);
+                            }
+                        }
+                        recent_out = outputs;
+                        recent_temp = temps;
+                    }
+                    frontier += count * derived;
+                }
+                SINGLE_DERIVED => {
+                    let v = eval_compact_bit(code, &mut at, bits);
+                    bits.set(frontier, v);
+                    frontier += 1;
+                }
+                SINGLE_DERIVED_PRODUCT => {
+                    let lin = eval_compact_bit(code, &mut at, bits);
+                    let l = eval_compact_bit(code, &mut at, bits);
+                    let r = eval_compact_bit(code, &mut at, bits);
+                    record(true, u64::from(l), u64::from(r), 1);
+                    bits.set(frontier, lin ^ (l & r));
+                    frontier += 1;
+                }
+                SINGLE_GATE => {
+                    let head = code[at];
+                    at += 1;
+                    let output = (head & !FLAG) as usize;
+                    let mut val = eval_compact_bit(code, &mut at, bits);
+                    if head & FLAG != 0 {
+                        let l = eval_compact_bit(code, &mut at, bits);
+                        let r = eval_compact_bit(code, &mut at, bits);
+                        record(false, u64::from(l), u64::from(r), 1);
+                        val ^= l & r;
+                    }
+                    bits.set(output, val);
+                }
+                CARRY2 => {
+                    let count = code[at] as usize;
+                    let out_word = code[at + 1];
+                    let wrap_b0 = out_word & FLAG != 0;
+                    let first_output = (out_word & !FLAG) as usize;
+                    at += 2;
+                    let ae_f = Form::read(code, &mut at, 0);
+                    let be_f = Form::read(code, &mut at, 0);
+                    let ao_f = Form::read(code, &mut at, 0);
+                    let bo_f = Form::read(code, &mut at, 0);
+                    let mut prev_out_bit = u64::from(bits.get(first_output - 1));
+                    let mut prev_temp_bit = u64::from(bits.get(frontier - 2));
+                    let mut prev_po_bit = if wrap_b0 {
+                        u64::from(eval_compact_bit(code, &mut at, bits))
+                    } else {
+                        u64::from(ao_f.bit_at_neg1(bits) ^ bo_f.bit_at_neg1(bits))
+                    };
+                    for start in (0..count).step_by(WORD) {
+                        let len = (count - start).min(WORD);
+                        let mask = low(len);
+                        let ae = ae_f.word(bits, start, len);
+                        let be = be_f.word(bits, start, len);
+                        let ao = ao_f.word(bits, start, len);
+                        let bo = bo_f.word(bits, start, len);
+                        let pe = ae ^ be;
+                        let ge = ae & be;
+                        let po = ao ^ bo;
+                        let go = ao & bo;
+                        let mut fixed = go ^ (po & ge);
+                        let mut passed = (po & pe) & mask;
+                        if passed != 0 {
+                            fixed ^= passed & (fixed << 1);
+                            passed &= (passed << 1) | 1;
+                            if len > 2 {
+                                fixed ^= passed & (fixed << 2);
+                                passed &= (passed << 2) | 3;
+                                if len > 4 {
+                                    fixed ^= passed & (fixed << 4);
+                                    passed &= (passed << 4) | 0xf;
+                                    if len > 8 {
+                                        fixed ^= passed & (fixed << 8);
+                                        passed &= (passed << 8) | 0xff;
+                                        if len > 16 {
+                                            fixed ^= passed & (fixed << 16);
+                                            passed &= (passed << 16) | 0xffff;
+                                            if len > 32 {
+                                                fixed ^= passed & (fixed << 32);
+                                                passed &= (passed << 32) | 0xffff_ffff;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        let outputs = (fixed ^ (passed & prev_out_bit.wrapping_neg())) & mask;
+                        let prev_out = ((outputs << 1) | prev_out_bit) & mask;
+                        let temps = (ge ^ (pe & prev_out)) & mask;
+                        record(true, pe, ae ^ prev_out, len);
+                        record(false, po, ao ^ temps, len);
+                        let w0 =
+                            (((po << 1) | prev_po_bit) ^ ((temps << 1) | prev_temp_bit)) & mask;
+                        let w2 = pe ^ prev_out;
+                        write_derived_3(bits, frontier + start * 3, len, w0, temps, w2);
+                        bits.write(first_output + start, len, outputs);
+                        prev_out_bit = outputs >> (WORD - 1);
+                        prev_temp_bit = temps >> (WORD - 1);
+                        prev_po_bit = po >> (WORD - 1);
+                    }
+                    frontier += count * 3;
                 }
                 _ => unreachable!("a program holds only its own operations"),
             }
@@ -1026,15 +2341,75 @@ mod tests {
                 ADDITION => at += 1,
                 DERIVED => {
                     at += 1;
-                    Form::read(&code, &mut at, false);
+                    Form::read(&code, &mut at, 0);
                     grouped[1] += if count > 1 { count } else { 0 };
+                }
+                DERIVED_PRODUCT => {
+                    at += 1;
+                    for _ in 0..3 {
+                        Form::read(&code, &mut at, 0);
+                    }
+                    grouped[1] += if count > 1 { count } else { 0 };
+                }
+                DERIVED_PAIR => {
+                    at += 1;
+                    for _ in 0..2 {
+                        Form::read(&code, &mut at, 0);
+                    }
+                    grouped[1] += 2 * count;
+                }
+                GATES_PAIR => {
+                    at += 2;
+                    for _ in 0..2 {
+                        Form::read(&code, &mut at, 0);
+                    }
+                    grouped[0] += 2 * count;
+                }
+                SINGLE_DERIVED => {
+                    let n = (code[at] & !FLAG) as usize;
+                    at += 1 + n;
+                }
+                SINGLE_DERIVED_PRODUCT => {
+                    for _ in 0..3 {
+                        let n = (code[at] & !FLAG) as usize;
+                        at += 1 + n;
+                    }
+                }
+                SINGLE_GATE => {
+                    let has_product = code[at] & FLAG != 0;
+                    at += 1;
+                    for _ in 0..if has_product { 3 } else { 1 } {
+                        let n = (code[at] & !FLAG) as usize;
+                        at += 1 + n;
+                    }
+                }
+                CARRY2 => {
+                    let wrap_b0 = code[at + 1] & FLAG != 0;
+                    at += 2;
+                    for _ in 0..4 {
+                        Form::read(&code, &mut at, 0);
+                    }
+                    if wrap_b0 {
+                        let n = (code[at] & !FLAG) as usize;
+                        at += 1 + n;
+                    }
+                    grouped[0] += count;
+                }
+                GATES_TEMP => {
+                    let forms =
+                        (code[at + 1] & !FLAG) + 2 + if code[at + 1] & FLAG != 0 { 3 } else { 1 };
+                    at += 5;
+                    for _ in 0..forms {
+                        Form::read(&code, &mut at, 2);
+                    }
+                    grouped[0] += if count > 1 { count } else { 0 };
                 }
                 _ => {
                     let forms =
                         (code[at + 1] & !FLAG) + if code[at + 1] & FLAG != 0 { 3 } else { 1 };
                     at += 4;
                     for _ in 0..forms {
-                        Form::read(&code, &mut at, true);
+                        Form::read(&code, &mut at, 1);
                     }
                     grouped[0] += if count > 1 { count } else { 0 };
                 }
@@ -1171,7 +2546,7 @@ mod tests {
     }
 
     #[test]
-    fn a_block_with_a_temporary_product_keeps_its_steps() {
+    fn a_block_with_a_temporary_product_takes_a_program() {
         // Repeated blocks with a temporary product in each gate, which a
         // circuit keeps as blocks only if they align, and then an adder.
         let mut g = BinaryCircuitBuilder::new().require_aligned_projection();
@@ -1192,9 +2567,8 @@ mod tests {
         let circuit = g.build().unwrap();
         circuit.prepare_evaluation().unwrap();
         let plan = circuit.projection.as_ref().expect("aligned blocks");
-        // Only the first input's block and the adder have a program.
         let [blocks, programs, ..] = plan.word_blocks(&circuit.additions);
-        assert_eq!((blocks, programs), (12, 2));
+        assert_eq!((blocks, programs), (12, 12));
         let tables = circuit.expand();
         let mut stream = Stream(41);
         for _ in 0..8 {
@@ -1204,6 +2578,43 @@ mod tests {
             // A build with debug assertions also compares the operands.
             let (bits, _) = circuit.evaluate_with_operands(&inputs).unwrap();
             assert_eq!(Ok(bits), tables.evaluate_gates(&inputs, |_| {}));
+        }
+    }
+
+    #[test]
+    fn bit_spread_and_compact_round_trip() {
+        let mut stream = Stream(0x1234_5678_9abc_def1);
+        for _ in 0..500 {
+            let x = (stream.next(1 << 22) as u64) << 42
+                | (stream.next(1 << 22) as u64) << 21
+                | stream.next(1 << 21) as u64;
+            assert_eq!(compact2(spread2(x)), x & 0xffff_ffff);
+            assert_eq!(compact3(spread3(x)), x & 0x001f_ffff);
+            let mut expected4 = 0u64;
+            for i in 0..16 {
+                expected4 |= ((x >> (4 * i)) & 1) << i;
+            }
+            assert_eq!(compact4(x), expected4);
+        }
+        let mut bits = Bits::new(500);
+        let mut expected = [false; 500];
+        for (i, slot) in expected.iter_mut().enumerate() {
+            let v = stream.next(2) == 1;
+            bits.set(i, v);
+            *slot = v;
+        }
+        for by in [-6isize, -4, -3, -2, -1, 0, 1, 2, 3, 4, 6] {
+            for count in [
+                1usize, 2, 11, 12, 15, 16, 17, 21, 22, 31, 32, 33, 42, 43, 63, 64,
+            ] {
+                let start = if by < 0 { 450 } else { 7 };
+                let got = bits.gather(start, by, count);
+                let want = (0..count).fold(0u64, |w, i| {
+                    let at = start.wrapping_add_signed(by * i as isize);
+                    w | u64::from(expected[at]) << i
+                });
+                assert_eq!(got, want, "by={by} count={count}");
+            }
         }
     }
 
@@ -1309,6 +2720,74 @@ mod tests {
                     assert_eq!(bits[bits.len() - width + i], x ^ y ^ carry);
                     carry = (x & y) | (carry & (x ^ y));
                 }
+            }
+        }
+    }
+
+    /// Alternating temporary-product and gate-product carry chains (`DD*DG*`),
+    /// including rotated operands (wraparound `CARRY2`) and wide words (`> 64`
+    /// gates), followed by word XORs (`DERIVED_PAIR` / `GATES_PAIR`).
+    #[test]
+    fn two_bit_carry_chains_with_temporary_products_and_rotations() {
+        fn add_two_bit(g: &mut BinaryCircuitBuilder, a: &Word, b: &Word) -> Word {
+            let mut carry = BinaryWire::constant(false);
+            let mut sum = Vec::with_capacity(a.len());
+            for (i, (a, b)) in a.iter().zip(b).enumerate() {
+                let p = a.clone().xor(b).unwrap();
+                let s = g.derive(p.clone().xor(&carry).unwrap()).unwrap();
+                let right = a.clone().xor(&carry).unwrap();
+                carry = if i % 2 == 0 {
+                    g.transient(a.clone(), [p, right]).unwrap()
+                } else {
+                    g.assign(a.clone(), Some([p, right])).unwrap()
+                };
+                sum.push(s);
+            }
+            sum
+        }
+
+        for width in [32usize, 64, 150] {
+            let mut g = BinaryCircuitBuilder::new().require_aligned_projection();
+            let [a, b]: [Word; 2] =
+                [(); 2].map(|()| (0..width).map(|_| g.input().unwrap()).collect());
+            for _ in 0..8 {
+                g.projection_boundary();
+                let mut cur = a.clone();
+                for _ in 0..2 {
+                    let s1 = add_two_bit(&mut g, &cur, &b);
+                    let s1_slots: Word = s1
+                        .iter()
+                        .map(|bit| g.assign(bit.clone(), None).unwrap())
+                        .collect();
+                    let mut rot = s1_slots.clone();
+                    rot.rotate_right(width / 3);
+                    let s2 = add_two_bit(&mut g, &s1_slots, &rot);
+                    let x = xor(&mut g, &s1, &s2, true);
+                    cur = x
+                        .into_iter()
+                        .map(|bit| g.assign(bit, None).unwrap())
+                        .collect();
+                }
+            }
+            let circuit = g.build().unwrap();
+            circuit.prepare_evaluation().unwrap();
+            let plan = circuit.projection.as_ref().unwrap();
+            let [blocks, programs, ..] = plan.word_blocks(&circuit.additions);
+            assert_eq!(programs, blocks);
+            let tables = circuit.expand();
+            let mut stream = Stream(width as u64 * 97 + 13);
+            for seed in 0..6 {
+                let inputs: Vec<bool> = if seed == 0 {
+                    vec![true; circuit.input_count()]
+                } else {
+                    (0..circuit.input_count())
+                        .map(|_| stream.next(2) == 1)
+                        .collect()
+                };
+                // Debug builds assert bit-for-bit equality of both witness
+                // bits and `Operands` against the scalar reference evaluator.
+                let (bits, _) = circuit.evaluate_with_operands(&inputs).unwrap();
+                assert_eq!(Ok(bits), tables.evaluate_gates(&inputs, |_| {}));
             }
         }
     }

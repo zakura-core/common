@@ -478,17 +478,31 @@ impl Shape {
             const DERIVED: usize = 8;
             let mut derived_before = [const { None }; DERIVED];
             let [mut linear_before, mut left_before, mut right_before] = [const { None }; 3];
+            let [mut temp_left_before, mut temp_right_before] = [const { None }; 2];
             let mut nth = 0;
             while let Some(step) = steps.next() {
                 match step {
-                    Step::Derived {
-                        factors: Some(_), ..
-                    } => return None,
-                    Step::Derived { form, .. } => {
+                    Step::Derived { form, factors } => {
                         let form = match derived_before.get_mut(nth) {
                             Some(before) => self.store_after(&mut builder, places, before, form),
                             None => self.store(&mut builder, places, form),
                         };
+                        if let Some([left, right]) = factors {
+                            let derived_index = builder.circuit.derived.len() as u32;
+                            let factors = [
+                                self.store_after(&mut builder, places, &mut temp_left_before, left),
+                                self.store_after(
+                                    &mut builder,
+                                    places,
+                                    &mut temp_right_before,
+                                    right,
+                                ),
+                            ];
+                            builder.circuit.hidden.push(TemporaryProduct {
+                                derived_index,
+                                factors,
+                            });
+                        }
                         nth += 1;
                         builder.circuit.derived.push(form);
                     }
@@ -515,7 +529,10 @@ impl Shape {
             }
             builder.circuit.derived.truncate(scheduled);
             for step in after_last_gate {
-                if let Step::Derived { form, .. } = step {
+                if let Step::Derived { form, factors } = step {
+                    if factors.is_some() {
+                        return None;
+                    }
                     let (constant, registers) = constant_and_registers(form);
                     let bits = registers.map(|register| self.bit(places, register) as u32);
                     tail.push((constant, bits.collect()));
@@ -694,9 +711,11 @@ struct Visit<'a, T> {
     output: u32,
     /// How many derived forms are scheduled before the gate.
     derived: usize,
+    /// Which of those derived forms (`0..derived`) hold a temporary product.
+    temp_products: Vec<usize>,
     product: bool,
-    /// The derived forms, the gate's linear form and the factors of its
-    /// product, if it has one.
+    /// The derived forms (each temporary product has linear, left, right),
+    /// the gate's linear form and the factors of its product, if it has one.
     forms: Vec<&'a [T]>,
 }
 
@@ -705,6 +724,7 @@ impl<'a, T: Copy + Into<u32>> Visit<'a, T> {
         Self {
             output: 0,
             derived: 0,
+            temp_products: Vec::new(),
             product: false,
             forms: Vec::new(),
         }
@@ -717,15 +737,21 @@ impl<'a, T: Copy + Into<u32>> Visit<'a, T> {
         // The longest form that `Shape::stride` compares.
         const SHORT: usize = 32;
         self.forms.clear();
+        self.temp_products.clear();
+        let mut derived = 0;
         let mut long = false;
         for step in steps {
             match step {
-                Step::Derived {
-                    factors: Some(_), ..
-                } => return Err(Stop::Nothing),
-                Step::Derived { form, .. } => {
+                Step::Derived { form, factors } => {
                     long |= form.len() > SHORT;
                     self.forms.push(form);
+                    if let Some([left, right]) = factors {
+                        self.temp_products.push(derived);
+                        long |= left.len() > SHORT || right.len() > SHORT;
+                        self.forms.push(left);
+                        self.forms.push(right);
+                    }
+                    derived += 1;
                 }
                 Step::Gate {
                     output,
@@ -733,7 +759,7 @@ impl<'a, T: Copy + Into<u32>> Visit<'a, T> {
                     factors,
                 } => {
                     self.output = output - 1;
-                    self.derived = self.forms.len();
+                    self.derived = derived;
                     self.product = factors.is_some();
                     long |= form.len() > SHORT;
                     self.forms.push(form);
@@ -745,7 +771,10 @@ impl<'a, T: Copy + Into<u32>> Visit<'a, T> {
                 }
             }
         }
-        self.derived = self.forms.len();
+        if !self.temp_products.is_empty() {
+            return Err(Stop::Nothing);
+        }
+        self.derived = derived;
         if long { Err(Stop::Long) } else { Ok(false) }
     }
 }
@@ -785,54 +814,51 @@ impl Operations<'_> {
         }
     }
 
-    /// How far each table's bits moved from `before` to `form`, if the two
-    /// are the same form at other bits: the same wires in the same order,
-    /// with every witness bit as far from where `before` has it, and every
-    /// derived value likewise. The tables of a circuit keep one copy of the
-    /// wires of such forms. A table that the forms do not read did not move.
+    /// Append the per-wire strides from `before` to `form` into `out`, if
+    /// they have the same constant and the same register kind at each position.
     #[inline]
-    fn stride<T: Copy + Into<u32>>(&self, before: &[T], form: &[T]) -> Option<[i64; 2]> {
+    fn stride<T: Copy + Into<u32>>(&self, before: &[T], form: &[T], out: &mut Vec<i64>) -> bool {
         if form.len() != before.len() {
-            return None;
+            return false;
         }
-        let mut by = [None; 2];
+        let start = out.len();
         for (&now, &then) in form.iter().zip(before) {
             let [now, then] = [now, then].map(|register| register.into() as usize);
             if now == 0 || then == 0 {
-                // The constant.
                 if now != then {
-                    return None;
+                    out.truncate(start);
+                    return false;
                 }
                 continue;
             }
             let [(kind, now), (kind_then, then)] = [now, then].map(|register| self.place(register));
             if kind != kind_then {
-                return None;
+                out.truncate(start);
+                return false;
             }
-            let moved = now as i64 - then as i64;
-            if *by[kind].get_or_insert(moved) != moved {
-                return None;
-            }
+            out.push(now as i64 - then as i64);
         }
-        Some(by.map(|moved| moved.unwrap_or(0)))
+        true
     }
 
-    /// The strides of every form of `next` from the same form of `before`,
-    /// if the two gates read the same forms at other bits.
+    /// The per-wire strides of every form of `next` from the same form of
+    /// `before`, if the two gates read compatible forms.
     fn strides<T: Copy + Into<u32>>(
         &self,
         before: &Visit<'_, T>,
         next: &Visit<'_, T>,
-        strides: &mut Vec<[i64; 2]>,
+        strides: &mut Vec<i64>,
     ) -> bool {
         strides.clear();
         before.derived == next.derived
             && before.product == next.product
-            && before.forms.iter().zip(&next.forms).all(|(before, next)| {
-                let stride = self.stride(before, next);
-                strides.extend(stride);
-                stride.is_some()
-            })
+            && before.temp_products == next.temp_products
+            && before.forms.len() == next.forms.len()
+            && before
+                .forms
+                .iter()
+                .zip(&next.forms)
+                .all(|(before, next)| self.stride(before, next, strides))
     }
 
     /// How far each word of the steps of a gate, `next`, is from the same
@@ -848,18 +874,26 @@ impl Operations<'_> {
         next: &[T],
         moved: &mut Vec<u32>,
         imports: &mut Vec<(u32, i64)>,
-    ) {
-        let first = 1 + self.shape.slots + self.shape.derived;
+    ) -> bool {
+        let derived = 1 + self.shape.slots;
+        let first = derived + self.shape.derived;
         moved.clear();
         imports.clear();
         for (at, (&before, &next)) in before.iter().zip(next).enumerate() {
             let [before, next]: [u32; 2] = [before.into(), next.into()];
+            if ((before as usize >= derived) != (next as usize >= derived))
+                || ((before as usize >= first) != (next as usize >= first))
+                || ((before == 0) != (next == 0))
+            {
+                return false;
+            }
             moved.push(next.wrapping_sub(before));
             if before != next && before as usize >= first {
                 let [before, next] = [before, next].map(|import| self.place(import as usize).1);
                 imports.push((at as u32, next as i64 - before as i64));
             }
         }
+        true
     }
 
     /// Whether the gate whose steps are `next` reads the forms of the gate
@@ -896,7 +930,7 @@ impl Operations<'_> {
             // Both are registers of imports, as the same word of the gate
             // before is.
             let place = |register: T| {
-                let import = (register.into() - first) as usize;
+                let import = register.into().checked_sub(first)? as usize;
                 self.places.0.get(import).map(|&place| i64::from(place))
             };
             let [last, next] = [last, next].map(|words| place(words[at as usize]));
@@ -915,6 +949,24 @@ impl Operations<'_> {
                 .extend([evaluation::ADDITION, self.addition as u32]);
             self.addition += 1;
         }
+    }
+
+    /// Append a compact single-bit form (one `u32` per wire, no stride or lags).
+    fn compact_form<T: Copy + Into<u32>>(&mut self, form: &[T]) -> Result<(), Stop> {
+        let head = self.code.len();
+        self.code.push(0);
+        let (constant, registers) = constant_and_registers(form);
+        let mut wires = 0;
+        for register in registers {
+            let (_, at) = self.place(register);
+            if at >= self.frontier() {
+                return Err(Stop::Nothing);
+            }
+            self.code.push(at as u32);
+            wires += 1;
+        }
+        self.code[head] = wires | if constant { evaluation::FLAG } else { 0 };
+        Ok(())
     }
 
     /// Append a form that is evaluated alone, with room for lags if `lagged`.
@@ -940,16 +992,17 @@ impl Operations<'_> {
 
     /// Append the first form of a group of `count`, each member moved `by`
     /// from the one before, if every member reads settled wires or, in a
-    /// run of gates, earlier outputs of the run. Those are at `outputs`: the
-    /// first, and how far each is from the one before. Returns the form's
-    /// lags, or `None` with the operations in an unspecified state.
+    /// run of gates, earlier outputs of the run (and, when `temps` is `Some`,
+    /// the run's temporary products). Returns `(out_lags, temp_lags)`, or
+    /// `None` with the operations in an unspecified state.
     fn moving_form<T: Copy + Into<u32>>(
         &mut self,
         form: &[T],
-        by: [i64; 2],
+        by: &[i64],
         count: usize,
         outputs: Option<(usize, i64)>,
-    ) -> Option<u64> {
+        temps: Option<(usize, usize, bool)>,
+    ) -> Option<(u64, u64)> {
         let bits = self.places.1;
         let last = count as i64 - 1;
         let reach = |at: usize, by: i64| {
@@ -962,12 +1015,16 @@ impl Operations<'_> {
         if outputs.is_some() {
             self.code.extend([0; 2]);
         }
+        if temps.is_some() {
+            self.code.extend([0; 2]);
+        }
         let (constant, registers) = constant_and_registers(form);
+        debug_assert_eq!(registers.len(), by.len());
         let mut wires = 0;
         let mut lags = 0u64;
-        for register in registers {
+        let mut temp_lags = 0u64;
+        for (register, &by) in registers.zip(by) {
             let (kind, at) = self.place(register);
-            let by = by[kind];
             let (low, high) = reach(at, by);
             // No member of the group changes what a settled wire reads: a
             // derived value from before the group, or a witness bit that
@@ -982,6 +1039,21 @@ impl Operations<'_> {
             if settled && let Ok(by) = i32::try_from(by) {
                 self.code.extend([at as u32, by as u32]);
                 wires += 1;
+                continue;
+            }
+            if kind == 1 {
+                let (first_temp, stride, allow_cur) =
+                    temps.filter(|&(_, stride, _)| by == stride as i64)?;
+                let behind = first_temp.checked_sub(at)?;
+                let tlag = behind / stride;
+                if tlag >= evaluation::WORD
+                    || tlag * stride != behind
+                    || (tlag == 0 && !allow_cur)
+                    || (temp_lags >> tlag) & 1 != 0
+                {
+                    return None;
+                }
+                temp_lags |= 1 << tlag;
                 continue;
             }
             // Otherwise it has to read the output of the gate a fixed
@@ -1003,33 +1075,123 @@ impl Operations<'_> {
             self.code[head + 1] = lags as u32;
             self.code[head + 2] = (lags >> u32::BITS) as u32;
         }
-        Some(lags)
+        if temps.is_some() {
+            self.code[head + 3] = temp_lags as u32;
+            self.code[head + 4] = (temp_lags >> u32::BITS) as u32;
+        }
+        Some((lags, temp_lags))
+    }
+
+    /// Append a settled form (no lags) for a group of `count` members, checking
+    /// that witness wires avoid `written_slots` (inclusive range) and derived
+    /// wires are strictly below `frontier`.
+    fn settled_form<T: Copy + Into<u32>>(
+        &mut self,
+        form: &[T],
+        by: &[i64],
+        count: usize,
+        written_slots: Option<(i64, i64)>,
+    ) -> bool {
+        let bits = self.places.1;
+        let last = count as i64 - 1;
+        let head = self.code.len();
+        self.code.push(0);
+        let (constant, registers) = constant_and_registers(form);
+        debug_assert_eq!(registers.len(), by.len());
+        let mut wires = 0;
+        for (register, &by) in registers.zip(by) {
+            let (kind, at) = self.place(register);
+            let end = at as i64 + by * last;
+            let (low, high) = (end.min(at as i64), end.max(at as i64));
+            let settled = low >= 0
+                && if kind == 0 {
+                    high < bits as i64 && written_slots.is_none_or(|w| high < w.0 || low > w.1)
+                } else {
+                    high < self.frontier() as i64
+                };
+            if settled && let Ok(by) = i32::try_from(by) {
+                self.code.extend([at as u32, by as u32]);
+                wires += 1;
+            } else {
+                return false;
+            }
+        }
+        self.code[head] = wires | if constant { evaluation::FLAG } else { 0 };
+        true
     }
 
     /// Append the derived forms scheduled before a gate.
     fn derive<T: Copy + Into<u32>>(&mut self, forms: &[&[T]]) -> Result<(), Stop> {
+        let mut by = Vec::new();
+        let mut next_by = Vec::new();
+        let mut by_even = Vec::new();
+        let mut by_odd = Vec::new();
         let mut at = 0;
         while at < forms.len() {
             let first = forms[at];
-            // Consecutive forms over the same wires, each moved by a
-            // constant stride from the one before, as the bits of a word
-            // are.
+            // Consecutive forms over the same wire kinds, each moved by a
+            // constant per-wire stride from the one before, as the bits of a
+            // word are.
             let mut len = 1;
-            let mut by = [0; 2];
+            by.clear();
             if let Some(next) = forms.get(at + 1)
-                && let Some(stride) = self.stride(first, next)
+                && self.stride(first, next, &mut by)
             {
-                by = stride;
                 len = 2;
-                while at + len < forms.len()
-                    && self.stride(forms[at + len - 1], forms[at + len]) == Some(by)
+                while at + len < forms.len() {
+                    next_by.clear();
+                    if self.stride(forms[at + len - 1], forms[at + len], &mut next_by)
+                        && next_by == by
+                    {
+                        len += 1;
+                    } else {
+                        break;
+                    }
+                }
+            }
+            if len <= 2 && at + 3 < forms.len() {
+                by_even.clear();
+                by_odd.clear();
+                if self.stride(first, forms[at + 2], &mut by_even)
+                    && self.stride(forms[at + 1], forms[at + 3], &mut by_odd)
                 {
-                    len += 1;
+                    let mut pairs = 2;
+                    while at + 2 * pairs + 1 < forms.len() {
+                        next_by.clear();
+                        if !self.stride(
+                            forms[at + 2 * pairs - 2],
+                            forms[at + 2 * pairs],
+                            &mut next_by,
+                        ) || next_by != by_even
+                        {
+                            break;
+                        }
+                        next_by.clear();
+                        if !self.stride(
+                            forms[at + 2 * pairs - 1],
+                            forms[at + 2 * pairs + 1],
+                            &mut next_by,
+                        ) || next_by != by_odd
+                        {
+                            break;
+                        }
+                        pairs += 1;
+                    }
+                    let start = self.code.len();
+                    self.code.extend([evaluation::DERIVED_PAIR, pairs as u32]);
+                    if self.settled_form(first, &by_even, pairs, None)
+                        && self.settled_form(forms[at + 1], &by_odd, pairs, None)
+                    {
+                        self.derived += 2 * pairs;
+                        at += 2 * pairs;
+                        continue;
+                    }
+                    self.code.truncate(start);
                 }
             }
             let start = self.code.len();
             self.code.extend([evaluation::DERIVED, len as u32]);
-            if len > 1 && self.moving_form(first, by, len, None).is_some() {
+            if len > 1 && self.moving_form(first, &by, len, None, None).is_some() {
                 self.derived += len;
                 at += len;
                 continue;
@@ -1037,8 +1199,8 @@ impl Operations<'_> {
             // A form of the group reads another: append them one by one.
             self.code.truncate(start);
             for form in &forms[at..at + len] {
-                self.code.extend([evaluation::DERIVED, 1]);
-                self.form(form, false)?;
+                self.code.push(evaluation::SINGLE_DERIVED);
+                self.compact_form(form)?;
                 self.derived += 1;
             }
             at += len;
@@ -1046,20 +1208,139 @@ impl Operations<'_> {
         Ok(())
     }
 
+    /// Try to emit a `GATES_PAIR` run of pure affine gates (no derived steps,
+    /// no products, no additions) with contiguous outputs and period-2 strides.
+    fn try_gate_pairs<'a, T: Copy + Into<u32>>(
+        &mut self,
+        rest: &mut Steps<'a, T>,
+    ) -> Result<bool, Stop> {
+        let mut scan = rest.clone();
+        let read_plain = |k: usize, expected_out: Option<u32>, scan: &mut Steps<'a, T>| {
+            if self
+                .additions
+                .get(self.addition)
+                .is_some_and(|add| add.before_gate == self.gate + k)
+            {
+                return Ok(None);
+            }
+            let mut v = Visit::new();
+            if !v.read(scan)? {
+                return Ok(None);
+            }
+            if v.derived != 0 || v.product {
+                return Ok(None);
+            }
+            if let Some(out) = expected_out
+                && v.output != out
+            {
+                return Ok(None);
+            }
+            Ok(Some((v.output, v.forms[0])))
+        };
+        let Some((first_output_u32, f0)) = read_plain(0, None, &mut scan)? else {
+            return Ok(false);
+        };
+        let Some((_, f1)) = read_plain(1, Some(first_output_u32 + 1), &mut scan)? else {
+            return Ok(false);
+        };
+        let Some((_, f2)) = read_plain(2, Some(first_output_u32 + 2), &mut scan)? else {
+            return Ok(false);
+        };
+        let Some((_, f3)) = read_plain(3, Some(first_output_u32 + 3), &mut scan)? else {
+            return Ok(false);
+        };
+        let mut by_e = Vec::new();
+        let mut by_o = Vec::new();
+        if !self.stride(f0, f2, &mut by_e) || !self.stride(f1, f3, &mut by_o) {
+            return Ok(false);
+        }
+        let mut last_e = f2;
+        let mut last_o = f3;
+        let mut end = scan.clone();
+        let mut next_by = Vec::new();
+        let mut pairs = 2usize;
+        loop {
+            let mut probe = end.clone();
+            let k = 2 * pairs;
+            let Some((_, fe)) = read_plain(k, Some(first_output_u32 + k as u32), &mut probe)?
+            else {
+                break;
+            };
+            let Some((_, fo)) =
+                read_plain(k + 1, Some(first_output_u32 + (k + 1) as u32), &mut probe)?
+            else {
+                break;
+            };
+            next_by.clear();
+            if !self.stride(last_e, fe, &mut next_by) || next_by != by_e {
+                break;
+            }
+            next_by.clear();
+            if !self.stride(last_o, fo, &mut next_by) || next_by != by_o {
+                break;
+            }
+            last_e = fe;
+            last_o = fo;
+            end = probe;
+            pairs += 1;
+        }
+        let first_output = first_output_u32 as usize;
+        let last_output = first_output + 2 * pairs - 1;
+        if last_output >= self.places.1 {
+            return Ok(false);
+        }
+        let written = Some((first_output as i64, last_output as i64));
+        let start = self.code.len();
+        self.code
+            .extend([evaluation::GATES_PAIR, pairs as u32, first_output_u32]);
+        if self.settled_form(f0, &by_e, pairs, written)
+            && self.settled_form(f1, &by_o, pairs, written)
+        {
+            self.gate += 2 * pairs;
+            *rest = end;
+            return Ok(true);
+        }
+        self.code.truncate(start);
+        Ok(false)
+    }
+
     /// Append the next gate, after the additions and the derived forms
     /// scheduled before it.
     fn single<T: Copy + Into<u32>>(&mut self, visit: &Visit<'_, T>) -> Result<(), Stop> {
         self.additions(false);
-        let (derived, own) = visit.forms.split_at(visit.derived);
-        self.derive(derived)?;
+        let derived_forms_len = visit.derived + 2 * visit.temp_products.len();
+        let (derived_forms, own) = visit.forms.split_at(derived_forms_len);
+        let mut form_pos = 0;
+        let mut d_pos = 0;
+        for &tp in &visit.temp_products {
+            let plain = tp - d_pos;
+            self.derive(&derived_forms[form_pos..form_pos + plain])?;
+            form_pos += plain;
+            self.code.push(evaluation::SINGLE_DERIVED_PRODUCT);
+            self.compact_form(derived_forms[form_pos])?;
+            self.compact_form(derived_forms[form_pos + 1])?;
+            self.compact_form(derived_forms[form_pos + 2])?;
+            self.derived += 1;
+            form_pos += 3;
+            d_pos = tp + 1;
+        }
+        self.derive(&derived_forms[form_pos..])?;
         if visit.output as usize >= self.frontier() {
             return Err(Stop::Nothing);
         }
         let flag = if visit.product { evaluation::FLAG } else { 0 };
-        self.code
-            .extend([evaluation::GATES, 1, flag, visit.output, 0]);
-        for form in own {
-            self.form(form, true)?;
+        if visit.output & evaluation::FLAG == 0 {
+            self.code
+                .extend([evaluation::SINGLE_GATE, visit.output | flag]);
+            for form in own {
+                self.compact_form(form)?;
+            }
+        } else {
+            self.code
+                .extend([evaluation::GATES, 1, flag, visit.output, 0]);
+            for form in own {
+                self.form(form, true)?;
+            }
         }
         self.gate += 1;
         Ok(())
@@ -1072,10 +1353,13 @@ impl Operations<'_> {
     fn run<T: Copy + Into<u32>>(
         &mut self,
         first: &Visit<'_, T>,
-        by: &[[i64; 2]],
+        by: &[i64],
         apart: i64,
         count: usize,
     ) -> bool {
+        if first.temp_products.len() > 1 {
+            return false;
+        }
         let bits = self.places.1;
         let first_output = first.output as usize;
         let last_output = first_output as i64 + apart * (count as i64 - 1);
@@ -1090,28 +1374,88 @@ impl Operations<'_> {
         }
         let flag = if first.product { evaluation::FLAG } else { 0 };
         let start = self.code.len();
-        self.code.extend([
-            evaluation::GATES,
-            count as u32,
-            forms | flag,
-            first.output,
-            output_stride as u32,
-        ]);
         let outputs = Some((first_output, apart));
-        let regular = first
-            .forms
-            .iter()
-            .zip(by)
-            .enumerate()
-            .all(|(i, (form, &by))| {
-                let lags = self.moving_form(form, by, count, outputs);
+        let mut pos = 0;
+        let mut next_by = |form: &[T]| {
+            let len = constant_and_registers(form).1.len();
+            let slice = &by[pos..pos + len];
+            pos += len;
+            slice
+        };
+        let regular = if first.temp_products.is_empty() {
+            self.code.extend([
+                evaluation::GATES,
+                count as u32,
+                forms | flag,
+                first.output,
+                output_stride as u32,
+            ]);
+            first.forms.iter().enumerate().all(|(i, form)| {
+                let form_by = next_by(form);
+                let lags = self.moving_form(form, form_by, count, outputs, None);
                 // The gate's own forms may only read the output of the gate
                 // before.
-                lags.is_some_and(|lags| i < first.derived || lags <= 1)
-            });
+                lags.is_some_and(|(lags, _)| i < first.derived || lags <= 1)
+            })
+        } else {
+            let temp_idx = first.temp_products[0];
+            let first_temp = self.frontier() + temp_idx;
+            let derived_forms = first.derived + 2;
+            self.code.extend([
+                evaluation::GATES_TEMP,
+                count as u32,
+                forms | flag,
+                temp_idx as u32,
+                first.output,
+                output_stride as u32,
+            ]);
+            first.forms.iter().enumerate().all(|(i, form)| {
+                let form_by = next_by(form);
+                if i < temp_idx {
+                    self.moving_form(
+                        form,
+                        form_by,
+                        count,
+                        outputs,
+                        Some((first_temp, first.derived, false)),
+                    )
+                    .is_some()
+                } else if i < temp_idx + 3 {
+                    self.moving_form(
+                        form,
+                        form_by,
+                        count,
+                        outputs,
+                        Some((first_temp, first.derived, false)),
+                    )
+                    .is_some_and(|(lags, tlags)| lags <= 1 && tlags == 0)
+                } else if i < derived_forms {
+                    self.moving_form(
+                        form,
+                        form_by,
+                        count,
+                        outputs,
+                        Some((first_temp, first.derived, true)),
+                    )
+                    .is_some()
+                } else {
+                    self.moving_form(
+                        form,
+                        form_by,
+                        count,
+                        outputs,
+                        Some((first_temp, first.derived, true)),
+                    )
+                    .is_some_and(|(lags, tlags)| lags <= 1 && tlags <= 1)
+                }
+            })
+        };
         if !regular {
             self.code.truncate(start);
             return false;
+        }
+        if first.temp_products.len() == 1 {
+            evaluation::try_rewrite_carry2(&mut self.code, start);
         }
         self.derived += count * first.derived;
         self.gate += count;
@@ -1228,14 +1572,17 @@ impl Shape {
                 if count == 1 {
                     core::mem::swap(&mut by, &mut by_next);
                     apart = output;
-                    operations.moved(words, after, &mut moved, &mut imports);
-                    plain = true;
+                    plain = operations.moved(words, after, &mut moved, &mut imports);
                 }
                 core::mem::swap(&mut last, &mut next);
                 words = after;
                 read = true;
                 end = ahead.clone();
                 count += 1;
+            }
+            if count <= 2 && operations.try_gate_pairs(&mut rest)? {
+                after_next = None;
+                continue;
             }
             if count == 1 {
                 operations.single(&first)?;
@@ -1916,15 +2263,42 @@ impl Plan {
             registers.copy_from_slice(&rows[..registers.len()]);
         }
 
-        let mut products = [(0, 0); LANES];
-        let mut temporaries = [(0, 0); LANES];
+        // Group consecutive lanes that land on contiguous operand addresses
+        // with the same stride so each product step writes up to 64 lanes via
+        // `spread2` instead of one `operands.set` per lane.
+        let mut prod_runs = [(0usize, 0usize, 0usize, 0usize); LANES];
+        let mut temp_runs = [(0usize, 0usize, 0usize, 0usize); LANES];
+        let mut prod_run_count = 0usize;
+        let mut temp_run_count = 0usize;
         for (lane, &i) in batch.iter().enumerate() {
             let position = self.position(i);
-            products[lane] = (position.product + position.lane, position.width);
-            temporaries[lane] = (
-                self.products + position.hidden + position.lane,
-                position.width,
-            );
+            let p_addr = position.product + position.lane;
+            let t_addr = self.products + position.hidden + position.lane;
+            let stride = position.width;
+            if prod_run_count > 0 {
+                let last = &mut prod_runs[prod_run_count - 1];
+                if last.2 + last.1 == p_addr && last.3 == stride {
+                    last.1 += 1;
+                } else {
+                    prod_runs[prod_run_count] = (lane, 1, p_addr, stride);
+                    prod_run_count += 1;
+                }
+            } else {
+                prod_runs[0] = (lane, 1, p_addr, stride);
+                prod_run_count = 1;
+            }
+            if temp_run_count > 0 {
+                let last = &mut temp_runs[temp_run_count - 1];
+                if last.2 + last.1 == t_addr && last.3 == stride {
+                    last.1 += 1;
+                } else {
+                    temp_runs[temp_run_count] = (lane, 1, t_addr, stride);
+                    temp_run_count += 1;
+                }
+            } else {
+                temp_runs[0] = (lane, 1, t_addr, stride);
+                temp_run_count = 1;
+            }
         }
         let imports = &mut work[block.imports_start()..];
         imports.fill(0);
@@ -1937,24 +2311,34 @@ impl Plan {
 
         let mut register = base;
         with_steps!(block.shape, |steps| for step in steps {
-            let (output, form, factors, addresses) = match step {
+            let (output, form, factors, runs) = match step {
                 Step::Derived { form, factors } => {
                     let output = register;
                     register += 1;
-                    (output, form, factors, &mut temporaries)
+                    (output, form, factors, &mut temp_runs[..temp_run_count])
                 }
                 Step::Gate {
                     output,
                     form,
                     factors,
-                } => (output as usize, form, factors, &mut products),
+                } => (
+                    output as usize,
+                    form,
+                    factors,
+                    &mut prod_runs[..prod_run_count],
+                ),
             };
             let mut value = xor(form, work);
             if let Some(factors) = factors {
                 let [left, right] = factors.map(|form| xor(form, work));
-                for (lane, (address, stride)) in addresses[..batch.len()].iter_mut().enumerate() {
-                    operands.set(*address, [left >> lane & 1 != 0, right >> lane & 1 != 0]);
-                    *address += *stride;
+                for (l0, n, base, stride) in runs.iter_mut() {
+                    let mask = if *n == LANES {
+                        u64::MAX
+                    } else {
+                        (1u64 << *n) - 1
+                    };
+                    operands.set_bits(*base, 1, (left >> *l0) & mask, (right >> *l0) & mask, *n);
+                    *base += *stride;
                 }
                 value ^= left & right;
             }
@@ -1983,6 +2367,15 @@ impl Plan {
         bits: &mut Bits,
         words: &[Option<Arc<Words>>],
     ) -> Operands {
+        let mut exports_derived = vec![false; self.blocks.len()];
+        for block in &self.blocks {
+            for &(owner, register) in &block.imports {
+                let owner = owner as usize;
+                if register as usize > self.blocks[owner].slots.len() {
+                    exports_derived[owner] = true;
+                }
+            }
+        }
         let mut derived = vec![false; self.derived];
         let mut operands = Operands::zeros(self.products + self.temporaries);
         let mut additions = circuit.additions.iter().peekable();
@@ -2036,12 +2429,21 @@ impl Plan {
                     packed.set(outside + index, bits.get(slot as usize));
                 }
                 let mut product = at.product + at.lane;
-                words
-                    .program
-                    .run(&words.additions, settled, &mut packed, |pair| {
-                        operands.set(product, pair);
-                        product += at.width;
-                    });
+                let mut temporary = self.products + at.hidden + at.lane;
+                words.program.run_words(
+                    &words.additions,
+                    settled,
+                    &mut packed,
+                    |is_temp, left, right, len| {
+                        if is_temp {
+                            operands.set_bits(temporary, at.width, left, right, len);
+                            temporary += len * at.width;
+                        } else {
+                            operands.set_bits(product, at.width, left, right, len);
+                            product += len * at.width;
+                        }
+                    },
+                );
                 let first = settled + block.derived.len() - words.tail.len();
                 for (index, (constant, form)) in words.tail.iter().enumerate() {
                     let value = form
@@ -2050,7 +2452,9 @@ impl Plan {
                     packed.set(first + index, value);
                 }
                 bits.copy(block.slots.start, &packed, 0, slots);
-                packed.store(settled, &mut derived[block.derived.clone()]);
+                if exports_derived[i] {
+                    packed.store(settled, &mut derived[block.derived.clone()]);
+                }
                 continue;
             }
             work.clear();
@@ -2117,7 +2521,9 @@ impl Plan {
                 }
             });
             bits.load(stored, &work[1 + stored - block.slots.start..base]);
-            derived[block.derived.clone()].copy_from_slice(&work[base..block.imports_start()]);
+            if exports_derived[i] {
+                derived[block.derived.clone()].copy_from_slice(&work[base..block.imports_start()]);
+            }
         }
         operands
     }
@@ -2355,9 +2761,9 @@ struct Pairs {
     lane: usize,
     stride: usize,
     len: usize,
-    // The left operands and the right ones, a bit for each product: the
-    // whole words, and the bits after them.
-    sides: [Vec<u64>; 2],
+    // The left and right operands, a bit for each product: the whole words
+    // `[left, right]`, and the trailing bits after them.
+    sides: Vec<[u64; 2]>,
     last: [u64; 2],
 }
 
@@ -2367,34 +2773,55 @@ impl Pairs {
     const WORD: usize = u64::BITS as usize;
 
     fn new(base: usize, lane: usize, stride: usize) -> Self {
+        Self::with_capacity(base, lane, stride, 0)
+    }
+
+    fn with_capacity(base: usize, lane: usize, stride: usize, pairs: usize) -> Self {
+        let words = pairs.div_ceil(Self::WORD);
         Self {
             base,
             lane,
             stride,
             len: 0,
-            sides: [Vec::new(), Vec::new()],
+            sides: Vec::with_capacity(words),
             last: [0; 2],
         }
     }
 
     #[inline]
     fn push(&mut self, pair: [bool; 2]) {
+        self.push_bits(u64::from(pair[0]), u64::from(pair[1]), 1);
+    }
+
+    /// Append `len` pairs (`<= 64`) packed in `left` and `right` (zeros above `len`).
+    #[inline]
+    fn push_bits(&mut self, left: u64, right: u64, len: usize) {
+        debug_assert!(len <= Self::WORD);
+        debug_assert!(len == Self::WORD || (left | right) >> len == 0);
         let at = self.len % Self::WORD;
-        for (last, operand) in self.last.iter_mut().zip(pair) {
-            *last |= u64::from(operand) << at;
+        if at == 0 && len == Self::WORD {
+            self.sides.push([left, right]);
+            self.len += Self::WORD;
+            return;
         }
-        self.len += 1;
-        if at + 1 == Self::WORD {
-            let last = core::mem::take(&mut self.last);
-            self.push_words(last, 0);
+        self.last[0] |= left << at;
+        self.last[1] |= right << at;
+        if at + len >= Self::WORD {
+            let full = core::mem::take(&mut self.last);
+            self.sides.push(full);
+            let rem = at + len - Self::WORD;
+            if rem > 0 {
+                let shift = Self::WORD - at;
+                self.last[0] = left >> shift;
+                self.last[1] = right >> shift;
+            }
         }
+        self.len += len;
     }
 
     /// Append `len` more pairs as a word of each side, after whole words.
     fn push_words(&mut self, words: [u64; 2], len: usize) {
-        for (side, word) in self.sides.iter_mut().zip(words) {
-            side.push(word);
-        }
+        self.sides.push(words);
         self.len += len;
     }
 
@@ -2458,63 +2885,144 @@ impl Pairs {
         use crate::multicore::prelude::*;
         let mut groups: Vec<&Self> = pairs.to_vec();
         groups.sort_unstable_by_key(|pairs| (pairs.base, pairs.stride, pairs.lane));
-        let pieces: Vec<_> = groups
+        // Compute each piece's exact word range in `operands.words` so
+        // non-overlapping pieces can write directly into disjoint slices in
+        // parallel with zero intermediate allocations.
+        struct Task<'a> {
+            group: &'a [&'a Pairs],
+            words: core::ops::Range<usize>,
+            first_pair: usize,
+            word_start: usize,
+            word_end: usize,
+        }
+        let mut operands = Operands::zeros(len);
+        let total_words = operands.words.len();
+        if total_words == 0 {
+            return operands;
+        }
+        let mut tasks: Vec<Task<'_>> = groups
             .chunk_by(|a, b| (a.base, a.stride) == (b.base, b.stride))
             .flat_map(|group| {
-                let words = group.iter().map(|pairs| pairs.sides[0].len()).max();
-                (0..words.unwrap_or(0))
-                    .step_by(piece)
-                    .map(move |start| (group, start..words.unwrap_or(0).min(start + piece)))
+                let stride = group[0].stride;
+                let base = group[0].base;
+                let max_lane = group.last().map_or(0, |p| p.lane);
+                let min_lane = group[0].lane;
+                let max_words = group.iter().map(|p| p.sides.len()).max().unwrap_or(0);
+                (0..max_words).step_by(piece).map(move |start| {
+                    let end = max_words.min(start + piece);
+                    let first_pair = base + start * Self::WORD * stride;
+                    let first_written = first_pair + min_lane / Self::WORD * Self::WORD;
+                    // Last pair index that `write_turned_into` can touch.
+                    let last_step = end * Self::WORD - 1;
+                    let last_pair = base + last_step * stride + max_lane;
+                    let word_start = first_written / Operands::PAIRS;
+                    let word_end = (last_pair / Operands::PAIRS + 1).min(total_words);
+                    Task {
+                        group,
+                        words: start..end,
+                        first_pair,
+                        word_start,
+                        word_end,
+                    }
+                })
             })
             .collect();
-        let pieces: Vec<_> = pieces
-            .into_par_iter()
-            .map(|(group, words)| {
-                let first = group[0].base + words.start * Self::WORD * group[0].stride;
-                (first, Self::turned(group, words))
-            })
-            .collect();
-        let mut operands = Operands::zeros(len);
-        for (first, words) in pieces {
-            let (at, shift) = (first / Operands::PAIRS, 2 * (first % Operands::PAIRS));
-            for (word, &pairs) in words.iter().enumerate().filter(|&(_, &pairs)| pairs != 0) {
-                operands.words[at + word] |= pairs << shift;
-                if shift != 0 && pairs >> (u64::BITS as usize - shift) != 0 {
-                    operands.words[at + word + 1] |= pairs >> (u64::BITS as usize - shift);
+        tasks.sort_unstable_by_key(|t| (t.word_start, t.word_end));
+        // Split into two passes (even/odd sorted tasks) so adjacent pieces of
+        // the same unaligned group never chain-merge into one span; each pass
+        // still merges any residual overlaps and writes in parallel directly
+        // into disjoint slices of `operands.words`.
+        let mut pass_indices = [
+            Vec::with_capacity(tasks.len().div_ceil(2)),
+            Vec::with_capacity(tasks.len() / 2),
+        ];
+        for idx in 0..tasks.len() {
+            pass_indices[idx & 1].push(idx);
+        }
+        let tasks_ref = tasks.as_slice();
+        for indices in &pass_indices {
+            if indices.is_empty() {
+                continue;
+            }
+            let mut spans: Vec<(usize, usize, core::ops::Range<usize>)> = Vec::new();
+            for (pos, &idx) in indices.iter().enumerate() {
+                let task = &tasks_ref[idx];
+                if let Some(last) = spans.last_mut()
+                    && task.word_start < last.1
+                {
+                    last.1 = last.1.max(task.word_end);
+                    last.2.end = pos + 1;
+                } else {
+                    spans.push((task.word_start, task.word_end, pos..pos + 1));
                 }
             }
+            let mut slices: Vec<(usize, &mut [u64], core::ops::Range<usize>)> =
+                Vec::with_capacity(spans.len());
+            let mut rest = operands.words.as_mut_slice();
+            let mut cursor = 0usize;
+            for (w_start, w_end, pos_range) in spans {
+                let skip = w_start - cursor;
+                let len_w = w_end - w_start;
+                let (_, after_skip) = core::mem::take(&mut rest).split_at_mut(skip);
+                let (part, tail) = after_skip.split_at_mut(len_w);
+                slices.push((w_start, part, pos_range));
+                rest = tail;
+                cursor = w_end;
+            }
+            let idx_slice = indices.as_slice();
+            slices
+                .into_par_iter()
+                .for_each(|(w_start, dst, pos_range)| {
+                    for &idx in &idx_slice[pos_range] {
+                        let task = &tasks_ref[idx];
+                        Self::write_turned_into(
+                            task.group,
+                            task.words.clone(),
+                            task.first_pair,
+                            w_start,
+                            dst,
+                        );
+                    }
+                });
         }
         operands
     }
 
-    /// The pairs of a group's blocks in the words `words` of each, as the
-    /// operands hold them from the first of those pairs on.
-    fn turned(group: &[&Self], words: core::ops::Range<usize>) -> Vec<u64> {
+    /// Write the turned pairs of `group` for `words` directly into `dst`,
+    /// where `dst[0]` corresponds to `operands.words[base_word]`.
+    fn write_turned_into(
+        group: &[&Self],
+        words: core::ops::Range<usize>,
+        first_pair: usize,
+        base_word: usize,
+        dst: &mut [u64],
+    ) {
         let stride = group[0].stride;
-        let lanes = group.last().map_or(0, |pairs| pairs.lane);
-        // A pair takes two bits, and the last step may write a whole word
-        // of lanes that are not there.
-        let pairs = words.len() * Self::WORD * stride + lanes;
-        let mut turned = vec![0; pairs.div_ceil(Operands::PAIRS) + 3];
         let mut write = |pair: usize, bits: u64| {
+            if bits == 0 {
+                return;
+            }
             let (word, shift) = (pair / Operands::PAIRS, 2 * (pair % Operands::PAIRS));
-            turned[word] |= bits << shift;
+            dst[word - base_word] |= bits << shift;
             if shift != 0 {
-                turned[word + 1] |= bits >> (u64::BITS as usize - shift);
+                let hi = bits >> (u64::BITS as usize - shift);
+                if hi != 0 {
+                    dst[word + 1 - base_word] |= hi;
+                }
             }
         };
         // The pairs of one block alone follow one another.
         if let (&[pairs], 1) = (group, stride) {
             for (word, at) in words.clone().enumerate() {
-                let [left, right] = [0, 1].map(|side| pairs.sides[side][at]);
-                let first = pairs.lane + word * Self::WORD;
+                let [left, right] = pairs.sides[at];
+                let first = first_pair + pairs.lane + word * Self::WORD;
                 write(first, spread(left) | spread(right) << 1);
                 write(
                     first + Operands::PAIRS,
                     spread(left >> 32) | spread(right >> 32) << 1,
                 );
             }
-            return turned;
+            return;
         }
         // As many lanes at a time as a word has bits.
         for group in group.chunk_by(|a, b| a.lane / Self::WORD == b.lane / Self::WORD) {
@@ -2522,9 +3030,9 @@ impl Pairs {
             for (word, at) in words.clone().enumerate() {
                 let mut sides = [[0; Self::WORD]; 2];
                 for pairs in group {
-                    for (side, words) in sides.iter_mut().zip(&pairs.sides) {
-                        side[pairs.lane - first] |= words.get(at).copied().unwrap_or(0);
-                    }
+                    let [left, right] = pairs.sides.get(at).copied().unwrap_or([0, 0]);
+                    sides[0][pairs.lane - first] |= left;
+                    sides[1][pairs.lane - first] |= right;
                 }
                 // Now a word for each step, with a bit for each lane.
                 sides.iter_mut().for_each(|side| transpose(side));
@@ -2533,7 +3041,7 @@ impl Pairs {
                     if left | right == 0 {
                         continue;
                     }
-                    let pair = (word * Self::WORD + step) * stride + first;
+                    let pair = first_pair + (word * Self::WORD + step) * stride + first;
                     write(pair, spread(left) | spread(right) << 1);
                     write(
                         pair + Operands::PAIRS,
@@ -2542,7 +3050,6 @@ impl Pairs {
                 }
             }
         }
-        turned
     }
 }
 
@@ -2550,12 +3057,7 @@ impl Pairs {
 #[cfg(feature = "multicore")]
 #[inline]
 fn spread(bits: u64) -> u64 {
-    let mut bits = bits & 0xffff_ffff;
-    bits = (bits | bits << 16) & 0x0000_ffff_0000_ffff;
-    bits = (bits | bits << 8) & 0x00ff_00ff_00ff_00ff;
-    bits = (bits | bits << 4) & 0x0f0f_0f0f_0f0f_0f0f;
-    bits = (bits | bits << 2) & 0x3333_3333_3333_3333;
-    (bits | bits << 1) & 0x5555_5555_5555_5555
+    evaluation::spread2(bits)
 }
 
 /// What a job made for one of its blocks.
@@ -2675,14 +3177,23 @@ struct Evaluation<'a> {
 #[cfg(feature = "multicore")]
 impl<'a> Evaluation<'a> {
     /// Run `job` on a worker, and then start the jobs that waited for it
-    /// alone.
-    fn start<'scope>(&'scope self, scope: &maybe_rayon::Scope<'scope>, job: usize) {
+    /// alone, continuing inline with the last (highest-priority) ready waiter.
+    fn start<'scope>(&'scope self, scope: &maybe_rayon::Scope<'scope>, mut job: usize) {
         use core::sync::atomic::Ordering;
         scope.spawn(move |scope| {
-            self.run(job);
-            for &next in self.schedule.waiters(job) {
-                if self.waits[next as usize].fetch_sub(1, Ordering::AcqRel) == 1 {
-                    self.start(scope, next as usize);
+            loop {
+                self.run(job);
+                let mut next_inline = None;
+                for &next in self.schedule.waiters(job) {
+                    if self.waits[next as usize].fetch_sub(1, Ordering::AcqRel) == 1
+                        && let Some(prev) = next_inline.replace(next as usize)
+                    {
+                        self.start(scope, prev);
+                    }
+                }
+                match next_inline {
+                    Some(next) => job = next,
+                    None => break,
                 }
             }
         });
@@ -2730,38 +3241,87 @@ impl<'a> Evaluation<'a> {
 
     /// A block with the program of `words`, as `evaluate_blocks` runs it.
     fn words(&self, i: usize, words: &Words) -> Vec<Pairs> {
+        std::thread_local! {
+            static SCRATCH: core::cell::RefCell<Bits> = core::cell::RefCell::new(Bits::new(0));
+        }
         let block = &self.plan.blocks[i];
         let at = self.plan.position(i);
         let slots = block.slots.len();
         let outside = slots + block.imports.len();
         let settled = outside + words.outside.len();
-        let mut packed = Bits::new(settled + block.derived.len());
-        packed.copy(0, self.bits, block.slots.start, slots);
-        for (place, &import) in words.imports.iter().zip(&block.imports) {
-            packed.set(slots + *place as usize, self.import(import));
-        }
-        for (index, &slot) in words.outside.iter().enumerate() {
-            packed.set(outside + index, self.slot(i, slot as usize));
-        }
-        let mut products = Pairs::new(at.product, at.lane, at.width);
-        words
-            .program
-            .run(&words.additions, settled, &mut packed, |pair| {
-                products.push(pair)
+        let total_bits = settled + block.derived.len();
+        let mut products = Pairs::with_capacity(at.product, at.lane, at.width, slots);
+        let mut temporaries = Pairs::with_capacity(
+            self.plan.products + at.hidden,
+            at.lane,
+            at.width,
+            block.hidden_len,
+        );
+        let mut run_on = |packed: &mut Bits| {
+            packed.copy(0, self.bits, block.slots.start, slots);
+            let mut cached: Option<(usize, &Made, usize)> = None;
+            for (place, &(owner, register)) in words.imports.iter().zip(&block.imports) {
+                let (owner, register) = (owner as usize, register as usize);
+                let (made, owner_slots) = match cached {
+                    Some((id, made, owner_slots)) if id == owner => (made, owner_slots),
+                    _ => {
+                        let made = self.made[owner].get().expect("the job waited for it");
+                        let owner_slots = self.plan.blocks[owner].slots.len();
+                        cached = Some((owner, made, owner_slots));
+                        (made, owner_slots)
+                    }
+                };
+                packed.set(
+                    slots + *place as usize,
+                    made.register(register, owner_slots),
+                );
+            }
+            for (index, &slot) in words.outside.iter().enumerate() {
+                packed.set(outside + index, self.slot(i, slot as usize));
+            }
+            words.program.run_words(
+                &words.additions,
+                settled,
+                packed,
+                |is_temp, left, right, len| {
+                    if is_temp {
+                        temporaries.push_bits(left, right, len);
+                    } else {
+                        products.push_bits(left, right, len);
+                    }
+                },
+            );
+            let first = settled + block.derived.len() - words.tail.len();
+            for (index, (constant, form)) in words.tail.iter().enumerate() {
+                let value = form
+                    .iter()
+                    .fold(*constant, |sum, &bit| sum ^ packed.get(bit as usize));
+                packed.set(first + index, value);
+            }
+        };
+        let made = if self.schedule.exports_derived(i) {
+            let mut packed = Bits::new(total_bits);
+            run_on(&mut packed);
+            Made::Program {
+                bits: packed,
+                derived: settled,
+            }
+        } else {
+            let mut slot_bits = Bits::new(slots);
+            SCRATCH.with(|cell| {
+                let mut packed = cell.borrow_mut();
+                packed.reserve(total_bits);
+                run_on(&mut packed);
+                slot_bits.copy(0, &packed, 0, slots);
             });
-        let first = settled + block.derived.len() - words.tail.len();
-        for (index, (constant, form)) in words.tail.iter().enumerate() {
-            let value = form
-                .iter()
-                .fold(*constant, |sum, &bit| sum ^ packed.get(bit as usize));
-            packed.set(first + index, value);
-        }
-        let made = Made::Program {
-            bits: packed,
-            derived: settled,
+            Made::Slots(slot_bits)
         };
         self.keep(i, made);
-        vec![products]
+        if temporaries.len == 0 {
+            vec![products]
+        } else {
+            vec![products, temporaries]
+        }
     }
 
     /// A block without a program and without a word addition, a step at a
@@ -2958,14 +3518,24 @@ fn add_between_steps(
 }
 
 /// The value of a form over the block's registers.
-#[inline]
+#[inline(always)]
 fn xor<T: Copy + Into<u32>, V: Copy + Default + core::ops::BitXor<Output = V>>(
     form: &[T],
     work: &[V],
 ) -> V {
-    form.iter().fold(V::default(), |sum, &register| {
-        sum ^ work[register.into() as usize]
-    })
+    match form {
+        [] => V::default(),
+        &[a] => work[a.into() as usize],
+        &[a, b] => work[a.into() as usize] ^ work[b.into() as usize],
+        &[a, b, c] => work[a.into() as usize] ^ work[b.into() as usize] ^ work[c.into() as usize],
+        &[a, b, c, d] => {
+            (work[a.into() as usize] ^ work[b.into() as usize])
+                ^ (work[c.into() as usize] ^ work[d.into() as usize])
+        }
+        _ => form.iter().fold(V::default(), |sum, &register| {
+            sum ^ work[register.into() as usize]
+        }),
+    }
 }
 
 #[cfg(test)]
@@ -3024,16 +3594,29 @@ mod tests {
                     plan.evaluate_blocks(&circuit, &mut actual, plan.words(&circuit.additions));
                 assert_eq!(actual.unpack(circuit.bits), expected.unpack(circuit.bits));
                 assert_eq!(actual_operands, expected_operands);
-                // The jobs give the same on all workers, with blocks packed in them too.
+                // The jobs give the same on all workers, both with word programs
+                // and when blocks without word programs are packed into batches.
                 #[cfg(feature = "multicore")]
                 {
                     let words = plan.words(&circuit.additions);
                     let jobs = plan.witness_jobs(&circuit.additions, words).unwrap();
-                    assert!((0..jobs.jobs()).any(|job| jobs.blocks(job).len() >= 8));
                     let mut made = circuit.input_bits(&inputs).unwrap();
                     let made_operands = plan.evaluate_jobs(&mut made, words, jobs);
                     assert_eq!(made.unpack(circuit.bits), expected.unpack(circuit.bits));
                     assert_eq!(made_operands, expected_operands);
+
+                    let no_words = vec![None; plan.blocks.len()];
+                    if let Some(packed_jobs) =
+                        plan.schedule_witness_jobs(&circuit.additions, &no_words)
+                    {
+                        assert!(
+                            (0..packed_jobs.jobs()).any(|job| packed_jobs.blocks(job).len() >= 8)
+                        );
+                        let mut made = circuit.input_bits(&inputs).unwrap();
+                        let made_operands = plan.evaluate_jobs(&mut made, &no_words, &packed_jobs);
+                        assert_eq!(made.unpack(circuit.bits), expected.unpack(circuit.bits));
+                        assert_eq!(made_operands, expected_operands);
+                    }
                 }
             }
         }
@@ -3278,5 +3861,35 @@ mod tests {
         assert_ne!(short, long);
         assert_eq!(u32::steps(&long)[2], 1 << 16);
         assert_ne!(short, Shape::of([3, 2, 2], steps.to_vec()));
+    }
+
+    /// Register-class transitions (slot <-> import) must disable the word-level
+    /// `even` fast path so `Shape::program` validates subsequent gates by form.
+    #[test]
+    fn moved_rejects_register_class_transitions() {
+        let shape = Shape::of([4, 2, 4], Vec::<u16>::new());
+        // slots = 1..=4, derived = 5..=6, imports = 7..=10
+        let places = [10u32, 11, 12, 13];
+        let ops = Operations {
+            shape: &shape,
+            places: (&places, 16),
+            additions: &[],
+            code: Vec::new(),
+            gate: 0,
+            derived: 0,
+            addition: 0,
+        };
+        let mut moved = Vec::new();
+        let mut imports = Vec::new();
+
+        // Case A: slot (4) -> import (7) -> import (10)
+        assert!(!ops.moved(&[4u16], &[7u16], &mut moved, &mut imports));
+        // Case B: import (7) -> slot (4) -> slot (1)
+        assert!(!ops.moved(&[7u16], &[4u16], &mut moved, &mut imports));
+        // Valid: import (7) -> import (8) -> import (9)
+        assert!(ops.moved(&[7u16], &[8u16], &mut moved, &mut imports));
+        assert!(ops.even(&[8u16], &[9u16], &moved, &imports));
+        // `even` must not underflow when given a slot register against an import entry.
+        assert!(!ops.even(&[4u16], &[5u16], &moved, &imports));
     }
 }

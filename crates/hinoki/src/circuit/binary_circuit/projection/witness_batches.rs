@@ -117,12 +117,18 @@ pub(super) struct Jobs {
     // with last.
     waiters: Vec<Range<usize>>,
     waiting: Vec<u32>,
+    // Whether any later block imports a derived wire from block `i`.
+    exports_derived: Vec<bool>,
 }
 
 #[cfg(feature = "multicore")]
 impl Jobs {
     pub(super) fn jobs(&self) -> usize {
         self.jobs.len()
+    }
+
+    pub(super) fn exports_derived(&self, block: usize) -> bool {
+        self.exports_derived[block]
     }
 
     /// The blocks of a job.
@@ -167,7 +173,7 @@ impl Plan {
 
     /// `None` if a block's evaluation reads what this cannot name: the
     /// blocks are then evaluated in their order.
-    fn schedule_witness_jobs(
+    pub(super) fn schedule_witness_jobs(
         &self,
         additions: &[Addition],
         words: &[Option<Arc<Words>>],
@@ -192,6 +198,7 @@ impl Plan {
         let mut shapes = HashMap::<*const Shape, usize>::new();
         let mut representative = Vec::with_capacity(self.blocks.len());
         let mut slots = 0;
+        let mut exports_derived = vec![false; self.blocks.len()];
         for (i, block) in self.blocks.iter().enumerate() {
             if block.slots.start < slots {
                 return None;
@@ -200,7 +207,10 @@ impl Plan {
             // The imports of a block name few blocks, in runs.
             let mut wave = 0;
             let mut last = u32::MAX;
-            for &(owner, _) in &block.imports {
+            for &(owner, register) in &block.imports {
+                if register as usize > self.blocks[owner as usize].slots.len() {
+                    exports_derived[owner as usize] = true;
+                }
                 if owner != last {
                     last = owner;
                     wave = wave.max(ready[owner as usize]);
@@ -231,7 +241,8 @@ impl Plan {
                 waves.push(Vec::new());
             }
             waves[wave].push(i);
-            let packs = i >= first && block.hidden_len != 0 && self.grouped(i);
+            let packs =
+                i >= first && block.hidden_len != 0 && self.grouped(i) && words[i].is_none();
             representative.push(if packs {
                 *shapes.entry(Arc::as_ptr(&block.shape)).or_insert(i)
             } else {
@@ -311,6 +322,7 @@ impl Plan {
             waits,
             waiters,
             waiting: reads.into_iter().map(|(_, job)| job).collect(),
+            exports_derived,
         })
     }
 }

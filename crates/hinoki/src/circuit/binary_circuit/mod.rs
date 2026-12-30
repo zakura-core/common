@@ -595,6 +595,58 @@ impl Operands {
         self.words[i / Self::PAIRS] |= pair << (2 * (i % Self::PAIRS));
     }
 
+    /// OR already-interleaved pairs (two bits per product, zero above `count`)
+    /// starting at product `start`, which are still zero.
+    #[inline]
+    pub(crate) fn or_pairs(&mut self, start: usize, bits: u64) {
+        if bits == 0 {
+            return;
+        }
+        let word = start / Self::PAIRS;
+        let shift = 2 * (start % Self::PAIRS);
+        self.words[word] |= bits << shift;
+        if shift != 0 {
+            let hi = bits >> (u64::BITS as usize - shift);
+            if hi != 0 {
+                self.words[word + 1] |= hi;
+            }
+        }
+    }
+
+    /// Set `len` pairs (`<= 64`) at `start, start + stride, ...` from packed
+    /// `left` and `right` bitmasks (with zero bits above `len`).
+    #[inline]
+    pub(crate) fn set_bits(
+        &mut self,
+        start: usize,
+        stride: usize,
+        left: u64,
+        right: u64,
+        len: usize,
+    ) {
+        debug_assert!(len <= 64);
+        debug_assert!(len == 64 || (left | right) >> len == 0);
+        if len == 1 {
+            self.set(start, [left & 1 != 0, right & 1 != 0]);
+            return;
+        }
+        if stride == 1 {
+            let lo = evaluation::spread2(left) | (evaluation::spread2(right) << 1);
+            self.or_pairs(start, lo);
+            if len > Self::PAIRS {
+                let hi = evaluation::spread2(left >> 32) | (evaluation::spread2(right >> 32) << 1);
+                self.or_pairs(start + Self::PAIRS, hi);
+            }
+            return;
+        }
+        for i in 0..len {
+            self.set(
+                start + i * stride,
+                [left >> i & 1 != 0, right >> i & 1 != 0],
+            );
+        }
+    }
+
     /// Append the operands of one more product.
     fn push(&mut self, pair: [bool; 2]) {
         if self.len.is_multiple_of(Self::PAIRS) {
