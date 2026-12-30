@@ -1,7 +1,7 @@
 //! Run the ignored test in release mode. See docs/kemeleon-benchmark.md.
 use super::{
-    COMPACT_LEN, COMPACT_VECTOR_LEN, DU, ENCODED_LEN, N, Q, RAW_LEN, VECTOR_POLYS, compress,
-    decode_compact, decode_standard, encode_compact, encode_standard,
+    COMPACT_LEN, COMPACT_VECTOR_LEN, DU, DV, ENCODED_LEN, N, Q, RAW_LEN, RAW_VECTOR_LEN,
+    VECTOR_POLYS, compress, decode_compact, decode_standard, encode_compact, encode_standard,
 };
 use alloc::vec::Vec;
 use baseline::pack;
@@ -143,4 +143,29 @@ fn compact_decodes_a_known_ciphertext() {
         hex::encode(crate::hybrid::tests::sha256(&raw)),
         "826c185e853750985f967ddc4a641dc3584e51fd3d9d1761a7bd8248bb955ccb"
     );
+}
+
+#[test]
+fn compact_rejects_an_oversized_vector() {
+    // Every suffix coefficient is nonzero, so only the vector can cause rejection.
+    let mut ct = [0xff; RAW_LEN];
+    let mut rng = ChaCha12Rng::seed_from_u64(0);
+    assert!(encode_compact(&ct, &mut rng.clone()).is_none());
+    ct[..RAW_VECTOR_LEN].fill(0);
+    assert!(encode_compact(&ct, &mut rng).is_some());
+}
+
+#[test]
+fn compact_rejects_a_zero_suffix_coefficient() {
+    // A zero vector always fits. Seed 35 selects rejection at the first zero
+    // coefficient in the suffix, while seed 0 accepts the same ciphertext.
+    let mut ct = [0; RAW_LEN];
+    ct[RAW_VECTOR_LEN..].fill(0xff);
+    let mut rng = ChaCha12Rng::seed_from_u64(35);
+    assert!(encode_compact(&ct, &mut rng.clone()).is_some());
+
+    // Clear just the first five-bit coefficient, keeping the same random draws.
+    ct[RAW_VECTOR_LEN] &= !((1 << DV) - 1);
+    assert!(encode_compact(&ct, &mut rng).is_none());
+    assert!(encode_compact(&ct, &mut ChaCha12Rng::seed_from_u64(0)).is_some());
 }

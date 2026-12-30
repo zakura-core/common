@@ -6,6 +6,9 @@
 //! Delivery uses standard. Compact (section 5.1) requires a distinct payload length
 //! and a fresh encapsulation on rejection. Never infer the format from the bytes.
 //!
+//! Use fresh randomness for each encoding. Keep the randomness and its seed secret
+//! (Kemeleon draft 02 §6.2). The doctest uses a fixed seed only for reproducibility.
+//!
 //! ```
 //! use zcash_keys::hybrid::delivery::kemeleon::{
 //!     RAW_LEN, decode_compact, decode_standard, encode_compact, encode_standard,
@@ -118,7 +121,7 @@ pub fn encode_standard(ct: &[u8; RAW_LEN], rng: &mut impl CryptoRng) -> [u8; ENC
 /// Attempt one compact encoding without padding, returning [COMPACT_LEN] bytes on success.
 ///
 /// On `None`, discard both the ciphertext and its shared secret. Encapsulate again
-/// with fresh randomness before retrying, as required by Kemeleon draft 02 §5.1.
+/// with fresh randomness before retrying.
 pub fn encode_compact(ct: &[u8; RAW_LEN], rng: &mut impl CryptoRng) -> Option<[u8; COMPACT_LEN]> {
     let residues: Vec<_> = (0..VECTOR_POLYS)
         .flat_map(|i| sample_polynomial(ct, i, rng))
