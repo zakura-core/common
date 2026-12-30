@@ -2,6 +2,8 @@
 //!
 //! The derivation is specified in `docs/hybrid-delivery.md` of zakura-core/wallet-libraries.
 //! The tests check this module against the vectors of that document.
+#[cfg(feature = "hybrid-delivery")]
+pub mod delivery;
 
 use crate::keys::UnifiedIncomingViewingKey;
 use blake2b_simd::Params;
