@@ -71,6 +71,8 @@ pub struct UnifiedAddress {
     /// It is not derived from a viewing key the way the others are, because a hash-based
     /// public key cannot be computed without the secret that generates it. A caller holding a
     /// commitment from its key pool attaches one with [`UnifiedAddress::with_pq_transparent_receiver`].
+    #[cfg(feature = "hybrid-kem")]
+    hybrid: Option<Box<crate::hybrid::HybridReceiver>>,
     pq_transparent: Option<PqReceiver>,
     unknown: Vec<(u32, Vec<u8>)>,
     expiry_height: Option<consensus::BlockHeight>,
@@ -83,6 +85,8 @@ impl TryFrom<unified::Address> for UnifiedAddress {
 
     fn try_from(ua: unified::Address) -> Result<Self, Self::Error> {
         Self::from_container(ua).map_err(|typecode| match typecode {
+            #[cfg(feature = "hybrid-kem")]
+            Typecode::HYBRID_IRONWOOD => "Invalid hybrid Ironwood receiver in Unified Address",
             Typecode::ORCHARD => "Invalid Orchard receiver in Unified Address",
             _ => "Invalid Sapling receiver in Unified Address",
         })
@@ -100,6 +104,8 @@ impl UnifiedAddress {
         #[cfg(feature = "sapling")]
         let mut sapling = None;
         let mut transparent = None;
+        #[cfg(feature = "hybrid-kem")]
+        let mut hybrid = None;
         let mut pq_transparent = None;
 
         let mut unknown: Vec<(u32, Vec<u8>)> = vec![];
@@ -149,8 +155,19 @@ impl UnifiedAddress {
                     pq_transparent = Some(*receiver);
                 }
 
-                Uitem::Data(unified::Receiver::Unknown { typecode, data }) => {
-                    unknown.push((*typecode, data.clone()));
+                #[cfg(feature = "hybrid-kem")]
+                Uitem::Data(unified::Receiver::HybridIronwood(bytes)) => {
+                    hybrid = Some(Box::new(
+                        crate::hybrid::HybridReceiver::from_bytes(bytes)
+                            .ok_or(Typecode::HYBRID_IRONWOOD)?,
+                    ));
+                }
+                // Cargo may enable receiver support in zakura-address alone.
+                Uitem::Data(other) => {
+                    fn opaque(item: &impl unified::Item) -> (u32, Vec<u8>) {
+                        (item.typecode().into(), item.data().to_vec())
+                    }
+                    unknown.push(opaque(other));
                 }
 
                 Uitem::Metadata(MetadataItem::ExpiryHeight(h)) => {
@@ -188,6 +205,8 @@ impl UnifiedAddress {
             #[cfg(feature = "sapling")]
             sapling,
             transparent,
+            #[cfg(feature = "hybrid-kem")]
+            hybrid,
             pq_transparent,
             unknown,
             expiry_height,
@@ -231,6 +250,8 @@ impl UnifiedAddress {
                 #[cfg(feature = "sapling")]
                 sapling,
                 transparent,
+                #[cfg(feature = "hybrid-kem")]
+                hybrid: None,
                 pq_transparent: None,
                 unknown: vec![],
                 expiry_height,
@@ -267,11 +288,48 @@ impl UnifiedAddress {
             #[cfg(feature = "sapling")]
             sapling: None,
             transparent: None,
+            #[cfg(feature = "hybrid-kem")]
+            hybrid: None,
             pq_transparent: Some(PqReceiver::new(scheme, commitment)),
             unknown: vec![],
             expiry_height,
             expiry_time,
             unknown_metadata: vec![],
+        }
+    }
+
+    /// Constructs a standalone Revision 2 hybrid Ironwood address.
+    #[cfg(feature = "hybrid-kem")]
+    pub fn from_hybrid_ironwood_receiver(receiver: crate::hybrid::HybridReceiver) -> Self {
+        Self {
+            decoded_r2_prefix: None,
+            orchard: None,
+            #[cfg(feature = "sapling")]
+            sapling: None,
+            transparent: None,
+            hybrid: Some(Box::new(receiver)),
+            pq_transparent: None,
+            unknown: vec![],
+            expiry_height: None,
+            expiry_time: None,
+            unknown_metadata: vec![],
+        }
+    }
+
+    /// The complete hybrid receiver, including its delivery key.
+    #[cfg(feature = "hybrid-kem")]
+    pub fn hybrid_ironwood(&self) -> Option<&crate::hybrid::HybridReceiver> {
+        self.hybrid.as_deref()
+    }
+
+    fn has_hybrid_ironwood(&self) -> bool {
+        #[cfg(feature = "hybrid-kem")]
+        {
+            self.hybrid.is_some()
+        }
+        #[cfg(not(feature = "hybrid-kem"))]
+        {
+            false
         }
     }
 
@@ -431,6 +489,11 @@ impl UnifiedAddress {
                     .into(),
                 )
             }),
+            #[cfg(feature = "hybrid-kem")]
+            hybrid: self
+                .hybrid
+                .clone()
+                .filter(|_| is_requested(Typecode::HYBRID_IRONWOOD.into())),
             pq_transparent: self
                 .pq_transparent
                 .filter(|_| is_requested(unified::PQ_FORMAT_0_TYPECODE)),
@@ -459,6 +522,7 @@ impl UnifiedAddress {
             pruned.decoded_r2_prefix = None;
         }
         let has_receiver = pruned.has_orchard()
+            || pruned.has_hybrid_ironwood()
             || pruned.has_sapling()
             || pruned.has_transparent()
             || pruned.has_pq_transparent()
@@ -507,7 +571,10 @@ impl UnifiedAddress {
     /// Revision 0 when possible and falls back to Revision 2. To select receivers
     /// before encoding, use [`Self::prune_retaining`].
     pub fn to_zcash_address(&self, net: NetworkType) -> ZcashAddress {
-        let preferred = if self.has_pq_transparent() || self.decoded_r2_prefix.is_some() {
+        let preferred = if self.has_hybrid_ironwood()
+            || self.has_pq_transparent()
+            || self.decoded_r2_prefix.is_some()
+        {
             Revision::R2
         } else {
             Revision::R0
@@ -560,7 +627,13 @@ impl UnifiedAddress {
 
     /// Returns every item of this address, as data and metadata items of a unified container.
     fn container_items(&self) -> Vec<Uitem<unified::Receiver>> {
-        core::iter::empty()
+        let items = core::iter::empty();
+        #[cfg(feature = "hybrid-kem")]
+        let items = items.chain(
+            self.hybrid_ironwood()
+                .map(|r| Uitem::Data(unified::Receiver::HybridIronwood(Box::new(r.to_bytes())))),
+        );
+        items
             .chain(self.unknown.iter().map(|(typecode, data)| {
                 Uitem::Data(unified::Receiver::Unknown {
                     typecode: *typecode,
@@ -655,6 +728,8 @@ impl UnifiedAddress {
         let result = core::iter::empty();
         #[cfg(feature = "orchard")]
         let result = result.chain(self.orchard.map(|_| Typecode::ORCHARD));
+        #[cfg(feature = "hybrid-kem")]
+        let result = result.chain(self.hybrid_ironwood().map(|_| Typecode::HYBRID_IRONWOOD));
         #[cfg(feature = "sapling")]
         let result = result.chain(self.sapling.map(|_| Typecode::SAPLING));
         let result = result.chain(self.transparent.map(|taddr| match taddr {
@@ -682,6 +757,8 @@ impl UnifiedAddress {
         let result = core::iter::empty();
         #[cfg(feature = "orchard")]
         let result = result.chain(self.orchard.map(Receiver::Orchard));
+        #[cfg(feature = "hybrid-kem")]
+        let result = result.chain(self.hybrid.clone().map(Receiver::HybridIronwood));
         #[cfg(feature = "sapling")]
         let result = result.chain(self.sapling.map(Receiver::Sapling));
         let result = result.chain(self.transparent.map(Receiver::Transparent));
@@ -695,6 +772,9 @@ impl UnifiedAddress {
 /// used to represent the protocol-level recipient of a transfer, instead of a part of an encoded
 /// address.
 pub enum Receiver {
+    /// A hybrid Ironwood receiver always requires a Revision 2 address.
+    #[cfg(feature = "hybrid-kem")]
+    HybridIronwood(Box<crate::hybrid::HybridReceiver>),
     #[cfg(feature = "orchard")]
     Orchard(orchard::Address),
     #[cfg(feature = "sapling")]
@@ -709,7 +789,7 @@ impl Receiver {
     /// An Orchard receiver becomes a Unified Address encoded at the given [ZIP 316]
     /// revision, a Sapling receiver becomes a Sapling address, and a transparent receiver
     /// becomes a transparent address. Every revision can encode a Unified Address with a
-    /// single Orchard receiver.
+    /// single Orchard receiver. Hybrid receivers always use Revision 2.
     ///
     /// [ZIP 316]: https://zips.z.cash/zip-0316
     #[cfg_attr(not(feature = "orchard"), allow(unused_variables))]
@@ -719,6 +799,10 @@ impl Receiver {
         ua_revision: Revision,
     ) -> ZcashAddress {
         match self {
+            #[cfg(feature = "hybrid-kem")]
+            Receiver::HybridIronwood(r) => {
+                UnifiedAddress::from_hybrid_ironwood_receiver((**r).clone()).to_zcash_address(net)
+            }
             #[cfg(feature = "orchard")]
             Receiver::Orchard(addr) => {
                 let receiver = Uitem::Data(unified::Receiver::Orchard(addr.to_raw_address_bytes()));
@@ -754,6 +838,10 @@ impl Receiver {
     /// in `addr` when the latter is a Unified Address.
     pub fn corresponds(&self, addr: &ZcashAddress) -> bool {
         addr.matches_receiver(&match self {
+            #[cfg(feature = "hybrid-kem")]
+            Receiver::HybridIronwood(r) => {
+                unified::Receiver::HybridIronwood(Box::new(r.to_bytes()))
+            }
             #[cfg(feature = "orchard")]
             Receiver::Orchard(addr) => unified::Receiver::Orchard(addr.to_raw_address_bytes()),
             #[cfg(feature = "sapling")]
@@ -975,9 +1063,9 @@ impl Address {
                 // so that `can_receive_as` agrees with `to_transparent_address`.
                 PoolType::Transparent => ua.has_transparent(),
                 PoolType::Shielded(ShieldedPool::Sapling) => ua.has_sapling(),
-                // Ironwood shares the Orchard receiver.
-                PoolType::Shielded(ShieldedPool::Orchard | ShieldedPool::Ironwood) => {
-                    ua.has_orchard()
+                PoolType::Shielded(ShieldedPool::Orchard) => ua.has_orchard(),
+                PoolType::Shielded(ShieldedPool::Ironwood) => {
+                    ua.has_orchard() || ua.has_hybrid_ironwood()
                 }
             },
         }
@@ -1398,6 +1486,15 @@ mod tests {
                 other => panic!("unknown network {other}"),
             };
             let address = case["address"].as_str().unwrap();
+            // These vectors use a short opaque item at the provisional hybrid code.
+            if !matches!(
+                Typecode::try_from(5u32),
+                Ok(Typecode::Data(DataTypecode::Unknown(_)))
+            ) && (name.ends_with("_and_unknown_receiver") || name == "unknown_receiver_only")
+            {
+                assert!(unified::Address::decode(address).is_err());
+                continue;
+            }
             let (found, _, container) = unified::Address::decode(address)
                 .unwrap_or_else(|e| panic!("{name} ({net:?}): {e}"));
             assert_eq!(found, net, "{name}");
@@ -1626,7 +1723,7 @@ mod tests {
 
     /// The lowest data typecode that neither ZIP 316 nor this crate assigns to a receiver
     /// type. This crate parses 0x04 as `PQ_FORMAT_0_TYPECODE`.
-    const UNASSIGNED_DATA_TYPECODE: u32 = 0x05;
+    const UNASSIGNED_DATA_TYPECODE: u32 = 0x06;
     /// The lowest metadata typecode in the ZIP 316 SHOULD-understand range.
     const SHOULD_UNDERSTAND_METADATA_TYPECODE: u32 = 0xC0;
     /// Payload bytes for the unknown items in the pruning tests.

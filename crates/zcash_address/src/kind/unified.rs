@@ -187,6 +187,9 @@ pub enum DataTypecode {
     /// A post-quantum transparent receiver of output format 0: a scheme byte and a 32-byte
     /// commitment to the script that may spend the output.
     PqTransparent,
+    /// A provisional Ironwood receiver. This code remains opaque in viewing keys.
+    #[cfg(feature = "hybrid-kem")]
+    HybridIronwood,
     /// An unknown data typecode.
     Unknown(u32),
 }
@@ -205,6 +208,12 @@ impl DataTypecode {
     pub fn preference_order(a: &Self, b: &Self) -> cmp::Ordering {
         use DataTypecode::*;
         match (a, b) {
+            #[cfg(feature = "hybrid-kem")]
+            (HybridIronwood, HybridIronwood) => cmp::Ordering::Equal,
+            #[cfg(feature = "hybrid-kem")]
+            (HybridIronwood, _) => cmp::Ordering::Less,
+            #[cfg(feature = "hybrid-kem")]
+            (_, HybridIronwood) => cmp::Ordering::Greater,
             (Orchard, Orchard)
             | (Sapling, Sapling)
             | (PqTransparent, PqTransparent)
@@ -242,6 +251,8 @@ impl From<DataTypecode> for u32 {
             DataTypecode::P2sh => 0x01,
             DataTypecode::Sapling => 0x02,
             DataTypecode::Orchard => 0x03,
+            #[cfg(feature = "hybrid-kem")]
+            DataTypecode::HybridIronwood => hybrid::TYPECODE,
             DataTypecode::PqTransparent => PQ_FORMAT_0_TYPECODE,
             DataTypecode::Unknown(tc) => tc,
         }
@@ -304,6 +315,9 @@ impl Typecode {
     pub const P2SH: Typecode = Typecode::Data(DataTypecode::P2sh);
     /// Sapling data typecode.
     pub const SAPLING: Typecode = Typecode::Data(DataTypecode::Sapling);
+    /// Provisional hybrid Ironwood address item.
+    #[cfg(feature = "hybrid-kem")]
+    pub const HYBRID_IRONWOOD: Typecode = Typecode::Data(DataTypecode::HybridIronwood);
     /// Orchard data typecode.
     pub const ORCHARD: Typecode = Typecode::Data(DataTypecode::Orchard);
 }
@@ -372,7 +386,11 @@ impl TryFrom<u32> for Typecode {
             0x02 => Ok(Typecode::Data(DataTypecode::Sapling)),
             0x03 => Ok(Typecode::Data(DataTypecode::Orchard)),
             PQ_FORMAT_0_TYPECODE => Ok(Typecode::Data(DataTypecode::PqTransparent)),
-            0x05..=0xBF => Ok(Typecode::Data(DataTypecode::Unknown(typecode))),
+            #[cfg(feature = "hybrid-kem")]
+            hybrid::TYPECODE => Ok(Typecode::HYBRID_IRONWOOD),
+            #[cfg(not(feature = "hybrid-kem"))]
+            0x05 => Ok(Typecode::Data(DataTypecode::Unknown(typecode))),
+            0x06..=0xBF => Ok(Typecode::Data(DataTypecode::Unknown(typecode))),
             tc @ METADATA_TYPECODE_MIN..=METADATA_TYPECODE_MAX => {
                 match tc {
                     0xE0 => Ok(Typecode::Metadata(MetadataTypecode::ExpiryHeight)),
@@ -979,6 +997,20 @@ pub(crate) mod private {
                     )));
                 }
 
+                #[cfg(feature = "hybrid-kem")]
+                if Self::IS_ADDRESS && t == Typecode::HYBRID_IRONWOOD {
+                    if revision != Revision::R2 {
+                        return Err(ParseError::NotDefinedInRevision {
+                            typecode: t,
+                            revision,
+                        });
+                    }
+                    if items.len() != 1 {
+                        return Err(ParseError::InvalidEncoding(
+                            "Hybrid Ironwood requires a standalone receiver".into(),
+                        ));
+                    }
+                }
                 let t_code = Some(t.typecode_value());
 
                 match item {
@@ -1636,9 +1668,9 @@ mod tests {
             let decode = |container: &C| {
                 C::decode(&container.encode(&NetworkType::Main)).map(|(_, _, decoded)| decoded)
             };
-            // ZIP 316 defines no item with typecode 0x05, so the item stays opaque. It is
+            // ZIP 316 defines no item with typecode 0x06, so the item stays opaque. It is
             // not transparent, as a Revision 0 container needs.
-            let unknown = opaque(0x05, &[34; 50]);
+            let unknown = opaque(0x06, &[34; 50]);
 
             for revision in [Revision::R0, Revision::R2] {
                 let build = |items: Vec<Uitem<C::Item>>| C::try_from_items(revision, items);
@@ -2007,4 +2039,25 @@ mod tests {
             }
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn hybrid_typecode_is_address_only() {
+    let Typecode::Data(tc) = Typecode::try_from(5u32).unwrap() else {
+        panic!()
+    };
+    assert!(matches!(
+        Fvk::parse(tc, &[1]),
+        Ok(Fvk::Unknown { typecode: 5, .. })
+    ));
+    assert!(matches!(
+        Ivk::parse(tc, &[1]),
+        Ok(Ivk::Unknown { typecode: 5, .. })
+    ));
+    #[cfg(not(feature = "hybrid-kem"))]
+    assert!(matches!(
+        Receiver::parse(tc, &[1]),
+        Ok(Receiver::Unknown { typecode: 5, .. })
+    ));
 }

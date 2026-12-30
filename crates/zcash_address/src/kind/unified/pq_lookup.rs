@@ -323,6 +323,13 @@ mod tests {
             let name = case["name"].as_str().unwrap();
             let net = network(case["network"].as_str().unwrap());
             let address = case["address"].as_str().unwrap();
+            // This fixture uses 0x05 as an opaque companion. Hybrid readers
+            // require that receiver to stand alone and have its full length.
+            #[cfg(feature = "hybrid-kem")]
+            if name.ends_with("_and_unknown_receiver") || name == "unknown_receiver_only" {
+                assert!(Address::decode(address).is_err());
+                continue;
+            }
             let valid = matches!(Address::decode(address), Ok((found, _, _)) if found == net);
             assert_eq!(
                 valid,

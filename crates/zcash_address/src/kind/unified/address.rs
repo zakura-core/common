@@ -11,6 +11,9 @@ use crate::{constants, unified::Revision};
 /// Defined in [ZIP 316](https://zips.z.cash/zip-0316).
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Receiver {
+    /// Ironwood address and ML-KEM-1024 encapsulation key.
+    #[cfg(feature = "hybrid-kem")]
+    HybridIronwood(alloc::boxed::Box<[u8; super::hybrid::RECEIVER_LEN]>),
     Orchard([u8; 43]),
     Sapling([u8; 43]),
     P2pkh([u8; 20]),
@@ -42,6 +45,10 @@ impl SealedItem for Receiver {
             DataTypecode::PqTransparent => addr
                 .try_into()
                 .map(|bytes| Receiver::PqTransparent(PqReceiver::from_bytes(bytes))),
+            #[cfg(feature = "hybrid-kem")]
+            DataTypecode::HybridIronwood => addr
+                .try_into()
+                .map(|raw| Receiver::HybridIronwood(alloc::boxed::Box::new(raw))),
             // Preserve unknown typecodes for forward compatibility.
             DataTypecode::Unknown(tc) => Ok(Receiver::Unknown {
                 typecode: tc,
@@ -58,6 +65,8 @@ impl SealedItem for Receiver {
 
     fn typecode(&self) -> DataTypecode {
         match self {
+            #[cfg(feature = "hybrid-kem")]
+            Receiver::HybridIronwood(_) => DataTypecode::HybridIronwood,
             Receiver::P2pkh(_) => DataTypecode::P2pkh,
             Receiver::P2sh(_) => DataTypecode::P2sh,
             Receiver::Sapling(_) => DataTypecode::Sapling,
@@ -69,6 +78,8 @@ impl SealedItem for Receiver {
 
     fn data(&self) -> &[u8] {
         match self {
+            #[cfg(feature = "hybrid-kem")]
+            Receiver::HybridIronwood(raw) => raw.as_slice(),
             Receiver::P2pkh(data) => data,
             Receiver::P2sh(data) => data,
             Receiver::Sapling(data) => data,
@@ -183,6 +194,8 @@ impl Address {
     /// Returns whether this address has the ability to receive transfers of the given pool type.
     pub fn has_receiver_of_type(&self, pool_type: PoolType) -> bool {
         self.items.iter().any(|item| match item {
+            #[cfg(feature = "hybrid-kem")]
+            Uitem::Data(Receiver::HybridIronwood(_)) => pool_type == PoolType::IRONWOOD,
             Uitem::Data(Receiver::Orchard(_)) => pool_type == PoolType::ORCHARD,
             Uitem::Data(Receiver::Sapling(_)) => pool_type == PoolType::SAPLING,
             Uitem::Data(
@@ -203,12 +216,9 @@ impl Address {
 
     /// Returns whether this address can receive a memo.
     pub fn can_receive_memo(&self) -> bool {
-        self.items.iter().any(|item| {
-            matches!(
-                item,
-                Uitem::Data(Receiver::Sapling(_)) | Uitem::Data(Receiver::Orchard(_))
-            )
-        })
+        self.has_receiver_of_type(PoolType::SAPLING)
+            || self.has_receiver_of_type(PoolType::ORCHARD)
+            || self.has_receiver_of_type(PoolType::IRONWOOD)
     }
 }
 
@@ -339,7 +349,7 @@ pub mod testing {
             Just(DataTypecode::Orchard),
             ((<u32>::from(DataTypecode::Orchard) + 1)..0xC0u32)
                 .prop_filter("the PQ typecode is known", |typecode| {
-                    *typecode != PQ_FORMAT_0_TYPECODE
+                    *typecode != PQ_FORMAT_0_TYPECODE && *typecode != 0x05
                 })
                 .prop_map(DataTypecode::Unknown)
         ]
@@ -381,6 +391,10 @@ pub mod testing {
                         ))
                     })
                     .boxed(),
+                #[cfg(feature = "hybrid-kem")]
+                DataTypecode::HybridIronwood => {
+                    unreachable!("hybrid addresses require a standalone receiver")
+                }
                 DataTypecode::Unknown(typecode) => vec(any::<u8>(), 32..256)
                     .prop_map(move |data| Receiver::Unknown { typecode, data })
                     .boxed(),
@@ -447,10 +461,7 @@ pub mod testing {
         (
             arb_pq_typecode(),
             any::<bool>(),
-            prop::collection::btree_set(
-                ((PQ_FORMAT_0_TYPECODE + 1)..0xC0u32).prop_map(DataTypecode::Unknown),
-                0..3,
-            ),
+            prop::collection::btree_set((0x06u32..0xC0u32).prop_map(DataTypecode::Unknown), 0..3),
             arb_metadata_items(),
         )
             .prop_flat_map(|(pq, with_orchard, unknown, metadata)| {
@@ -817,7 +828,7 @@ mod tests {
         let p2pkh = Receiver::P2pkh([5; 20]);
         let p2sh = Receiver::P2sh([6; 20]);
         let unknown = Receiver::Unknown {
-            typecode: 0x05,
+            typecode: 0x06,
             data: vec![7; 32],
         };
 
@@ -1002,7 +1013,7 @@ mod tests {
 
         // Unassigned codes, the experimental range and the largest typecode a container
         // can hold.
-        for typecode in [0x05, 0x06, 0x7f, 0xbf, 0xfd, 0xfffa, 0xffff, 0x0200_0000] {
+        for typecode in [0x06, 0x7f, 0xbf, 0xfd, 0xfffa, 0xffff, 0x0200_0000] {
             let unknown = Receiver::Unknown {
                 typecode,
                 data: vec![0xab; 40],
@@ -1049,7 +1060,7 @@ mod tests {
         let mut items = data_items(&[
             bonsai.clone(),
             Receiver::Unknown {
-                typecode: 0x05,
+                typecode: 0x06,
                 data: vec![0xab; 40],
             },
         ]);
@@ -1082,7 +1093,8 @@ mod tests {
 
     #[test]
     fn a_pq_receiver_is_a_scheme_byte_and_a_commitment() {
-        // One PQ typecode is defined, so the next code up is still an unknown receiver.
+        // The next code is opaque without hybrid delivery.
+        #[cfg(not(feature = "hybrid-kem"))]
         assert_eq!(
             Typecode::try_from(0x05).unwrap(),
             Typecode::Data(DataTypecode::Unknown(0x05))

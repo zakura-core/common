@@ -1,6 +1,6 @@
 //! Opt-in ZIP 316 codec for hybrid Ironwood delivery from the hybrid-kem feature.
 //!
-//! Ordinary UA readers keep this item opaque. A hybrid sender accepts only a
+//! Readers without the feature keep this item opaque. A hybrid sender accepts only a
 //! single receiver, so there is no fallback to ordinary delivery. Callers must
 //! validate the Ironwood address and ML-KEM key before using the receiver.
 
@@ -15,12 +15,8 @@ pub const RECEIVER_LEN: usize = 43 + 1568;
 
 /// Encode a hybrid-only Revision 2 UA.
 pub fn encode(network: NetworkType, receiver: &[u8; RECEIVER_LEN]) -> String {
-    let item = Receiver::Unknown {
-        typecode: TYPECODE,
-        data: receiver.to_vec(),
-    };
-    // The generic encoder cannot infer that an opaque receiver is shielded.
-    Address::from_decoded_r2_items(R2AddressPrefix::ShieldedOnly, vec![Uitem::Data(item)])
+    let item = Receiver::HybridIronwood(alloc::boxed::Box::new(*receiver));
+    Address::try_from_items(Revision::R2, vec![Uitem::Data(item)])
         .expect("one fixed-length shielded receiver is a valid Revision 2 UA")
         .encode(&network)
 }
@@ -36,12 +32,7 @@ pub fn decode(network: NetworkType, text: &str) -> Option<[u8; RECEIVER_LEN]> {
         return None;
     }
     match address.items_as_parsed() {
-        [
-            Uitem::Data(Receiver::Unknown {
-                typecode: TYPECODE,
-                data,
-            }),
-        ] => data.as_slice().try_into().ok(),
+        [Uitem::Data(Receiver::HybridIronwood(data))] => Some(**data),
         _ => None,
     }
 }
@@ -61,7 +52,7 @@ mod tests {
             let (_, _, ua) = Address::decode(&text).unwrap();
             assert!(matches!(
                 ua.items_as_parsed(),
-                [Uitem::Data(Receiver::Unknown { typecode: 0x05, .. })]
+                [Uitem::Data(Receiver::HybridIronwood(_))]
             ));
             assert_eq!(decode(network, &text.to_uppercase()), Some(raw));
         }
@@ -78,18 +69,23 @@ mod tests {
             })
         };
         let hybrid = item(TYPECODE, RECEIVER_LEN);
-        for items in [
+        let other = Address::from_decoded_r2_items(
+            R2AddressPrefix::ShieldedOnly,
             vec![item(TYPECODE + 1, RECEIVER_LEN)],
+        )
+        .unwrap();
+        assert_eq!(decode(Test, &other.encode(&Test)), None);
+        for items in [
             vec![item(TYPECODE, RECEIVER_LEN - 1)],
             vec![item(TYPECODE, RECEIVER_LEN + 1)],
             vec![Uitem::Data(Receiver::Orchard([0; 43])), hybrid.clone()],
         ] {
-            let ua = Address::from_decoded_r2_items(R2AddressPrefix::ShieldedOnly, items).unwrap();
-            assert_eq!(decode(Test, &ua.encode(&Test)), None);
+            assert!(Address::try_from_items(Revision::R2, items).is_err());
         }
-        for revision in [Revision::R0, Revision::R2] {
-            let ua = Address::try_from_items(revision, vec![hybrid.clone()]).unwrap();
-            assert_eq!(decode(Test, &ua.encode(&Test)), None);
-        }
+        assert!(Address::try_from_items(Revision::R0, vec![hybrid.clone()]).is_err());
+        assert!(
+            Address::from_decoded_r2_items(R2AddressPrefix::TransparentIncluding, vec![hybrid])
+                .is_err()
+        );
     }
 }
