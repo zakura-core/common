@@ -10,6 +10,9 @@ fn discovery_hash(parts: &[&[u8]]) -> [u8; 32] {
 
 /// The length of a tag, which ends each payload.
 pub const TAG_LEN: usize = 32;
+const _: () = assert!(
+    kemeleon::COMPACT_LEN + TAG_LEN == orchard::bundle::opaque_payloads::OPAQUE_PAYLOAD_LEN
+);
 /// The part of a tag that a wallet looks up. In a tag with a counter, the rest binds it to its
 /// output.
 const LOOKUP_LEN: usize = 16;
@@ -18,12 +21,12 @@ const LOOKUP_LEN: usize = 16;
 pub type Tag = [u8; TAG_LEN];
 pub type Lookup = [u8; LOOKUP_LEN];
 
-/// The tag in `payload`, which a server can send in place of all of it.
+/// The discovery tag at the end of a hybrid payload.
 pub fn tag(payload: &OpaquePayload) -> Tag {
     split(payload).1
 }
 
-pub fn split(payload: &OpaquePayload) -> (&[u8; kemeleon::ENCODED_LEN], Tag) {
+pub fn split(payload: &OpaquePayload) -> (&[u8; kemeleon::COMPACT_LEN], Tag) {
     let (encoded, tag) = (payload.as_bytes().split_first_chunk()).expect("a payload is longer");
     (encoded, tag.try_into().expect("a tag is the rest"))
 }

@@ -8,25 +8,22 @@ reduces the share of time spent decoding.
 ## Which codec runs
 
 With `hybrid-delivery`, [note delivery](../crates/zcash_keys/src/hybrid/delivery/encryption.rs)
-uses `encode_standard` and `decode_standard`. They keep the 1,920-byte encoding
+uses `encode_compact` and `decode_compact`. The payload holds a 1,658-byte encoding
 and the 32-byte tag. The [original implementation](../crates/zcash_keys/src/hybrid/delivery/kemeleon/benchmark/baseline.rs)
 compiles only for tests. Both new codecs use the same [radix conversion](../crates/zcash_keys/src/hybrid/delivery/kemeleon/radix.rs).
 The [checked-in tables](../crates/zcash_keys/src/hybrid/delivery/kemeleon/radix/tables.rs) store
 powers, rounding offsets and reciprocals. A test recomputes every value with
 `num-bigint` and checks each 64-bit word. Only tests need this dependency.
 
-The [core APIs](../crates/zcash_keys/src/hybrid/delivery/kemeleon.rs) also expose `encode_compact`
-and `decode_compact`. Compact uses 1,658 bytes. On rejection, discard the
-ciphertext and shared secret and encapsulate again. Only the benchmark pads
-compact to fit the current delivery path. A shorter wire format would save
-262 bytes per tagged output (13.4%).
+A rejected compact encoding requires fresh encapsulation. The wallet discards
+both the ciphertext and shared secret and makes up to 64 attempts per output.
 
 Both formats are variable-time experiments following
 [Kemeleon draft 02, sections 4.3 and 5.1](https://www.ietf.org/archive/id/draft-irtf-cfrg-kemeleon-02.html#section-5.1).
 The caller must know which format to decode. Every fixed-length input decodes,
 including random filler. Successful decoding alone does not authenticate a note.
 
-## Results
+## Historical results
 
 Rust 1.97.1, release mode. Times are microseconds. Each speedup divides the
 original median by the corresponding optimized median.
@@ -57,13 +54,16 @@ for original, 195.36 µs for standard and 235.05 µs for compact.
 
 ## Reproduction
 
-Run from the workspace root with the pinned toolchain.
+Run at [the original benchmark revision](https://github.com/zakura-core/common/commit/ab263d4b)
+with the pinned toolchain to reproduce the three-way comparison. At that
+revision the benchmark padded compact encodings to the old payload length.
+The current benchmark measures only the unpadded compact delivery path.
 
 ```sh
 cargo test --locked --release -p zakura-keys --features hybrid-delivery --lib kemeleon::benchmark:: -- --include-ignored --test-threads 1 --nocapture
 ```
 
-The [harness](../crates/zcash_keys/src/hybrid/delivery/kemeleon/benchmark/delivery.rs) rotates the
+The [harness](../crates/zcash_keys/src/hybrid/delivery/kemeleon/benchmark/delivery.rs) at that revision rotated the
 three cases through each position over three rounds. Per case and round it
 discards eight warmups, measures 400 outputs and uses the first 50 for each
 miss window. That gives 1,200 outputs and 150 misses per window per case.

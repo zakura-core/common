@@ -31,7 +31,7 @@ pub const FEE: Id = (5, 0);
 pub const ENC: usize = 580;
 pub const OUT: usize = 80;
 /// The length of an output's opaque payload.
-pub const PAYLOAD: usize = 1_952;
+pub const PAYLOAD: usize = 1_690;
 /// The inputs of one Orchard proof.
 pub const ORCHARD_INPUTS: usize = 10;
 

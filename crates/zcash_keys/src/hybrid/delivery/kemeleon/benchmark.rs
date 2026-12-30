@@ -6,36 +6,11 @@ use super::{
 use alloc::vec::Vec;
 use baseline::pack;
 use num_bigint::BigUint;
-use rand::{CryptoRng, RngExt, SeedableRng};
+use rand::{RngExt, SeedableRng};
 use rand_chacha::ChaCha12Rng;
 
 mod baseline;
 mod delivery;
-
-#[derive(Clone, Copy, Debug)]
-enum Format {
-    Baseline,
-    Standard,
-    Compact,
-}
-
-impl Format {
-    fn decode(self, b: &[u8; ENCODED_LEN]) -> [u8; RAW_LEN] {
-        match self {
-            Self::Baseline => baseline::decode(b),
-            Self::Standard => decode_standard(b),
-            Self::Compact => decode_compact(b.first_chunk().unwrap()),
-        }
-    }
-
-    fn attempt(self, ct: &[u8; RAW_LEN], rng: &mut impl CryptoRng) -> Option<Vec<u8>> {
-        match self {
-            Self::Baseline => Some(baseline::encode(ct, rng)),
-            Self::Standard => Some(encode_standard(ct, rng).to_vec()),
-            Self::Compact => encode_compact(ct, rng).map(Vec::from),
-        }
-    }
-}
 
 // Independent exact-integer reference for the compact radix conversion.
 fn reference(bytes: &[u8; COMPACT_LEN]) -> Vec<u8> {
@@ -68,9 +43,9 @@ fn compare_codecs() {
             b.fill(if i == 0 { 0 } else { 255 });
         }
         let raw = baseline::decode(&b);
-        assert_eq!(Format::Standard.decode(&b), raw);
+        assert_eq!(decode_standard(&b), raw);
         assert_eq!(
-            Format::Compact.decode(&b).as_slice(),
+            decode_compact(b.first_chunk().unwrap()).as_slice(),
             reference(b.first_chunk().unwrap())
         );
         let mut other = rng.clone();
@@ -98,7 +73,7 @@ fn compact_carry_boundaries() {
             let mut b = [0; ENCODED_LEN];
             b[COMPACT_VECTOR_LEN - bytes.len()..COMPACT_VECTOR_LEN].copy_from_slice(&bytes);
             assert_eq!(
-                Format::Compact.decode(&b).as_slice(),
+                decode_compact(b.first_chunk().unwrap()).as_slice(),
                 reference(b.first_chunk().unwrap())
             );
         }

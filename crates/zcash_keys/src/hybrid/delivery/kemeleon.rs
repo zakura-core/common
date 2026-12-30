@@ -3,7 +3,7 @@
 //! This follows sections 4.1 and 4.3 of draft-irtf-cfrg-kemeleon-02. The draft gives no byte
 //! order for the integers of section 4.1, so this takes the big-endian order of its section 5.1.
 //! Both formats take variable time and are for interoperability experiments only.
-//! Delivery uses standard. Compact (section 5.1) requires a distinct payload length
+//! Delivery uses compact (section 5.1), which requires a distinct payload length
 //! and a fresh encapsulation on rejection. Never infer the format from the bytes.
 //!
 //! Use fresh randomness for each encoding. Keep the randomness and its seed secret
