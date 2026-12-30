@@ -22,9 +22,12 @@ uses no `sorry` and no axiom beyond `propext`, `Classical.choice` and
 | `Fold15Switch.lean` | The switch to the second tree after the last fold: two pin points make the second level's candidate unique, 35 distinct query rows catch a candidate below the raised agreement, and the batch weights catch one that fails an equation. The second level starts doomed except on `2^-206 + 2^-129 + 1/q` of the tapes (`switchAfterLastFold`). No union over the second level's list is paid on the query term. |
 | `OracleRounds.lean` | Independent of the rest (`Std` only). An adversary that asks a lazily sampled oracle adaptively, as a decision tree: the tapes on which some asked point gets an error are bounded by the sum of the error fractions of the points first asked (`oracleCost`), by `T` times the largest (`oracleMax`), and for work-gated attempts whose work word and challenge may be asked in either order (`sidedMax`). |
 | `Fold15Oracle.lean` | `OracleRounds` applied to a first-level fold: each of its three messages is an oracle point with the fraction `Fold15Rounds` proves, so an adversary with `T` asks wins a doomed fold on at most `T / q` of the tapes (`foldOracleSound`), and the same for any histories of the four folds under one `T` (`levelOracleMax`). |
+| `Fold15List2.lean` | Johnson's bound with its constants as variables, by a tangent or a secant (`johnsonP`; the first level's bound is an instance). The second level's list has at most 455 members at the fixture and 454 at the key, also with agreement counted on defined rows, so the switch needs no hypothesis on the list (`switchWithList`). |
+| `Fold15Init.lean` | The two binding evaluations of a commitment fix one message: two near messages with the same values are equal outside `2^-196` of the point pairs. A false claim about that message gives the doomed state the level starts from, so from a commitment and a false claim through the first level's folds the error is `2^-196 + 1/q + 4 (2^-250 + 2/q)` (`openingFromClaim`). |
+| `Fold15Masked.lean` | `Fold15Rounds`, `Fold15Chain` and the switch again for a commitment that fixes only some rows: the same bounds with agreement counted on defined rows, the set of defined rows one parameter of the level, and `Extracts` used only where rows are opened (`mOpeningLevel`, `mSwitchAfterLastFold`). |
+| `Fold15Opening.lean` | Every verifier message from the initial batch to the switch's batch as an oracle point. An adversary with `T` asks reaches a second level that does not start doomed on at most `T / 2^128` of the tapes (`openingSound128`), and each first-asked point is charged its own fraction (`openingCost`). |
 
-Every file but `Fold15.lean`, `Fold15Key.lean` and `OracleRounds.lean`
-imports `Fold15` and names two of its constants as literals: 7175, the
+The files that import `Fold15` name two of its constants as literals: 7175, the
 bound on the successful challenges, and 6384, the lane degree. `check.sh`
 checks them against both sizes, with the two literals replaced for the key.
 
@@ -48,26 +51,26 @@ checks them against both sizes, with the two literals replaced for the key.
   the prover with a reference of this model, including the pairing of
   adjacent coefficients and lanes that `nextDoomed` uses. That is testing,
   not proof.
-- **The second level's list.** `Fold15Switch.lean` takes a list of at most
-  2^9 messages fixed before the pins; its Johnson bound (455 at the
-  fixture, 454 at the key, by the Rust's formula) is not proved here.
+- **The binding rows and the second code.** That the Rust's binding rows
+  are the sixteen-lane interleaved map of `Fold15Init`, and its second
+  code the map of `Fold15List2`, is read from the code. The model tests
+  cover the first level's maps, not these two.
 
 ## What is outside
 
-- One theorem from a false statement to rejection. The pieces are: the
-  first level in the interactive model (`openingLevel`), the first level's
-  folds under an adaptive oracle (`levelOracleMax`), and the switch in the
-  interactive model (`switchAfterLastFold`). The initial batch and the
-  switch are not yet stated as oracle points, and what a false opening
-  claim implies about `InitDoomed` is not shown.
-- The switch for a commitment that fixes only some rows: the masked link
-  is proved (`erasedLink`), a masked state after the last fold is not.
+- One statement joining these: `Fold15Init` (false claim to the first
+  state) is not yet in front of `Fold15Opening`, whose theorems start from
+  the doomed first state, and `Fold15Opening` is for a commitment that
+  fixes every row. The masked level and masked switch are two theorems,
+  not under the oracle, and take the second level's list as a hypothesis
+  that `Fold15List2.maskedList2Cap` proves separately.
 - The second level's own folds, queries and final check, which the raise
   does not change.
+- How the outer protocol's earlier reductions use the committed message.
 - Any size but the two above. The 2×2 payment key (2^18 rows, lane degree
   3,984) is refused by the generator: its last fold draws five DEEP samples
-  where these files argue six, and its list bound needs a secant where
-  `tangent` uses a tangent at an integer.
+  where these files argue six. Its list bound needs a secant, which
+  `Fold15List2.johnsonP` now supports.
 
 The policy's fold work covers the successful challenges plus `2 L`, two
 roots of the round polynomial for each list member. In this model those
