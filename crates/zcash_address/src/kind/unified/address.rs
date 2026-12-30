@@ -11,9 +11,9 @@ use crate::{constants, unified::Revision};
 /// Defined in [ZIP 316](https://zips.z.cash/zip-0316).
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Receiver {
-    /// Ironwood address, delivery scheme byte and inline ML-KEM-1024 public key.
+    /// Ironwood address, delivery scheme byte and scheme-specific data.
     #[cfg(feature = "hybrid-kem")]
-    HybridIronwood(alloc::boxed::Box<[u8; super::hybrid::RECEIVER_LEN]>),
+    PQHybridIronwood(super::hybrid::PQHybridIronwood),
     Orchard([u8; 43]),
     Sapling([u8; 43]),
     P2pkh([u8; 20]),
@@ -46,9 +46,10 @@ impl SealedItem for Receiver {
                 .try_into()
                 .map(|bytes| Receiver::PqTransparent(PqReceiver::from_bytes(bytes))),
             #[cfg(feature = "hybrid-kem")]
-            DataTypecode::HybridIronwood => addr
-                .try_into()
-                .map(|raw| Receiver::HybridIronwood(alloc::boxed::Box::new(raw))),
+            DataTypecode::PQHybridIronwood => {
+                return super::hybrid::PQHybridIronwood::from_bytes(addr)
+                    .map(Receiver::PQHybridIronwood);
+            }
             // Preserve unknown typecodes for forward compatibility.
             DataTypecode::Unknown(tc) => Ok(Receiver::Unknown {
                 typecode: tc,
@@ -66,7 +67,7 @@ impl SealedItem for Receiver {
     fn typecode(&self) -> DataTypecode {
         match self {
             #[cfg(feature = "hybrid-kem")]
-            Receiver::HybridIronwood(_) => DataTypecode::HybridIronwood,
+            Receiver::PQHybridIronwood(_) => DataTypecode::PQHybridIronwood,
             Receiver::P2pkh(_) => DataTypecode::P2pkh,
             Receiver::P2sh(_) => DataTypecode::P2sh,
             Receiver::Sapling(_) => DataTypecode::Sapling,
@@ -79,7 +80,7 @@ impl SealedItem for Receiver {
     fn data(&self) -> &[u8] {
         match self {
             #[cfg(feature = "hybrid-kem")]
-            Receiver::HybridIronwood(raw) => raw.as_slice(),
+            Receiver::PQHybridIronwood(raw) => raw.as_bytes(),
             Receiver::P2pkh(data) => data,
             Receiver::P2sh(data) => data,
             Receiver::Sapling(data) => data,
@@ -195,7 +196,9 @@ impl Address {
     pub fn has_receiver_of_type(&self, pool_type: PoolType) -> bool {
         self.items.iter().any(|item| match item {
             #[cfg(feature = "hybrid-kem")]
-            Uitem::Data(Receiver::HybridIronwood(_)) => pool_type == PoolType::IRONWOOD,
+            Uitem::Data(Receiver::PQHybridIronwood(r)) => {
+                pool_type == PoolType::IRONWOOD && r.inline_bytes().is_some()
+            }
             Uitem::Data(Receiver::Orchard(_)) => pool_type == PoolType::ORCHARD,
             Uitem::Data(Receiver::Sapling(_)) => pool_type == PoolType::SAPLING,
             Uitem::Data(
@@ -392,7 +395,7 @@ pub mod testing {
                     })
                     .boxed(),
                 #[cfg(feature = "hybrid-kem")]
-                DataTypecode::HybridIronwood => {
+                DataTypecode::PQHybridIronwood => {
                     unreachable!("hybrid addresses require a standalone receiver")
                 }
                 DataTypecode::Unknown(typecode) => vec(any::<u8>(), 32..256)

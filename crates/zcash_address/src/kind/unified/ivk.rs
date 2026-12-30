@@ -104,7 +104,7 @@ impl SealedItem for Ivk {
             DataTypecode::Sapling => data.try_into().map(Ivk::Sapling),
             DataTypecode::Orchard => data.try_into().map(Ivk::Orchard),
             #[cfg(feature = "hybrid-kem")]
-            DataTypecode::HybridIronwood => Ok(Ivk::Unknown {
+            DataTypecode::PQHybridIronwood => Ok(Ivk::Unknown {
                 typecode: u32::from(typecode),
                 data,
             }),

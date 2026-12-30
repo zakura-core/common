@@ -5,7 +5,7 @@
 //! validate the Ironwood address and ML-KEM key before using the receiver.
 
 use super::{Address, Container, Encoding, R2AddressPrefix, Receiver, Revision, Uitem};
-use alloc::{string::String, vec};
+use alloc::{boxed::Box, string::String, vec};
 use zcash_protocol::consensus::NetworkType;
 
 /// Provisional receiver typecode, unsuitable for permanent addresses.
@@ -19,6 +19,80 @@ pub const DATA_OFFSET: usize = SCHEME_OFFSET + 1;
 /// Receiver length for the inline scheme.
 pub const RECEIVER_LEN: usize = DATA_OFFSET + 1568;
 
+/// Delivery scheme within the PQHybridIronwood receiver family.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum HybridScheme {
+    /// The full ML-KEM-1024 encapsulation key follows the scheme byte.
+    InlineMlKem1024,
+    /// The data after this byte is opaque and cannot be used for payment.
+    Unknown(u8),
+}
+
+impl HybridScheme {
+    /// Interpret a wire identifier without assigning meaning to new schemes.
+    pub const fn from_byte(byte: u8) -> Self {
+        match byte {
+            INLINE_ML_KEM_1024 => Self::InlineMlKem1024,
+            other => Self::Unknown(other),
+        }
+    }
+
+    /// The original scheme byte.
+    pub const fn byte(self) -> u8 {
+        match self {
+            Self::InlineMlKem1024 => INLINE_ML_KEM_1024,
+            Self::Unknown(byte) => byte,
+        }
+    }
+}
+
+/// A structurally valid receiver. Key validation belongs to the wallet.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct PQHybridIronwood(Box<[u8]>);
+
+impl PQHybridIronwood {
+    /// Require the shared Ironwood address and scheme byte. Only known
+    /// schemes impose a length on the remaining data.
+    pub fn from_bytes(raw: &[u8]) -> Result<Self, super::ParseError> {
+        match raw.get(SCHEME_OFFSET).copied() {
+            None => Err(super::ParseError::InvalidEncoding(
+                "Missing PQHybridIronwood scheme".into(),
+            )),
+            Some(INLINE_ML_KEM_1024) if raw.len() != RECEIVER_LEN => {
+                Err(super::ParseError::InvalidEncoding(
+                    "Invalid inline ML-KEM-1024 receiver length".into(),
+                ))
+            }
+            _ => Ok(Self(raw.into())),
+        }
+    }
+
+    /// The full receiver, including any unrecognized scheme data.
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.0
+    }
+
+    /// How to interpret the data after the Ironwood address.
+    pub fn scheme(&self) -> HybridScheme {
+        HybridScheme::from_byte(self.0[SCHEME_OFFSET])
+    }
+
+    /// Expose inline bytes only for the supported scheme, even if another
+    /// scheme happens to have the same length.
+    pub fn inline_bytes(&self) -> Option<&[u8; RECEIVER_LEN]> {
+        match self.scheme() {
+            HybridScheme::InlineMlKem1024 => self.as_bytes().try_into().ok(),
+            HybridScheme::Unknown(_) => None,
+        }
+    }
+}
+
+impl From<[u8; RECEIVER_LEN]> for PQHybridIronwood {
+    fn from(raw: [u8; RECEIVER_LEN]) -> Self {
+        Self(Box::new(raw))
+    }
+}
+
 /// Assemble an inline receiver without validating the two public keys.
 pub fn inline(ironwood: &[u8; SCHEME_OFFSET], ek: &[u8; 1568]) -> [u8; RECEIVER_LEN] {
     let mut raw = [0; RECEIVER_LEN];
@@ -29,17 +103,14 @@ pub fn inline(ironwood: &[u8; SCHEME_OFFSET], ek: &[u8; 1568]) -> [u8; RECEIVER_
 }
 
 /// Encode a hybrid-only Revision 2 UA.
-pub fn encode(
-    network: NetworkType,
-    receiver: &[u8; RECEIVER_LEN],
-) -> Result<String, super::ParseError> {
-    let item = Receiver::HybridIronwood(alloc::boxed::Box::new(*receiver));
+pub fn encode(network: NetworkType, receiver: &[u8]) -> Result<String, super::ParseError> {
+    let item = Receiver::PQHybridIronwood(PQHybridIronwood::from_bytes(receiver)?);
     Address::try_from_items(Revision::R2, vec![Uitem::Data(item)]).map(|ua| ua.encode(&network))
 }
 
 /// Extract one hybrid receiver for the requested network. Reject other
 /// revisions, prefixes, metadata and companion receivers.
-pub fn decode(network: NetworkType, text: &str) -> Option<[u8; RECEIVER_LEN]> {
+pub fn decode(network: NetworkType, text: &str) -> Option<PQHybridIronwood> {
     let (actual, revision, address) = Address::decode(text).ok()?;
     if actual != network
         || revision != Revision::R2
@@ -48,7 +119,7 @@ pub fn decode(network: NetworkType, text: &str) -> Option<[u8; RECEIVER_LEN]> {
         return None;
     }
     match address.items_as_parsed() {
-        [Uitem::Data(Receiver::HybridIronwood(data))] => Some(**data),
+        [Uitem::Data(Receiver::PQHybridIronwood(data))] => Some(data.clone()),
         _ => None,
     }
 }
@@ -66,25 +137,39 @@ mod tests {
         for (network, prefix) in [(Main, "zu1"), (Test, "zutest1"), (Regtest, "zuregtest1")] {
             let text = encode(network, &raw).unwrap();
             assert!(text.starts_with(prefix));
-            assert_eq!(decode(network, &text), Some(raw));
+            assert_eq!(decode(network, &text), Some(raw.into()));
             let (_, _, ua) = Address::decode(&text).unwrap();
             assert!(matches!(
                 ua.items_as_parsed(),
-                [Uitem::Data(Receiver::HybridIronwood(_))]
+                [Uitem::Data(Receiver::PQHybridIronwood(_))]
             ));
-            assert_eq!(decode(network, &text.to_uppercase()), Some(raw));
+            assert_eq!(decode(network, &text.to_uppercase()), Some(raw.into()));
         }
         assert_eq!(decode(Test, &encode(Main, &raw).unwrap()), None);
         assert_eq!(decode(Regtest, &encode(Test, &raw).unwrap()), None);
     }
 
     #[test]
-    fn reject_other_typecodes_lengths_prefixes_and_companions() {
-        let mut unsupported = inline(&[0; 43], &[0; 1568]);
-        for scheme in [1, 2, 255] {
-            unsupported[SCHEME_OFFSET] = scheme;
-            assert!(encode(Test, &unsupported).is_err());
+    fn unknown_schemes_round_trip_but_cannot_receive() {
+        for (scheme, len) in [(1, DATA_OFFSET), (2, DATA_OFFSET + 32), (255, RECEIVER_LEN)] {
+            let mut raw = vec![7; len];
+            raw[SCHEME_OFFSET] = scheme;
+            let text = encode(Test, &raw).unwrap();
+            let receiver = decode(Test, &text).unwrap();
+            assert_eq!(receiver.scheme(), HybridScheme::Unknown(scheme));
+            assert_eq!(receiver.scheme().byte(), scheme);
+            assert_eq!(receiver.as_bytes(), raw.as_slice());
+            assert!(receiver.inline_bytes().is_none());
+            let (_, _, ua) = Address::decode(&text).unwrap();
+            assert!(!ua.has_receiver_of_type(zcash_protocol::PoolType::IRONWOOD));
+            assert!(!ua.can_receive_memo());
+            assert_eq!(ua.encode(&Test), text);
         }
+    }
+
+    #[test]
+    fn reject_other_typecodes_lengths_prefixes_and_companions() {
+        assert!(encode(Test, &[0; SCHEME_OFFSET]).is_err());
         let item = |typecode, len| {
             Uitem::Data(Receiver::Unknown {
                 typecode,

@@ -20,18 +20,18 @@ pub type AddressIndex = (Scope, u32);
 
 /// What a sender needs to pay a wallet: an Ironwood address and an ML-KEM-1024 public key.
 #[derive(Clone, PartialEq, Eq)]
-pub struct HybridReceiver {
+pub struct PQHybridIronwood {
     ironwood: orchard::Address,
     ek: [u8; EK_LEN],
 }
 
-impl fmt::Debug for HybridReceiver {
+impl fmt::Debug for PQHybridIronwood {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("HybridReceiver(..)")
+        f.write_str("PQHybridIronwood(..)")
     }
 }
 
-impl HybridReceiver {
+impl PQHybridIronwood {
     /// The ML-KEM-1024 public key for delivery.
     pub fn encapsulation_key(&self) -> &[u8; EK_LEN] {
         &self.ek
@@ -80,9 +80,9 @@ impl HybridViewingKey {
     }
 
     /// Derives the receiver and matching key pair together for scanning.
-    pub fn derive(&self, at: AddressIndex) -> (HybridReceiver, MlKem1024KeyPair) {
+    pub fn derive(&self, at: AddressIndex) -> (PQHybridIronwood, MlKem1024KeyPair) {
         let pair = self.kem(at);
-        let receiver = HybridReceiver {
+        let receiver = PQHybridIronwood {
             ironwood: self.payment.address_at(at.1, at.0),
             ek: *pair.pk(),
         };
@@ -90,7 +90,7 @@ impl HybridViewingKey {
     }
 
     /// Derives the receiver at a scope and index.
-    pub fn receiver_at(&self, at: AddressIndex) -> HybridReceiver {
+    pub fn receiver_at(&self, at: AddressIndex) -> PQHybridIronwood {
         self.derive(at).0
     }
 
@@ -143,7 +143,7 @@ mod tests {
         let key = HybridViewingKey::new(FullViewingKey::from(&sk));
         let r = key.receiver_at((Scope::External, 1));
         assert_ne!(r, key.receiver_at((Scope::Internal, 1)));
-        let ua = UnifiedAddress::from_hybrid_ironwood_receiver(r.clone());
+        let ua = UnifiedAddress::from_pq_hybrid_ironwood_receiver(r.clone());
         let text = ua.encode(&MAIN_NETWORK);
         assert_eq!(
             text,
@@ -152,8 +152,8 @@ mod tests {
         assert!(UnifiedAddress::decode(&TEST_NETWORK, &text).is_err());
         assert_eq!(UnifiedAddress::decode(&MAIN_NETWORK, &text).unwrap(), ua);
         assert!(ua.orchard().is_none());
-        assert_eq!(ua.hybrid_ironwood(), Some(&r));
-        assert_eq!(ua.receiver_types(), [Typecode::HYBRID_IRONWOOD]);
+        assert_eq!(ua.pq_hybrid_ironwood(), Some(&r));
+        assert_eq!(ua.receiver_types(), [Typecode::PQ_HYBRID_IRONWOOD]);
         assert!(ua.encode_revision(&MAIN_NETWORK, Revision::R0).is_err());
         assert!(ua.prune_retaining(&[Typecode::ORCHARD]).unwrap().is_none());
         assert_eq!(
@@ -165,7 +165,20 @@ mod tests {
         );
         let mut unknown = r.to_bytes();
         unknown[43] = 1;
-        assert!(HybridReceiver::from_bytes(&unknown).is_none());
+        assert!(PQHybridIronwood::from_bytes(&unknown).is_none());
+        for raw in [&unknown[..], &unknown[..76]] {
+            let text = hybrid::encode(NetworkType::Main, raw).unwrap();
+            let parsed = UnifiedAddress::decode(&MAIN_NETWORK, &text).unwrap();
+            assert_eq!(parsed.encode(&MAIN_NETWORK), text);
+            assert_eq!(parsed.unknown(), &[(hybrid::TYPECODE, raw.to_vec())]);
+            assert!(parsed.pq_hybrid_ironwood().is_none());
+            assert!(parsed.orchard().is_none());
+            assert!(parsed.as_understood_receivers().is_empty());
+            assert_eq!(
+                parsed.prune_retaining(&parsed.receiver_types()).unwrap(),
+                Some(parsed)
+            );
+        }
         for range in [0..43, 44..ADDRESS_LEN] {
             let mut bytes = r.to_bytes();
             bytes[range].fill(255);

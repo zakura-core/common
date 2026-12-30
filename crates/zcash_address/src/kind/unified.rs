@@ -189,7 +189,7 @@ pub enum DataTypecode {
     PqTransparent,
     /// A provisional Ironwood receiver. This code remains opaque in viewing keys.
     #[cfg(feature = "hybrid-kem")]
-    HybridIronwood,
+    PQHybridIronwood,
     /// An unknown data typecode.
     Unknown(u32),
 }
@@ -209,11 +209,11 @@ impl DataTypecode {
         use DataTypecode::*;
         match (a, b) {
             #[cfg(feature = "hybrid-kem")]
-            (HybridIronwood, HybridIronwood) => cmp::Ordering::Equal,
+            (PQHybridIronwood, PQHybridIronwood) => cmp::Ordering::Equal,
             #[cfg(feature = "hybrid-kem")]
-            (HybridIronwood, _) => cmp::Ordering::Less,
+            (PQHybridIronwood, _) => cmp::Ordering::Less,
             #[cfg(feature = "hybrid-kem")]
-            (_, HybridIronwood) => cmp::Ordering::Greater,
+            (_, PQHybridIronwood) => cmp::Ordering::Greater,
             (Orchard, Orchard)
             | (Sapling, Sapling)
             | (PqTransparent, PqTransparent)
@@ -252,7 +252,7 @@ impl From<DataTypecode> for u32 {
             DataTypecode::Sapling => 0x02,
             DataTypecode::Orchard => 0x03,
             #[cfg(feature = "hybrid-kem")]
-            DataTypecode::HybridIronwood => hybrid::TYPECODE,
+            DataTypecode::PQHybridIronwood => hybrid::TYPECODE,
             DataTypecode::PqTransparent => PQ_FORMAT_0_TYPECODE,
             DataTypecode::Unknown(tc) => tc,
         }
@@ -317,7 +317,7 @@ impl Typecode {
     pub const SAPLING: Typecode = Typecode::Data(DataTypecode::Sapling);
     /// Provisional hybrid Ironwood address item.
     #[cfg(feature = "hybrid-kem")]
-    pub const HYBRID_IRONWOOD: Typecode = Typecode::Data(DataTypecode::HybridIronwood);
+    pub const PQ_HYBRID_IRONWOOD: Typecode = Typecode::Data(DataTypecode::PQHybridIronwood);
     /// Orchard data typecode.
     pub const ORCHARD: Typecode = Typecode::Data(DataTypecode::Orchard);
 }
@@ -387,7 +387,7 @@ impl TryFrom<u32> for Typecode {
             0x03 => Ok(Typecode::Data(DataTypecode::Orchard)),
             PQ_FORMAT_0_TYPECODE => Ok(Typecode::Data(DataTypecode::PqTransparent)),
             #[cfg(feature = "hybrid-kem")]
-            hybrid::TYPECODE => Ok(Typecode::HYBRID_IRONWOOD),
+            hybrid::TYPECODE => Ok(Typecode::PQ_HYBRID_IRONWOOD),
             #[cfg(not(feature = "hybrid-kem"))]
             0x05 => Ok(Typecode::Data(DataTypecode::Unknown(typecode))),
             0x06..=0xBF => Ok(Typecode::Data(DataTypecode::Unknown(typecode))),
@@ -998,21 +998,12 @@ pub(crate) mod private {
                 }
 
                 #[cfg(feature = "hybrid-kem")]
-                if Self::IS_ADDRESS && t == Typecode::HYBRID_IRONWOOD {
+                if Self::IS_ADDRESS && t == Typecode::PQ_HYBRID_IRONWOOD {
                     if revision != Revision::R2 {
                         return Err(ParseError::NotDefinedInRevision {
                             typecode: t,
                             revision,
                         });
-                    }
-                    if let Uitem::Data(d) = item {
-                        if d.data().get(super::hybrid::SCHEME_OFFSET)
-                            != Some(&super::hybrid::INLINE_ML_KEM_1024)
-                        {
-                            return Err(ParseError::InvalidEncoding(
-                                "Unsupported hybrid Ironwood scheme".into(),
-                            ));
-                        }
                     }
                     if items.len() != 1 {
                         return Err(ParseError::InvalidEncoding(
