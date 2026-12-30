@@ -1005,6 +1005,15 @@ pub(crate) mod private {
                             revision,
                         });
                     }
+                    if let Uitem::Data(d) = item {
+                        if d.data().get(super::hybrid::SCHEME_OFFSET)
+                            != Some(&super::hybrid::INLINE_ML_KEM_1024)
+                        {
+                            return Err(ParseError::InvalidEncoding(
+                                "Unsupported hybrid Ironwood scheme".into(),
+                            ));
+                        }
+                    }
                     if items.len() != 1 {
                         return Err(ParseError::InvalidEncoding(
                             "Hybrid Ironwood requires a standalone receiver".into(),

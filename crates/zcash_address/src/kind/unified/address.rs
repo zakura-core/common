@@ -11,7 +11,7 @@ use crate::{constants, unified::Revision};
 /// Defined in [ZIP 316](https://zips.z.cash/zip-0316).
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Receiver {
-    /// Ironwood address and ML-KEM-1024 encapsulation key.
+    /// Ironwood address, delivery scheme byte and inline ML-KEM-1024 public key.
     #[cfg(feature = "hybrid-kem")]
     HybridIronwood(alloc::boxed::Box<[u8; super::hybrid::RECEIVER_LEN]>),
     Orchard([u8; 43]),

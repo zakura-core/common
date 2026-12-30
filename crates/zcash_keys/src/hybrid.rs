@@ -3,8 +3,8 @@ use blake2b_simd::Params;
 use core::fmt;
 use libcrux_ml_kem::mlkem1024::{self, MlKem1024KeyPair};
 use orchard::keys::{FullViewingKey, Scope};
-use zcash_address::unified::hybrid::RECEIVER_LEN as ADDRESS_LEN;
-const EK_LEN: usize = ADDRESS_LEN - 43;
+use zcash_address::unified::hybrid::{self, RECEIVER_LEN as ADDRESS_LEN};
+const EK_LEN: usize = ADDRESS_LEN - hybrid::DATA_OFFSET;
 
 fn blake2b<const L: usize>(personal: &[u8; 16], parts: &[&[u8]]) -> [u8; L] {
     let mut state = Params::new().hash_length(L).personal(personal).to_state();
@@ -44,16 +44,17 @@ impl HybridReceiver {
 
     /// Its bytes, without the network.
     pub fn to_bytes(&self) -> [u8; ADDRESS_LEN] {
-        let mut raw = [0; ADDRESS_LEN];
-        raw[..43].copy_from_slice(&self.ironwood.to_raw_address_bytes());
-        raw[43..].copy_from_slice(&self.ek);
-        raw
+        hybrid::inline(&self.ironwood.to_raw_address_bytes(), &self.ek)
     }
 
     /// Reads what [`Self::to_bytes`] makes, or returns `None` if it is not an address that can be
     /// paid.
     pub fn from_bytes(raw: &[u8; ADDRESS_LEN]) -> Option<Self> {
         let (ironwood, ek) = raw.split_first_chunk()?;
+        let (&scheme, ek) = ek.split_first()?;
+        if scheme != hybrid::INLINE_ML_KEM_1024 {
+            return None;
+        }
         let ek: [u8; EK_LEN] = ek.try_into().ok()?;
         let ironwood = orchard::Address::from_raw_address_bytes(ironwood).into_option()?;
         mlkem1024::validate_public_key(&ek.into()).then_some(Self { ironwood, ek })
@@ -144,7 +145,10 @@ mod tests {
         assert_ne!(r, key.receiver_at((Scope::Internal, 1)));
         let ua = UnifiedAddress::from_hybrid_ironwood_receiver(r.clone());
         let text = ua.encode(&MAIN_NETWORK);
-        assert_eq!(text, hybrid::encode(NetworkType::Main, &r.to_bytes()));
+        assert_eq!(
+            text,
+            hybrid::encode(NetworkType::Main, &r.to_bytes()).unwrap()
+        );
         assert!(UnifiedAddress::decode(&TEST_NETWORK, &text).is_err());
         assert_eq!(UnifiedAddress::decode(&MAIN_NETWORK, &text).unwrap(), ua);
         assert!(ua.orchard().is_none());
@@ -159,12 +163,18 @@ mod tests {
         assert!(
             ua.as_understood_receivers()[0].corresponds(&ua.to_zcash_address(NetworkType::Main))
         );
-        for range in [0..43, 43..ADDRESS_LEN] {
+        let mut unknown = r.to_bytes();
+        unknown[43] = 1;
+        assert!(HybridReceiver::from_bytes(&unknown).is_none());
+        for range in [0..43, 44..ADDRESS_LEN] {
             let mut bytes = r.to_bytes();
             bytes[range].fill(255);
             assert!(
-                UnifiedAddress::decode(&MAIN_NETWORK, &hybrid::encode(NetworkType::Main, &bytes))
-                    .is_err()
+                UnifiedAddress::decode(
+                    &MAIN_NETWORK,
+                    &hybrid::encode(NetworkType::Main, &bytes).unwrap()
+                )
+                .is_err()
             );
         }
     }

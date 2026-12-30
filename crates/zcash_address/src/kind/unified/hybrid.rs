@@ -10,15 +10,31 @@ use zcash_protocol::consensus::NetworkType;
 
 /// Provisional receiver typecode, unsuitable for permanent addresses.
 pub const TYPECODE: u32 = 0x05;
-/// An Ironwood receiver followed by an ML-KEM-1024 encapsulation key.
-pub const RECEIVER_LEN: usize = 43 + 1568;
+/// The only supported scheme carries the complete ML-KEM-1024 public key.
+pub const INLINE_ML_KEM_1024: u8 = 0x00;
+/// Offset of the scheme byte after the raw Ironwood address.
+pub const SCHEME_OFFSET: usize = 43;
+/// Offset of the scheme-specific data.
+pub const DATA_OFFSET: usize = SCHEME_OFFSET + 1;
+/// Receiver length for the inline scheme.
+pub const RECEIVER_LEN: usize = DATA_OFFSET + 1568;
+
+/// Assemble an inline receiver without validating the two public keys.
+pub fn inline(ironwood: &[u8; SCHEME_OFFSET], ek: &[u8; 1568]) -> [u8; RECEIVER_LEN] {
+    let mut raw = [0; RECEIVER_LEN];
+    raw[..SCHEME_OFFSET].copy_from_slice(ironwood);
+    raw[SCHEME_OFFSET] = INLINE_ML_KEM_1024;
+    raw[DATA_OFFSET..].copy_from_slice(ek);
+    raw
+}
 
 /// Encode a hybrid-only Revision 2 UA.
-pub fn encode(network: NetworkType, receiver: &[u8; RECEIVER_LEN]) -> String {
+pub fn encode(
+    network: NetworkType,
+    receiver: &[u8; RECEIVER_LEN],
+) -> Result<String, super::ParseError> {
     let item = Receiver::HybridIronwood(alloc::boxed::Box::new(*receiver));
-    Address::try_from_items(Revision::R2, vec![Uitem::Data(item)])
-        .expect("one fixed-length shielded receiver is a valid Revision 2 UA")
-        .encode(&network)
+    Address::try_from_items(Revision::R2, vec![Uitem::Data(item)]).map(|ua| ua.encode(&network))
 }
 
 /// Extract one hybrid receiver for the requested network. Reject other
@@ -44,9 +60,11 @@ mod tests {
 
     #[test]
     fn all_networks_round_trip_without_a_fallback() {
-        let raw = [7; RECEIVER_LEN];
+        let raw = inline(&[7; 43], &[9; 1568]);
+        assert_eq!(raw.len(), 1612);
+        assert_eq!(&raw[42..45], &[7, 0, 9]);
         for (network, prefix) in [(Main, "zu1"), (Test, "zutest1"), (Regtest, "zuregtest1")] {
-            let text = encode(network, &raw);
+            let text = encode(network, &raw).unwrap();
             assert!(text.starts_with(prefix));
             assert_eq!(decode(network, &text), Some(raw));
             let (_, _, ua) = Address::decode(&text).unwrap();
@@ -56,12 +74,17 @@ mod tests {
             ));
             assert_eq!(decode(network, &text.to_uppercase()), Some(raw));
         }
-        assert_eq!(decode(Test, &encode(Main, &raw)), None);
-        assert_eq!(decode(Regtest, &encode(Test, &raw)), None);
+        assert_eq!(decode(Test, &encode(Main, &raw).unwrap()), None);
+        assert_eq!(decode(Regtest, &encode(Test, &raw).unwrap()), None);
     }
 
     #[test]
     fn reject_other_typecodes_lengths_prefixes_and_companions() {
+        let mut unsupported = inline(&[0; 43], &[0; 1568]);
+        for scheme in [1, 2, 255] {
+            unsupported[SCHEME_OFFSET] = scheme;
+            assert!(encode(Test, &unsupported).is_err());
+        }
         let item = |typecode, len| {
             Uitem::Data(Receiver::Unknown {
                 typecode,
