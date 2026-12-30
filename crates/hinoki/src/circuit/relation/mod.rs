@@ -1252,23 +1252,6 @@ impl FieldSide {
         widths: &[(CellAddress, usize)],
         options: Option<crate::KeygenOptions>,
     ) -> Result<Self, &'static str> {
-        Self::compile_beside(data, instance_shape, widths, options, &|| true)
-    }
-
-    /// [`Self::compile`], beside something else that the workers are
-    /// given, while `workers_are_free` says that they are not.
-    ///
-    /// The workers do what was left for them once the gates are written.
-    /// That shortens this, and takes them from whatever else they have. A
-    /// caller that waits for something else longer than for this says so,
-    /// and this thread then does it alone.
-    pub(crate) fn compile_beside(
-        data: &Assembled<Fp>,
-        instance_shape: InstanceShape,
-        widths: &[(CellAddress, usize)],
-        options: Option<crate::KeygenOptions>,
-        workers_are_free: &dyn Fn() -> bool,
-    ) -> Result<Self, &'static str> {
         let bound = widths.iter().map(|&(cell, _)| cell).collect();
         let (mut layout, aliases) = Layout::compile(data, &instance_shape, &bound)?;
         // A binding only lowers the width of its cell, so the bindings can
@@ -1491,7 +1474,7 @@ impl FieldSide {
                 Sized::Nothing => {}
             }
         }
-        c.write_later(workers_are_free());
+        c.write_later();
         for (lookup, table) in layout.lookups.into_iter().zip(tables) {
             c.lookup(lookup, table)?;
         }
@@ -2463,15 +2446,15 @@ impl Compiler {
         Ok(())
     }
 
-    /// Write the terms that gates left for later: on all workers, or on
-    /// this thread alone.
-    fn write_later(&mut self, on_all_workers: bool) {
+    /// Write the terms that gates left for later, on this thread and the
+    /// workers that are free.
+    fn write_later(&mut self) {
         if self.later.is_empty() {
             return;
         }
         let later = core::mem::take(&mut self.later);
         let terms = &mut self.relation.terms;
-        *terms = later.write(terms, &self.sources, terms.capacity(), on_all_workers);
+        *terms = later.write(terms, &self.sources, terms.capacity());
     }
 
     /// [`Self::accumulate`] with cells for slots, as [`Self::gate`] says.
@@ -3217,7 +3200,7 @@ mod tests {
             [4, 3, 2, 1],
             [1, 6, 11, 15],
         ];
-        let written = |later: bool, on_all_workers: bool| {
+        let written = |later: bool| {
             let relation =
                 Relation::compile(&binary_data(false), InstanceShape::unbounded([])).unwrap();
             let mut c = test_compiler(relation, 8);
@@ -3239,7 +3222,7 @@ mod tests {
                     .unwrap();
             }
             assert_eq!(c.later.is_empty(), left == 0);
-            c.write_later(on_all_workers);
+            c.write_later();
             assert!(c.later.is_empty());
             let relation = c.relation;
             let equations = relation.equations.iter();
@@ -3263,11 +3246,9 @@ mod tests {
                 ),
             )
         };
-        let (none, in_turn) = written(false, false);
-        let (left, later) = written(true, true);
+        let (none, in_turn) = written(false);
+        let (left, later) = written(true);
         assert_eq!((none, left), (0, 6));
-        // Written by this thread alone, they are the same.
-        assert_eq!(written(true, false).1, later);
         // The terms of the gates, and one for each polynomial in between.
         assert!(in_turn.0.len() >= 8 * 5 + 8, "{}", in_turn.0.len());
         assert_eq!(in_turn, later);
