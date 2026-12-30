@@ -1161,6 +1161,9 @@ fn prove_or_verify(
         let reference = dense_reference().then(|| weights.clone());
         (reference, Some(DeferredWeights::new(weights)))
     };
+    // What a test of the model reads of the statement before its batch.
+    #[cfg(test)]
+    let statement = model::tracing(witness.is_some()).then(|| dense.clone().unwrap());
     let pins = policy.binding_points(root, &binding.masking_seed);
     let (encoded_pins, _) = binding.values.as_chunks();
     let pin_claims: Vec<_> = encoded_pins.iter().copied().map(F::from_bytes).collect();
@@ -1179,6 +1182,23 @@ fn prove_or_verify(
     }
     if let Some(deferred) = &mut deferred {
         deferred.batch(&gamma, &pins, log, policy.levels[0].lanes_log);
+    }
+    #[cfg(test)]
+    if let Some(weights) = statement {
+        model::record(model::Event::Initial(model::Initial {
+            root,
+            seed: binding.masking_seed,
+            points: pins.clone(),
+            values: pin_claims.clone(),
+            gamma: gamma.clone(),
+            target,
+            weights,
+            after: model::State {
+                message: witness.as_ref().unwrap().message.clone(),
+                weights: dense.clone().unwrap(),
+                claim,
+            },
+        }));
     }
 
     for (level, geometry) in policy.levels.iter().enumerate() {
@@ -1468,6 +1488,14 @@ fn prove_or_verify(
         }
         let (new_params, new_security, new_root, new_oracle, mut pin_points, pins, pin_claims) =
             next?;
+        // What a test of the model reads of the prover before the batch of
+        // the tree switch.
+        #[cfg(test)]
+        let before = model::tracing(witness.is_some()).then(|| model::State {
+            message: witness.as_ref().unwrap().message.clone(),
+            weights: dense.clone().unwrap(),
+            claim,
+        });
         transcript.work(new_security.batch_work, Work::Batch)?;
         let gamma = transcript.points(1 + pin_claims.len() + indices.len());
         let (pin_coefficients, query_coefficients) = gamma[1..].split_at(pin_claims.len());
@@ -1523,6 +1551,29 @@ fn prove_or_verify(
                     }
                 }
             }
+        }
+        #[cfg(test)]
+        if let Some(before) = before {
+            let oracle = new_oracle.as_ref().unwrap();
+            let sample = model::sample(new_params.positions(), model::SWITCH_ROWS);
+            model::record(model::Event::Switch(model::Switch {
+                level,
+                root: new_root,
+                rows: oracle.rows(&sample),
+                siblings: oracle.open(&sample),
+                salts: oracle.salts(&sample),
+                sample,
+                points: pin_points.clone(),
+                pins: pins.clone(),
+                values: pin_claims.clone(),
+                gamma: gamma.clone(),
+                before,
+                after: model::State {
+                    message: witness.as_ref().unwrap().message.clone(),
+                    weights: dense.clone().unwrap(),
+                    claim,
+                },
+            }));
         }
         params = new_params;
         root = new_root;

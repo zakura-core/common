@@ -57,6 +57,50 @@
 //!   one more than the DEEP points of the fold, which is seven for the
 //!   payment keys and differs for the small openings below.
 //!
+//! The items below are those of `Fold15Init.lean`, `Fold15Chain.lean`,
+//! `Fold15Switch.lean` and `Fold15List2.lean`.
+//!
+//! - **The binding row, `scalar N bind 16 z`** is `rowBasis` over all
+//!   sixteen lanes of the committed message: entry `i` is
+//!   `z^(i % 16) * novel cs (i / 16) (z^16)`. This is entry `i` of
+//!   `interleaved_evaluation_weights(basis, packed_log, 4, z)`, a row of
+//!   `Policy::binding_weights`, and a binding value of `Policy::bind` is its
+//!   inner product with the message. The Lean takes any thirteen nonzero
+//!   constants for `bind`. The Rust's are the basis's own normalizers.
+//! - **The binding points** are `Policy::binding_points(root, seed)`: two
+//!   field elements of a transcript that has absorbed the root, the
+//!   policy's frame, the occupied words and the masking seed, and nothing
+//!   of the statement.
+//! - **The first batch, `combine es gs` of three equations.** The opening
+//!   draws `gamma` of three weights and replaces the statement's weights by
+//!   `gamma[0]` times them plus `gamma[1 + i]` times binding row `i`, and
+//!   the target by the same combination of the target and the binding
+//!   values (`batch_interleaved`). `initHist` reads fold 0's `w` and `d`
+//!   from the even and the odd places of these batched weights, and its
+//!   `recv` and `delta` from the even and the odd lanes of a row.
+//! - **The second code, `encodedD N D W cs v r`** is `encoded` with the
+//!   second level's lanes and lane degree: the row at the point `r` of the
+//!   message that the first level's folds leave, coefficient `i` of lane `l`
+//!   at index `i * W + l`. It is a row of the second tree, at the leaf
+//!   `position` for `r = F::from_bits(position)`. Its constants are the
+//!   first `message_log - lanes_log` normalizers of the one basis. A leaf
+//!   of the second tree hashes the row after its salt (`hash_leaf`), and
+//!   the Lean has no salt: it changes the leaf's hash and not the row.
+//! - **The switch's pin row, `scalar N code 1 z`** is `novel cs i z`, entry
+//!   `i` of `basis.at(log, z)` for the one-lane message after the folds,
+//!   and a pin's value is its inner product with that message.
+//! - **A queried row's equation.** The verifier folds an opened first-tree
+//!   row with `equality_table` of the level's challenges. The value is the
+//!   folded message's inner product with the pin-shaped row at the row's
+//!   point, `basis.at(log, F::from_bits(index))`, which is `Fold15Switch`'s
+//!   `fv r` and its equation for the row.
+//! - **The switch's batch, `combine`** of one equation for the claim, one a
+//!   pin and one a queried row: `gamma[0]` times the weights and claim,
+//!   plus `gamma[1 + i]` times pin row `i` and its value, plus the rest of
+//!   `gamma` times each queried row's row and folded value. The payment
+//!   keys have 1 + 2 + 35 equations. The small openings here have other
+//!   counts of pins and rows.
+//!
 //! # What is not covered
 //!
 //! - Anything the verifier does. A proof the verifier accepts is checked to
@@ -64,16 +108,18 @@
 //! - The butterflies of `Code::commit` at every row: rows are sampled.
 //! - The payment keys' sizes, and x86's batched kernels unless the tests
 //!   run there.
-//! - The tree switch and the second level's own argument, which the Lean
-//!   does not model. The second level's folds are compared with the same
-//!   reference all the same, since the prover runs them in the same loop.
+//! - The second level's own argument, which the Lean does not model. Its
+//!   folds are compared with the same reference all the same, since the
+//!   prover runs them in the same loop.
+//! - That the binding points are fresh draws, and that the prover could not
+//!   choose the root after seeing them: only what they are computed from.
 //! - That the field is a field of `2^128` elements, that the row points are
 //!   those of the code's evaluation domain, and the transcript.
 
 use alloc::{vec, vec::Vec};
 use core::cell::RefCell;
 
-use super::{F, Hash, PackedClaim, PackedWeights, Policy, commitment, equality_table, prove};
+use super::{F, Hash, PackedClaim, PackedWeights, Policy, Seed, commitment, equality_table, prove};
 
 /// The message, the weights and the claim that the prover holds.
 pub(super) struct State {
@@ -106,9 +152,45 @@ pub(super) struct Queries {
     pub(super) message: Vec<F>,
 }
 
+/// The batch before the first fold: the statement's weights and target,
+/// the binding points and values, and what the prover held after it.
+pub(super) struct Initial {
+    pub(super) root: Hash,
+    pub(super) seed: Seed,
+    pub(super) points: Vec<F>,
+    pub(super) values: Vec<F>,
+    pub(super) gamma: Vec<F>,
+    pub(super) target: F,
+    pub(super) weights: Vec<F>,
+    pub(super) after: State,
+}
+
+/// The switch to the next tree: a sample of its rows with their salts and
+/// their opening, the pins, and the batch that ends the level.
+pub(super) struct Switch {
+    pub(super) level: usize,
+    pub(super) root: Hash,
+    pub(super) sample: Vec<usize>,
+    pub(super) rows: Vec<F>,
+    pub(super) siblings: Vec<Hash>,
+    pub(super) salts: Vec<Seed>,
+    pub(super) points: Vec<F>,
+    pub(super) pins: Vec<Vec<F>>,
+    pub(super) values: Vec<F>,
+    pub(super) gamma: Vec<F>,
+    /// What the prover held after the level's folds, and after the batch.
+    pub(super) before: State,
+    pub(super) after: State,
+}
+
+/// The rows of the next tree that a recorded switch reads.
+pub(super) const SWITCH_ROWS: usize = 48;
+
 pub(super) enum Event {
+    Initial(Initial),
     Fold(Fold),
     Queries(Queries),
+    Switch(Switch),
 }
 
 thread_local! {
@@ -248,6 +330,22 @@ impl Reference {
     }
 }
 
+/// The Lean's `combine`: the sum of the equations' rows and of their
+/// values, each times its weight.
+fn combine(equations: &[(&[F], F)], gamma: &[F]) -> (Vec<F>, F) {
+    assert_eq!(equations.len(), gamma.len());
+    let mut row = vec![F::ZERO; equations[0].0.len()];
+    let mut value = F::ZERO;
+    for (&(weights, claim), &g) in equations.iter().zip(gamma) {
+        assert_eq!(weights.len(), row.len());
+        for (entry, &weight) in row.iter_mut().zip(weights) {
+            *entry = lin(*entry, weight, g);
+        }
+        value += g * claim;
+    }
+    (row, value)
+}
+
 /// SplitMix64, for the words and weights of an opening.
 struct Stream(u64);
 
@@ -266,7 +364,7 @@ impl Stream {
 }
 
 /// A sample of `count` positions below `positions`: both ends and a stride.
-fn sample(positions: usize, count: usize) -> Vec<usize> {
+pub(super) fn sample(positions: usize, count: usize) -> Vec<usize> {
     let mut sample: Vec<_> = (0..count)
         .map(|i| i * (positions - 1) / (count - 1))
         .collect();
@@ -297,6 +395,16 @@ fn check(policy: Policy, seed: u64) {
         weights: weights.clone(),
         target: dot(&extended, &message),
     };
+    // The binding points are read from the root and the masking seed
+    // before there is a statement, and another root or seed gives others.
+    let binding_points = policy.binding_points(root, &masking_seed);
+    assert_eq!(binding_points.len(), super::BINDING_SAMPLES);
+    let mut other = root;
+    other[0] ^= 1;
+    assert!(policy.binding_points(other, &masking_seed) != binding_points);
+    let mut other = masking_seed;
+    other[31] ^= 1;
+    assert!(policy.binding_points(root, &other) != binding_points);
     let (proof, events) = traced(|| prove(&policy, claim(), &message, &oracle).unwrap());
     assert!(super::verify(&policy, claim(), &proof));
 
@@ -342,30 +450,230 @@ fn check(policy: Policy, seed: u64) {
 
     let mut folds = [0; 2];
     let mut queried = [false; 2];
+    let mut switched = false;
     let mut held: Option<&State> = None;
-    for event in &events {
+    let mut opened: Option<&Queries> = None;
+    // The message the second tree commits to, once the switch has passed.
+    let mut second: Option<&Vec<F>> = None;
+    for (step, event) in events.iter().enumerate() {
         match event {
+            Event::Initial(initial) => {
+                assert_eq!(step, 0);
+                assert!(initial.root == root && initial.seed == masking_seed);
+                assert!(initial.points == binding_points);
+                assert!(initial.weights == extended);
+                assert!(initial.after.message == message);
+                check_initial(&reference, lanes, &binding, initial);
+                held = Some(&initial.after);
+            }
             Event::Fold(fold) => {
                 check_fold(&reference, &levels, &degree, fold, ROWS);
                 assert_eq!(fold.fold, folds[fold.level]);
                 folds[fold.level] += 1;
-                // A fold starts from what the one before it left, within a
-                // level. The tree switch batches more rows between levels.
-                if let Some(held) = held.filter(|_| fold.fold != 0) {
-                    assert!(held.message == fold.before.message);
-                    assert!(held.weights == fold.before.weights);
-                    assert!(held.claim == fold.before.claim);
-                }
-                held = Some(&fold.after);
+                // A fold starts from what the step before it left: the fold
+                // before it, the first batch, or the switch's batch.
+                let held = held.unwrap();
+                assert!(held.message == fold.before.message);
+                assert!(held.weights == fold.before.weights);
+                assert!(held.claim == fold.before.claim);
             }
             Event::Queries(queries) => {
                 check_queries(&reference, &levels, &degree, queries);
                 queried[queries.level] = true;
+                opened = Some(queries);
+                if let Some(message) = second.filter(|_| queries.level == 1) {
+                    // Every row the prover opens of the second tree is the
+                    // row of the model for the message the switch left.
+                    let width = levels[1].lanes();
+                    let rows = queries.opened.chunks_exact(width);
+                    assert_eq!(rows.len(), queries.indices.len());
+                    for (&position, row) in queries.indices.iter().zip(rows) {
+                        let expected =
+                            reference.encoded(message, width, degree(1), point(position));
+                        assert!(row == expected);
+                    }
+                }
+            }
+            Event::Switch(switch) => {
+                assert_eq!(switch.level, 0);
+                assert!(!switched);
+                switched = true;
+                let held = held.unwrap();
+                assert!(held.message == switch.before.message);
+                assert!(held.weights == switch.before.weights);
+                assert!(held.claim == switch.before.claim);
+                let queries = opened.filter(|queries| queries.level == 0).unwrap();
+                check_switch(&reference, &policy, &levels, &degree, queries, switch);
+                second = Some(&switch.after.message);
             }
         }
+        // What the next step starts from.
+        held = match event {
+            Event::Initial(initial) => Some(&initial.after),
+            Event::Fold(fold) => Some(&fold.after),
+            Event::Queries(_) => held,
+            Event::Switch(switch) => Some(&switch.after),
+        };
     }
     assert_eq!(folds, levels.map(|code| code.lanes_log));
     assert_eq!(queried, [true; 2]);
+    assert!(switched && second.is_some());
+}
+
+/// The batch before the first fold against the model: the binding values
+/// are the sixteen-lane rows at the binding points, and the batch is
+/// `combine` of the statement's equation and the two binding equations.
+fn check_initial(reference: &Reference, lanes: usize, binding: &super::Binding, initial: &Initial) {
+    let message = &initial.after.message;
+    assert_eq!(lanes, 16);
+    let (encoded, _) = binding.values.as_chunks();
+    let values: Vec<_> = encoded.iter().copied().map(F::from_bytes).collect();
+    assert!(initial.values == values);
+    assert_eq!(initial.points.len(), values.len());
+    let rows: Vec<_> = initial
+        .points
+        .iter()
+        .map(|&z| reference.deep_row(message.len(), lanes, z))
+        .collect();
+    for ((row, &value), &z) in rows.iter().zip(&values).zip(&initial.points) {
+        assert!(dot(message, row) == value);
+        // The row over the lanes is not the row of one long lane.
+        assert!(dot(message, &reference.deep_row(message.len(), 1, z)) != value);
+    }
+    assert!(dot(message, &initial.weights) == initial.target);
+
+    assert_eq!(initial.gamma.len(), 1 + rows.len());
+    let mut equations = vec![(initial.weights.as_slice(), initial.target)];
+    equations.extend(
+        rows.iter()
+            .zip(&values)
+            .map(|(row, &value)| (row.as_slice(), value)),
+    );
+    let (weights, claim) = combine(&equations, &initial.gamma);
+    assert!(initial.after.weights == weights);
+    assert!(initial.after.claim == claim);
+    assert!(dot(message, &weights) == claim);
+
+    // Fold 0 reads the batched weights at their even and their odd places,
+    // which is each binding row at the even and the odd lanes.
+    let (w0, w1) = halves(&weights);
+    let (f0, f1) = halves(message);
+    assert!(dot(&f0, &w0) + dot(&f1, &w1) == claim);
+    for (row, &z) in rows.iter().zip(&initial.points) {
+        // The even lanes of a row are the row over half the lanes at the
+        // square of the point, and the odd lanes are `z` times them.
+        let (even, odd) = halves(row);
+        assert!(even == reference.deep_row(message.len() / 2, lanes / 2, z * z));
+        assert!(odd.iter().zip(&even).all(|(&b, &a)| b == z * a));
+    }
+}
+
+/// The switch to the second tree against the model: its rows, its pins and
+/// the batch of the claim with the pins and the queried rows.
+fn check_switch(
+    reference: &Reference,
+    policy: &Policy,
+    levels: &[super::Code; 2],
+    degree: &dyn Fn(usize) -> usize,
+    queries: &Queries,
+    switch: &Switch,
+) {
+    let code = levels[1];
+    let lanes = code.lanes();
+    let message = &switch.before.message;
+    assert!(switch.after.message == *message);
+    assert!(queries.message == *message);
+    assert_eq!(message.len(), 1 << code.message_log);
+    let point = |position: usize| F::from_bits(position as u128);
+
+    // The second tree commits to the rows of the model in the second code,
+    // in leaf order, each hashed after its salt.
+    let active = degree(1);
+    assert!(message[active * lanes..].iter().all(|&w| w == F::ZERO));
+    assert!(message[..active * lanes].iter().any(|&w| w != F::ZERO));
+    assert_eq!(switch.sample, sample(code.positions(), SWITCH_ROWS));
+    let rows: Vec<_> = switch
+        .sample
+        .iter()
+        .map(|&p| reference.encoded(message, lanes, active, point(p)))
+        .collect();
+    assert!(switch.rows == rows.concat());
+    assert_eq!(switch.salts.len(), rows.len());
+    let opens = |rows: &[Vec<F>], salted: bool| {
+        let leaves: Vec<Hash> = rows
+            .iter()
+            .zip(&switch.salts)
+            .map(|(row, salt)| commitment::hash_leaf(row, salted.then_some(salt)))
+            .collect();
+        commitment::verify(
+            switch.root,
+            code.positions(),
+            &switch.sample,
+            &leaves,
+            &switch.siblings,
+        )
+    };
+    assert!(opens(&rows, true));
+    assert!(!opens(&rows, false));
+    let mut changed = rows.clone();
+    changed[rows.len() / 2][lanes - 1] += F::ONE;
+    assert!(!opens(&changed, true));
+    // A row is at its own leaf: the rows of the next positions do not open.
+    let shifted: Vec<_> = switch
+        .sample
+        .iter()
+        .map(|&p| reference.encoded(message, lanes, active, point(p ^ 1)))
+        .collect();
+    assert!(!opens(&shifted, true));
+
+    // The pins: ordinary rows of the one message, as many as the policy's
+    // second level asks for.
+    let security = policy.security(&code, 1);
+    assert_eq!(
+        switch.points.len(),
+        security.binding_samples(code.message_log)
+    );
+    assert_eq!(switch.pins.len(), switch.points.len());
+    assert_eq!(switch.values.len(), switch.points.len());
+    let pins: Vec<_> = switch
+        .points
+        .iter()
+        .map(|&z| reference.deep_row(message.len(), 1, z))
+        .collect();
+    assert!(switch.pins == pins);
+    for (row, &value) in pins.iter().zip(&switch.values) {
+        assert!(dot(message, row) == value);
+    }
+
+    // A queried row of the first tree, folded, is the message at the row's
+    // point: the equation of a row has the shape of a pin's.
+    let first = levels[0];
+    let table = equality_table(&queries.challenges);
+    let opened = queries.opened.chunks_exact(first.lanes());
+    let query_rows: Vec<_> = queries
+        .indices
+        .iter()
+        .map(|&p| reference.deep_row(message.len(), 1, point(p)))
+        .collect();
+    assert_eq!(queries.folded.len(), query_rows.len());
+    for ((row, opened), &folded) in query_rows.iter().zip(opened).zip(&queries.folded) {
+        assert!(dot(opened, &table) == folded);
+        assert!(dot(message, row) == folded);
+    }
+
+    // The batch: `combine` of the claim's equation, the pins' and the rows'.
+    assert_eq!(switch.gamma.len(), 1 + pins.len() + query_rows.len());
+    let mut equations = vec![(switch.before.weights.as_slice(), switch.before.claim)];
+    equations.extend(
+        pins.iter()
+            .zip(&switch.values)
+            .map(|(row, &v)| (row.as_slice(), v)),
+    );
+    equations.extend((query_rows.iter().zip(&queries.folded)).map(|(row, &v)| (row.as_slice(), v)));
+    let (weights, claim) = combine(&equations, &switch.gamma);
+    assert!(switch.after.weights == weights);
+    assert!(switch.after.claim == claim);
+    assert!(dot(message, &weights) == claim);
 }
 
 /// One fold against the model.
