@@ -77,4 +77,29 @@ fn replay_edge_cases_and_mutations() {
         fuzz_mutated_valid_proof(&[fixture_byte, 2, 1]);
         fuzz_mutated_valid_proof(&[fixture_byte, 3, 2, 0xaa, 0xbb]);
     }
+
+    // Checked-in valid decode seeds must stay in sync with the pinned proofs
+    // and decode/verify cleanly.
+    for (seed_path, expected_selector, fixture_idx) in [
+        ("seeds/hinoki_decode_verify/lookup_valid", 1u8, 1usize),
+        ("seeds/hinoki_decode_verify/binary_valid", 2u8, 2usize),
+    ] {
+        let seed = std::fs::read(seed_path).expect("read decode seed");
+        assert_eq!(seed[0], expected_selector, "selector for {seed_path}");
+        assert_eq!(
+            &seed[1..],
+            all[fixture_idx].valid_proof.as_slice(),
+            "proof bytes drifted for {seed_path}"
+        );
+        let decoded = all[fixture_idx]
+            .verifier
+            .decode_proof(&seed[1..])
+            .expect("seed must decode");
+        assert!(
+            all[fixture_idx]
+                .verifier
+                .verify(&all[fixture_idx].instance_refs(), &decoded),
+            "seed must verify for {seed_path}"
+        );
+    }
 }
