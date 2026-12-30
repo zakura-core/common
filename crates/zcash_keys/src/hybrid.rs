@@ -252,7 +252,8 @@ mod tests {
                 .encode(&NetworkType::Main)
         };
         assert!(UnifiedIncomingViewingKey::decode(&MAIN_NETWORK, &key(vec![0; 97])).is_err());
-        let future = key(vec![255, 1]);
+        // Keep the opaque item large enough for the ZIP 316 padding and F4Jumble.
+        let future = key(vec![255; 33]);
         let other = UnifiedIncomingViewingKey::decode(&MAIN_NETWORK, &future).unwrap();
         assert!(other.pq_hybrid_ironwood().is_none());
         assert_eq!(other.encode(&MAIN_NETWORK).unwrap(), future);
