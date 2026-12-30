@@ -11,9 +11,9 @@ With `hybrid-delivery`, [note delivery](src/hybrid/delivery/encryption.rs)
 uses `encode_standard` and `decode_standard`. They keep the 1,920-byte encoding
 and the 32-byte tag. The [original implementation](src/hybrid/delivery/kemeleon/benchmark/baseline.rs)
 compiles only for tests. Both new codecs use the same [radix conversion](src/hybrid/delivery/kemeleon/radix.rs).
-The [build script](build.rs) computes its powers and reciprocals on the host.
-Targets need neither a runtime big-integer dependency for these tables nor
-first-use initialization.
+The [checked-in tables](src/hybrid/delivery/kemeleon/radix/tables.rs) store
+powers, rounding offsets and reciprocals. A test recomputes every value with
+`num-bigint` and checks each 64-bit word. Only tests need this dependency.
 
 The [core APIs](src/hybrid/delivery/kemeleon.rs) also expose `encode_compact`
 and `decode_compact`. Compact uses 1,658 bytes. On rejection, discard the

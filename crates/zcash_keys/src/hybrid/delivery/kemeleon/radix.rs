@@ -9,7 +9,8 @@ struct Split {
     quarter: &'static [u64],
 }
 
-include!(concat!(env!("OUT_DIR"), "/radix.rs"));
+mod tables;
+use tables::{RECIP256, RECIP1024, SPLITS};
 
 // Only compute the requested limb window with two extra low limbs.
 // Omitted low products have total weight < 188^2 / 2^64 ulps.
@@ -200,4 +201,39 @@ pub(super) fn encode(digits: &[u32], b: &mut [u8], m: u128) -> Option<()> {
         dst.copy_from_slice(&x[8 - dst.len()..]);
     }
     Some(())
+}
+
+#[test]
+fn tables_match_exact_integer_arithmetic() {
+    use num_bigint::BigUint;
+
+    let q = BigUint::from(Q);
+    for (i, split) in SPLITS.iter().enumerate() {
+        let digits = 4 << i;
+        let power = q.pow(digits);
+        let bits = (power.bits() + 12).next_multiple_of(64);
+        let quarter = (BigUint::from(1u8) << (bits - 2)) / &power;
+        assert_eq!(
+            split.power,
+            power.to_u64_digits(),
+            "power for {digits} digits"
+        );
+        assert_eq!(
+            split.quarter,
+            quarter.to_u64_digits(),
+            "quarter for {digits} digits"
+        );
+    }
+
+    // Round the scaled reciprocal up, including the fractional precision of convert().
+    for (digits, words, table) in [(256, 48 + 47, RECIP256), (1024, 188 + 188, RECIP1024)] {
+        let denominator = q.pow(digits);
+        let numerator = BigUint::from(1u8) << (64usize * words);
+        let reciprocal = (numerator + &denominator - 1u8) / denominator;
+        assert_eq!(
+            table,
+            reciprocal.to_u64_digits(),
+            "reciprocal for {digits} digits"
+        );
+    }
 }
