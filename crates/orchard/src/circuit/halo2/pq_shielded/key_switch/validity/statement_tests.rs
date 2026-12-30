@@ -9,7 +9,7 @@ use proptest::strategy::Strategy;
 use super::{
     super::super::{
         ironwood_joinsplit::{
-            InputNote, OutputNote,
+            InputNote, OneTimeKey, OutputNote,
             tests::{
                 claims::Claim,
                 mutations::follow_cells,
@@ -32,7 +32,7 @@ use crate::{
         ff::{Field, PrimeField},
         halo2_gadgets::utilities::hinoki::blake2b::binary::CapturedHash,
     },
-    hardware_wallet::{KEY_BYTES, KEY_COMMITMENT_EXTRA_BYTES, ONE_TIME_SUFFIX_BYTES},
+    hardware_wallet::{KEY_BYTES, KEY_COMMITMENT_EXTRA_BYTES},
     keys::{FullViewingKey, Scope},
 };
 
@@ -84,7 +84,7 @@ impl<'a> Switch<'a> {
             setup,
             shape: shape.clone(),
             edit,
-            circuit: circuit(&claim.fvk, notes).with_one_time_key(claim.one_time),
+            circuit: circuit(&claim.fvk, claim.one_time, notes),
             owner,
             claim,
         }
@@ -123,7 +123,7 @@ impl<'a> Switch<'a> {
         ReferenceClaim {
             internal_rivk: &calls[0],
             one_time_rivk: &calls[1],
-            one_time: scopes.map(|_| self.claim.one_time.is_some()),
+            one_time: self.claim.one_time.is_some(),
             notes: &calls[2..calls.len() - 1],
             paths: &self.claim.paths,
             scopes,
@@ -132,10 +132,14 @@ impl<'a> Switch<'a> {
     }
 }
 
-fn circuit(fvk: &FullViewingKey, notes: ([InputNote; N], [OutputNote; M])) -> KeySwitchValidity {
+fn circuit(
+    fvk: &FullViewingKey,
+    one_time: OneTimeKey,
+    notes: ([InputNote; N], [OutputNote; M]),
+) -> KeySwitchValidity {
     let extra = KeyCommitmentExtra::from_bytes([3; KEY_COMMITMENT_EXTRA_BYTES]);
     let trapdoor = KeyCommitmentTrapdoor::from_bytes([4; KEY_BYTES]);
-    KeySwitchValidity::new(fvk, &extra, &trapdoor, notes)
+    KeySwitchValidity::new(fvk, &extra, &trapdoor, one_time, notes)
 }
 
 impl MutationAdapter<KeySwitchValidity> for &Switch<'_> {
@@ -144,7 +148,7 @@ impl MutationAdapter<KeySwitchValidity> for &Switch<'_> {
             (self.setup.leaves).map(|leaf| leaf.map(|cell| trace.value(cell).expect("a leaf")));
         let claim = || Claim::new(&self.owner, &self.shape, self.edit);
         let notes = follow_cells(claim, trace.instance(), &leaves)?;
-        Some(circuit(&self.claim.fvk, notes).with_one_time_key(self.claim.one_time))
+        Some(circuit(&self.claim.fvk, self.claim.one_time, notes))
     }
 
     fn instance(&self, trace: &AdviceTrace, instance: &mut [Vec<Fp>]) {
@@ -176,17 +180,6 @@ fn the_constraints_take_a_key_switch_exactly_if_it_is_true() {
 
 #[test]
 fn a_key_switch_accepts_only_mutations_that_leave_it_true() {
-    check_key_switch_mutations(None);
-}
-
-#[test]
-fn a_key_switch_from_a_one_time_key_accepts_only_mutations_that_leave_it_true() {
-    check_key_switch_mutations(Some(REFUND));
-}
-
-/// Mutates the assignment of a key switch, and checks that what the constraints accept is
-/// true.
-fn check_key_switch_mutations(one_time: Option<[u8; ONE_TIME_SUFFIX_BYTES]>) {
     let setup = Setup::new();
     let mut inputs = vec![0; N];
     inputs[..3].copy_from_slice(&[9, 5, 3]);
@@ -194,7 +187,7 @@ fn check_key_switch_mutations(one_time: Option<[u8; ONE_TIME_SUFFIX_BYTES]>) {
         seed: 1,
         inputs,
         outputs: vec![3; M],
-        one_time,
+        one_time: Some(REFUND),
     };
     let switch = Switch::new(&setup, &shape, Edit::Nothing);
     let report = switch

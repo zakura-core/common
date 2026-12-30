@@ -328,8 +328,14 @@ impl<const N: usize> BonsaiJoinSplitKey<N> {
         let sk = sk.map_or(NO_SPENDING_KEY, |sk| *sk.to_bytes());
         let qk = bonsai_qk(&authorization.public_key);
         self.prove_circuit(
-            &BonsaiPayment::new(witness.viewing_key(), by_sk, sk, qk, witness.notes())
-                .with_one_time_key(witness.one_time_key()),
+            &BonsaiPayment::new(
+                witness.viewing_key(),
+                by_sk,
+                sk,
+                qk,
+                witness.one_time_key(),
+                witness.notes(),
+            ),
             &preimages::capture_payment(witness, &sk, &qk)?,
             &signature::witness(authorization, by_sk, &sighash, first_input),
             &public_inputs(&witness.instance(sighash), first_input),
@@ -547,7 +553,8 @@ mod tests {
         let witness: JoinSplitWitness<N> = wallet.witness();
         let qk = bonsai_qk(&authorization.public_key);
         let sk = NO_SPENDING_KEY;
-        let circuit = BonsaiPayment::new(witness.viewing_key(), false, sk, qk, witness.notes());
+        let circuit =
+            BonsaiPayment::new(witness.viewing_key(), false, sk, qk, None, witness.notes());
         let preimages = preimages::capture_payment(&witness, &sk, &qk).unwrap();
         let signature = signature::witness(&authorization, false, &SIGHASH, 0);
         let columns = public_inputs(&witness.instance(SIGHASH), 0);
@@ -951,8 +958,14 @@ mod tests {
             let sk = sk.unwrap_or(NO_SPENDING_KEY);
             let qk = bonsai_qk(&authorization.public_key);
             Self {
-                circuit: BonsaiPayment::new(witness.viewing_key(), by_sk, sk, qk, witness.notes())
-                    .with_one_time_key(witness.one_time_key()),
+                circuit: BonsaiPayment::new(
+                    witness.viewing_key(),
+                    by_sk,
+                    sk,
+                    qk,
+                    witness.one_time_key(),
+                    witness.notes(),
+                ),
                 preimages: preimages::capture_payment(&witness, &sk, &qk).unwrap(),
                 columns: public_inputs(&witness.instance(SIGHASH), 0),
                 witness,
@@ -1083,7 +1096,8 @@ mod tests {
         let no_signature = signature::witness(&NO_SIGNATURE, true, &SIGHASH, 0);
         let wallet = Wallet::new();
         let pays = |fvk: FullViewingKey| {
-            let mut wallet = Wallet::with_viewing_key(wallet.sk, fvk, StdRng::seed_from_u64(2));
+            let mut wallet =
+                Wallet::with_viewing_key(wallet.sk, fvk, None, StdRng::seed_from_u64(2));
             let honest = Honest::by_sk(wallet.witness(), &wallet.sk);
             let proved = honest.proves(key, &no_signature) == Ok(true);
             assert_eq!(honest.mock().verify().is_ok(), proved);
@@ -1271,7 +1285,8 @@ mod tests {
             let rivk: Scalar = to_scalar(*digest.as_array());
             keys[64..].copy_from_slice(&rivk.to_repr());
             let fvk = FullViewingKey::from_bytes(keys).unwrap();
-            let mut wallet = Wallet::with_viewing_key(wallet.sk, fvk, StdRng::seed_from_u64(2));
+            let mut wallet =
+                Wallet::with_viewing_key(wallet.sk, fvk, None, StdRng::seed_from_u64(2));
             let dummy = JoinSplitWitness::<2>::dummy_input(&wallet.fvk, &mut wallet.rng);
             let witness = wallet.spend([wallet.input(0), dummy], 1).unwrap();
             let mut honest = Honest::spending(witness, authorization.clone());

@@ -508,8 +508,8 @@ pub(crate) struct InputNote {
     g_d: Value<pallas::Affine>,
     /// The path from the leaf of the note to the anchor of the rehashed tree.
     path: Option<RecoveryPath>,
-    /// The scope of the incoming viewing key that the address of the note is under. The
-    /// internal one stands for a one-time key that has its place.
+    /// The scope of the incoming viewing key that the address of the note is under, of the
+    /// two that [`viewing_keys`] derives.
     scope: Value<Scope>,
 }
 
@@ -611,8 +611,7 @@ pub(super) fn derive_keys<const N: usize>(
     })
 }
 
-/// Which key takes the place of the internal one, if any: the one-time key that these
-/// bytes name.
+/// What names the one-time key in the place of the internal one, if any.
 pub(super) type OneTimeKey = Option<[u8; ONE_TIME_SUFFIX_BYTES]>;
 
 /// Derive `nk` as a field element, and the incoming viewing key of each scope.
@@ -640,7 +639,7 @@ pub(super) fn viewing_keys<const N: usize, const M: usize>(
         &[],
     )?;
     if let Some(one_time) = one_time {
-        // The lane of the last input, since the first two have the other key hashes.
+        // With more than two inputs, no other key hash uses this lane.
         let one_time_digest = rivk_digest(
             &config.input_hashes[N - 1],
             layouter.namespace(|| "one-time rivk"),
@@ -661,8 +660,8 @@ pub(super) fn viewing_keys<const N: usize, const M: usize>(
                 )
             },
         )?;
-        // The selection checks that the choice is a bit. It comes before the reduction,
-        // so that there is one.
+        // This checks that the choice is a bit. A payment of 5 notes has no rows for a
+        // second reduction, so it comes before the reduction.
         digest = CheckedWord::select(
             &config.payment.mux_chip(),
             layouter.namespace(|| "select the second rivk"),

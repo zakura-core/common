@@ -7,7 +7,8 @@ use rand::{SeedableRng, rngs::StdRng};
 use zpq_blake2_144::{KeyMode, SigningKey};
 
 use super::super::{
-    BonsaiAuthorization, JoinSplitWitness, LegacyLeaf, RecoveryPath, RecoveryTree, SIGHASH_BYTES,
+    BonsaiAuthorization, JoinSplitWitness, LegacyLeaf, OneTimeKey, RecoveryPath, RecoveryTree,
+    SIGHASH_BYTES,
 };
 use crate::{
     NoteVersion,
@@ -55,7 +56,7 @@ pub struct Wallet {
     pub fvk: FullViewingKey,
     /// The one-time key that has the notes at odd positions. Without one they are at
     /// internal addresses.
-    pub one_time: Option<[u8; ONE_TIME_SUFFIX_BYTES]>,
+    pub one_time: OneTimeKey,
     notes: Vec<Note>,
     tree: RecoveryTree,
     pub rng: StdRng,
@@ -65,7 +66,7 @@ impl Wallet {
     pub fn new() -> Self {
         let mut rng = StdRng::seed_from_u64(1);
         let sk = SpendingKey::random(&mut rng);
-        Self::with_viewing_key(sk, FullViewingKey::from(&sk), rng)
+        Self::with_viewing_key(sk, FullViewingKey::from(&sk), None, rng)
     }
 
     /// A wallet at addresses that commit to its Bonsai key, and the signature of that key
@@ -75,24 +76,22 @@ impl Wallet {
         let sk = SpendingKey::random(&mut rng);
         let authorization = bonsai_authorization(&sk, 0..5);
         let fvk = bonsai_viewing_key(&FullViewingKey::from(&sk), &authorization.public_key);
-        (Self::with_viewing_key(sk, fvk.unwrap(), rng), authorization)
-    }
-
-    /// A wallet whose notes are at addresses of `fvk`.
-    pub fn with_viewing_key(sk: SpendingKey, fvk: FullViewingKey, rng: StdRng) -> Self {
-        Self::with_keys(sk, fvk, None, rng)
+        (
+            Self::with_viewing_key(sk, fvk.unwrap(), None, rng),
+            authorization,
+        )
     }
 
     /// The wallet of the same keys, with `one_time` for its notes at odd positions.
     pub fn with_one_time_key(self, one_time: [u8; ONE_TIME_SUFFIX_BYTES]) -> Self {
-        Self::with_keys(self.sk, self.fvk, Some(one_time), StdRng::seed_from_u64(2))
+        Self::with_viewing_key(self.sk, self.fvk, Some(one_time), self.rng)
     }
 
     /// A wallet whose notes are at addresses of `fvk`, and of `one_time` if there is one.
-    fn with_keys(
+    pub fn with_viewing_key(
         sk: SpendingKey,
         fvk: FullViewingKey,
-        one_time: Option<[u8; ONE_TIME_SUFFIX_BYTES]>,
+        one_time: OneTimeKey,
         mut rng: StdRng,
     ) -> Self {
         let second = one_time.map(|suffix| one_time_viewing_key(&fvk, &suffix).unwrap());
@@ -168,6 +167,12 @@ impl Wallet {
         });
         let anchor = self.tree.anchor();
         let fvk = self.fvk.clone();
-        JoinSplitWitness::with_keys(fvk, self.one_time, anchor, inputs, outputs, &mut self.rng)
+        let rng = &mut self.rng;
+        match self.one_time {
+            None => JoinSplitWitness::new(fvk, anchor, inputs, outputs, rng),
+            Some(key) => {
+                JoinSplitWitness::with_one_time_key(fvk, key, anchor, inputs, outputs, rng)
+            }
+        }
     }
 }

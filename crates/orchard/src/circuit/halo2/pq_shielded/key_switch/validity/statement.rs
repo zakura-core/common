@@ -67,6 +67,7 @@ impl KeySwitchValidity {
         fvk: &FullViewingKey,
         extra: &KeyCommitmentExtra,
         trapdoor: &KeyCommitmentTrapdoor,
+        one_time: OneTimeKey,
         (inputs, outputs): (
             [InputNote; KEY_SWITCH_INPUTS],
             [OutputNote; KEY_SWITCH_OUTPUTS],
@@ -76,16 +77,10 @@ impl KeySwitchValidity {
             keys: Value::known(key_bytes(fvk)),
             extra: Value::known(extra.to_bytes()),
             trapdoor: Value::known(trapdoor.to_bytes()),
-            one_time: Value::known(None),
+            one_time: Value::known(one_time),
             inputs,
             outputs,
         }
-    }
-
-    /// This witness, with `one_time` in the place of the internal key.
-    pub(super) fn with_one_time_key(mut self, one_time: OneTimeKey) -> Self {
-        self.one_time = Value::known(one_time);
-        self
     }
 
     /// The circuit without witnesses, which compiles to the same key.

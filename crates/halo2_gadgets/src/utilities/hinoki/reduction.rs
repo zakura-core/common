@@ -54,7 +54,7 @@ impl CheckedWord {
     pub fn select<const WORDS: usize>(
         chip: &CondSwapChip<pallas::Base>,
         mut layouter: impl Layouter<pallas::Base>,
-        choice: &AssignedCell<pallas::Base, pallas::Base>,
+        choice: &Cell,
         left: &[Self; WORDS],
         right: &[Self; WORDS],
     ) -> Result<[Self; WORDS], Error> {

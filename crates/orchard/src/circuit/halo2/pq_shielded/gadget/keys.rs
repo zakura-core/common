@@ -78,31 +78,9 @@ pub(crate) fn legacy_key_limbs(
     })
 }
 
-/// Derive incoming-viewing-key randomness from `key`, `ak` and `nk`, under `domain`: the
-/// internal one from `rivk_ext`, or `rivk_ext` from `qk`.
-pub(crate) fn rivk_limbs(
-    hash: &Blake2bConfig,
-    reduction: &ReductionConfig,
-    mut layouter: impl Layouter<Fp>,
-    domain: u8,
-    key: &[CheckedWord],
-    ak_words: &[CheckedWord],
-    nk_words: &[CheckedWord],
-) -> Result<CanonicalWords<Scalar>, Error> {
-    let digest = rivk_digest(
-        hash,
-        layouter.namespace(|| "rivk PRF"),
-        domain,
-        key,
-        ak_words,
-        nk_words,
-        &[],
-    )?;
-    reduction.reduce::<Scalar>(layouter.namespace(|| "rivk mod Fq"), &digest)
-}
-
-/// The hash that [`rivk_limbs`] reduces. A one-time key's ends with `suffix`, whose bytes
-/// the prover chooses.
+/// Hash `key`, `ak` and `nk` under `domain` to incoming-viewing-key randomness, for the
+/// caller to reduce: the internal or a one-time one from `rivk_ext`, or `rivk_ext` from
+/// `qk`. The message of a one-time one ends with `suffix`, whose bytes the prover chooses.
 pub(crate) fn rivk_digest(
     hash: &Blake2bConfig,
     mut layouter: impl Layouter<Fp>,

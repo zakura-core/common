@@ -142,13 +142,12 @@ pub(super) fn owned_notes<const N: usize>(
     notes: [Note; N],
     version: NoteVersion,
 ) -> Result<[(Note, Scope); N], InputError> {
-    let second = one_time.map_or_else(
-        || fvk.to_ivk(Scope::Internal),
-        |key| key.to_ivk(Scope::External),
-    );
+    let (second, scope) = one_time.map_or((fvk, Scope::Internal), |one_time| {
+        (one_time, Scope::External)
+    });
     let ivks = [
         (Scope::External, fvk.to_ivk(Scope::External)),
-        (Scope::Internal, second),
+        (Scope::Internal, second.to_ivk(scope)),
     ];
     let mut scoped = Vec::with_capacity(N);
     for (index, note) in notes.into_iter().enumerate() {

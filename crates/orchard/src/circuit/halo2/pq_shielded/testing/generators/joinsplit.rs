@@ -2,7 +2,7 @@
 use alloc::vec::Vec;
 use proptest::prelude::*;
 
-use crate::hardware_wallet::ONE_TIME_SUFFIX_BYTES;
+use crate::{hardware_wallet::ONE_TIME_SUFFIX_BYTES, pq_shielded::ironwood_joinsplit::OneTimeKey};
 
 /// The most zatoshis that can exist.
 const MAX_MONEY: u64 = 21_000_000 * 100_000_000;
@@ -14,7 +14,7 @@ pub(in super::super::super) struct Shape {
     pub(in super::super::super) inputs: Vec<u64>,
     pub(in super::super::super) outputs: Vec<u64>,
     /// The one-time key that has the notes of the internal scope, if one does.
-    pub(in super::super::super) one_time: Option<[u8; ONE_TIME_SUFFIX_BYTES]>,
+    pub(in super::super::super) one_time: OneTimeKey,
 }
 
 fn arb_value() -> impl Strategy<Value = u64> {

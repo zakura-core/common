@@ -53,11 +53,11 @@ impl<const N: usize, const M: usize> JoinSplitWitness<N, M> {
         Self::with_keys(fvk, None, anchor, inputs, outputs, rng)
     }
 
-    /// Spends notes at one one-time address of the account of `fvk`, and at its external
-    /// addresses, as [`Self::new`] does. It refuses a note at an internal address or at
-    /// another one-time address, which needs a JoinSplit of its own.
+    /// Spends notes under one one-time key of the account of `fvk`, and at its external
+    /// addresses, as [`Self::new`] does. It refuses a note at an internal address or under
+    /// another one-time key, which needs a JoinSplit of its own.
     ///
-    /// `one_time` names the address's key. See [`one_time_viewing_key`].
+    /// `one_time` names the key. See [`one_time_viewing_key`].
     pub fn with_one_time_key(
         fvk: FullViewingKey,
         one_time: [u8; ONE_TIME_SUFFIX_BYTES],
@@ -70,7 +70,7 @@ impl<const N: usize, const M: usize> JoinSplitWitness<N, M> {
     }
 
     /// [`Self::with_one_time_key`] if there is one, and [`Self::new`] otherwise.
-    pub(super) fn with_keys(
+    fn with_keys(
         fvk: FullViewingKey,
         one_time: OneTimeKey,
         anchor: RecoveryAnchor,
@@ -190,7 +190,7 @@ mod tests {
     use crate::{
         hardware_wallet::{KEY_SWITCH_INPUTS, KEY_SWITCH_OUTPUTS},
         keys::SpendingKey,
-        pq_shielded::ironwood_joinsplit::tests::wallet::{SIGHASH, Wallet},
+        pq_shielded::ironwood_joinsplit::tests::wallet::{REFUND, SIGHASH, Wallet},
     };
 
     /// A hardware wallet that gets the witness's notes rebuilds its public inputs.
@@ -256,6 +256,17 @@ mod tests {
         let other = FullViewingKey::from(&SpendingKey::random(&mut wallet.rng));
         let foreign = JoinSplitWitness::<2>::dummy_input(&other, &mut wallet.rng);
         assert!(wallet.spend::<2, 2>([first.clone(), foreign], 1).is_err());
+        // A note of the internal key where a one-time key is named, and one of a one-time
+        // key where another or none is.
+        for (mut owner, named) in [
+            (Wallet::new(), Some(REFUND)),
+            (Wallet::new().with_one_time_key(REFUND), Some([1; _])),
+            (Wallet::new().with_one_time_key(REFUND), None),
+        ] {
+            let inputs = [0, 1].map(|index| owner.input(index));
+            owner.one_time = named;
+            assert!(owner.spend::<2, 2>(inputs, 1).is_err());
+        }
         // A net value below the signed 64-bit range.
         assert!(
             wallet

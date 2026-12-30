@@ -8,7 +8,7 @@ use proptest::prelude::*;
 
 use super::{
     super::super::{
-        SIGHASH_WORD_BYTES,
+        OneTimeKey, SIGHASH_WORD_BYTES,
         tests::{
             claims::Claim,
             mutations::follow_cells,
@@ -20,7 +20,6 @@ use super::{
 };
 use crate::{
     backend::{ff::PrimeField, halo2_gadgets::utilities::hinoki::blake2b::binary::CapturedHash},
-    hardware_wallet::ONE_TIME_SUFFIX_BYTES,
     keys::Scope,
     pq_shielded::testing::{
         Assignment, MutationAdapter, Statement, assert_agreement,
@@ -190,8 +189,7 @@ impl<'c, const N: usize> Payment<'c, N> {
             owner: wallet.fvk,
             sk,
             qk,
-            circuit: BonsaiPayment::new(&claim.fvk, by_sk, sk, qk, notes)
-                .with_one_time_key(claim.one_time),
+            circuit: BonsaiPayment::new(&claim.fvk, by_sk, sk, qk, claim.one_time, notes),
             by_sk,
             authorization,
             claim,
@@ -231,7 +229,7 @@ impl<'c, const N: usize> Payment<'c, N> {
         ReferenceClaim {
             internal_rivk: &calls[KEY_CALLS - 2],
             one_time_rivk: &calls[KEY_CALLS - 1],
-            one_time: scopes.map(|_| self.claim.one_time.is_some()),
+            one_time: self.claim.one_time.is_some(),
             notes: &calls[KEY_CALLS..],
             paths: &self.claim.paths,
             scopes,
@@ -247,10 +245,8 @@ impl<const N: usize> MutationAdapter<BonsaiPayment<N>> for &Payment<'_, N> {
         let claim = || Claim::new(&self.owner, &self.shape, self.edit);
         let notes = follow_cells(claim, trace.instance(), &leaves)?;
         let Payment { by_sk, sk, qk, .. } = **self;
-        Some(
-            BonsaiPayment::new(&self.claim.fvk, by_sk, sk, qk, notes)
-                .with_one_time_key(self.claim.one_time),
-        )
+        let Claim { fvk, one_time, .. } = &self.claim;
+        Some(BonsaiPayment::new(fvk, by_sk, sk, qk, *one_time, notes))
     }
 
     fn instance(&self, trace: &AdviceTrace, instance: &mut [Vec<Fp>]) {
@@ -335,7 +331,7 @@ fn a_payment_cannot_spend_a_note_twice() {
 fn check_payment_mutations<const N: usize>(
     key: &BonsaiJoinSplitKey<N>,
     authority: &Authority,
-    one_time: Option<[u8; ONE_TIME_SUFFIX_BYTES]>,
+    one_time: OneTimeKey,
     samples_per_site: usize,
 ) -> MutationReport {
     let cells = Cells::<N>::new();
@@ -426,7 +422,7 @@ fn a_signed_five_note_payment_accepts_only_mutations_that_leave_it_true() {
     let report = check_payment_mutations(
         five_note_key(),
         &Authority::Signature(0..u16::MAX),
-        None,
+        Some(REFUND),
         16,
     );
     report.assert_coverage(PAYMENT_COVERAGE);
@@ -436,12 +432,5 @@ fn a_signed_five_note_payment_accepts_only_mutations_that_leave_it_true() {
 fn a_five_note_payment_by_a_spending_key_accepts_only_mutations_that_leave_it_true() {
     // The first 32 samples miss the permitted preimage changes in this layout.
     let report = check_payment_mutations(five_note_key(), &Authority::SpendingKey, None, 64);
-    report.assert_coverage(PAYMENT_COVERAGE);
-}
-
-#[test]
-fn a_payment_from_a_one_time_key_accepts_only_mutations_that_leave_it_true() {
-    let signed = Authority::Signature(0..u16::MAX);
-    let report = check_payment_mutations(five_note_key(), &signed, Some(REFUND), 16);
     report.assert_coverage(PAYMENT_COVERAGE);
 }

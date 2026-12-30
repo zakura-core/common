@@ -151,11 +151,7 @@ impl<const N: usize, const M: usize> Claim<N, M> {
         let mut one_time = shape.one_time;
         match edit {
             Edit::SecondKey => one_time = one_time.is_none().then_some([0; _]),
-            Edit::OneTimeKey(byte) => {
-                if let Some(suffix) = &mut one_time {
-                    suffix[byte] ^= 1;
-                }
-            }
+            Edit::OneTimeKey(byte) => one_time.get_or_insert_default()[byte] ^= 1,
             _ => {}
         }
         Self {

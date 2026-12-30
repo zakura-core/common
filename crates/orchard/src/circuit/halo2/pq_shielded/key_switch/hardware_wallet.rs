@@ -292,10 +292,8 @@ pub fn one_time_viewing_key(
     suffix: &[u8; ONE_TIME_SUFFIX_BYTES],
 ) -> Option<FullViewingKey> {
     let mut keys = fvk.to_bytes();
-    let (ak_nk, rivk) = keys.split_at_mut(2 * KEY_BYTES);
-    let key = (&*rivk).try_into().expect("32 bytes");
-    let digest = prf_expand(&key, &[&[ONE_TIME_RIVK_DOMAIN], ak_nk, suffix]);
-    rivk.copy_from_slice(&to_scalar(digest).to_repr());
+    let (ak_nk, rivk) = keys.split_last_chunk_mut().expect("three 32-byte keys");
+    *rivk = to_scalar(prf_expand(rivk, &[&[ONE_TIME_RIVK_DOMAIN], ak_nk, suffix])).to_repr();
     FullViewingKey::from_bytes(&keys)
 }
 
@@ -458,45 +456,43 @@ mod tests {
     #[test]
     fn one_time_viewing_key_matches_the_wallet_library() {
         let fvk = FullViewingKey::from(&SpendingKey::from_bytes(test_vectors()[0].sk).unwrap());
-        for (purpose, index, rivk) in [
-            (
-                0,
-                0,
-                "c62d1d453d308975c1d53ab90e2a42f903c9876d1e483ca2f658962b4598b51a",
-            ),
-            (
-                0,
-                1,
-                "b6090a2d7127881a1c28d8d510febf7b5a71165c5df522fc0fe26577ba5f8b2a",
-            ),
-            (
-                0,
-                u64::MAX,
-                "f174448c90c42c4a2fe76d4f9fd295788785baff9d8ef4c9f6b857de7f149538",
-            ),
-            (
-                1,
-                0,
-                "10e384d13e762fb4d3c1053309eb9c646346fd4e74d47a440866fee16dba6516",
-            ),
-            (
-                1,
-                1,
-                "2643cde3b73a021d31078bbd15b31ee9b2a1292a0093566ea482eafd2ed18c3a",
-            ),
-            (
-                1,
-                u64::MAX,
-                "79ba5df3624911169a4abb49d39eeeac86be805b3a38296ce6af20c40e2a9b00",
-            ),
-        ] {
-            let mut suffix = [0; ONE_TIME_SUFFIX_BYTES];
-            suffix[0] = purpose;
-            suffix[1..].copy_from_slice(&u64::to_le_bytes(index));
+        let check = |purpose: u8, index: u64, rivk: &str| {
+            let mut suffix = [purpose; ONE_TIME_SUFFIX_BYTES];
+            suffix[1..].copy_from_slice(&index.to_le_bytes());
             let key = one_time_viewing_key(&fvk, &suffix).unwrap().to_bytes();
             assert_eq!(key[..64], fvk.to_bytes()[..64]);
-            assert_eq!(key[64..], hex::decode(rivk).unwrap());
-        }
+            assert_eq!(hex::encode(&key[64..]), rivk);
+        };
+        check(
+            0,
+            0,
+            "c62d1d453d308975c1d53ab90e2a42f903c9876d1e483ca2f658962b4598b51a",
+        );
+        check(
+            0,
+            1,
+            "b6090a2d7127881a1c28d8d510febf7b5a71165c5df522fc0fe26577ba5f8b2a",
+        );
+        check(
+            0,
+            u64::MAX,
+            "f174448c90c42c4a2fe76d4f9fd295788785baff9d8ef4c9f6b857de7f149538",
+        );
+        check(
+            1,
+            0,
+            "10e384d13e762fb4d3c1053309eb9c646346fd4e74d47a440866fee16dba6516",
+        );
+        check(
+            1,
+            1,
+            "2643cde3b73a021d31078bbd15b31ee9b2a1292a0093566ea482eafd2ed18c3a",
+        );
+        check(
+            1,
+            u64::MAX,
+            "79ba5df3624911169a4abb49d39eeeac86be805b3a38296ce6af20c40e2a9b00",
+        );
     }
 
     /// A device that signs without this crate has to lay out the same bytes.

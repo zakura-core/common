@@ -120,9 +120,8 @@ pub(in super::super::super) struct ReferenceClaim<'a, const N: usize, const M: u
     pub(in super::super::super) internal_rivk: &'a [u8],
     /// The preimage of the one-time `rivk`, which has all the keys and what names it.
     pub(in super::super::super) one_time_rivk: &'a [u8],
-    /// Whether the one-time key stands in the place of the internal one. Without it, either
-    /// may.
-    pub(in super::super::super) one_time: Option<bool>,
+    /// Whether the one-time key stands in the place of the internal one.
+    pub(in super::super::super) one_time: bool,
     /// The preimages of the `psi` and `rcm` of each input and then its output.
     pub(in super::super::super) notes: &'a [Vec<u8>],
     pub(in super::super::super) paths: &'a [RecoveryPath; N],
@@ -167,23 +166,20 @@ impl<const N: usize, const M: usize> ReferenceClaim<'_, N, M> {
         if one_time_keys != [rivk, &[ONE_TIME_RIVK_DOMAIN], ak_nk].concat() {
             return Err("the one-time rivk is of other keys".into());
         }
-        // The keys that an input which names the internal scope may be under.
-        let second = [(self.internal_rivk, false), (self.one_time_rivk, true)]
-            .into_iter()
-            .filter(|(_, one_time)| self.one_time.is_none_or(|named| named == *one_time))
-            .map(|(preimage, _)| {
-                let rivk = pallas::Scalar::from_uniform_bytes(&prf_expand(preimage));
-                (Scope::Internal, rivk)
-            });
-        let rivks = core::iter::once((Scope::External, external)).chain(second);
-        let ivks = rivks.map(|(scope, rivk)| {
+        let second = if self.one_time {
+            self.one_time_rivk
+        } else {
+            self.internal_rivk
+        };
+        let internal = pallas::Scalar::from_uniform_bytes(&prf_expand(second));
+        let ivks = [external, internal].map(|rivk| {
             let message = bits(ak, FIELD_BITS).chain(bits(nk, FIELD_BITS));
             let ivk = CommitDomain::new(COMMIT_IVK_PERSONALIZATION).short_commit(message, &rivk);
-            let ivk = Option::<Fp>::from(ivk).filter(|ivk| *ivk != Fp::ZERO)?;
-            Some((scope, ivk))
+            Option::<Fp>::from(ivk).filter(|ivk| *ivk != Fp::ZERO)
         });
-        let ivks: Option<Vec<_>> = ivks.collect();
-        let ivks = ivks.ok_or("a viewing key is zero")?;
+        let [Some(external), Some(internal)] = ivks else {
+            return Err("a viewing key is zero".into());
+        };
 
         let primary = &self.instance[PRIMARY_COLUMN];
         let calls = self.calls();
@@ -200,9 +196,10 @@ impl<const N: usize, const M: usize> ReferenceClaim<'_, N, M> {
             let rho = field(note.rho)?;
             if Self::is_input(index) {
                 let named = self.scopes.map(|scopes| scopes[inputs]);
-                let owned = (ivks.iter())
+                let owned = [(Scope::External, external), (Scope::Internal, internal)]
+                    .into_iter()
                     .filter(|(scope, _)| named.is_none_or(|named| named == *scope))
-                    .any(|(_, ivk)| g_d * mod_r_p(*ivk) == pk_d);
+                    .any(|(_, ivk)| g_d * mod_r_p(ivk) == pk_d);
                 if !owned {
                     return Err(alloc::format!("input {inputs} is not the wallet's"));
                 }

@@ -83,8 +83,8 @@ pub(crate) fn validity_lengths() -> Vec<usize> {
 /// one-time `rivk` after the internal one.
 pub(super) fn payment_lengths(notes: usize) -> Vec<usize> {
     let mut lengths = lengths(notes, notes);
+    lengths.insert(SHARED_KEY_CALLS, ONE_TIME_PREIMAGE_BYTES);
     lengths.insert(SPENDING_KEY_CALLS, INTERNAL_PREIMAGE_BYTES);
-    lengths.insert(SHARED_KEY_CALLS + 1, ONE_TIME_PREIMAGE_BYTES);
     lengths
 }
 
@@ -172,7 +172,7 @@ fn push_note_calls(
 pub(crate) fn keys(sk: &SpendingKey) -> [Vec<u8>; SHARED_KEY_CALLS] {
     // `SpendAuthorizingKey` normalizes the sign of its validating point, but
     // not its x-coordinate. These are the same canonical bytes that
-    // `rivk_limbs` obtains from the reduced external rivk, ak and nk.
+    // `rivk_digest` absorbs from the reduced external rivk, ak and nk.
     let external_rivk = CommitIvkRandomness::from(sk).inner().to_repr();
     let ak = SpendValidatingKey::from(&SpendAuthorizingKey::from(sk)).to_bytes();
     let nk = NullifierDerivingKey::from(sk).to_bytes();
