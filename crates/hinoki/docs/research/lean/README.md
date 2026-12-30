@@ -18,38 +18,59 @@ uses no `sorry` and no axiom beyond `propext`, `Classical.choice` and
 | `gen_fold15.py` | Emits `Fold15.lean` for a geometry, deriving each constant as `Policy::security` does. At the fixture's parameters its output is `Fold15.lean` byte for byte, and it refuses a size whose statements would need a different proof. |
 | `Fold15Erasures.lean` | The fold bound when the commitment fixes only some rows: agreement is counted on defined rows, and the candidate lists and the exceptional DEEP set are functions of the partial word alone, so they are fixed before the DEEP points for every challenge at once. |
 | `Fold15Rounds.lean` | One fold as three verifier messages (DEEP points, work-gated challenge, work-gated batch weights), with a state after each, a bound for each transition, their sum as one inequality (`foldRoundsSum`: at most `2^-250 + 1/q + 1/q` of the tapes), and the link from the state after a fold's weights to the state before the next fold (`nextDoomed`). |
+| `Fold15Chain.lean` | The first level as one statement: the batch of the statement with its two binding claims before the first fold, then the four folds, with a prover whose messages depend on everything before them. A doomed opening survives on at most `1/q + 4 (2^-250 + 2/q)` of the tapes (`openingLevel`). Also `foldGate13`: in this model 13 bits cover a fold, because the `2 L` allowance is not needed. |
+| `Fold15Switch.lean` | The switch to the second tree after the last fold: two pin points make the second level's candidate unique, 35 distinct query rows catch a candidate below the raised agreement, and the batch weights catch one that fails an equation. The second level starts doomed except on `2^-206 + 2^-129 + 1/q` of the tapes (`switchAfterLastFold`). No union over the second level's list is paid on the query term. |
+| `OracleRounds.lean` | Independent of the rest (`Std` only). An adversary that asks a lazily sampled oracle adaptively, as a decision tree: the tapes on which some asked point gets an error are bounded by the sum of the error fractions of the points first asked (`oracleCost`), by `T` times the largest (`oracleMax`), and for work-gated attempts whose work word and challenge may be asked in either order (`sidedMax`). |
+| `Fold15Oracle.lean` | `OracleRounds` applied to a first-level fold: each of its three messages is an oracle point with the fraction `Fold15Rounds` proves, so an adversary with `T` asks wins a doomed fold on at most `T / q` of the tapes (`foldOracleSound`), and the same for any histories of the four folds under one `T` (`levelOracleMax`). |
 
-`Fold15Erasures.lean` and `Fold15Rounds.lean` import `Fold15` and name its
-bound on the successful challenges as the literal 7175. `check.sh` checks
-them against both sizes, with that literal replaced for the key.
+Every file but `Fold15.lean`, `Fold15Key.lean` and `OracleRounds.lean`
+imports `Fold15` and names two of its constants as literals: 7175, the
+bound on the successful challenges, and 6384, the lane degree. `check.sh`
+checks them against both sizes, with the two literals replaced for the key.
 
 ## What is assumed, not proved
 
 - **The hash.** `Fold15Erasures.Extracts` is a `def`, not an axiom: every
   opening the verifier accepts is of a row that was defined when the root
   was fixed, and carries its values. It fails only on a collision or a
-  preimage, whose probability these files do not bound.
-- **Fresh tapes.** A work word and its challenge are independent uniform
-  coordinates of one tape, and the prover's messages within a fold depend on
-  the DEEP block only. That the transcript hash gives such tapes under
-  adaptive queries is not shown.
+  preimage, whose probability these files do not bound. Two transcripts
+  with one digest share an oracle point; that is outside too.
+- **The oracle.** Answers are uniform and each point is answered once. The
+  work word and the challenge of an attempt are modeled as two independent
+  oracles (the code separates them by a domain tag), and in `sidedMax` the
+  two are drawn together when the attempt is first touched, which is the
+  usual equivalent of sampling each lazily and is not formalized.
+- **The history of a point.** That the transcript determines a fold's
+  received rows, weights and target is `Extracts` and the next item.
 - **The Rust.** That the field, normalizers, zero padding, row order and
-  encoders implement the modeled maps. `nextDoomed` pairs coefficient `2p`
-  with `2p + 1` and lane `2l` with `2l + 1`, which is how `bind_low` halves
-  a table of adjacent words; that correspondence is read, not proved.
+  encoders implement the modeled maps. The tests in
+  `crates/hinoki/src/pcs/beep/model.rs` (on the branch of PR 1465) compare
+  the prover with a reference of this model, including the pairing of
+  adjacent coefficients and lanes that `nextDoomed` uses. That is testing,
+  not proof.
+- **The second level's list.** `Fold15Switch.lean` takes a list of at most
+  2^9 messages fixed before the pins; its Johnson bound (455 at the
+  fixture, 454 at the key, by the Rust's formula) is not proved here.
 
 ## What is outside
 
-- Chaining the four folds over adaptive histories (`trials` and `chain`
-  exist and are not instantiated).
-- The switch to the second tree and the first-tree query check at the
-  agreement after the last fold.
+- One theorem from a false statement to rejection. The pieces are: the
+  first level in the interactive model (`openingLevel`), the first level's
+  folds under an adaptive oracle (`levelOracleMax`), and the switch in the
+  interactive model (`switchAfterLastFold`). The initial batch and the
+  switch are not yet stated as oracle points, and what a false opening
+  claim implies about `InitDoomed` is not shown.
+- The switch for a commitment that fixes only some rows: the masked link
+  is proved (`erasedLink`), a masked state after the last fold is not.
+- The second level's own folds, queries and final check, which the raise
+  does not change.
 - Any size but the two above. The 2×2 payment key (2^18 rows, lane degree
   3,984) is refused by the generator: its last fold draws five DEEP samples
   where these files argue six, and its list bound needs a secant where
   `tangent` uses a tangent at an integer.
-- The second level.
 
-In `Fold15Rounds.lean` the fold gate uses only the count of successful
-challenges; the `2 L` allowance that the work bits also cover is not needed
-by that argument.
+The policy's fold work covers the successful challenges plus `2 L`, two
+roots of the round polynomial for each list member. In this model those
+members are already among the successful challenges, so the `2 L` is not
+needed (`Fold15Chain.foldGate13`). The level theorems keep the policy's 15
+bits.

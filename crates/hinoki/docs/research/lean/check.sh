@@ -17,23 +17,24 @@ python3 gen_fold15.py --lane-degree 6384 --words 98975 | cmp - Fold15.lean
 
 check() {
     # $1: directory holding Fold15.lean for one size. $2: its bound on the
-    # challenges that succeed, which the two files below name as a literal.
+    # challenges that succeed and $3: its lane degree, which the files below
+    # name as the literals 7175 and 6384.
     (
         cd "$1"
-        $lean -o Fold15.olean Fold15.lean > base.log
-        for file in Fold15Erasures Fold15Rounds; do
-            sed "s/7175/$2/g" "$OLDPWD/$file.lean" > "$file.lean"
-            LEAN_PATH=. $lean "$file.lean" > "$file.log"
+        $lean -o Fold15.olean Fold15.lean > Fold15.log
+        # In the order of their imports.
+        for file in Fold15Erasures Fold15Rounds Fold15Chain Fold15Switch \
+            OracleRounds Fold15Oracle; do
+            sed "s/7175/$2/g; s/6384/$3/g" "$OLDPWD/$file.lean" > "$file.lean"
+            LEAN_PATH=. $lean -o "$file.olean" "$file.lean" > "$file.log"
         done
         if grep -l sorryAx ./*.log; then
             echo "a proof is incomplete" >&2
             exit 1
         fi
         if grep -h "depends on axioms" ./*.log |
-            grep -v "\[propext, Classical.choice, Quot.sound\]" |
-            grep -v "\[propext, Quot.sound\]" | grep -v "\[propext\]" |
-            grep -v "\[Quot.sound\]" | grep -v "\[propext, Classical.choice\]" |
-            grep -v "\[Classical.choice, Quot.sound\]" | grep -v "\[Classical.choice\]"; then
+            sed 's/.*depends on axioms: \[//; s/\]$//' | tr ',' '\n' | tr -d ' ' |
+            grep -v -x -e propext -e Classical.choice -e Quot.sound; then
             echo "an axiom beyond the standard three" >&2
             exit 1
         fi
@@ -42,7 +43,7 @@ check() {
 
 mkdir "$work/fixture" "$work/key"
 cp Fold15.lean "$work/fixture/Fold15.lean"
-check "$work/fixture" 7175
+check "$work/fixture" 7175 6384
 echo "fixture (lane degree 6384): ok"
 
 python3 gen_fold15.py --lane-degree "$degree" > "$work/key/Fold15.lean"
@@ -51,5 +52,5 @@ if [ "$degree" = 6304 ]; then
 fi
 successes="$(python3 gen_fold15.py --lane-degree "$degree" --table |
     awk '/^k /{print $NF}')"
-check "$work/key" "$successes"
+check "$work/key" "$successes" "$degree"
 echo "key (lane degree $degree, at most $successes challenges succeed): ok"
