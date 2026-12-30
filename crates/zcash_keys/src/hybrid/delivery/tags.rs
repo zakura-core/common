@@ -3,13 +3,9 @@ use orchard::bundle::opaque_payloads::OpaquePayload;
 
 use super::kemeleon;
 use crate::hybrid::{EK_LEN, PQHybridIronwood, blake2b};
-use sha2::{Digest, Sha256};
-fn sha256(parts: &[&[u8]]) -> [u8; 32] {
-    let mut state = Sha256::new();
-    for part in parts {
-        state.update(part);
-    }
-    state.finalize().into()
+
+fn discovery_hash(parts: &[&[u8]]) -> [u8; 32] {
+    blake2b(b"ZakuraIwDiscTag1", parts)
 }
 
 /// The length of a tag, which ends each payload.
@@ -39,12 +35,12 @@ pub fn lookup(tag: &Tag) -> Lookup {
 /// The digest of an ML-KEM public key.
 pub fn key_digest(genesis: &[u8; 32], ek: &[u8; EK_LEN]) -> [u8; 32] {
     let domain = b"zcash/ironwood/registry/v1/ek\0";
-    sha256(&[domain, genesis, ek])
+    discovery_hash(&[domain, genesis, ek])
 }
 
 /// The tag of a first payment to `to`, which anyone who has the address can compute.
 pub fn first_tag(genesis: &[u8; 32], to: &PQHybridIronwood) -> Tag {
-    sha256(&[
+    discovery_hash(&[
         b"zcash/ironwood/discovery/v1/first-contact\0",
         genesis,
         &to.ironwood().to_raw_address_bytes(),
@@ -91,7 +87,12 @@ impl Sequence {
 
     pub fn lookup(self, genesis: &[u8; 32], secret: &[u8; 32], counter: u64) -> Lookup {
         let [domain, _] = self.domains();
-        lookup(&sha256(&[domain, genesis, secret, &counter.to_le_bytes()]))
+        lookup(&discovery_hash(&[
+            domain,
+            genesis,
+            secret,
+            &counter.to_le_bytes(),
+        ]))
     }
 
     /// The tag of the output with `counter`. Its second half binds it to the output, so that
@@ -100,7 +101,7 @@ impl Sequence {
     pub fn tag(self, genesis: &[u8; 32], secret: &[u8; 32], counter: u64, cmx: &[u8; 32]) -> Tag {
         let [_, domain] = self.domains();
         let count = counter.to_le_bytes();
-        let bind = sha256(&[domain, genesis, secret, &count, cmx]);
+        let bind = discovery_hash(&[domain, genesis, secret, &count, cmx]);
         let mut tag = [0; TAG_LEN];
         tag[..LOOKUP_LEN].copy_from_slice(&self.lookup(genesis, secret, counter));
         tag[LOOKUP_LEN..].copy_from_slice(&bind[..TAG_LEN - LOOKUP_LEN]);

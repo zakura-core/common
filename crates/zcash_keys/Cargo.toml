@@ -21,7 +21,6 @@ name = "zcash_keys"
 [dependencies]
 chacha20poly1305 = { workspace = true, optional = true }
 rand = { version = "0.10", default-features = false, optional = true }
-sha2 = { version = "0.10", default-features = false, optional = true }
 zcash_note_encryption = { workspace = true, optional = true }
 blake2b_simd = { version = "1", default-features = false, optional = true }
 libcrux-ml-kem = { version = "=0.0.12", default-features = false, features = ["mlkem1024"], optional = true }
@@ -60,7 +59,7 @@ zcash_script.workspace = true
 
 [features]
 # Experimental delivery is separate from receiver parsing and key derivation.
-hybrid-delivery = ["hybrid-kem", "dep:chacha20poly1305", "dep:rand", "dep:sha2", "dep:zcash_note_encryption"]
+hybrid-delivery = ["hybrid-kem", "dep:chacha20poly1305", "dep:rand", "dep:zcash_note_encryption"]
 hybrid-kem = ["backend-halo2", "orchard", "zip32-addresses", "zcash_address/hybrid-kem", "dep:blake2b_simd", "dep:libcrux-ml-kem"]
 backend-halo2 = ["orchard?/backend-halo2"]
 # Wallet key derivation and spending transaction construction, enabled by default.
