@@ -96,6 +96,11 @@ impl Fq2 {
         self.0.map(|value| u128::from(value.0))
     }
 
+    #[inline(always)]
+    pub(crate) const fn raw_coordinates(self) -> [u64; 2] {
+        [self.0[0].0, self.0[1].0]
+    }
+
     pub(crate) fn scale(self, by: u128) -> Self {
         let by = Fq::from_integer(by);
         Self(self.0.map(|coordinate| coordinate * by))

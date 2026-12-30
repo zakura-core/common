@@ -5,9 +5,127 @@ use alloc::{vec, vec::Vec};
 
 use super::{
     super::binary_field::{self, ProductSum, equality_table, interpolate},
-    ARITHMETIC_FOLDS, BitLinearMap, Exchange, F, FOLD_LANES, FOLD_LOG, Packed, Shape,
+    ARITHMETIC_FOLDS, Exchange, F, FOLD_LANES, FOLD_LOG, Packed, Shape,
 };
 use crate::multicore::{TheBestReduce, prelude::*};
+
+/// Byte-table binary linear form with unrolled 64-bit mask lookup.
+pub(super) struct FastBitLinearMap {
+    tables: Vec<[F; 256]>,
+}
+
+impl FastBitLinearMap {
+    pub(super) fn new(coefficients: &[F]) -> Self {
+        let tables = coefficients
+            .chunks(8)
+            .map(|bits| {
+                let mut table = [F::ZERO; 256];
+                for (i, &bit) in bits.iter().enumerate() {
+                    let n = 1 << i;
+                    for j in 0..n {
+                        table[j + n] = table[j] + bit;
+                    }
+                }
+                for i in (1 << bits.len())..table.len() {
+                    table[i] = table[i % (1 << bits.len())];
+                }
+                table
+            })
+            .collect();
+        Self { tables }
+    }
+
+    #[inline(always)]
+    pub(super) fn num_tables(&self) -> usize {
+        self.tables.len()
+    }
+
+    #[inline(always)]
+    pub(super) fn at_u64_fixed<const N: usize>(&self, mask: u64) -> F {
+        let t = &self.tables;
+        match N {
+            0 => F::ZERO,
+            1 => t[0][(mask & 0xff) as usize],
+            2 => t[0][(mask & 0xff) as usize] + t[1][((mask >> 8) & 0xff) as usize],
+            3 => {
+                t[0][(mask & 0xff) as usize]
+                    + t[1][((mask >> 8) & 0xff) as usize]
+                    + t[2][((mask >> 16) & 0xff) as usize]
+            }
+            4 => {
+                (t[0][(mask & 0xff) as usize] + t[1][((mask >> 8) & 0xff) as usize])
+                    + (t[2][((mask >> 16) & 0xff) as usize] + t[3][((mask >> 24) & 0xff) as usize])
+            }
+            5 => {
+                (t[0][(mask & 0xff) as usize] + t[1][((mask >> 8) & 0xff) as usize])
+                    + (t[2][((mask >> 16) & 0xff) as usize] + t[3][((mask >> 24) & 0xff) as usize])
+                    + t[4][((mask >> 32) & 0xff) as usize]
+            }
+            6 => {
+                (t[0][(mask & 0xff) as usize] + t[1][((mask >> 8) & 0xff) as usize])
+                    + (t[2][((mask >> 16) & 0xff) as usize] + t[3][((mask >> 24) & 0xff) as usize])
+                    + (t[4][((mask >> 32) & 0xff) as usize] + t[5][((mask >> 40) & 0xff) as usize])
+            }
+            7 => {
+                (t[0][(mask & 0xff) as usize] + t[1][((mask >> 8) & 0xff) as usize])
+                    + (t[2][((mask >> 16) & 0xff) as usize] + t[3][((mask >> 24) & 0xff) as usize])
+                    + (t[4][((mask >> 32) & 0xff) as usize] + t[5][((mask >> 40) & 0xff) as usize])
+                    + t[6][((mask >> 48) & 0xff) as usize]
+            }
+            _ => {
+                ((t[0][(mask & 0xff) as usize] + t[1][((mask >> 8) & 0xff) as usize])
+                    + (t[2][((mask >> 16) & 0xff) as usize] + t[3][((mask >> 24) & 0xff) as usize]))
+                    + ((t[4][((mask >> 32) & 0xff) as usize]
+                        + t[5][((mask >> 40) & 0xff) as usize])
+                        + (t[6][((mask >> 48) & 0xff) as usize]
+                            + t[7][((mask >> 56) & 0xff) as usize]))
+            }
+        }
+    }
+
+    #[inline(always)]
+    pub(super) fn at_u64(&self, offset: usize, mask: u64) -> F {
+        let t = &self.tables[offset..];
+        match t.len() {
+            0 => F::ZERO,
+            1 => t[0][(mask & 0xff) as usize],
+            2 => t[0][(mask & 0xff) as usize] + t[1][((mask >> 8) & 0xff) as usize],
+            3 => {
+                t[0][(mask & 0xff) as usize]
+                    + t[1][((mask >> 8) & 0xff) as usize]
+                    + t[2][((mask >> 16) & 0xff) as usize]
+            }
+            4 => {
+                (t[0][(mask & 0xff) as usize] + t[1][((mask >> 8) & 0xff) as usize])
+                    + (t[2][((mask >> 16) & 0xff) as usize] + t[3][((mask >> 24) & 0xff) as usize])
+            }
+            5 => {
+                (t[0][(mask & 0xff) as usize] + t[1][((mask >> 8) & 0xff) as usize])
+                    + (t[2][((mask >> 16) & 0xff) as usize] + t[3][((mask >> 24) & 0xff) as usize])
+                    + t[4][((mask >> 32) & 0xff) as usize]
+            }
+            6 => {
+                (t[0][(mask & 0xff) as usize] + t[1][((mask >> 8) & 0xff) as usize])
+                    + (t[2][((mask >> 16) & 0xff) as usize] + t[3][((mask >> 24) & 0xff) as usize])
+                    + (t[4][((mask >> 32) & 0xff) as usize] + t[5][((mask >> 40) & 0xff) as usize])
+            }
+            7 => {
+                (t[0][(mask & 0xff) as usize] + t[1][((mask >> 8) & 0xff) as usize])
+                    + (t[2][((mask >> 16) & 0xff) as usize] + t[3][((mask >> 24) & 0xff) as usize])
+                    + (t[4][((mask >> 32) & 0xff) as usize] + t[5][((mask >> 40) & 0xff) as usize])
+                    + t[6][((mask >> 48) & 0xff) as usize]
+            }
+            _ => {
+                ((t[0][(mask & 0xff) as usize] + t[1][((mask >> 8) & 0xff) as usize])
+                    + (t[2][((mask >> 16) & 0xff) as usize] + t[3][((mask >> 24) & 0xff) as usize]))
+                    + ((t[4][((mask >> 32) & 0xff) as usize]
+                        + t[5][((mask >> 40) & 0xff) as usize])
+                        + (t[6][((mask >> 48) & 0xff) as usize]
+                            + t[7][((mask >> 56) & 0xff) as usize]))
+            }
+        }
+    }
+}
 
 /// The row images of the integer folds, by fold and row.
 #[derive(Clone, Copy)]
@@ -159,23 +277,42 @@ impl<'a> Forest<'a> {
         // Transpose groups of 64 columns into row masks. Grids with fewer
         // than eight columns can read the bits directly.
         let columns = if active_columns >= 8 {
-            (0..active_columns.div_ceil(64))
-                .into_par_iter()
-                .map(|block| {
-                    let mut rows = vec![0u64; shape.rows()];
-                    let start = block * 64;
-                    let end = (start + 64).min(active_columns);
-                    let words = shape.rows() / 64;
-                    let columns = &witness.words[start * words..end * words];
-                    for (i, chunk) in rows.as_chunks_mut::<64>().0.iter_mut().enumerate() {
+            let num_blocks = active_columns.div_ceil(64);
+            let words = shape.rows() / 64;
+            let build_block = |block: usize| {
+                let mut rows = vec![0u64; shape.rows()];
+                let start = block * 64;
+                let end = (start + 64).min(active_columns);
+                let columns = &witness.words[start * words..end * words];
+                let fill_tiles = |base_tile: usize, out: &mut [u64]| {
+                    for (t, chunk) in out.as_chunks_mut::<64>().0.iter_mut().enumerate() {
+                        let tile = base_tile + t;
                         for (word, column) in chunk.iter_mut().zip(columns.chunks_exact(words)) {
-                            *word = column[i];
+                            *word = column[tile];
                         }
                         transpose(chunk);
                     }
-                    rows
-                })
-                .collect()
+                };
+                #[cfg(feature = "multicore")]
+                if num_blocks == 1 && words >= 64 && crate::multicore::current_num_threads() > 1 {
+                    const TILES_PER_TASK: usize = 32;
+                    rows.par_chunks_mut(64 * TILES_PER_TASK)
+                        .enumerate()
+                        .for_each(|(chunk_idx, out)| {
+                            fill_tiles(chunk_idx * TILES_PER_TASK, out);
+                        });
+                } else {
+                    fill_tiles(0, &mut rows);
+                }
+                #[cfg(not(feature = "multicore"))]
+                fill_tiles(0, &mut rows);
+                rows
+            };
+            if num_blocks > 1 {
+                (0..num_blocks).into_par_iter().map(build_block).collect()
+            } else {
+                (0..num_blocks).map(build_block).collect()
+            }
         } else {
             Vec::new()
         };
@@ -189,33 +326,38 @@ impl<'a> Forest<'a> {
             internal: Vec::with_capacity(shape.rows_log - 4),
             eighth_products: None,
         };
-        // Reuse the eighth products in the reduction when it also uses a
-        // dense layer. The streaming path keeps only the smaller parents.
-        let rows = shape.rows() / 16;
-        let parents = if matches!(products, WitnessProducts::Reuse) {
-            let children = forest.materialize_packed_rows(PackedLayer::EighthProducts);
-            let (left, right) = children.split_at(children.len() / 2);
-            let parents = if crate::binary_field::opt_f_enabled() {
-                let mut out = vec![F::ZERO; left.len()];
-                const CHUNK: usize = 2048;
+        let mul_layer = |left: &[F], right: &[F]| -> Vec<F> {
+            let mut out = vec![F::ZERO; left.len()];
+            if crate::binary_field::opt_f_enabled() {
                 #[cfg(feature = "multicore")]
-                let iter = left
-                    .par_chunks(CHUNK)
-                    .zip(right.par_chunks(CHUNK))
-                    .zip(out.par_chunks_mut(CHUNK));
-                #[cfg(not(feature = "multicore"))]
-                let iter = left
-                    .chunks(CHUNK)
-                    .zip(right.chunks(CHUNK))
-                    .zip(out.chunks_mut(CHUNK));
-                iter.for_each(|((l, r), o)| binary_field::mul_slices(l, r, o));
+                {
+                    const PAR_MIN: usize = 32768;
+                    if left.len() >= PAR_MIN && crate::multicore::current_num_threads() > 1 {
+                        let threads = crate::multicore::current_num_threads();
+                        let chunk = (left.len() / (threads * 2)).max(4096);
+                        left.par_chunks(chunk)
+                            .zip(right.par_chunks(chunk))
+                            .zip(out.par_chunks_mut(chunk))
+                            .for_each(|((l, r), o)| binary_field::mul_slices(l, r, o));
+                        return out;
+                    }
+                }
+                binary_field::mul_slices(left, right, &mut out);
                 out
             } else {
                 left.into_par_iter()
                     .zip(right)
                     .map(|(&a, &b)| a * b)
                     .collect()
-            };
+            }
+        };
+        // Reuse the eighth products in the reduction when it also uses a
+        // dense layer. The streaming path keeps only the smaller parents.
+        let rows = shape.rows() / 16;
+        let parents = if matches!(products, WitnessProducts::Reuse) {
+            let children = forest.materialize_packed_rows(PackedLayer::EighthProducts);
+            let (left, right) = children.split_at(children.len() / 2);
+            let parents = mul_layer(left, right);
             forest.eighth_products = Some(children);
             parents
         } else {
@@ -230,27 +372,7 @@ impl<'a> Forest<'a> {
         for _ in 4..shape.rows_log - 1 {
             let children = forest.internal.last().unwrap();
             let (left, right) = children.split_at(children.len() / 2);
-            let layer = if crate::binary_field::opt_f_enabled() {
-                let mut out = vec![F::ZERO; left.len()];
-                const CHUNK: usize = 2048;
-                #[cfg(feature = "multicore")]
-                let iter = left
-                    .par_chunks(CHUNK)
-                    .zip(right.par_chunks(CHUNK))
-                    .zip(out.par_chunks_mut(CHUNK));
-                #[cfg(not(feature = "multicore"))]
-                let iter = left
-                    .chunks(CHUNK)
-                    .zip(right.chunks(CHUNK))
-                    .zip(out.chunks_mut(CHUNK));
-                iter.for_each(|((l, r), o)| binary_field::mul_slices(l, r, o));
-                out
-            } else {
-                left.into_par_iter()
-                    .zip(right)
-                    .map(|(&a, &b)| a * b)
-                    .collect()
-            };
+            let layer = mul_layer(left, right);
             forest.internal.push(layer);
         }
         forest
@@ -269,40 +391,50 @@ impl<'a> Forest<'a> {
 
     /// At a given row and fold, each binary leaf selects either one or
     /// the row image. Reuse the field values for each bit pattern across
-    /// all columns.
-    fn fill_leaf_row<const ROWS: usize, const CASES: usize>(
+    /// all columns. When `XOR` is true, XOR into `output` instead of overwriting.
+    fn fill_leaf_row_mode<const ROWS: usize, const CASES: usize, const XOR: bool>(
         &self,
         output: &mut [F],
         rows: [usize; ROWS],
-        cases: impl Fn([F; ROWS]) -> [F; CASES],
-        scale: F,
+        cases: [[F; CASES]; ARITHMETIC_FOLDS],
     ) {
         debug_assert!(ROWS <= 4 && CASES == 1 << ROWS);
         let width = self.lanes.columns;
-        let cases: [[F; CASES]; ARITHMETIC_FOLDS] = core::array::from_fn(|i| {
-            if i < self.images.len() {
-                // A loop and not `map`, whose call for each row the compiler
-                // has left in this pass when code elsewhere in the crate
-                // changed. The masks below are read the same way.
-                let mut images = [F::ZERO; ROWS];
-                for (image, &row) in images.iter_mut().zip(&rows) {
-                    *image = self.images.at(i, row);
+        let n_folds = self.images.len();
+        if n_folds == 2 {
+            let (out0, out1) = output.split_at_mut(width);
+            let table0 = &cases[0];
+            let table1 = &cases[1];
+            for block in 0..width.div_ceil(64) {
+                let mut masks = [0; ROWS];
+                for (mask, &row) in masks.iter_mut().zip(&rows) {
+                    *mask = self.mask(row, block);
                 }
-                let cases = cases(images);
-                if scale == F::ONE {
-                    cases
-                } else {
-                    cases.map(|case| case * scale)
+                let cols = 64.min(width - 64 * block);
+                let base = block * 64;
+                for group in (0..cols).step_by(16) {
+                    let mut patterns = 0;
+                    for (bit, mask) in masks.iter().enumerate() {
+                        patterns |= spread_nibbles(mask >> group) << bit;
+                    }
+                    for col in group..cols.min(group + 16) {
+                        let pattern = (patterns & 15) as usize;
+                        let start = base + col;
+                        if XOR {
+                            out0[start] += table0[pattern];
+                            out1[start] += table1[pattern];
+                        } else {
+                            out0[start] = table0[pattern];
+                            out1[start] = table1[pattern];
+                        }
+                        patterns >>= 4;
+                    }
                 }
-            } else {
-                [F::ONE; CASES]
             }
-        });
+            return;
+        }
         for block in 0..width.div_ceil(64) {
-            let mut masks = [0; ROWS];
-            for (mask, &row) in masks.iter_mut().zip(&rows) {
-                *mask = self.mask(row, block);
-            }
+            let masks = rows.map(|row| self.mask(row, block));
             let cols = 64.min(width - 64 * block);
             for group in (0..cols).step_by(16) {
                 let mut patterns = 0;
@@ -312,8 +444,12 @@ impl<'a> Forest<'a> {
                 for col in group..cols.min(group + 16) {
                     let pattern = (patterns & 15) as usize;
                     let start = block * 64 + col;
-                    for (fold, table) in cases[..self.images.len()].iter().enumerate() {
-                        output[fold * width + start] = table[pattern];
+                    for (fold, table) in cases[..n_folds].iter().enumerate() {
+                        if XOR {
+                            output[fold * width + start] += table[pattern];
+                        } else {
+                            output[fold * width + start] = table[pattern];
+                        }
                     }
                     patterns >>= 4;
                 }
@@ -321,23 +457,160 @@ impl<'a> Forest<'a> {
         }
     }
 
+    /// Fused two-group leaf scatter: writes `cases_a[pat_a] + cases_b[pat_b]`
+    /// in a single pass over `output` with no read-modify-write.
+    fn fill_leaf_row_sum2(
+        &self,
+        output: &mut [F],
+        rows_a: [usize; 4],
+        cases_a: [[F; 16]; ARITHMETIC_FOLDS],
+        rows_b: [usize; 4],
+        cases_b: [[F; 16]; ARITHMETIC_FOLDS],
+    ) {
+        let width = self.lanes.columns;
+        debug_assert_eq!(self.images.len(), 2);
+        let (out0, out1) = output.split_at_mut(width);
+        let ta0 = &cases_a[0];
+        let ta1 = &cases_a[1];
+        let tb0 = &cases_b[0];
+        let tb1 = &cases_b[1];
+        for block in 0..width.div_ceil(64) {
+            let mut ma = [0; 4];
+            let mut mb = [0; 4];
+            for (mask, &row) in ma.iter_mut().zip(&rows_a) {
+                *mask = self.mask(row, block);
+            }
+            for (mask, &row) in mb.iter_mut().zip(&rows_b) {
+                *mask = self.mask(row, block);
+            }
+            let cols = 64.min(width - 64 * block);
+            let base = block * 64;
+            for group in (0..cols).step_by(16) {
+                let mut pa = 0u64;
+                let mut pb = 0u64;
+                for bit in 0..4 {
+                    pa |= spread_nibbles(ma[bit] >> group) << bit;
+                    pb |= spread_nibbles(mb[bit] >> group) << bit;
+                }
+                for col in group..cols.min(group + 16) {
+                    let ia = (pa & 15) as usize;
+                    let ib = (pb & 15) as usize;
+                    let start = base + col;
+                    out0[start] = ta0[ia] + tb0[ib];
+                    out1[start] = ta1[ia] + tb1[ib];
+                    pa >>= 4;
+                    pb >>= 4;
+                }
+            }
+        }
+    }
+
+    fn fill_leaf_row<const ROWS: usize, const CASES: usize>(
+        &self,
+        output: &mut [F],
+        rows: [usize; ROWS],
+        cases: impl Fn([F; ROWS]) -> [F; CASES],
+    ) {
+        let n_folds = self.images.len();
+        let cases: [[F; CASES]; ARITHMETIC_FOLDS] = core::array::from_fn(|i| {
+            if i < n_folds {
+                let mut images = [F::ZERO; ROWS];
+                for (image, &row) in images.iter_mut().zip(&rows) {
+                    *image = self.images.at(i, row);
+                }
+                cases(images)
+            } else {
+                [F::ONE; CASES]
+            }
+        });
+        self.fill_leaf_row_mode::<ROWS, CASES, false>(output, rows, cases);
+    }
+
     /// A row of the quarter products, each times `scale`.
     fn quarter_products(&self, row: usize, scale: F, output: &mut [F]) {
         let eighth = self.shape.rows() / 8;
-        self.fill_leaf_row(
-            output,
-            [row, row + 2 * eighth, row + 4 * eighth, row + 6 * eighth],
-            |[a, b, c, d]| {
-                let lo = [F::ONE, a, b, a * b];
-                let hi = [F::ONE, c, d, c * d];
-                core::array::from_fn::<_, 16, _>(|i| match i {
-                    0..=3 => lo[i],
-                    4 | 8 | 12 => hi[i / 4],
-                    _ => lo[i % 4] * hi[i / 4],
-                })
-            },
-            scale,
-        );
+        let rows = [row, row + 2 * eighth, row + 4 * eighth, row + 6 * eighth];
+        if self.images.len() == 2 && scale == F::ONE {
+            let [a0, b0, c0, d0] = rows.map(|r| self.images.at(0, r));
+            let [a1, b1, c1, d1] = rows.map(|r| self.images.at(1, r));
+            let [ab0, cd0, ab1, cd1] =
+                binary_field::independent_products([a0, c0, a1, c1], [b0, d0, b1, d1]);
+            let [p5_0, p6_0, p7_0, p9_0, p10_0, p11_0, p13_0, p14_0, p15_0] =
+                binary_field::independent_products(
+                    [a0, b0, ab0, a0, b0, ab0, a0, b0, ab0],
+                    [c0, c0, c0, d0, d0, d0, cd0, cd0, cd0],
+                );
+            let [p5_1, p6_1, p7_1, p9_1, p10_1, p11_1, p13_1, p14_1, p15_1] =
+                binary_field::independent_products(
+                    [a1, b1, ab1, a1, b1, ab1, a1, b1, ab1],
+                    [c1, c1, c1, d1, d1, d1, cd1, cd1, cd1],
+                );
+            let cases = [
+                [
+                    F::ONE,
+                    a0,
+                    b0,
+                    ab0,
+                    c0,
+                    p5_0,
+                    p6_0,
+                    p7_0,
+                    d0,
+                    p9_0,
+                    p10_0,
+                    p11_0,
+                    cd0,
+                    p13_0,
+                    p14_0,
+                    p15_0,
+                ],
+                [
+                    F::ONE,
+                    a1,
+                    b1,
+                    ab1,
+                    c1,
+                    p5_1,
+                    p6_1,
+                    p7_1,
+                    d1,
+                    p9_1,
+                    p10_1,
+                    p11_1,
+                    cd1,
+                    p13_1,
+                    p14_1,
+                    p15_1,
+                ],
+            ];
+            self.fill_leaf_row_mode::<4, 16, false>(output, rows, cases);
+            return;
+        }
+        self.fill_leaf_row(output, rows, |[a, b, c, d]| {
+            let [ab, cd] = binary_field::independent_products([a, c], [b, d]);
+            let hi = [F::ONE, c, d, cd];
+            if scale == F::ONE {
+                let lo = [F::ONE, a, b, ab];
+                let [p5, p6, p7, p9, p10, p11, p13, p14, p15] = binary_field::independent_products(
+                    [a, b, ab, a, b, ab, a, b, ab],
+                    [c, c, c, d, d, d, cd, cd, cd],
+                );
+                [
+                    lo[0], lo[1], lo[2], lo[3], hi[1], p5, p6, p7, hi[2], p9, p10, p11, hi[3], p13,
+                    p14, p15,
+                ]
+            } else {
+                let [sa, sb, sab, sc, sd, scd] =
+                    binary_field::independent_products([a, b, ab, c, d, cd], [scale; 6]);
+                let [p5, p6, p7, p9, p10, p11, p13, p14, p15] = binary_field::independent_products(
+                    [sa, sb, sab, sa, sb, sab, sa, sb, sab],
+                    [c, c, c, d, d, d, cd, cd, cd],
+                );
+                [
+                    scale, sa, sb, sab, sc, p5, p6, p7, sd, p9, p10, p11, scd, p13, p14, p15,
+                ]
+            }
+        });
     }
 
     fn packed_row(&self, layer: PackedLayer, row: usize, output: &mut [F], scratch: &mut [F]) {
@@ -371,20 +644,52 @@ impl<'a> Forest<'a> {
             PackedLayer::QuarterProducts => self.quarter_products(row, scale, output),
             PackedLayer::BoundPairs(at) => {
                 let r = row + (row & eighth);
-                self.fill_leaf_row(
-                    output,
-                    [r, r + eighth, r + 4 * eighth, r + 5 * eighth],
-                    |[a, b, c, d]| {
-                        let even = [F::ONE, a, c, a * c].map(|x| x * (F::ONE + at));
-                        let odd = [F::ONE, b, d, b * d].map(|x| x * at);
+                let s_even = if scale == F::ONE {
+                    F::ONE + at
+                } else {
+                    scale * (F::ONE + at)
+                };
+                let s_odd = if scale == F::ONE { at } else { scale * at };
+                let rows = [r, r + eighth, r + 4 * eighth, r + 5 * eighth];
+                if self.images.len() == 2 {
+                    let [a0, b0, c0, d0] = rows.map(|rr| self.images.at(0, rr));
+                    let [a1, b1, c1, d1] = rows.map(|rr| self.images.at(1, rr));
+                    let [ac0, bd0, ac1, bd1] =
+                        binary_field::independent_products([a0, b0, a1, b1], [c0, d0, c1, d1]);
+                    let build = |a, b, c, d, ac, bd| {
+                        let [e1, e2, e3, o1, o2, o3] = binary_field::independent_products(
+                            [a, c, ac, b, d, bd],
+                            [s_even, s_even, s_even, s_odd, s_odd, s_odd],
+                        );
+                        let even = [s_even, e1, e2, e3];
+                        let odd = [s_odd, o1, o2, o3];
                         core::array::from_fn::<_, 16, _>(|i| {
                             let low = (i & 1) | ((i >> 1) & 2);
                             let high = ((i >> 1) & 1) | ((i >> 2) & 2);
                             even[low] + odd[high]
                         })
-                    },
-                    scale,
-                );
+                    };
+                    let cases = [
+                        build(a0, b0, c0, d0, ac0, bd0),
+                        build(a1, b1, c1, d1, ac1, bd1),
+                    ];
+                    self.fill_leaf_row_mode::<4, 16, false>(output, rows, cases);
+                    return;
+                }
+                self.fill_leaf_row(output, rows, |[a, b, c, d]| {
+                    let [ac, bd] = binary_field::independent_products([a, b], [c, d]);
+                    let [e1, e2, e3, o1, o2, o3] = binary_field::independent_products(
+                        [a, c, ac, b, d, bd],
+                        [s_even, s_even, s_even, s_odd, s_odd, s_odd],
+                    );
+                    let even = [s_even, e1, e2, e3];
+                    let odd = [s_odd, o1, o2, o3];
+                    core::array::from_fn::<_, 16, _>(|i| {
+                        let low = (i & 1) | ((i >> 1) & 2);
+                        let high = ((i >> 1) & 1) | ((i >> 2) & 2);
+                        even[low] + odd[high]
+                    })
+                });
             }
             PackedLayer::BoundLeaves { weights, groups } => {
                 // A bound leaf is one plus a linear combination of the bits.
@@ -392,36 +697,97 @@ impl<'a> Forest<'a> {
                 // any columns, and add the contributions of each four-bit group.
                 let rows_per_child = eighth / groups;
                 let first = row % rows_per_child + (row / rows_per_child) * 4 * eighth;
+                let n_folds = self.images.len();
+                let build_group_cases_2fold = |leaf_rows: [usize; 4],
+                                               scaled_w: [F; 4],
+                                               constant: F|
+                 -> [[F; 16]; ARITHMETIC_FOLDS] {
+                    let imgs0 = leaf_rows.map(|rr| self.images.at(0, rr) + F::ONE);
+                    let imgs1 = leaf_rows.map(|rr| self.images.at(1, rr) + F::ONE);
+                    let d = binary_field::independent_products(
+                        [
+                            scaled_w[0],
+                            scaled_w[1],
+                            scaled_w[2],
+                            scaled_w[3],
+                            scaled_w[0],
+                            scaled_w[1],
+                            scaled_w[2],
+                            scaled_w[3],
+                        ],
+                        [
+                            imgs0[0], imgs0[1], imgs0[2], imgs0[3], imgs1[0], imgs1[1], imgs1[2],
+                            imgs1[3],
+                        ],
+                    );
+                    let build = |deltas: [F; 4]| {
+                        let mut cases = [constant; 16];
+                        for (bit, delta) in deltas.into_iter().enumerate() {
+                            let count = 1 << bit;
+                            for i in 0..count {
+                                cases[i + count] = cases[i] + delta;
+                            }
+                        }
+                        cases
+                    };
+                    [
+                        build([d[0], d[1], d[2], d[3]]),
+                        build([d[4], d[5], d[6], d[7]]),
+                    ]
+                };
+                if groups == 2 && n_folds == 2 {
+                    let r0 = first;
+                    let r1 = first + rows_per_child;
+                    let sw0 = if scale == F::ONE {
+                        weights[0]
+                    } else {
+                        binary_field::independent_products(weights[0], [scale; 4])
+                    };
+                    let sw1 = if scale == F::ONE {
+                        weights[1]
+                    } else {
+                        binary_field::independent_products(weights[1], [scale; 4])
+                    };
+                    let rows0 = [r0, r0 + eighth, r0 + 2 * eighth, r0 + 3 * eighth];
+                    let rows1 = [r1, r1 + eighth, r1 + 2 * eighth, r1 + 3 * eighth];
+                    let cases0 = build_group_cases_2fold(rows0, sw0, scale);
+                    let cases1 = build_group_cases_2fold(rows1, sw1, F::ZERO);
+                    self.fill_leaf_row_sum2(output, rows0, cases0, rows1, cases1);
+                    return;
+                }
                 for (group, weights) in weights[..groups].iter().enumerate() {
                     let r = first + group * rows_per_child;
-                    let fill = |dst: &mut [F]| {
-                        self.fill_leaf_row(
-                            dst,
-                            [r, r + eighth, r + 2 * eighth, r + 3 * eighth],
-                            |images| {
-                                let constant = if group == 0 { F::ONE } else { F::ZERO };
+                    let scaled_w = if scale == F::ONE {
+                        *weights
+                    } else {
+                        binary_field::independent_products(*weights, [scale; 4])
+                    };
+                    let constant = if group == 0 { scale } else { F::ZERO };
+                    let leaf_rows = [r, r + eighth, r + 2 * eighth, r + 3 * eighth];
+                    let cases: [[F; 16]; ARITHMETIC_FOLDS] = if n_folds == 2 {
+                        build_group_cases_2fold(leaf_rows, scaled_w, constant)
+                    } else {
+                        core::array::from_fn(|fold| {
+                            if fold < n_folds {
+                                let images = leaf_rows.map(|rr| self.images.at(fold, rr) + F::ONE);
+                                let deltas = binary_field::independent_products(scaled_w, images);
                                 let mut cases = [constant; 16];
-                                for (bit, (&weight, image)) in
-                                    weights.iter().zip(images).enumerate()
-                                {
-                                    let delta = weight * (image + F::ONE);
+                                for (bit, delta) in deltas.into_iter().enumerate() {
                                     let count = 1 << bit;
                                     for i in 0..count {
                                         cases[i + count] = cases[i] + delta;
                                     }
                                 }
                                 cases
-                            },
-                            scale,
-                        );
+                            } else {
+                                [F::ONE; 16]
+                            }
+                        })
                     };
                     if group == 0 {
-                        fill(&mut *output);
+                        self.fill_leaf_row_mode::<4, 16, false>(output, leaf_rows, cases);
                     } else {
-                        fill(&mut *scratch);
-                        for (out, &value) in output.iter_mut().zip(scratch.iter()) {
-                            *out += value;
-                        }
+                        self.fill_leaf_row_mode::<4, 16, true>(output, leaf_rows, cases);
                     }
                 }
             }
@@ -451,28 +817,37 @@ impl<'a> Forest<'a> {
         output: &mut [F],
     ) {
         let width = self.lanes.count();
-        let scratch = || vec![F::ZERO; 2 * width];
-        let fill = |scratch: &mut Vec<F>, (row, values): (usize, &mut [F])| {
+        let fill_chunk = |base_row: usize, chunk: &mut [F], scratch: &mut Vec<F>| {
             let (other, tmp) = scratch.split_at_mut(width);
-            let [lo, hi] = indices(row);
-            self.scaled_packed_row(layer, lo, F::ONE + at, values, tmp);
-            self.scaled_packed_row(layer, hi, at, other, tmp);
-            for (a, &b) in values.iter_mut().zip(other.iter()) {
-                *a += b;
+            for (offset, values) in chunk.chunks_exact_mut(width).enumerate() {
+                let [lo, hi] = indices(base_row + offset);
+                self.scaled_packed_row(layer, lo, F::ONE + at, values, tmp);
+                self.scaled_packed_row(layer, hi, at, other, tmp);
+                for (a, &b) in values.iter_mut().zip(other.iter()) {
+                    *a += b;
+                }
             }
         };
         #[cfg(feature = "multicore")]
-        output
-            .par_chunks_exact_mut(width)
-            .enumerate()
-            .for_each_init(scratch, fill);
-        #[cfg(not(feature = "multicore"))]
         {
-            let mut other = scratch();
-            for row in output.chunks_exact_mut(width).enumerate() {
-                fill(&mut other, row);
+            let total_rows = output.len() / width;
+            if total_rows >= 64 && crate::multicore::current_num_threads() > 1 {
+                let threads = crate::multicore::current_num_threads();
+                let rows_per_task = (total_rows / (threads * 2)).max(32);
+                output
+                    .par_chunks_mut(rows_per_task * width)
+                    .enumerate()
+                    .for_each_init(
+                        || vec![F::ZERO; 2 * width],
+                        |scratch, (chunk_idx, chunk)| {
+                            fill_chunk(chunk_idx * rows_per_task, chunk, scratch);
+                        },
+                    );
+                return;
             }
         }
+        let mut scratch = vec![F::ZERO; 2 * width];
+        fill_chunk(0, output, &mut scratch);
     }
 
     /// [`Self::fold_packed_rows`] into a table that already has its length.
@@ -484,28 +859,37 @@ impl<'a> Forest<'a> {
         output: &mut [F],
     ) {
         let width = self.lanes.count();
-        let scratch = || vec![F::ZERO; 2 * width];
-        let fill = |scratch: &mut Vec<F>, (row, values): (usize, &mut [F])| {
+        let fill_chunk = |base_row: usize, chunk: &mut [F], scratch: &mut Vec<F>| {
             let (other, tmp) = scratch.split_at_mut(width);
-            let [lo, hi] = indices(row);
-            self.packed_row(layer, lo, values, tmp);
-            self.packed_row(layer, hi, other, tmp);
-            for (a, &b) in values.iter_mut().zip(other.iter()) {
-                *a = combine(*a, b);
+            for (offset, values) in chunk.chunks_exact_mut(width).enumerate() {
+                let [lo, hi] = indices(base_row + offset);
+                self.packed_row(layer, lo, values, tmp);
+                self.packed_row(layer, hi, other, tmp);
+                for (a, &b) in values.iter_mut().zip(other.iter()) {
+                    *a = combine(*a, b);
+                }
             }
         };
         #[cfg(feature = "multicore")]
-        output
-            .par_chunks_exact_mut(width)
-            .enumerate()
-            .for_each_init(scratch, fill);
-        #[cfg(not(feature = "multicore"))]
         {
-            let mut other = scratch();
-            for row in output.chunks_exact_mut(width).enumerate() {
-                fill(&mut other, row);
+            let total_rows = output.len() / width;
+            if total_rows >= 64 && crate::multicore::current_num_threads() > 1 {
+                let threads = crate::multicore::current_num_threads();
+                let rows_per_task = (total_rows / (threads * 2)).max(32);
+                output
+                    .par_chunks_mut(rows_per_task * width)
+                    .enumerate()
+                    .for_each_init(
+                        || vec![F::ZERO; 2 * width],
+                        |scratch, (chunk_idx, chunk)| {
+                            fill_chunk(chunk_idx * rows_per_task, chunk, scratch);
+                        },
+                    );
+                return;
             }
         }
+        let mut scratch = vec![F::ZERO; 2 * width];
+        fill_chunk(0, output, &mut scratch);
     }
 
     fn materialize_packed_rows(&self, layer: PackedLayer) -> Vec<F> {
@@ -518,23 +902,56 @@ impl<'a> Forest<'a> {
     /// holds whole rows.
     fn fill_packed_rows(&self, layer: PackedLayer, first: usize, values: &mut [F]) {
         let width = self.lanes.count();
-        #[cfg(feature = "multicore")]
-        let chunks = values.par_chunks_exact_mut(width);
-        #[cfg(not(feature = "multicore"))]
-        let chunks = values.chunks_exact_mut(width);
-        let scratch = || vec![F::ZERO; width];
-        let fill = |scratch: &mut Vec<F>, (row, output): (usize, &mut [F])| {
-            self.packed_row(layer, first + row, output, scratch);
+        let fill_chunk = |base_row: usize, chunk: &mut [F], scratch: &mut Vec<F>| {
+            if matches!(layer, PackedLayer::EighthProducts) && crate::binary_field::opt_f_enabled()
+            {
+                let eighth = self.shape.rows() / 8;
+                const BATCH: usize = 4;
+                let batch_elems = BATCH * width;
+                for (b_idx, out_batch) in chunk.chunks_mut(batch_elems).enumerate() {
+                    let scratch_batch = &mut scratch[..out_batch.len()];
+                    for (r_off, (o, s)) in out_batch
+                        .chunks_exact_mut(width)
+                        .zip(scratch_batch.chunks_exact_mut(width))
+                        .enumerate()
+                    {
+                        let row = first + base_row + b_idx * BATCH + r_off;
+                        self.quarter_products(row, F::ONE, o);
+                        self.quarter_products(row + eighth, F::ONE, s);
+                    }
+                    binary_field::mul_assign_slice(out_batch, scratch_batch);
+                }
+                return;
+            }
+            for (offset, output) in chunk.chunks_exact_mut(width).enumerate() {
+                self.packed_row(layer, first + base_row + offset, output, scratch);
+            }
+        };
+        let scratch_len = if matches!(layer, PackedLayer::EighthProducts) {
+            4 * width
+        } else {
+            width
         };
         #[cfg(feature = "multicore")]
-        chunks.enumerate().for_each_init(scratch, fill);
-        #[cfg(not(feature = "multicore"))]
         {
-            let mut scratch = scratch();
-            for row in chunks.enumerate() {
-                fill(&mut scratch, row);
+            let total_rows = values.len() / width;
+            if total_rows >= 64 && crate::multicore::current_num_threads() > 1 {
+                let threads = crate::multicore::current_num_threads();
+                let rows_per_task = (total_rows / (threads * 2)).max(32);
+                values
+                    .par_chunks_mut(rows_per_task * width)
+                    .enumerate()
+                    .for_each_init(
+                        || vec![F::ZERO; scratch_len],
+                        |scratch, (chunk_idx, chunk)| {
+                            fill_chunk(chunk_idx * rows_per_task, chunk, scratch);
+                        },
+                    );
+                return;
             }
         }
+        let mut scratch = vec![F::ZERO; scratch_len];
+        fill_chunk(0, values, &mut scratch);
     }
 
     fn packed_round(&self, layer: PackedLayer, point: &[F], send_one: bool) -> [F; 2] {
@@ -552,36 +969,52 @@ impl<'a> Forest<'a> {
         };
 
         let stride = weights.high.len();
-        let scratch = || vec![F::ZERO; 5 * width];
-        let round = |scratch: &mut Vec<F>, (row, &weight): (usize, &F)| {
+        let eval_chunk = |base_row: usize, high_chunk: &[F], scratch: &mut Vec<F>| -> [F; 2] {
             let (values, tmp) = scratch.split_at_mut(4 * width);
-            for (quadrant, out) in values.chunks_exact_mut(width).enumerate() {
-                self.packed_row(layer, row + quadrant * stride, out, tmp);
+            let mut acc = [F::ZERO; 2];
+            for (offset, &weight) in high_chunk.iter().enumerate() {
+                let row = base_row + offset;
+                for (quadrant, out) in values.chunks_exact_mut(width).enumerate() {
+                    self.packed_row(layer, row + quadrant * stride, out, tmp);
+                }
+                let contrib = if crate::binary_field::opt_f_enabled() {
+                    let [e, q] = binary_field::gkr_eval_block(
+                        &weights.low,
+                        &values[0..width],
+                        &values[width..2 * width],
+                        &values[2 * width..3 * width],
+                        &values[3 * width..4 * width],
+                        weights.send_one,
+                    );
+                    [e * weight, q * weight]
+                } else {
+                    weights.block(weight, |i| core::array::from_fn(|q| values[q * width + i]))
+                };
+                acc = add_round(acc, contrib);
             }
-            if crate::binary_field::opt_f_enabled() {
-                let [e, q] = binary_field::gkr_eval_block(
-                    &weights.low,
-                    &values[0..width],
-                    &values[width..2 * width],
-                    &values[2 * width..3 * width],
-                    &values[3 * width..4 * width],
-                    weights.send_one,
-                );
-                return [e * weight, q * weight];
-            }
-            weights.block(weight, |i| core::array::from_fn(|q| values[q * width + i]))
+            acc
         };
-        #[cfg(feature = "multicore")]
-        let blocks = weights.high.par_iter().enumerate().map_init(scratch, round);
-        #[cfg(not(feature = "multicore"))]
-        let mut values = scratch();
-        #[cfg(not(feature = "multicore"))]
-        let blocks = weights
-            .high
-            .iter()
-            .enumerate()
-            .map(|row| round(&mut values, row));
-        let mut coefficients = blocks.the_best_reduce(|| [F::ZERO; 2], add_round);
+        #[allow(unused_labels)]
+        let mut coefficients = 'sum: {
+            #[cfg(feature = "multicore")]
+            if stride >= 64 && crate::multicore::current_num_threads() > 1 {
+                let threads = crate::multicore::current_num_threads();
+                let rows_per_task = (stride / (threads * 2)).max(32);
+                break 'sum weights
+                    .high
+                    .par_chunks(rows_per_task)
+                    .enumerate()
+                    .map_init(
+                        || vec![F::ZERO; 5 * width],
+                        |scratch, (chunk_idx, chunk)| {
+                            eval_chunk(chunk_idx * rows_per_task, chunk, scratch)
+                        },
+                    )
+                    .the_best_reduce(|| [F::ZERO; 2], add_round);
+            }
+            let mut scratch = vec![F::ZERO; 5 * width];
+            eval_chunk(0, &weights.high, &mut scratch)
+        };
         coefficients[0] += weights.constant;
         coefficients
     }
@@ -597,7 +1030,7 @@ impl<'a> Forest<'a> {
         let width = self.lanes.count();
         let mut values = vec![F::ZERO; rows * width];
         for (row, output) in values.chunks_exact_mut(width).enumerate() {
-            self.fill_leaf_row(output, offsets.map(|i| base_row(row) + i), &cases, F::ONE);
+            self.fill_leaf_row(output, offsets.map(|i| base_row(row) + i), &cases);
         }
         values
     }
@@ -672,50 +1105,115 @@ impl<'a> Forest<'a> {
         }
         let (column_point, rest) = tail.split_at(self.shape.columns_log);
         let (fold_point, row_point) = rest.split_at(FOLD_LOG);
-        let column_weights = BitLinearMap::new(&equality_table(column_point)[..self.lanes.columns]);
+        let column_weights =
+            FastBitLinearMap::new(&equality_table(column_point)[..self.lanes.columns]);
         let fold_weights = equality_table(fold_point);
         let row_weights = equality_table(row_point);
         let octant = self.shape.rows() / 8;
-
-        (&row_weights)
-            .into_par_iter()
-            .enumerate()
-            .map(|(row, &row_weight)| {
+        let unit_fold = unit_lane_weight(fold_point, self.images.len());
+        let col_blocks = self.lanes.columns.div_ceil(64);
+        let eval_row_intersections =
+            |pairs: [[usize; 2]; 4],
+             left_endpoint: &mut [F; 3],
+             right_endpoint: &mut [F; 3],
+             intersections: &mut [[[F; 3]; 2]; 6]| {
+                macro_rules! eval_single_block {
+                    ($n:expr) => {{
+                        let [[a, b], [c, d], [e, f], [g, h]] =
+                            pairs.map(|pair| pair.map(|r| self.mask(r, 0)));
+                        let left = [a, b, a & b, c, d, c & d];
+                        let right = [[e, f, e & f], [g, h, g & h]];
+                        for i in 0..3 {
+                            left_endpoint[i] = column_weights.at_u64_fixed::<$n>(left[i]);
+                            right_endpoint[i] = column_weights.at_u64_fixed::<$n>(right[0][i]);
+                        }
+                        for (&mask, sums) in left.iter().zip(intersections.iter_mut()) {
+                            for (right, sums) in right.iter().zip(sums) {
+                                for (&other, sum) in right.iter().zip(sums) {
+                                    *sum = column_weights.at_u64_fixed::<$n>(mask & other);
+                                }
+                            }
+                        }
+                    }};
+                }
+                if col_blocks == 1 {
+                    match column_weights.num_tables() {
+                        4 => eval_single_block!(4),
+                        5 => eval_single_block!(5),
+                        6 => eval_single_block!(6),
+                        7 => eval_single_block!(7),
+                        8 => eval_single_block!(8),
+                        _ => {
+                            let [[a, b], [c, d], [e, f], [g, h]] =
+                                pairs.map(|pair| pair.map(|r| self.mask(r, 0)));
+                            let left = [a, b, a & b, c, d, c & d];
+                            let right = [[e, f, e & f], [g, h, g & h]];
+                            for i in 0..3 {
+                                left_endpoint[i] = column_weights.at_u64(0, left[i]);
+                                right_endpoint[i] = column_weights.at_u64(0, right[0][i]);
+                            }
+                            for (&mask, sums) in left.iter().zip(intersections.iter_mut()) {
+                                for (right, sums) in right.iter().zip(sums) {
+                                    for (&other, sum) in right.iter().zip(sums) {
+                                        *sum = column_weights.at_u64(0, mask & other);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    for block in 0..col_blocks {
+                        let [[a, b], [c, d], [e, f], [g, h]] =
+                            pairs.map(|pair| pair.map(|r| self.mask(r, block)));
+                        let left = [a, b, a & b, c, d, c & d];
+                        let right = [[e, f, e & f], [g, h, g & h]];
+                        let off = 8 * block;
+                        for i in 0..3 {
+                            left_endpoint[i] += column_weights.at_u64(off, left[i]);
+                            right_endpoint[i] += column_weights.at_u64(off, right[0][i]);
+                        }
+                        for (&mask, sums) in left.iter().zip(intersections.iter_mut()) {
+                            for (right, sums) in right.iter().zip(sums) {
+                                for (&other, sum) in right.iter().zip(sums) {
+                                    *sum += column_weights.at_u64(off, mask & other);
+                                }
+                            }
+                        }
+                    }
+                }
+            };
+        let eval_chunk = |base_row: usize, chunk: &[F]| -> [F; 2] {
+            let mut acc_e = ProductSum::default();
+            let mut acc_q = ProductSum::default();
+            for (offset, &row_weight) in chunk.iter().enumerate() {
+                let row = base_row + offset;
                 // Within each child, order the endpoint pair first.
                 let pairs = [end, 1 - end, 2 + end, 3 - end]
                     .map(|i| [row + i * octant, row + (i + 4) * octant]);
                 let mut left_endpoint = [F::ZERO; 3];
                 let mut right_endpoint = [F::ZERO; 3];
                 let mut intersections = [[[F::ZERO; 3]; 2]; 6];
-                for block in 0..self.lanes.columns.div_ceil(64) {
-                    let [[a, b], [c, d], [e, f], [g, h]] =
-                        pairs.map(|pair| pair.map(|row| self.mask(row, block)));
-                    let left = [a, b, a & b, c, d, c & d];
-                    let right = [[e, f, e & f], [g, h, g & h]];
-                    let weight = |mask: u64| column_weights.at(8 * block, &mask.to_le_bytes());
-                    for i in 0..3 {
-                        left_endpoint[i] += weight(left[i]);
-                        right_endpoint[i] += weight(right[0][i]);
-                    }
-                    for (&mask, sums) in left.iter().zip(&mut intersections) {
-                        for (right, sums) in right.iter().zip(sums) {
-                            for (&other, sum) in right.iter().zip(sums) {
-                                *sum += weight(mask & other);
-                            }
-                        }
-                    }
-                }
+                eval_row_intersections(
+                    pairs,
+                    &mut left_endpoint,
+                    &mut right_endpoint,
+                    &mut intersections,
+                );
 
                 // A pair of leaves expands as 1 + a*x + b*y + a*b*x*y.
                 // The ones cancel in the quadratic term. Both coefficients
                 // use the same weighted intersections for all integer folds.
-                let mut result = [unit_lane_weight(fold_point, self.images.len()), F::ZERO];
+                let mut result = [unit_fold, F::ZERO];
                 for (fold, &fold_weight) in fold_weights.iter().enumerate().take(self.images.len())
                 {
-                    let [left, left_other, right, right_other] = pairs.map(|rows| {
-                        let [a, b] = rows.map(|row| self.images.at(fold, row) + F::ONE);
-                        [a, b, a * b]
-                    });
+                    let ab: [[F; 2]; 4] =
+                        pairs.map(|rows| rows.map(|r| self.images.at(fold, r) + F::ONE));
+                    let prods = binary_field::independent_products(
+                        [ab[0][0], ab[1][0], ab[2][0], ab[3][0]],
+                        [ab[0][1], ab[1][1], ab[2][1], ab[3][1]],
+                    );
+                    let [left, left_other, right, right_other] =
+                        core::array::from_fn(|k| [ab[k][0], ab[k][1], prods[k]]);
                     let mut endpoint = ProductSum::default();
                     let mut quadratic = ProductSum::default();
                     for i in 0..3 {
@@ -742,9 +1240,22 @@ impl<'a> Forest<'a> {
                     result[0] += fold_weight * (F::ONE + endpoint.sum());
                     result[1] += fold_weight * quadratic.sum();
                 }
-                result.map(|value| value * row_weight)
-            })
-            .the_best_reduce(|| [F::ZERO; 2], add_round)
+                acc_e.add(result[0], row_weight);
+                acc_q.add(result[1], row_weight);
+            }
+            [acc_e.sum(), acc_q.sum()]
+        };
+        #[cfg(feature = "multicore")]
+        if row_weights.len() >= 128 && crate::multicore::current_num_threads() > 1 {
+            let threads = crate::multicore::current_num_threads();
+            let rows_per_task = (row_weights.len() / (threads * 2)).max(64);
+            return row_weights
+                .par_chunks(rows_per_task)
+                .enumerate()
+                .map(|(chunk_idx, chunk)| eval_chunk(chunk_idx * rows_per_task, chunk))
+                .the_best_reduce(|| [F::ZERO; 2], add_round);
+        }
+        eval_chunk(0, &row_weights)
     }
 
     #[cfg(test)]
@@ -767,7 +1278,8 @@ impl<'a> Forest<'a> {
     fn leaf_second_round(&self, tail: &[F], end: usize, first: F) -> [F; 2] {
         let (column_point, rest) = tail.split_at(self.shape.columns_log);
         let (fold_point, row_point) = rest.split_at(FOLD_LOG);
-        let column_weights = BitLinearMap::new(&equality_table(column_point)[..self.lanes.columns]);
+        let column_weights =
+            FastBitLinearMap::new(&equality_table(column_point)[..self.lanes.columns]);
         let fold_weights = equality_table(fold_point);
         let row_weights = equality_table(row_point);
         let octant = self.shape.rows() / 8;
@@ -786,14 +1298,14 @@ impl<'a> Forest<'a> {
                 for block in 0..self.lanes.columns.div_ceil(64) {
                     let left = left_rows.map(|r| self.mask(r, block));
                     let right = right_rows.map(|r| self.mask(r, block));
-                    let weight = |bits: u64| column_weights.at(8 * block, &bits.to_le_bytes());
+                    let off = 8 * block;
                     for (i, j) in active.into_iter().enumerate() {
-                        left_sums[i] += weight(left[j]);
-                        right_sums[i] += weight(right[j]);
+                        left_sums[i] += column_weights.at_u64(off, left[j]);
+                        right_sums[i] += column_weights.at_u64(off, right[j]);
                     }
                     for (i, row) in cross.iter_mut().enumerate() {
                         for (j, term) in row.iter_mut().enumerate() {
-                            *term += weight(left[i] & right[j]);
+                            *term += column_weights.at_u64(off, left[i] & right[j]);
                         }
                     }
                 }
@@ -832,7 +1344,8 @@ impl<'a> Forest<'a> {
     fn leaf_round(&self, tail: &[F], end: usize) -> [F; 2] {
         let (column_point, rest) = tail.split_at(self.shape.columns_log);
         let (fold_point, row_point) = rest.split_at(FOLD_LOG);
-        let column_weights = BitLinearMap::new(&equality_table(column_point)[..self.lanes.columns]);
+        let column_weights =
+            FastBitLinearMap::new(&equality_table(column_point)[..self.lanes.columns]);
         let fold_weights = equality_table(fold_point);
         let row_weights = equality_table(row_point);
         let quarter = self.shape.rows() / 4;
@@ -847,8 +1360,9 @@ impl<'a> Forest<'a> {
                     let [a, b, c, d] = rows.map(|r| self.mask(r, block));
                     let endpoints = if end == 0 { [a, c] } else { [b, d] };
                     let masks = [endpoints[0], endpoints[1], a & c, a & d, b & c, b & d];
+                    let off = 8 * block;
                     for (sum, mask) in column_sums.iter_mut().zip(masks) {
-                        *sum += column_weights.at(8 * block, &mask.to_le_bytes());
+                        *sum += column_weights.at_u64(off, mask);
                     }
                 }
                 // A leaf has value 1 + delta * bit. Thus the endpoint uses
@@ -931,8 +1445,7 @@ struct ExtraLanes<'a> {
 /// The first product joins two blocks of lanes. Subsequent layers put that
 /// coordinate below the row coordinates, so the packed witness routines still
 /// process an ordinary witness row table. The auxiliary lanes contribute
-/// corrections to each row sumcheck and are materialized after the column
-/// folds.
+/// corrections to each row sumcheck and are materialized after the row folds.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn reduce_witness_with_auxiliary(
     exchange: &mut Exchange<'_>,
@@ -1011,32 +1524,58 @@ fn reduce_forest(
             lanes.push(branch);
             auxiliary::Layer::new(trees, depth, depth + 1 == shape.rows_log, &lanes)
         });
-        let mut row_round = |point: &mut [F], i: usize, coefficients: Option<[F; 2]>| {
-            let y = point[i];
-            let coefficients = coefficients.map(|coefficients| {
-                let correction = auxiliary
-                    .as_ref()
-                    .unwrap()
-                    .correction(&point[column_and_fold..i], y == F::ZERO);
-                let weight = F::ONE + branch;
-                [
-                    coefficients[0] * weight + branch + correction[0],
-                    coefficients[1] * weight + correction[1],
-                ]
-            });
-            let at = reduce_round(exchange, masks, &mut claim, y, coefficients)?;
-            if let Some(auxiliary) = &mut auxiliary {
-                auxiliary.bind(i - column_and_fold, at);
-            }
-            point[i] = at;
-            Some(at)
-        };
+        let mut row_round_with_corr =
+            |auxiliary: &mut Option<auxiliary::Layer>,
+             point: &mut [F],
+             i: usize,
+             coefficients: Option<[F; 2]>,
+             precomputed_corr: Option<[F; 2]>| {
+                let y = point[i];
+                let coefficients = coefficients.map(|coefficients| {
+                    let correction = match precomputed_corr {
+                        Some(corr) => corr,
+                        None => auxiliary
+                            .as_mut()
+                            .unwrap()
+                            .correction(&point[column_and_fold..i], y == F::ZERO),
+                    };
+                    let weight = F::ONE + branch;
+                    [
+                        coefficients[0] * weight + branch + correction[0],
+                        coefficients[1] * weight + correction[1],
+                    ]
+                });
+                let at = reduce_round(exchange, masks, &mut claim, y, coefficients)?;
+                if let Some(auxiliary) = auxiliary {
+                    auxiliary.bind(i - column_and_fold, at);
+                }
+                point[i] = at;
+                Some(at)
+            };
         let mut rounds = point.len();
         let packed = if depth + 1 == shape.rows_log && reuse_products {
             let tail = rounds - 3;
-            let cross = forest
-                .as_ref()
-                .map(|forest| leaf_cross::CrossSums::new(forest, &point[..tail]));
+            // Overlap CrossSums with round 0's auxiliary correction.
+            let (cross, first_corr) = if let Some(forest) = forest.as_ref() {
+                if crate::multicore::current_num_threads() > 1 {
+                    let first_round = rounds - 1;
+                    let first_tail = &point[column_and_fold..first_round];
+                    let send_one = point[first_round] == F::ZERO;
+                    let aux = auxiliary.as_mut().unwrap();
+                    let (cross, corr) = crate::multicore::join(
+                        || leaf_cross::CrossSums::new(forest, &point[..tail]),
+                        || aux.correction_serial(first_tail, send_one),
+                    );
+                    (Some(cross), Some(corr))
+                } else {
+                    (
+                        Some(leaf_cross::CrossSums::new(forest, &point[..tail])),
+                        None,
+                    )
+                }
+            } else {
+                (None, None)
+            };
             let mut challenges = [F::ZERO; 3];
             for i in 0..3 {
                 rounds -= 1;
@@ -1044,7 +1583,14 @@ fn reduce_forest(
                 let coefficients = cross
                     .as_ref()
                     .map(|cross| cross.round(&challenges[..i], &point[tail..rounds], end));
-                challenges[i] = row_round(&mut point, rounds, coefficients)?;
+                let pre_corr = if i == 0 { first_corr } else { None };
+                challenges[i] = row_round_with_corr(
+                    &mut auxiliary,
+                    &mut point,
+                    rounds,
+                    coefficients,
+                    pre_corr,
+                )?;
             }
             Some(PackedLayer::bound_leaves(challenges[0], challenges[1]).bind_leaves(challenges[2]))
         } else if depth + 1 == shape.rows_log {
@@ -1052,7 +1598,8 @@ fn reduce_forest(
             let coefficients = forest.as_ref().map(|forest| {
                 forest.leaf_round(&point[..rounds], usize::from(point[rounds] == F::ZERO))
             });
-            let challenge = row_round(&mut point, rounds, coefficients)?;
+            let challenge =
+                row_round_with_corr(&mut auxiliary, &mut point, rounds, coefficients, None)?;
             rounds -= 1;
             let coefficients = forest.as_ref().map(|forest| {
                 forest.leaf_second_round(
@@ -1061,15 +1608,31 @@ fn reduce_forest(
                     challenge,
                 )
             });
-            let second = row_round(&mut point, rounds, coefficients)?;
+            let second =
+                row_round_with_corr(&mut auxiliary, &mut point, rounds, coefficients, None)?;
             Some(PackedLayer::bound_leaves(challenge, second))
         } else if depth + 2 == shape.rows_log {
             rounds -= 1;
             let y = point[rounds];
-            let coefficients = forest
-                .as_ref()
-                .map(|forest| forest.pair_round(&point[..rounds], usize::from(y == F::ZERO)));
-            let challenge = row_round(&mut point, rounds, coefficients)?;
+            let (coefficients, pre_corr) = if let Some(forest) = forest.as_ref() {
+                if crate::multicore::current_num_threads() > 1 {
+                    let aux = auxiliary.as_mut().unwrap();
+                    let (coeff, corr) = crate::multicore::join(
+                        || forest.pair_round(&point[..rounds], usize::from(y == F::ZERO)),
+                        || aux.correction_serial(&point[column_and_fold..rounds], y == F::ZERO),
+                    );
+                    (Some(coeff), Some(corr))
+                } else {
+                    (
+                        Some(forest.pair_round(&point[..rounds], usize::from(y == F::ZERO))),
+                        None,
+                    )
+                }
+            } else {
+                (None, None)
+            };
+            let challenge =
+                row_round_with_corr(&mut auxiliary, &mut point, rounds, coefficients, pre_corr)?;
             Some(PackedLayer::BoundPairs(challenge))
         } else if depth + 3 == shape.rows_log {
             Some(PackedLayer::QuarterProducts)
@@ -1082,7 +1645,9 @@ fn reduce_forest(
             reuse_products
                 && matches!(
                     layer,
-                    PackedLayer::QuarterProducts | PackedLayer::EighthProducts
+                    PackedLayer::QuarterProducts
+                        | PackedLayer::EighthProducts
+                        | PackedLayer::BoundPairs(_)
                 )
         });
         let mut children = if let Some(layer) = cached_products {
@@ -1095,27 +1660,72 @@ fn reduce_forest(
                 ),
                 _ => {
                     // The table of the layer before has the length of half
-                    // of this one, so the two halves are filled apart.
+                    // of this one, so the two halves are filled apart. When
+                    // `right` is a fresh allocation, overlap its zeroing with
+                    // filling the already-warm `left` table.
                     let rows = layer.rows(shape) / 2;
                     let len = rows * forest.lanes.count();
                     let mut left = tables.take(len);
-                    let mut right = tables.take(len);
-                    forest.fill_packed_rows(layer, 0, &mut left);
-                    forest.fill_packed_rows(layer, rows, &mut right);
+                    let right = if crate::multicore::current_num_threads() > 1 {
+                        let (_, right) = crate::multicore::join(
+                            || forest.fill_packed_rows(layer, 0, &mut left),
+                            || {
+                                let mut right = tables.take(len);
+                                forest.fill_packed_rows(layer, rows, &mut right);
+                                right
+                            },
+                        );
+                        right
+                    } else {
+                        let mut right = tables.take(len);
+                        forest.fill_packed_rows(layer, 0, &mut left);
+                        forest.fill_packed_rows(layer, rows, &mut right);
+                        right
+                    };
                     Children::Halves(left, right)
                 }
             })
         } else if let Some(mut packed) = packed {
             if let PackedLayer::BoundLeaves { .. } = packed {
-                // Stream the remaining packed leaf rounds before allocating
-                // the reduced table. The lookup can hold four groups.
-                while let PackedLayer::BoundLeaves { groups: 1 | 2, .. } = packed {
-                    rounds -= 1;
-                    let coefficients = forest.as_ref().map(|forest| {
-                        forest.packed_round(packed, &point[..rounds], point[rounds] == F::ZERO)
-                    });
-                    let at = row_round(&mut point, rounds, coefficients)?;
-                    packed = packed.bind_leaves(at);
+                // On the low-memory streaming path, reduce through groups = 4
+                // before allocating. When reusing tables, groups = 2 already
+                // fits in a retained table from the prior depth, avoiding a
+                // second 16k-row leaf pass.
+                if !reuse_products {
+                    while let PackedLayer::BoundLeaves { groups: 1 | 2, .. } = packed {
+                        rounds -= 1;
+                        let send_one = point[rounds] == F::ZERO;
+                        let (coefficients, pre_corr) = if let Some(forest) = forest.as_ref() {
+                            if crate::multicore::current_num_threads() > 1 {
+                                let aux = auxiliary.as_mut().unwrap();
+                                let (coeff, corr) = crate::multicore::join(
+                                    || forest.packed_round(packed, &point[..rounds], send_one),
+                                    || {
+                                        aux.correction_serial(
+                                            &point[column_and_fold..rounds],
+                                            send_one,
+                                        )
+                                    },
+                                );
+                                (Some(coeff), Some(corr))
+                            } else {
+                                (
+                                    Some(forest.packed_round(packed, &point[..rounds], send_one)),
+                                    None,
+                                )
+                            }
+                        } else {
+                            (None, None)
+                        };
+                        let at = row_round_with_corr(
+                            &mut auxiliary,
+                            &mut point,
+                            rounds,
+                            coefficients,
+                            pre_corr,
+                        )?;
+                        packed = packed.bind_leaves(at);
+                    }
                 }
                 forest.as_ref().map(|forest| {
                     let mut values = tables.take(packed.rows(shape) * forest.lanes.count());
@@ -1126,10 +1736,31 @@ fn reduce_forest(
                 // Stream the first round over the source rows. Only materialize
                 // the half-sized layer once the challenge is known.
                 rounds -= 1;
-                let coefficients = forest.as_ref().map(|forest| {
-                    forest.packed_round(packed, &point[..rounds], point[rounds] == F::ZERO)
-                });
-                let at = row_round(&mut point, rounds, coefficients)?;
+                let send_one = point[rounds] == F::ZERO;
+                let (coefficients, pre_corr) = if let Some(forest) = forest.as_ref() {
+                    if crate::multicore::current_num_threads() > 1 {
+                        let aux = auxiliary.as_mut().unwrap();
+                        let (coeff, corr) = crate::multicore::join(
+                            || forest.packed_round(packed, &point[..rounds], send_one),
+                            || aux.correction_serial(&point[column_and_fold..rounds], send_one),
+                        );
+                        (Some(coeff), Some(corr))
+                    } else {
+                        (
+                            Some(forest.packed_round(packed, &point[..rounds], send_one)),
+                            None,
+                        )
+                    }
+                } else {
+                    (None, None)
+                };
+                let at = row_round_with_corr(
+                    &mut auxiliary,
+                    &mut point,
+                    rounds,
+                    coefficients,
+                    pre_corr,
+                )?;
                 forest.as_ref().map(|forest| {
                     let stride = packed.rows(shape) / 4;
                     let mut values = tables.take(2 * stride * forest.lanes.count());
@@ -1156,8 +1787,32 @@ fn reduce_forest(
             layer.scale_lanes(&point[..column_and_fold], lanes);
         }
         for i in (column_and_fold..rounds).rev() {
-            let coefficients = layer.coefficients(&point[..i], point[i] == F::ZERO, packed_lanes);
-            layer.pending = Some(row_round(&mut point, i, coefficients)?);
+            let send_one = point[i] == F::ZERO;
+            let (coefficients, pre_corr) = if layer.children.is_some()
+                && crate::multicore::current_num_threads() > 1
+                && auxiliary
+                    .as_ref()
+                    .is_some_and(|aux| aux.total_active() >= 32768)
+            {
+                let aux = auxiliary.as_mut().unwrap();
+                let (coeff, corr) = crate::multicore::join(
+                    || layer.coefficients(&point[..i], send_one, packed_lanes),
+                    || aux.correction_serial(&point[column_and_fold..i], send_one),
+                );
+                (coeff, Some(corr))
+            } else {
+                (
+                    layer.coefficients(&point[..i], send_one, packed_lanes),
+                    None,
+                )
+            };
+            layer.pending = Some(row_round_with_corr(
+                &mut auxiliary,
+                &mut point,
+                i,
+                coefficients,
+                pre_corr,
+            )?);
         }
         let mut padded = layer.pad(lanes);
         // The low-memory prover frees each table as soon as its layer is done.
@@ -1412,11 +2067,11 @@ fn unit_lane_weight(fold_point: &[F], active_folds: usize) -> F {
 
 /// The longest tables that a round reduces on the calling thread. Asking the
 /// workers costs more than such a round takes.
-const SHORT_ROUND: usize = 1 << 15;
+const SHORT_ROUND: usize = 1 << 16;
 
 /// Whether a round over tables of `len` values stays on the calling thread.
 fn on_this_thread(len: usize) -> bool {
-    len <= SHORT_ROUND
+    len <= SHORT_ROUND || crate::multicore::current_num_threads() <= 1
 }
 
 struct RoundWeights {
@@ -1520,42 +2175,66 @@ impl RoundWeights {
     }
 
     /// [`Self::block`] for whole slices of a block whose left values carry
-    /// their lane weights.
-    fn scaled_block(&self, high: F, a0: &[F], a1: &[F], b0: &[F], b1: &[F]) -> [F; 2] {
-        const STEP: usize = 64;
-        let (a, b) = if self.send_one { (a1, b1) } else { (a0, b0) };
-        let mut endpoint = ProductSum::default();
-        endpoint.add_pairs(a, b);
-        let mut quadratic = ProductSum::default();
-        let mut left = [F::ZERO; STEP];
-        let mut right = [F::ZERO; STEP];
-        for start in (0..a0.len()).step_by(STEP) {
-            let len = STEP.min(a0.len() - start);
-            for i in 0..len {
-                left[i] = a0[start + i] + a1[start + i];
-                right[i] = b0[start + i] + b1[start + i];
-            }
-            quadratic.add_pairs(&left[..len], &right[..len]);
+    /// their lane weights, reusing caller-provided scratch buffers.
+    #[allow(clippy::too_many_arguments)]
+    fn scaled_block_raw(
+        &self,
+        a0: &[F],
+        a1: &[F],
+        b0: &[F],
+        b1: &[F],
+        left: &mut [F],
+        right: &mut [F],
+    ) -> [F; 2] {
+        #[cfg(all(
+            target_arch = "aarch64",
+            target_feature = "aes",
+            target_endian = "little"
+        ))]
+        {
+            let _ = (left, right);
+            neon_gkr::eval_scaled_block(a0, a1, b0, b1, self.send_one)
         }
-        [endpoint.sum() * high, quadratic.sum() * high]
+        #[cfg(not(all(
+            target_arch = "aarch64",
+            target_feature = "aes",
+            target_endian = "little"
+        )))]
+        {
+            let (a, b) = if self.send_one { (a1, b1) } else { (a0, b0) };
+            let mut endpoint = ProductSum::default();
+            endpoint.add_pairs(a, b);
+            let mut quadratic = ProductSum::default();
+            let step = left.len();
+            for start in (0..a0.len()).step_by(step) {
+                let len = step.min(a0.len() - start);
+                for i in 0..len {
+                    left[i] = a0[start + i] + a1[start + i];
+                    right[i] = b0[start + i] + b1[start + i];
+                }
+                quadratic.add_pairs(&left[..len], &right[..len]);
+            }
+            [endpoint.sum(), quadratic.sum()]
+        }
     }
 
     fn evaluate(&self, a: &[F], b: &[F]) -> [F; 2] {
         let half = a.len() / 2;
         let size = self.size();
-        let round = |(block, &high): (usize, &F)| {
+        let eval_block_raw = |block: usize, left_buf: &mut [F], right_buf: &mut [F]| -> [F; 2] {
             let start = block * size;
             if self.scaled != 0 {
-                return self.scaled_block(
-                    high,
+                return self.scaled_block_raw(
                     &a[start..start + size],
                     &a[start + half..start + half + size],
                     &b[start..start + size],
                     &b[start + half..start + half + size],
+                    left_buf,
+                    right_buf,
                 );
             }
             if binary_field::opt_f_enabled() {
-                let [e, q] = binary_field::gkr_eval_block(
+                return binary_field::gkr_eval_block(
                     &self.low,
                     &a[start..start + size],
                     &a[start + half..start + half + size],
@@ -1563,25 +2242,56 @@ impl RoundWeights {
                     &b[start + half..start + half + size],
                     self.send_one,
                 );
-                return [e * high, q * high];
             }
-            self.block(high, |j| {
+            self.block(F::ONE, |j| {
                 let i = start + j;
                 [a[i], a[i + half], b[i], b[i + half]]
             })
         };
-        let mut coefficients = if on_this_thread(a.len()) {
-            self.high
-                .iter()
-                .enumerate()
-                .map(round)
-                .fold([F::ZERO; 2], add_round)
-        } else {
-            (&self.high)
-                .into_par_iter()
-                .enumerate()
-                .map(round)
-                .the_best_reduce(|| [F::ZERO; 2], add_round)
+        let eval_slice = |base: usize, highs: &[F]| -> [F; 2] {
+            #[cfg(all(
+                target_arch = "aarch64",
+                target_feature = "aes",
+                target_endian = "little"
+            ))]
+            if self.scaled != 0 {
+                let start = base * size;
+                let n = highs.len() * size;
+                return neon_gkr::eval_scaled_chunk(
+                    &a[start..start + n],
+                    &a[start + half..start + half + n],
+                    &b[start..start + n],
+                    &b[start + half..start + half + n],
+                    highs,
+                    size,
+                    self.send_one,
+                );
+            }
+            let mut left_buf = [F::ZERO; 256];
+            let mut right_buf = [F::ZERO; 256];
+            let mut acc_e = ProductSum::default();
+            let mut acc_q = ProductSum::default();
+            for (i, &high) in highs.iter().enumerate() {
+                let [e, q] = eval_block_raw(base + i, &mut left_buf, &mut right_buf);
+                acc_e.add(e, high);
+                acc_q.add(q, high);
+            }
+            [acc_e.sum(), acc_q.sum()]
+        };
+        #[allow(unused_labels)]
+        let mut coefficients = 'sum: {
+            #[cfg(feature = "multicore")]
+            if !on_this_thread(a.len()) && self.high.len() >= 32 {
+                let threads = crate::multicore::current_num_threads();
+                let blocks_per_task = (self.high.len() / (threads * 2)).max(16);
+                break 'sum self
+                    .high
+                    .par_chunks(blocks_per_task)
+                    .enumerate()
+                    .map(|(chunk_idx, highs)| eval_slice(chunk_idx * blocks_per_task, highs))
+                    .the_best_reduce(|| [F::ZERO; 2], add_round);
+            }
+            eval_slice(0, &self.high)
         };
         coefficients[0] += self.constant;
         coefficients
@@ -1596,34 +2306,73 @@ impl RoundWeights {
         let half = a.len() / 2;
         let (a0, a1) = a.split_at_mut(half);
         let (b0, b1) = b.split_at(half);
-        type Block<'b> = (usize, (((&'b mut [F], &'b mut [F]), &'b [F]), &'b [F]));
-        let round = |(block, (((a0, a1), b0), b1)): Block<'_>| {
-            binary_field::mul_assign_slice(a0, lanes);
-            binary_field::mul_assign_slice(a1, lanes);
-            self.scaled_block(self.high[block], a0, a1, b0, b1)
-        };
+        let eval_chunk =
+            |base_block: usize, a0: &mut [F], a1: &mut [F], b0: &[F], b1: &[F]| -> [F; 2] {
+                #[cfg(all(
+                    target_arch = "aarch64",
+                    target_feature = "aes",
+                    target_endian = "little"
+                ))]
+                {
+                    let n_blocks = a0.len() / size;
+                    neon_gkr::scale_and_eval_scaled_chunk(
+                        a0,
+                        a1,
+                        b0,
+                        b1,
+                        lanes,
+                        &self.high[base_block..base_block + n_blocks],
+                        size,
+                        self.send_one,
+                    )
+                }
+                #[cfg(not(all(
+                    target_arch = "aarch64",
+                    target_feature = "aes",
+                    target_endian = "little"
+                )))]
+                {
+                    let (mut left_buf, mut right_buf) = ([F::ZERO; 256], [F::ZERO; 256]);
+                    let mut acc_e = ProductSum::default();
+                    let mut acc_q = ProductSum::default();
+                    for (offset, (((a0, a1), b0), b1)) in a0
+                        .chunks_exact_mut(size)
+                        .zip(a1.chunks_exact_mut(size))
+                        .zip(b0.chunks_exact(size))
+                        .zip(b1.chunks_exact(size))
+                        .enumerate()
+                    {
+                        binary_field::mul_assign_slice(a0, lanes);
+                        binary_field::mul_assign_slice(a1, lanes);
+                        let [e, q] =
+                            self.scaled_block_raw(a0, a1, b0, b1, &mut left_buf, &mut right_buf);
+                        let high = self.high[base_block + offset];
+                        acc_e.add(e, high);
+                        acc_q.add(q, high);
+                    }
+                    [acc_e.sum(), acc_q.sum()]
+                }
+            };
         #[cfg(feature = "multicore")]
-        if !serial {
+        if !serial && self.high.len() >= 32 {
+            let threads = crate::multicore::current_num_threads();
+            let blocks_per_task = (self.high.len() / (threads * 2)).max(16);
+            let chunk_elems = blocks_per_task * size;
             let mut coefficients = a0
-                .par_chunks_exact_mut(size)
-                .zip(a1.par_chunks_exact_mut(size))
-                .zip(b0.par_chunks_exact(size))
-                .zip(b1.par_chunks_exact(size))
+                .par_chunks_mut(chunk_elems)
+                .zip(a1.par_chunks_mut(chunk_elems))
+                .zip(b0.par_chunks(chunk_elems))
+                .zip(b1.par_chunks(chunk_elems))
                 .enumerate()
-                .map(round)
+                .map(|(chunk_idx, (((a0, a1), b0), b1))| {
+                    eval_chunk(chunk_idx * blocks_per_task, a0, a1, b0, b1)
+                })
                 .the_best_reduce(|| [F::ZERO; 2], add_round);
             coefficients[0] += self.constant;
             return coefficients;
         }
         let _ = serial;
-        let mut coefficients = a0
-            .chunks_exact_mut(size)
-            .zip(a1.chunks_exact_mut(size))
-            .zip(b0.chunks_exact(size))
-            .zip(b1.chunks_exact(size))
-            .enumerate()
-            .map(round)
-            .fold([F::ZERO; 2], add_round);
+        let mut coefficients = eval_chunk(0, a0, a1, b0, b1);
         coefficients[0] += self.constant;
         coefficients
     }
@@ -1645,68 +2394,782 @@ impl RoundWeights {
         let (b0, b1) = right.split_at_mut(half / 2);
         let (b2, b3) = right_hi.split_at(half / 2);
         let size = self.size();
-        type Block<'b> = (
-            usize,
-            (((&'b mut [F], &'b mut [F]), &'b mut [F]), &'b mut [F]),
-        );
-        let round = |(block, (((a0, a1), b0), b1)): Block<'_>| {
-            let start = block * size;
+        let eval_chunk = |base_block: usize,
+                          a0: &mut [F],
+                          a1: &mut [F],
+                          b0: &mut [F],
+                          b1: &mut [F]|
+         -> [F; 2] {
+            let mut acc_e = ProductSum::default();
+            let mut acc_q = ProductSum::default();
             if self.scaled != 0 {
-                binary_field::bind_halves_in_place(a0, &a2[start..start + size], challenge);
-                binary_field::bind_halves_in_place(a1, &a3[start..start + size], challenge);
-                binary_field::bind_halves_in_place(b0, &b2[start..start + size], challenge);
-                binary_field::bind_halves_in_place(b1, &b3[start..start + size], challenge);
-                return self.scaled_block(self.high[block], a0, a1, b0, b1);
+                #[cfg(all(
+                    target_arch = "aarch64",
+                    target_feature = "aes",
+                    target_endian = "little"
+                ))]
+                {
+                    let n_blocks = a0.len() / size;
+                    let start = base_block * size;
+                    let n = a0.len();
+                    return neon_gkr::fold_and_eval_scaled_chunk(
+                        a0,
+                        a1,
+                        b0,
+                        b1,
+                        &a2[start..start + n],
+                        &a3[start..start + n],
+                        &b2[start..start + n],
+                        &b3[start..start + n],
+                        &self.high[base_block..base_block + n_blocks],
+                        size,
+                        challenge,
+                        self.send_one,
+                    );
+                }
+                #[cfg(not(all(
+                    target_arch = "aarch64",
+                    target_feature = "aes",
+                    target_endian = "little"
+                )))]
+                {
+                    let mut left_buf = [F::ZERO; 256];
+                    let mut right_buf = [F::ZERO; 256];
+                    // Bind 4 consecutive blocks per kernel call to reduce
+                    // out-of-line call overhead while staying L1-resident.
+                    const SUB_BLOCKS: usize = 4;
+                    let sub_elems = SUB_BLOCKS * size;
+                    for (sub_idx, (((a0s, a1s), b0s), b1s)) in a0
+                        .chunks_mut(sub_elems)
+                        .zip(a1.chunks_mut(sub_elems))
+                        .zip(b0.chunks_mut(sub_elems))
+                        .zip(b1.chunks_mut(sub_elems))
+                        .enumerate()
+                    {
+                        let sub_block0 = base_block + sub_idx * SUB_BLOCKS;
+                        let start = sub_block0 * size;
+                        let n = a0s.len();
+                        binary_field::bind_halves_in_place(a0s, &a2[start..start + n], challenge);
+                        binary_field::bind_halves_in_place(a1s, &a3[start..start + n], challenge);
+                        binary_field::bind_halves_in_place(b0s, &b2[start..start + n], challenge);
+                        binary_field::bind_halves_in_place(b1s, &b3[start..start + n], challenge);
+                        for (off, (((a0b, a1b), b0b), b1b)) in a0s
+                            .chunks_exact(size)
+                            .zip(a1s.chunks_exact(size))
+                            .zip(b0s.chunks_exact(size))
+                            .zip(b1s.chunks_exact(size))
+                            .enumerate()
+                        {
+                            let [e, q] = self.scaled_block_raw(
+                                a0b,
+                                a1b,
+                                b0b,
+                                b1b,
+                                &mut left_buf,
+                                &mut right_buf,
+                            );
+                            let high = self.high[sub_block0 + off];
+                            acc_e.add(e, high);
+                            acc_q.add(q, high);
+                        }
+                    }
+                    return [acc_e.sum(), acc_q.sum()];
+                }
             }
-            if binary_field::opt_f_enabled() {
-                let [e, q] = binary_field::gkr_fold_round_block(
-                    &self.low,
-                    a0,
-                    a1,
-                    b0,
-                    b1,
-                    &a2[start..start + size],
-                    &a3[start..start + size],
-                    &b2[start..start + size],
-                    &b3[start..start + size],
-                    challenge,
-                    self.send_one,
-                );
-                let high = self.high[block];
-                return [e * high, q * high];
-            }
-            self.block(self.high[block], |i| {
-                let j = start + i;
-                a0[i] = interpolate(a0[i], a2[j], challenge);
-                a1[i] = interpolate(a1[i], a3[j], challenge);
-                b0[i] = interpolate(b0[i], b2[j], challenge);
-                b1[i] = interpolate(b1[i], b3[j], challenge);
-                [a0[i], a1[i], b0[i], b1[i]]
-            })
-        };
-        let mut coefficients = 'sum: {
-            #[cfg(feature = "multicore")]
-            if !serial {
-                break 'sum a0
-                    .par_chunks_exact_mut(size)
-                    .zip(a1.par_chunks_exact_mut(size))
-                    .zip(b0.par_chunks_exact_mut(size))
-                    .zip(b1.par_chunks_exact_mut(size))
-                    .enumerate()
-                    .map(round)
-                    .the_best_reduce(|| [F::ZERO; 2], add_round);
-            }
-            let _ = serial;
-            a0.chunks_exact_mut(size)
+            for (offset, (((a0, a1), b0), b1)) in a0
+                .chunks_exact_mut(size)
                 .zip(a1.chunks_exact_mut(size))
                 .zip(b0.chunks_exact_mut(size))
                 .zip(b1.chunks_exact_mut(size))
                 .enumerate()
-                .map(round)
-                .fold([F::ZERO; 2], add_round)
+            {
+                let block = base_block + offset;
+                let start = block * size;
+                let [e, q] = if binary_field::opt_f_enabled() {
+                    binary_field::gkr_fold_round_block(
+                        &self.low,
+                        a0,
+                        a1,
+                        b0,
+                        b1,
+                        &a2[start..start + size],
+                        &a3[start..start + size],
+                        &b2[start..start + size],
+                        &b3[start..start + size],
+                        challenge,
+                        self.send_one,
+                    )
+                } else {
+                    self.block(F::ONE, |i| {
+                        let j = start + i;
+                        a0[i] = interpolate(a0[i], a2[j], challenge);
+                        a1[i] = interpolate(a1[i], a3[j], challenge);
+                        b0[i] = interpolate(b0[i], b2[j], challenge);
+                        b1[i] = interpolate(b1[i], b3[j], challenge);
+                        [a0[i], a1[i], b0[i], b1[i]]
+                    })
+                };
+                let high = self.high[block];
+                acc_e.add(e, high);
+                acc_q.add(q, high);
+            }
+            [acc_e.sum(), acc_q.sum()]
+        };
+        #[allow(unused_labels)]
+        let mut coefficients = 'sum: {
+            #[cfg(feature = "multicore")]
+            if !serial && self.high.len() >= 32 {
+                let threads = crate::multicore::current_num_threads();
+                let blocks_per_task = (self.high.len() / (threads * 2)).max(16);
+                let chunk_elems = blocks_per_task * size;
+                break 'sum a0
+                    .par_chunks_mut(chunk_elems)
+                    .zip(a1.par_chunks_mut(chunk_elems))
+                    .zip(b0.par_chunks_mut(chunk_elems))
+                    .zip(b1.par_chunks_mut(chunk_elems))
+                    .enumerate()
+                    .map(|(chunk_idx, (((a0, a1), b0), b1))| {
+                        eval_chunk(chunk_idx * blocks_per_task, a0, a1, b0, b1)
+                    })
+                    .the_best_reduce(|| [F::ZERO; 2], add_round);
+            }
+            let _ = serial;
+            eval_chunk(0, a0, a1, b0, b1)
         };
         coefficients[0] += self.constant;
         (coefficients, left, right)
+    }
+}
+
+#[cfg(all(
+    target_arch = "aarch64",
+    target_feature = "aes",
+    target_endian = "little"
+))]
+#[allow(unsafe_code)]
+mod neon_gkr {
+    use super::F;
+    use core::arch::aarch64::*;
+    use core::mem::transmute;
+
+    #[inline(always)]
+    unsafe fn poly_vec() -> uint64x2_t {
+        unsafe { vdupq_n_u64(0x87) }
+    }
+
+    #[inline(always)]
+    unsafe fn zero_vec() -> uint64x2_t {
+        unsafe { vdupq_n_u64(0) }
+    }
+
+    #[inline(always)]
+    unsafe fn eor3(a: uint64x2_t, b: uint64x2_t, c: uint64x2_t) -> uint64x2_t {
+        #[cfg(target_feature = "sha3")]
+        {
+            unsafe { veor3q_u64(a, b, c) }
+        }
+        #[cfg(not(target_feature = "sha3"))]
+        {
+            unsafe { veorq_u64(a, veorq_u64(b, c)) }
+        }
+    }
+
+    #[inline(always)]
+    unsafe fn from_f(v: F) -> uint64x2_t {
+        unsafe { transmute::<u128, uint64x2_t>(v.bits()) }
+    }
+
+    #[inline(always)]
+    unsafe fn to_f(v: uint64x2_t) -> F {
+        F::from_bits(unsafe { transmute::<uint64x2_t, u128>(v) })
+    }
+
+    #[inline(always)]
+    unsafe fn load(p: *const F) -> uint64x2_t {
+        unsafe { vld1q_u64(p.cast::<u64>()) }
+    }
+
+    #[inline(always)]
+    unsafe fn store(p: *mut F, v: uint64x2_t) {
+        unsafe { vst1q_u64(p.cast::<u64>(), v) }
+    }
+
+    #[inline(always)]
+    unsafe fn swap64(v: uint64x2_t) -> uint64x2_t {
+        unsafe { vextq_u64::<1>(v, v) }
+    }
+
+    #[inline(always)]
+    unsafe fn pmull_lo(a: uint64x2_t, b: uint64x2_t) -> uint64x2_t {
+        unsafe { transmute(vmull_p64(vgetq_lane_u64::<0>(a), vgetq_lane_u64::<0>(b))) }
+    }
+
+    #[inline(always)]
+    unsafe fn pmull_hi(a: uint64x2_t, b: uint64x2_t) -> uint64x2_t {
+        unsafe {
+            transmute(vmull_high_p64(
+                vreinterpretq_p64_u64(a),
+                vreinterpretq_p64_u64(b),
+            ))
+        }
+    }
+
+    #[inline(always)]
+    unsafe fn reduce_cross(
+        lo: uint64x2_t,
+        cross: uint64x2_t,
+        hi: uint64x2_t,
+        poly: uint64x2_t,
+        zero: uint64x2_t,
+    ) -> uint64x2_t {
+        unsafe {
+            let upper = pmull_hi(hi, poly);
+            let mid = veorq_u64(cross, upper);
+            let spill = veorq_u64(hi, swap64(mid));
+            let lower = pmull_lo(spill, poly);
+            let shifted = vextq_u64::<1>(zero, mid);
+            eor3(lo, lower, shifted)
+        }
+    }
+
+    #[inline(always)]
+    unsafe fn mul_const(
+        a: uint64x2_t,
+        b: uint64x2_t,
+        b_sw: uint64x2_t,
+        poly: uint64x2_t,
+        zero: uint64x2_t,
+    ) -> uint64x2_t {
+        unsafe {
+            let lo = pmull_lo(a, b);
+            let hi = pmull_hi(a, b);
+            let m0 = pmull_lo(a, b_sw);
+            let m1 = pmull_hi(a, b_sw);
+            let upper = pmull_hi(hi, poly);
+            let mid = eor3(m0, m1, upper);
+            let spill = veorq_u64(hi, swap64(mid));
+            let lower = pmull_lo(spill, poly);
+            let shifted = vextq_u64::<1>(zero, mid);
+            eor3(lo, lower, shifted)
+        }
+    }
+
+    #[inline(always)]
+    unsafe fn acc_mul_sw(
+        lo: &mut uint64x2_t,
+        cross: &mut uint64x2_t,
+        hi: &mut uint64x2_t,
+        a: uint64x2_t,
+        b: uint64x2_t,
+        b_sw: uint64x2_t,
+    ) {
+        unsafe {
+            *lo = veorq_u64(*lo, pmull_lo(a, b));
+            *hi = veorq_u64(*hi, pmull_hi(a, b));
+            *cross = eor3(*cross, pmull_lo(a, b_sw), pmull_hi(a, b_sw));
+        }
+    }
+
+    #[inline(always)]
+    #[allow(clippy::too_many_arguments)]
+    unsafe fn acc_mul2(
+        lo: &mut uint64x2_t,
+        cross: &mut uint64x2_t,
+        hi: &mut uint64x2_t,
+        a0: uint64x2_t,
+        b0: uint64x2_t,
+        a1: uint64x2_t,
+        b1: uint64x2_t,
+    ) {
+        unsafe {
+            let b0_sw = swap64(b0);
+            let b1_sw = swap64(b1);
+            *lo = eor3(*lo, pmull_lo(a0, b0), pmull_lo(a1, b1));
+            *hi = eor3(*hi, pmull_hi(a0, b0), pmull_hi(a1, b1));
+            let c0 = veorq_u64(pmull_lo(a0, b0_sw), pmull_hi(a0, b0_sw));
+            let c1 = veorq_u64(pmull_lo(a1, b1_sw), pmull_hi(a1, b1_sw));
+            *cross = eor3(*cross, c0, c1);
+        }
+    }
+
+    #[inline(always)]
+    unsafe fn eval_block_inner<const SEND_ONE: bool>(
+        pa0: *const F,
+        pa1: *const F,
+        pb0: *const F,
+        pb1: *const F,
+        size: usize,
+        poly: uint64x2_t,
+        zero: uint64x2_t,
+    ) -> (uint64x2_t, uint64x2_t) {
+        unsafe {
+            let (mut e_lo, mut e_c, mut e_hi) = (zero, zero, zero);
+            let (mut q_lo, mut q_c, mut q_hi) = (zero, zero, zero);
+            let mut i = 0;
+            while i + 2 <= size {
+                let va0_0 = load(pa0.add(i));
+                let va1_0 = load(pa1.add(i));
+                let vb0_0 = load(pb0.add(i));
+                let vb1_0 = load(pb1.add(i));
+                let va0_1 = load(pa0.add(i + 1));
+                let va1_1 = load(pa1.add(i + 1));
+                let vb0_1 = load(pb0.add(i + 1));
+                let vb1_1 = load(pb1.add(i + 1));
+                if SEND_ONE {
+                    acc_mul2(&mut e_lo, &mut e_c, &mut e_hi, va1_0, vb1_0, va1_1, vb1_1);
+                } else {
+                    acc_mul2(&mut e_lo, &mut e_c, &mut e_hi, va0_0, vb0_0, va0_1, vb0_1);
+                }
+                acc_mul2(
+                    &mut q_lo,
+                    &mut q_c,
+                    &mut q_hi,
+                    veorq_u64(va0_0, va1_0),
+                    veorq_u64(vb0_0, vb1_0),
+                    veorq_u64(va0_1, va1_1),
+                    veorq_u64(vb0_1, vb1_1),
+                );
+                i += 2;
+            }
+            if i < size {
+                let va0 = load(pa0.add(i));
+                let va1 = load(pa1.add(i));
+                let vb0 = load(pb0.add(i));
+                let vb1 = load(pb1.add(i));
+                let (ea, eb) = if SEND_ONE { (va1, vb1) } else { (va0, vb0) };
+                acc_mul_sw(&mut e_lo, &mut e_c, &mut e_hi, ea, eb, swap64(eb));
+                let qa = veorq_u64(va0, va1);
+                let qb = veorq_u64(vb0, vb1);
+                acc_mul_sw(&mut q_lo, &mut q_c, &mut q_hi, qa, qb, swap64(qb));
+            }
+            (
+                reduce_cross(e_lo, e_c, e_hi, poly, zero),
+                reduce_cross(q_lo, q_c, q_hi, poly, zero),
+            )
+        }
+    }
+
+    pub(super) fn eval_scaled_block(
+        a0: &[F],
+        a1: &[F],
+        b0: &[F],
+        b1: &[F],
+        send_one: bool,
+    ) -> [F; 2] {
+        let len = a0.len();
+        assert_eq!(a1.len(), len);
+        assert_eq!(b0.len(), len);
+        assert_eq!(b1.len(), len);
+        // SAFETY: All four slices have length `len`, and the target guarantees NEON + AES/PMULL.
+        unsafe {
+            let poly = poly_vec();
+            let zero = zero_vec();
+            let (e, q) = if send_one {
+                eval_block_inner::<true>(
+                    a0.as_ptr(),
+                    a1.as_ptr(),
+                    b0.as_ptr(),
+                    b1.as_ptr(),
+                    len,
+                    poly,
+                    zero,
+                )
+            } else {
+                eval_block_inner::<false>(
+                    a0.as_ptr(),
+                    a1.as_ptr(),
+                    b0.as_ptr(),
+                    b1.as_ptr(),
+                    len,
+                    poly,
+                    zero,
+                )
+            };
+            [to_f(e), to_f(q)]
+        }
+    }
+
+    #[inline(never)]
+    pub(super) fn eval_scaled_chunk(
+        a0: &[F],
+        a1: &[F],
+        b0: &[F],
+        b1: &[F],
+        highs: &[F],
+        size: usize,
+        send_one: bool,
+    ) -> [F; 2] {
+        let total = highs.len().checked_mul(size).expect("chunk size overflow");
+        assert_eq!(a0.len(), total);
+        assert_eq!(a1.len(), total);
+        assert_eq!(b0.len(), total);
+        assert_eq!(b1.len(), total);
+        // SAFETY: All four slices have length `highs.len() * size`.
+        unsafe {
+            let poly = poly_vec();
+            let zero = zero_vec();
+            let (mut te_lo, mut te_c, mut te_hi) = (zero, zero, zero);
+            let (mut tq_lo, mut tq_c, mut tq_hi) = (zero, zero, zero);
+            let (pa0, pa1, pb0, pb1) = (a0.as_ptr(), a1.as_ptr(), b0.as_ptr(), b1.as_ptr());
+            for (b, &high) in highs.iter().enumerate() {
+                let off = b * size;
+                let (e, q) = if send_one {
+                    eval_block_inner::<true>(
+                        pa0.add(off),
+                        pa1.add(off),
+                        pb0.add(off),
+                        pb1.add(off),
+                        size,
+                        poly,
+                        zero,
+                    )
+                } else {
+                    eval_block_inner::<false>(
+                        pa0.add(off),
+                        pa1.add(off),
+                        pb0.add(off),
+                        pb1.add(off),
+                        size,
+                        poly,
+                        zero,
+                    )
+                };
+                let vh = from_f(high);
+                let vh_sw = swap64(vh);
+                acc_mul_sw(&mut te_lo, &mut te_c, &mut te_hi, e, vh, vh_sw);
+                acc_mul_sw(&mut tq_lo, &mut tq_c, &mut tq_hi, q, vh, vh_sw);
+            }
+            [
+                to_f(reduce_cross(te_lo, te_c, te_hi, poly, zero)),
+                to_f(reduce_cross(tq_lo, tq_c, tq_hi, poly, zero)),
+            ]
+        }
+    }
+
+    #[inline(always)]
+    #[allow(clippy::too_many_arguments)]
+    unsafe fn scale_and_eval_chunk_inner<const SEND_ONE: bool>(
+        pa0: *mut F,
+        pa1: *mut F,
+        pb0: *const F,
+        pb1: *const F,
+        pl: *const F,
+        highs: &[F],
+        size: usize,
+    ) -> [F; 2] {
+        unsafe {
+            let poly = poly_vec();
+            let zero = zero_vec();
+            let (mut te_lo, mut te_c, mut te_hi) = (zero, zero, zero);
+            let (mut tq_lo, mut tq_c, mut tq_hi) = (zero, zero, zero);
+            for (b, &high) in highs.iter().enumerate() {
+                let off = b * size;
+                let (mut e_lo, mut e_c, mut e_hi) = (zero, zero, zero);
+                let (mut q_lo, mut q_c, mut q_hi) = (zero, zero, zero);
+                let mut i = 0;
+                while i + 2 <= size {
+                    let vl0 = load(pl.add(i));
+                    let vl1 = load(pl.add(i + 1));
+                    let vl0_sw = swap64(vl0);
+                    let vl1_sw = swap64(vl1);
+                    let na0_0 = mul_const(load(pa0.add(off + i)), vl0, vl0_sw, poly, zero);
+                    let na1_0 = mul_const(load(pa1.add(off + i)), vl0, vl0_sw, poly, zero);
+                    let na0_1 = mul_const(load(pa0.add(off + i + 1)), vl1, vl1_sw, poly, zero);
+                    let na1_1 = mul_const(load(pa1.add(off + i + 1)), vl1, vl1_sw, poly, zero);
+                    store(pa0.add(off + i), na0_0);
+                    store(pa1.add(off + i), na1_0);
+                    store(pa0.add(off + i + 1), na0_1);
+                    store(pa1.add(off + i + 1), na1_1);
+                    let vb0_0 = load(pb0.add(off + i));
+                    let vb1_0 = load(pb1.add(off + i));
+                    let vb0_1 = load(pb0.add(off + i + 1));
+                    let vb1_1 = load(pb1.add(off + i + 1));
+                    if SEND_ONE {
+                        acc_mul2(&mut e_lo, &mut e_c, &mut e_hi, na1_0, vb1_0, na1_1, vb1_1);
+                    } else {
+                        acc_mul2(&mut e_lo, &mut e_c, &mut e_hi, na0_0, vb0_0, na0_1, vb0_1);
+                    }
+                    acc_mul2(
+                        &mut q_lo,
+                        &mut q_c,
+                        &mut q_hi,
+                        veorq_u64(na0_0, na1_0),
+                        veorq_u64(vb0_0, vb1_0),
+                        veorq_u64(na0_1, na1_1),
+                        veorq_u64(vb0_1, vb1_1),
+                    );
+                    i += 2;
+                }
+                if i < size {
+                    let vl = load(pl.add(i));
+                    let vl_sw = swap64(vl);
+                    let na0 = mul_const(load(pa0.add(off + i)), vl, vl_sw, poly, zero);
+                    let na1 = mul_const(load(pa1.add(off + i)), vl, vl_sw, poly, zero);
+                    store(pa0.add(off + i), na0);
+                    store(pa1.add(off + i), na1);
+                    let vb0 = load(pb0.add(off + i));
+                    let vb1 = load(pb1.add(off + i));
+                    let (ea, eb) = if SEND_ONE { (na1, vb1) } else { (na0, vb0) };
+                    acc_mul_sw(&mut e_lo, &mut e_c, &mut e_hi, ea, eb, swap64(eb));
+                    let qa = veorq_u64(na0, na1);
+                    let qb = veorq_u64(vb0, vb1);
+                    acc_mul_sw(&mut q_lo, &mut q_c, &mut q_hi, qa, qb, swap64(qb));
+                }
+                let e = reduce_cross(e_lo, e_c, e_hi, poly, zero);
+                let q = reduce_cross(q_lo, q_c, q_hi, poly, zero);
+                let vh = from_f(high);
+                let vh_sw = swap64(vh);
+                acc_mul_sw(&mut te_lo, &mut te_c, &mut te_hi, e, vh, vh_sw);
+                acc_mul_sw(&mut tq_lo, &mut tq_c, &mut tq_hi, q, vh, vh_sw);
+            }
+            [
+                to_f(reduce_cross(te_lo, te_c, te_hi, poly, zero)),
+                to_f(reduce_cross(tq_lo, tq_c, tq_hi, poly, zero)),
+            ]
+        }
+    }
+
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn scale_and_eval_scaled_chunk(
+        a0: &mut [F],
+        a1: &mut [F],
+        b0: &[F],
+        b1: &[F],
+        lanes: &[F],
+        highs: &[F],
+        size: usize,
+        send_one: bool,
+    ) -> [F; 2] {
+        let total = highs.len().checked_mul(size).expect("chunk size overflow");
+        assert_eq!(a0.len(), total);
+        assert_eq!(a1.len(), total);
+        assert_eq!(b0.len(), total);
+        assert_eq!(b1.len(), total);
+        assert_eq!(lanes.len(), size);
+        // SAFETY: All four block slices have length `highs.len() * size` and `lanes.len() == size`.
+        unsafe {
+            if send_one {
+                scale_and_eval_chunk_inner::<true>(
+                    a0.as_mut_ptr(),
+                    a1.as_mut_ptr(),
+                    b0.as_ptr(),
+                    b1.as_ptr(),
+                    lanes.as_ptr(),
+                    highs,
+                    size,
+                )
+            } else {
+                scale_and_eval_chunk_inner::<false>(
+                    a0.as_mut_ptr(),
+                    a1.as_mut_ptr(),
+                    b0.as_ptr(),
+                    b1.as_ptr(),
+                    lanes.as_ptr(),
+                    highs,
+                    size,
+                )
+            }
+        }
+    }
+
+    #[inline(always)]
+    #[allow(clippy::too_many_arguments)]
+    unsafe fn fold_and_eval_chunk_inner<const SEND_ONE: bool>(
+        pa0: *mut F,
+        pa1: *mut F,
+        pb0: *mut F,
+        pb1: *mut F,
+        pa2: *const F,
+        pa3: *const F,
+        pb2: *const F,
+        pb3: *const F,
+        highs: &[F],
+        size: usize,
+        challenge: F,
+    ) -> [F; 2] {
+        unsafe {
+            let poly = poly_vec();
+            let zero = zero_vec();
+            let vx = from_f(challenge);
+            let vx_sw = swap64(vx);
+            let (mut te_lo, mut te_c, mut te_hi) = (zero, zero, zero);
+            let (mut tq_lo, mut tq_c, mut tq_hi) = (zero, zero, zero);
+            for (b, &high) in highs.iter().enumerate() {
+                let off = b * size;
+                let (mut e_lo, mut e_c, mut e_hi) = (zero, zero, zero);
+                let (mut q_lo, mut q_c, mut q_hi) = (zero, zero, zero);
+                let mut i = 0;
+                while i + 2 <= size {
+                    let j0 = off + i;
+                    let j1 = j0 + 1;
+                    let va0_0 = load(pa0.add(j0));
+                    let va1_0 = load(pa1.add(j0));
+                    let vb0_0 = load(pb0.add(j0));
+                    let vb1_0 = load(pb1.add(j0));
+                    let na0_0 = veorq_u64(
+                        va0_0,
+                        mul_const(veorq_u64(va0_0, load(pa2.add(j0))), vx, vx_sw, poly, zero),
+                    );
+                    let na1_0 = veorq_u64(
+                        va1_0,
+                        mul_const(veorq_u64(va1_0, load(pa3.add(j0))), vx, vx_sw, poly, zero),
+                    );
+                    let nb0_0 = veorq_u64(
+                        vb0_0,
+                        mul_const(veorq_u64(vb0_0, load(pb2.add(j0))), vx, vx_sw, poly, zero),
+                    );
+                    let nb1_0 = veorq_u64(
+                        vb1_0,
+                        mul_const(veorq_u64(vb1_0, load(pb3.add(j0))), vx, vx_sw, poly, zero),
+                    );
+                    let va0_1 = load(pa0.add(j1));
+                    let va1_1 = load(pa1.add(j1));
+                    let vb0_1 = load(pb0.add(j1));
+                    let vb1_1 = load(pb1.add(j1));
+                    let na0_1 = veorq_u64(
+                        va0_1,
+                        mul_const(veorq_u64(va0_1, load(pa2.add(j1))), vx, vx_sw, poly, zero),
+                    );
+                    let na1_1 = veorq_u64(
+                        va1_1,
+                        mul_const(veorq_u64(va1_1, load(pa3.add(j1))), vx, vx_sw, poly, zero),
+                    );
+                    let nb0_1 = veorq_u64(
+                        vb0_1,
+                        mul_const(veorq_u64(vb0_1, load(pb2.add(j1))), vx, vx_sw, poly, zero),
+                    );
+                    let nb1_1 = veorq_u64(
+                        vb1_1,
+                        mul_const(veorq_u64(vb1_1, load(pb3.add(j1))), vx, vx_sw, poly, zero),
+                    );
+                    store(pa0.add(j0), na0_0);
+                    store(pa1.add(j0), na1_0);
+                    store(pb0.add(j0), nb0_0);
+                    store(pb1.add(j0), nb1_0);
+                    store(pa0.add(j1), na0_1);
+                    store(pa1.add(j1), na1_1);
+                    store(pb0.add(j1), nb0_1);
+                    store(pb1.add(j1), nb1_1);
+                    if SEND_ONE {
+                        acc_mul2(&mut e_lo, &mut e_c, &mut e_hi, na1_0, nb1_0, na1_1, nb1_1);
+                    } else {
+                        acc_mul2(&mut e_lo, &mut e_c, &mut e_hi, na0_0, nb0_0, na0_1, nb0_1);
+                    }
+                    acc_mul2(
+                        &mut q_lo,
+                        &mut q_c,
+                        &mut q_hi,
+                        veorq_u64(na0_0, na1_0),
+                        veorq_u64(nb0_0, nb1_0),
+                        veorq_u64(na0_1, na1_1),
+                        veorq_u64(nb0_1, nb1_1),
+                    );
+                    i += 2;
+                }
+                if i < size {
+                    let j = off + i;
+                    let va0 = load(pa0.add(j));
+                    let va1 = load(pa1.add(j));
+                    let vb0 = load(pb0.add(j));
+                    let vb1 = load(pb1.add(j));
+                    let na0 = veorq_u64(
+                        va0,
+                        mul_const(veorq_u64(va0, load(pa2.add(j))), vx, vx_sw, poly, zero),
+                    );
+                    let na1 = veorq_u64(
+                        va1,
+                        mul_const(veorq_u64(va1, load(pa3.add(j))), vx, vx_sw, poly, zero),
+                    );
+                    let nb0 = veorq_u64(
+                        vb0,
+                        mul_const(veorq_u64(vb0, load(pb2.add(j))), vx, vx_sw, poly, zero),
+                    );
+                    let nb1 = veorq_u64(
+                        vb1,
+                        mul_const(veorq_u64(vb1, load(pb3.add(j))), vx, vx_sw, poly, zero),
+                    );
+                    store(pa0.add(j), na0);
+                    store(pa1.add(j), na1);
+                    store(pb0.add(j), nb0);
+                    store(pb1.add(j), nb1);
+                    let (ea, eb) = if SEND_ONE { (na1, nb1) } else { (na0, nb0) };
+                    acc_mul_sw(&mut e_lo, &mut e_c, &mut e_hi, ea, eb, swap64(eb));
+                    let qa = veorq_u64(na0, na1);
+                    let qb = veorq_u64(nb0, nb1);
+                    acc_mul_sw(&mut q_lo, &mut q_c, &mut q_hi, qa, qb, swap64(qb));
+                }
+                let e = reduce_cross(e_lo, e_c, e_hi, poly, zero);
+                let q = reduce_cross(q_lo, q_c, q_hi, poly, zero);
+                let vh = from_f(high);
+                let vh_sw = swap64(vh);
+                acc_mul_sw(&mut te_lo, &mut te_c, &mut te_hi, e, vh, vh_sw);
+                acc_mul_sw(&mut tq_lo, &mut tq_c, &mut tq_hi, q, vh, vh_sw);
+            }
+            [
+                to_f(reduce_cross(te_lo, te_c, te_hi, poly, zero)),
+                to_f(reduce_cross(tq_lo, tq_c, tq_hi, poly, zero)),
+            ]
+        }
+    }
+
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn fold_and_eval_scaled_chunk(
+        a0: &mut [F],
+        a1: &mut [F],
+        b0: &mut [F],
+        b1: &mut [F],
+        a2: &[F],
+        a3: &[F],
+        b2: &[F],
+        b3: &[F],
+        highs: &[F],
+        size: usize,
+        challenge: F,
+        send_one: bool,
+    ) -> [F; 2] {
+        let total = highs.len().checked_mul(size).expect("chunk size overflow");
+        assert_eq!(a0.len(), total);
+        assert_eq!(a1.len(), total);
+        assert_eq!(b0.len(), total);
+        assert_eq!(b1.len(), total);
+        assert_eq!(a2.len(), total);
+        assert_eq!(a3.len(), total);
+        assert_eq!(b2.len(), total);
+        assert_eq!(b3.len(), total);
+        // SAFETY: All eight slices have length `highs.len() * size`.
+        unsafe {
+            if send_one {
+                fold_and_eval_chunk_inner::<true>(
+                    a0.as_mut_ptr(),
+                    a1.as_mut_ptr(),
+                    b0.as_mut_ptr(),
+                    b1.as_mut_ptr(),
+                    a2.as_ptr(),
+                    a3.as_ptr(),
+                    b2.as_ptr(),
+                    b3.as_ptr(),
+                    highs,
+                    size,
+                    challenge,
+                )
+            } else {
+                fold_and_eval_chunk_inner::<false>(
+                    a0.as_mut_ptr(),
+                    a1.as_mut_ptr(),
+                    b0.as_mut_ptr(),
+                    b1.as_mut_ptr(),
+                    a2.as_ptr(),
+                    a3.as_ptr(),
+                    b2.as_ptr(),
+                    b3.as_ptr(),
+                    highs,
+                    size,
+                    challenge,
+                )
+            }
+        }
     }
 }
 
@@ -2045,6 +3508,118 @@ mod tests {
                 forest.materialize_packed_rows(PackedLayer::BoundPairs(next)),
                 check(&pair_tables, [0, 1].map(|end| forest.pair_round(tail, end))),
             );
+        }
+    }
+
+    #[cfg(all(
+        target_arch = "aarch64",
+        target_feature = "aes",
+        target_endian = "little"
+    ))]
+    #[test]
+    fn neon_gkr_scaled_chunks_match_reference_on_edge_sizes() {
+        let mut s = 0x1234_5678_9abc_def0_0fed_cba9_8765_4321u128;
+        let mut next = || {
+            s = s
+                .wrapping_mul(0x2360_ed05_1fc6_5da4_4385_df64_9fcc_f645)
+                .wrapping_add(1);
+            F::from_bits(s ^ (s >> 64))
+        };
+        let eval_ref =
+            |a0: &[F], a1: &[F], b0: &[F], b1: &[F], highs: &[F], size: usize, send_one: bool| {
+                let mut te = F::ZERO;
+                let mut tq = F::ZERO;
+                for (blk, &h) in highs.iter().enumerate() {
+                    let mut e = F::ZERO;
+                    let mut q = F::ZERO;
+                    for i in 0..size {
+                        let idx = blk * size + i;
+                        e += if send_one {
+                            a1[idx] * b1[idx]
+                        } else {
+                            a0[idx] * b0[idx]
+                        };
+                        q += (a0[idx] + a1[idx]) * (b0[idx] + b1[idx]);
+                    }
+                    te += e * h;
+                    tq += q * h;
+                }
+                [te, tq]
+            };
+        for size in [0usize, 1, 2, 3, 5, 8] {
+            for nhighs in [0usize, 1, 3] {
+                let n = size * nhighs;
+                let highs: Vec<F> = (0..nhighs).map(|_| next()).collect();
+                let lanes: Vec<F> = (0..size).map(|_| next()).collect();
+                let a0: Vec<F> = (0..n).map(|_| next()).collect();
+                let a1: Vec<F> = (0..n).map(|_| next()).collect();
+                let b0: Vec<F> = (0..n).map(|_| next()).collect();
+                let b1: Vec<F> = (0..n).map(|_| next()).collect();
+                let a2: Vec<F> = (0..n).map(|_| next()).collect();
+                let a3: Vec<F> = (0..n).map(|_| next()).collect();
+                let b2: Vec<F> = (0..n).map(|_| next()).collect();
+                let b3: Vec<F> = (0..n).map(|_| next()).collect();
+                let at = next();
+                for send_one in [false, true] {
+                    // eval_scaled_chunk + eval_scaled_block
+                    assert_eq!(
+                        neon_gkr::eval_scaled_chunk(&a0, &a1, &b0, &b1, &highs, size, send_one),
+                        eval_ref(&a0, &a1, &b0, &b1, &highs, size, send_one)
+                    );
+                    if nhighs == 1 {
+                        assert_eq!(
+                            neon_gkr::eval_scaled_block(&a0, &a1, &b0, &b1, send_one),
+                            eval_ref(&a0, &a1, &b0, &b1, &[F::ONE], size, send_one)
+                        );
+                    }
+                    // scale_and_eval_scaled_chunk
+                    let mut sa0 = a0.clone();
+                    let mut sa1 = a1.clone();
+                    let got_s = neon_gkr::scale_and_eval_scaled_chunk(
+                        &mut sa0, &mut sa1, &b0, &b1, &lanes, &highs, size, send_one,
+                    );
+                    let mut ea0 = a0.clone();
+                    let mut ea1 = a1.clone();
+                    for blk in 0..nhighs {
+                        for i in 0..size {
+                            ea0[blk * size + i] *= lanes[i];
+                            ea1[blk * size + i] *= lanes[i];
+                        }
+                    }
+                    assert_eq!(sa0, ea0);
+                    assert_eq!(sa1, ea1);
+                    assert_eq!(
+                        got_s,
+                        eval_ref(&ea0, &ea1, &b0, &b1, &highs, size, send_one)
+                    );
+                    // fold_and_eval_scaled_chunk
+                    let mut fa0 = a0.clone();
+                    let mut fa1 = a1.clone();
+                    let mut fb0 = b0.clone();
+                    let mut fb1 = b1.clone();
+                    let got_f = neon_gkr::fold_and_eval_scaled_chunk(
+                        &mut fa0, &mut fa1, &mut fb0, &mut fb1, &a2, &a3, &b2, &b3, &highs, size,
+                        at, send_one,
+                    );
+                    let fold = |x: &[F], y: &[F]| -> Vec<F> {
+                        x.iter()
+                            .zip(y)
+                            .map(|(&u, &v)| interpolate(u, v, at))
+                            .collect()
+                    };
+                    let (ra0, ra1, rb0, rb1) = (
+                        fold(&a0, &a2),
+                        fold(&a1, &a3),
+                        fold(&b0, &b2),
+                        fold(&b1, &b3),
+                    );
+                    assert_eq!((&fa0, &fa1, &fb0, &fb1), (&ra0, &ra1, &rb0, &rb1));
+                    assert_eq!(
+                        got_f,
+                        eval_ref(&ra0, &ra1, &rb0, &rb1, &highs, size, send_one)
+                    );
+                }
+            }
         }
     }
 }

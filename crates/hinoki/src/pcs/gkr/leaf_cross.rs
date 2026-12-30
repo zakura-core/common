@@ -2,13 +2,14 @@
 
 use alloc::vec::Vec;
 
-use super::{BitLinearMap, F, FOLD_LOG, Forest, ProductSum, equality_table};
+use super::{F, FOLD_LOG, FastBitLinearMap, Forest, ProductSum, equality_table};
+use crate::binary_field;
 use crate::multicore::TheBestReduce;
 #[cfg(feature = "multicore")]
 use crate::multicore::prelude::*;
 
 const CORNERS: usize = 8;
-const BLOCK_ROWS: usize = 128;
+const BLOCK_ROWS: usize = 64;
 
 pub(super) struct CrossSums([[F; CORNERS]; CORNERS]);
 
@@ -32,7 +33,7 @@ impl CrossSums {
     pub(super) fn new(forest: &Forest<'_>, point: &[F]) -> Self {
         let (column_point, rest) = point.split_at(forest.shape.columns_log);
         let (fold_point, row_point) = rest.split_at(FOLD_LOG);
-        let columns = BitLinearMap::new(&equality_table(column_point)[..forest.lanes.columns]);
+        let columns = FastBitLinearMap::new(&equality_table(column_point)[..forest.lanes.columns]);
         let folds = equality_table(fold_point);
         let rows = equality_table(row_point);
         let stride = forest.shape.rows() / (2 * CORNERS);
@@ -52,26 +53,67 @@ impl CrossSums {
                     let mut left_sums = [F::ZERO; CORNERS];
                     let mut right_sums = [F::ZERO; CORNERS];
                     let mut intersections = [[F::ZERO; CORNERS]; CORNERS];
-                    for col_block in 0..forest.lanes.columns.div_ceil(64) {
-                        let left = left_rows.map(|r| forest.mask(r, col_block));
-                        let right = right_rows.map(|r| forest.mask(r, col_block));
-                        let weight = |bits: u64| columns.at(8 * col_block, &bits.to_le_bytes());
-                        for i in 0..CORNERS {
-                            left_sums[i] += weight(left[i]);
-                            right_sums[i] += weight(right[i]);
-                            for (sum, &r) in intersections[i].iter_mut().zip(&right) {
-                                *sum += weight(left[i] & r);
+                    let col_blocks = forest.lanes.columns.div_ceil(64);
+                    macro_rules! eval_single_block {
+                        ($n:expr) => {{
+                            let left = left_rows.map(|r| forest.mask(r, 0));
+                            let right = right_rows.map(|r| forest.mask(r, 0));
+                            for i in 0..CORNERS {
+                                left_sums[i] = columns.at_u64_fixed::<$n>(left[i]);
+                                right_sums[i] = columns.at_u64_fixed::<$n>(right[i]);
+                                for (sum, &r) in intersections[i].iter_mut().zip(&right) {
+                                    *sum = columns.at_u64_fixed::<$n>(left[i] & r);
+                                }
+                            }
+                        }};
+                    }
+                    if col_blocks == 1 {
+                        match columns.num_tables() {
+                            4 => eval_single_block!(4),
+                            5 => eval_single_block!(5),
+                            6 => eval_single_block!(6),
+                            7 => eval_single_block!(7),
+                            8 => eval_single_block!(8),
+                            _ => {
+                                let left = left_rows.map(|r| forest.mask(r, 0));
+                                let right = right_rows.map(|r| forest.mask(r, 0));
+                                for i in 0..CORNERS {
+                                    left_sums[i] = columns.at_u64(0, left[i]);
+                                    right_sums[i] = columns.at_u64(0, right[i]);
+                                    for (sum, &r) in intersections[i].iter_mut().zip(&right) {
+                                        *sum = columns.at_u64(0, left[i] & r);
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        for col_block in 0..col_blocks {
+                            let left = left_rows.map(|r| forest.mask(r, col_block));
+                            let right = right_rows.map(|r| forest.mask(r, col_block));
+                            let offset = 8 * col_block;
+                            for i in 0..CORNERS {
+                                left_sums[i] += columns.at_u64(offset, left[i]);
+                                right_sums[i] += columns.at_u64(offset, right[i]);
+                                for (sum, &r) in intersections[i].iter_mut().zip(&right) {
+                                    *sum += columns.at_u64(offset, left[i] & r);
+                                }
                             }
                         }
                     }
-                    if crate::binary_field::opt_f_enabled() && forest.images.len() == 2 {
-                        let scale0 = row_weight * folds[0];
-                        let scale1 = row_weight * folds[1];
-                        let left0 = left_rows.map(|r| (F::ONE + forest.images.at(0, r)) * scale0);
+                    if binary_field::opt_f_enabled() && forest.images.len() == 2 {
+                        let [scale0, scale1] = binary_field::independent_products(
+                            [row_weight; 2],
+                            [folds[0], folds[1]],
+                        );
+                        let raw_left0 = left_rows.map(|r| F::ONE + forest.images.at(0, r));
+                        let raw_left1 = left_rows.map(|r| F::ONE + forest.images.at(1, r));
+                        let mut left0 = [F::ZERO; CORNERS];
+                        let mut left1 = [F::ZERO; CORNERS];
+                        binary_field::mul_scalar_into(&raw_left0, &mut left0, scale0);
+                        binary_field::mul_scalar_into(&raw_left1, &mut left1, scale1);
                         let right0 = right_rows.map(|r| F::ONE + forest.images.at(0, r));
-                        let left1 = left_rows.map(|r| (F::ONE + forest.images.at(1, r)) * scale1);
                         let right1 = right_rows.map(|r| F::ONE + forest.images.at(1, r));
-                        crate::binary_field::gkr_cross_sums_2fold(
+                        binary_field::gkr_cross_sums_2fold(
                             &mut acc.left,
                             &mut acc.right,
                             &mut acc.cross,

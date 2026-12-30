@@ -5,6 +5,7 @@ use alloc::{vec, vec::Vec};
 
 use super::super::gkr::Images;
 use super::super::{F, FOLD_LOG, Packed, Shape, SumClaimGf, equality_table};
+use crate::binary_field::{ProductSum, independent_products};
 use crate::fp64_field::Fq2;
 use crate::multicore::{TheBestReduce, prelude::*};
 
@@ -28,9 +29,31 @@ pub(super) fn row_images<const N: usize>(powers: &Powers, weights: &[Vec<u128>; 
         });
     }
     weights.each_ref().map(|rows| {
-        rows.into_par_iter()
-            .map(|&value| powers.word_image(u64::try_from(value).expect("fp64 row exponent")))
-            .collect()
+        let mut out = vec![F::ZERO; rows.len()];
+        let compute_chunk = |src: &[u128], dst: &mut [F]| {
+            let (src_pairs, src_tail) = src.as_chunks::<2>();
+            let (dst_pairs, dst_tail) = dst.as_chunks_mut::<2>();
+            for (s, d) in src_pairs.iter().zip(dst_pairs) {
+                let e0 = u64::try_from(s[0]).expect("fp64 row exponent");
+                let e1 = u64::try_from(s[1]).expect("fp64 row exponent");
+                *d = powers.word_image_pair(e0, e1);
+            }
+            for (&v, slot) in src_tail.iter().zip(dst_tail) {
+                *slot = powers.word_image(u64::try_from(v).expect("fp64 row exponent"));
+            }
+        };
+        const CHUNK: usize = 2048;
+        if rows.len() >= 2 * CHUNK && crate::multicore::current_num_threads() > 1 {
+            #[cfg(feature = "multicore")]
+            rows.par_chunks(CHUNK)
+                .zip(out.par_chunks_mut(CHUNK))
+                .for_each(|(src, dst)| compute_chunk(src, dst));
+            #[cfg(not(feature = "multicore"))]
+            compute_chunk(rows, &mut out);
+        } else {
+            compute_chunk(rows, &mut out);
+        }
+        out
     })
 }
 
@@ -155,31 +178,174 @@ pub(super) fn split_equality(point: &[F]) -> (Vec<F>, Vec<F>, usize) {
     (equality_table(low), equality_table(high), split)
 }
 
-pub(super) fn fold_claim(
+pub(super) fn fold_claim_from_images(
     shape: Shape,
     images: Images<'_>,
     point: &[F],
+    branch_weight: F,
+    eq_rows: Option<Vec<F>>,
     target: F,
 ) -> Option<SumClaimGf<'static>> {
     // The terminal leaf is 1 + (g^u - 1) b. The same bit appears in both
     // folds, so the fold coordinates join the public row weights.
     let (column_point, rest) = point.split_at(shape.columns_log);
     let (fold_point, row_point) = rest.split_at(FOLD_LOG);
-    let fold_weights = equality_table(fold_point);
-    let rows = equality_table(row_point)
+    let fold_weights: Vec<F> = equality_table(fold_point)
         .into_iter()
-        .enumerate()
-        .map(|(row, weight)| {
-            let coefficient = fold_weights
-                .iter()
-                .enumerate()
-                .take(images.len())
-                .fold(F::ZERO, |sum, (fold, &alpha)| {
-                    sum + alpha * (images.at(fold, row) + F::ONE)
-                });
-            weight * coefficient
-        })
+        .take(images.len())
+        .map(|alpha| alpha * branch_weight)
         .collect();
+    let mut rows = eq_rows.unwrap_or_else(|| equality_table(row_point));
+    if rows.len() != shape.rows() {
+        return None;
+    }
+    if let Images::Stored(stored) = images
+        && stored.iter().any(|s| s.len() != shape.rows())
+    {
+        return None;
+    }
+    if crate::binary_field::opt_f_enabled()
+        && let Images::Stored(stored) = images
+        && stored.len() == 2
+        && fold_weights.len() == 2
+    {
+        let alpha0 = fold_weights[0];
+        let alpha1 = fold_weights[1];
+        let alpha_sum = alpha0 + alpha1;
+        let apply_chunk = |dst: &mut [F], img0: &[F], img1: &[F]| {
+            const STEP: usize = 256;
+            let mut tmp0 = [F::ZERO; STEP];
+            let mut tmp1 = [F::ZERO; STEP];
+            for ((d, i0), i1) in dst
+                .chunks_mut(STEP)
+                .zip(img0.chunks(STEP))
+                .zip(img1.chunks(STEP))
+            {
+                let n = d.len();
+                crate::binary_field::mul_scalar_into(i0, &mut tmp0[..n], alpha0);
+                crate::binary_field::mul_add_scalar_into(&tmp0[..n], i1, &mut tmp1[..n], alpha1);
+                for x in &mut tmp1[..n] {
+                    *x += alpha_sum;
+                }
+                crate::binary_field::mul_assign_slice(d, &tmp1[..n]);
+            }
+        };
+        #[cfg(feature = "multicore")]
+        {
+            const PAR_CHUNK: usize = 4096;
+            if rows.len() >= 2 * PAR_CHUNK && crate::multicore::current_num_threads() > 1 {
+                rows.par_chunks_mut(PAR_CHUNK)
+                    .zip(stored[0].par_chunks(PAR_CHUNK))
+                    .zip(stored[1].par_chunks(PAR_CHUNK))
+                    .for_each(|((d, i0), i1)| apply_chunk(d, i0, i1));
+            } else {
+                apply_chunk(&mut rows, &stored[0], &stored[1]);
+            }
+        }
+        #[cfg(not(feature = "multicore"))]
+        apply_chunk(&mut rows, &stored[0], &stored[1]);
+    } else {
+        for (row, weight) in rows.iter_mut().enumerate() {
+            let mut ps = ProductSum::default();
+            for (fold, &alpha) in fold_weights.iter().enumerate() {
+                ps.add(alpha, images.at(fold, row) + F::ONE);
+            }
+            *weight *= ps.sum();
+        }
+    }
+    let cols = equality_table(column_point);
+    SumClaimGf::new(shape, vec![(rows, cols)], target + F::ONE)
+}
+
+/// Fused verifier path: compute the scaled row claim directly from the integer
+/// fold weights without allocating or materializing the full `row_images`
+/// tables.
+pub(super) fn fold_claim_from_weights(
+    shape: Shape,
+    powers: &Powers,
+    weights: &[Vec<u128>; 2],
+    point: &[F],
+    branch_weight: F,
+    eq_rows: Option<Vec<F>>,
+    target: F,
+) -> Option<SumClaimGf<'static>> {
+    let (column_point, rest) = point.split_at(shape.columns_log);
+    let (fold_point, row_point) = rest.split_at(FOLD_LOG);
+    if weights[0].len() != shape.rows() || weights[1].len() != shape.rows() {
+        return None;
+    }
+    let fold_weights = equality_table(fold_point);
+    let alpha0 = fold_weights[0] * branch_weight;
+    let alpha1 = fold_weights[1] * branch_weight;
+    let alpha_sum = alpha0 + alpha1;
+    let mut rows = eq_rows.unwrap_or_else(|| equality_table(row_point));
+    if rows.len() != shape.rows() {
+        return None;
+    }
+    if crate::binary_field::opt_f_enabled() {
+        let apply_chunk = |dst: &mut [F], w0: &[u128], w1: &[u128]| {
+            const STEP: usize = 256;
+            let mut exps0 = [0u64; STEP];
+            let mut exps1 = [0u64; STEP];
+            let mut imgs0 = [F::ZERO; STEP];
+            let mut imgs1 = [F::ZERO; STEP];
+            for ((d, s0), s1) in dst
+                .chunks_mut(STEP)
+                .zip(w0.chunks(STEP))
+                .zip(w1.chunks(STEP))
+            {
+                let n = d.len();
+                for i in 0..n {
+                    exps0[i] = u64::try_from(s0[i]).expect("fp64 row exponent");
+                    exps1[i] = u64::try_from(s1[i]).expect("fp64 row exponent");
+                }
+                powers.word_images_batch(&exps0[..n], &mut imgs0[..n]);
+                powers.word_images_batch(&exps1[..n], &mut imgs1[..n]);
+                let mut i = 0;
+                while i + 4 <= n {
+                    let mut coeffs = [F::ZERO; 4];
+                    for k in 0..4 {
+                        let mut ps = ProductSum::default();
+                        ps.add(alpha0, imgs0[i + k]);
+                        ps.add(alpha1, imgs1[i + k]);
+                        coeffs[k] = ps.sum() + alpha_sum;
+                    }
+                    let scaled = independent_products([d[i], d[i + 1], d[i + 2], d[i + 3]], coeffs);
+                    d[i..i + 4].copy_from_slice(&scaled);
+                    i += 4;
+                }
+                while i < n {
+                    let mut ps = ProductSum::default();
+                    ps.add(alpha0, imgs0[i]);
+                    ps.add(alpha1, imgs1[i]);
+                    d[i] *= ps.sum() + alpha_sum;
+                    i += 1;
+                }
+            }
+        };
+        #[cfg(feature = "multicore")]
+        if rows.len() >= 8192 && crate::multicore::current_num_threads() > 1 {
+            const PAR_CHUNK: usize = 4096;
+            rows.par_chunks_mut(PAR_CHUNK)
+                .zip(weights[0].par_chunks(PAR_CHUNK))
+                .zip(weights[1].par_chunks(PAR_CHUNK))
+                .for_each(|((d, s0), s1)| apply_chunk(d, s0, s1));
+        } else {
+            apply_chunk(&mut rows, &weights[0], &weights[1]);
+        }
+        #[cfg(not(feature = "multicore"))]
+        apply_chunk(&mut rows, &weights[0], &weights[1]);
+    } else {
+        for ((slot, &w0), &w1) in rows.iter_mut().zip(&weights[0]).zip(&weights[1]) {
+            let e0 = u64::try_from(w0).expect("fp64 row exponent");
+            let e1 = u64::try_from(w1).expect("fp64 row exponent");
+            let [img0, img1] = powers.word_image_pair(e0, e1);
+            let mut ps = ProductSum::default();
+            ps.add(alpha0, img0);
+            ps.add(alpha1, img1);
+            *slot *= ps.sum() + alpha_sum;
+        }
+    }
     let cols = equality_table(column_point);
     SumClaimGf::new(shape, vec![(rows, cols)], target + F::ONE)
 }
@@ -278,11 +444,33 @@ const ROW_POWER_WINDOW: usize = ROW_IMAGE_BITS.div_ceil(ROW_POWER_WINDOWS);
 pub(super) struct Powers {
     rows: [Vec<F>; ROW_POWER_WINDOWS],
     bytes: [Vec<F>; size_of::<u128>()],
+    pow2_pos: [F; 128],
+    pow2_neg: [F; 128],
+    neg_fp64_modulus: F,
 }
 
-pub(super) static POWERS: LazyLock<Powers> = LazyLock::new(|| Powers {
-    rows: power_tables(ROW_IMAGE_BITS, ROW_POWER_WINDOW),
-    bytes: power_tables(u128::BITS as usize, u8::BITS as usize),
+pub(super) static POWERS: LazyLock<Powers> = LazyLock::new(|| {
+    let rows = power_tables(ROW_IMAGE_BITS, ROW_POWER_WINDOW);
+    let bytes = power_tables(u128::BITS as usize, u8::BITS as usize);
+    let mut pos = F::from_bits(2);
+    let mut neg = pos.inverse();
+    let mut pow2_pos = [F::ZERO; 128];
+    let mut pow2_neg = [F::ZERO; 128];
+    for j in 0..128 {
+        pow2_pos[j] = pos;
+        pow2_neg[j] = neg;
+        pos = pos.square();
+        neg = neg.square();
+    }
+    let mut powers = Powers {
+        rows,
+        bytes,
+        pow2_pos,
+        pow2_neg,
+        neg_fp64_modulus: F::ONE,
+    };
+    powers.neg_fp64_modulus = powers.at(u128::MAX - u128::from(crate::fp64_field::MODULUS));
+    powers
 });
 
 fn power_tables<const N: usize>(bits: usize, window_bits: usize) -> [Vec<F>; N] {
@@ -313,8 +501,38 @@ impl Powers {
         ((a * b) * (c * d)) * (e * f)
     }
 
+    #[inline]
+    pub(super) fn word_image_pair(&self, e0: u64, e1: u64) -> [F; 2] {
+        let mask = (1 << ROW_POWER_WINDOW) - 1;
+        let [a0, b0, c0, d0, g0, h0]: [F; ROW_POWER_WINDOWS] = core::array::from_fn(|i| {
+            self.rows[i][((e0 >> (ROW_POWER_WINDOW * i)) & mask) as usize]
+        });
+        let [a1, b1, c1, d1, g1, h1]: [F; ROW_POWER_WINDOWS] = core::array::from_fn(|i| {
+            self.rows[i][((e1 >> (ROW_POWER_WINDOW * i)) & mask) as usize]
+        });
+        let [ab0, cd0, gh0, ab1, cd1, gh1] =
+            independent_products([a0, c0, g0, a1, c1, g1], [b0, d0, h0, b1, d1, h1]);
+        let [abcd0, abcd1] = independent_products([ab0, ab1], [cd0, cd1]);
+        independent_products([abcd0, abcd1], [gh0, gh1])
+    }
+
     pub(super) fn word_images_batch(&self, exponents: &[u64], out: &mut [F]) {
         crate::binary_field::word_images_batch(&self.rows, exponents, out);
+    }
+
+    #[inline(always)]
+    pub(super) fn pow2_pos(&self, bit: usize) -> F {
+        self.pow2_pos[bit]
+    }
+
+    #[inline(always)]
+    pub(super) fn pow2_neg(&self, bit: usize) -> F {
+        self.pow2_neg[bit]
+    }
+
+    #[inline(always)]
+    pub(super) fn neg_fp64_modulus(&self) -> F {
+        self.neg_fp64_modulus
     }
 
     pub(super) fn at(&self, exponent: u128) -> F {
@@ -344,7 +562,64 @@ mod tests {
         for exponent in [0, 1, 1 << ROW_POWER_WINDOW, u64::MAX] {
             assert_eq!(powers.word_image(exponent), generator.pow(exponent.into()));
         }
+        assert_eq!(
+            powers.word_image_pair(1 << ROW_POWER_WINDOW, u64::MAX),
+            [
+                powers.word_image(1 << ROW_POWER_WINDOW),
+                powers.word_image(u64::MAX)
+            ]
+        );
         assert_eq!(powers.at(0), F::ONE);
         assert_eq!(powers.at(u128::MAX), F::ONE);
+        for j in 0..128 {
+            assert_eq!(powers.pow2_pos(j), powers.at(1u128 << j));
+            assert_eq!(powers.pow2_neg(j), powers.at(u128::MAX - (1u128 << j)));
+        }
+        assert_eq!(
+            powers.neg_fp64_modulus(),
+            powers.at(u128::MAX - u128::from(crate::fp64_field::MODULUS))
+        );
+    }
+
+    #[test]
+    fn fused_verifier_row_claim_matches_stored_images() {
+        let shape = Shape::new(8, 2).unwrap();
+        let powers = &*POWERS;
+        let weights: [Vec<u128>; 2] = [
+            (0..shape.rows())
+                .map(|i| ((i as u64 + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15)) as u128)
+                .collect(),
+            (0..shape.rows())
+                .map(|i| ((i as u64 + 2).wrapping_mul(0xbf58_476d_1ce4_e5b9)) as u128)
+                .collect(),
+        ];
+        let point: Vec<_> = (0..shape.log_bits() + FOLD_LOG)
+            .map(|i| F::from_bits((i as u128 + 3).wrapping_mul(0x94d0_49bb_1331_11eb)))
+            .collect();
+        let branch_weight = F::from_bits(0xdead_beef_cafe);
+        let target = F::from_bits(0x1234_5678);
+        let stored = row_images(powers, &weights);
+        let from_images = fold_claim_from_images(
+            shape,
+            Images::Stored(&stored),
+            &point,
+            branch_weight,
+            None,
+            target,
+        )
+        .unwrap();
+        let (_, row_point) = point.split_at(shape.columns_log + FOLD_LOG);
+        let from_weights = fold_claim_from_weights(
+            shape,
+            powers,
+            &weights,
+            &point,
+            branch_weight,
+            Some(equality_table(row_point)),
+            target,
+        )
+        .unwrap();
+        assert_eq!(from_weights.terms, from_images.terms);
+        assert_eq!(from_weights.target, from_images.target);
     }
 }
