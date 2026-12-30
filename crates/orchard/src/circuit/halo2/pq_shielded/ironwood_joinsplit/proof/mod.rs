@@ -192,8 +192,7 @@ impl<const N: usize> RecoveryKey<N> {
                     layout.leaves,
                     layout.roots,
                     &layout.hashes,
-                    0,
-                    PRF_WORD_BUDGET,
+                    binary::Additions::Words(PRF_WORD_BUDGET),
                     None,
                 )?;
                 recipe = Some(made);
@@ -466,8 +465,7 @@ mod tests {
             layout.leaves,
             layout.roots,
             &layout.hashes,
-            0,
-            PRF_WORD_BUDGET,
+            binary::Additions::Words(PRF_WORD_BUDGET),
             None,
         )
         .unwrap();
@@ -542,8 +540,7 @@ mod tests {
                 leaves,
                 roots,
                 &layout.hashes,
-                0,
-                PRF_WORD_BUDGET,
+                binary::Additions::Words(PRF_WORD_BUDGET),
                 None,
             );
             assert_eq!(result.unwrap_err(), "repeated recovery leaf or root cell");
@@ -650,8 +647,7 @@ mod tests {
                 layout.leaves,
                 layout.roots,
                 hashes,
-                0,
-                PRF_WORD_BUDGET,
+                binary::Additions::Words(PRF_WORD_BUDGET),
                 None,
             )
             .unwrap();

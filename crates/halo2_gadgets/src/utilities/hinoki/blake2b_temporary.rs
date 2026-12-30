@@ -135,7 +135,7 @@ impl Block<'_> {
     }
 }
 
-const FULL: CompressionLayout<'static> = CompressionLayout::Temporary(Block::Full);
+pub(super) const FULL: CompressionLayout<'static> = CompressionLayout::Temporary(Block::Full);
 
 /// Hash a byte-aligned message with personalized BLAKE2b-512.
 /// Returns an error for partial bytes, foreign wires or a full builder.
