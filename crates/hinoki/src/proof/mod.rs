@@ -28,13 +28,10 @@ use alloc::{vec, vec::Vec};
 use core::fmt;
 
 use ff::{Field, PrimeField};
-use pasta_curves::pallas::Base as Fp;
+use pasta_curves::{deferred::DeferredField, pallas::Base as Fp};
 
 use crate::{
-    circuit::{
-        binary_circuit::Operands,
-        relation::{Relation, scatter},
-    },
+    circuit::{binary_circuit::Operands, relation::Relation},
     fp64_field::Fq2,
     pcs::{BinaryMasks, Binding, MaskedCircuit, Opening, PairedProof, Policy, Root, Shape, bitz},
     transcript::Blake2sTranscript,
@@ -241,28 +238,126 @@ impl HinokiKey {
 
     fn batch(&self, instance: &[&[Fp]], transcript: &mut Blake2sTranscript) -> Batch {
         let relation = &self.relation;
-        // The weight of each equation: the leading entries of the table that
-        // the sampled point gives.
-        let point: Vec<_> = (0..arity(relation.equations.len()))
-            .map(|_| sample(transcript))
-            .collect();
-        let equations = product_weights(&point, relation.equations.len());
+        let eq_len = relation.equations.len();
+        let log = arity(eq_len);
+        let point: Vec<Fp> = (0..log).map(|_| sample(transcript)).collect();
         let coordinate_mix = point.first().copied().unwrap_or(Fp::ZERO);
+        let equations = product_weights(&point, eq_len);
         let mut words = vec![Fp::ZERO; relation.slots.len()];
         let mut constant = Fp::ZERO;
-        for (equation, &weight) in relation.equations.iter().zip(&equations) {
-            constant += relation.scaled_coefficient(equation.constant, weight);
-        }
-        scatter(&mut words, |piece| {
-            for (equation, &weight) in relation.equations.iter().zip(&equations) {
-                relation.add_scaled_terms_in(piece, &equation.linear, weight);
+        #[allow(unused_mut)]
+        let mut parallel_done = false;
+        #[cfg(feature = "multicore")]
+        {
+            use crate::circuit::relation::{bucket_shift, reduce_buckets, with_scatter_buckets};
+            use crate::multicore::{current_num_threads, prelude::*};
+            let workers = current_num_threads();
+            if workers > 1 && words.len() >= (1 << 13) && eq_len >= 1024 {
+                let (shift, num_buckets) = bucket_shift(words.len(), workers);
+                let tasks = workers;
+                // Partition equations by actual linear-term count rather than equation
+                // index: trailing bit-product equations have empty linear forms.
+                let total_terms: usize = relation
+                    .equations
+                    .iter()
+                    .map(|e| (e.linear.end - e.linear.start) as usize)
+                    .sum();
+                let target = total_terms.div_ceil(tasks).max(1);
+                let mut eq_splits = Vec::with_capacity(tasks + 1);
+                eq_splits.push(0usize);
+                let mut acc_terms = 0usize;
+                for (i, eq) in relation.equations.iter().enumerate() {
+                    acc_terms += (eq.linear.end - eq.linear.start) as usize;
+                    if acc_terms >= target && eq_splits.len() < tasks {
+                        eq_splits.push(i + 1);
+                        acc_terms = 0;
+                    }
+                }
+                while eq_splits.len() <= tasks {
+                    eq_splits.push(eq_len);
+                }
+                let bit_len = relation.bit_products.len();
+                let bit_chunk = bit_len.div_ceil(tasks).max(1);
+                let coeffs = relation.coefficients();
+                with_scatter_buckets(tasks, num_buckets, |task_buckets| {
+                    let local_const: Fp = task_buckets
+                        .par_iter_mut()
+                        .enumerate()
+                        .map(|(task, buckets)| {
+                            let eq_start = eq_splits[task];
+                            let eq_end = eq_splits[task + 1];
+                            let bit_start = (task * bit_chunk).min(bit_len);
+                            let bit_end = (bit_start + bit_chunk).min(bit_len);
+                            let buckets = &mut buckets[..num_buckets];
+                            let mut local_const = Fp::ZERO;
+                            let mut acc = <Fp as DeferredField>::Accumulator::default();
+                            let mut has_acc = false;
+                            for (equation, &weight) in relation.equations[eq_start..eq_end]
+                                .iter()
+                                .zip(&equations[eq_start..eq_end])
+                            {
+                                match equation.constant.index() {
+                                    0 => (),
+                                    1 => local_const += weight,
+                                    2 => local_const -= weight,
+                                    idx => {
+                                        Fp::mul_accumulate(
+                                            &mut acc,
+                                            &weight,
+                                            &coeffs[idx as usize],
+                                        );
+                                        has_acc = true;
+                                    }
+                                }
+                                relation.push_scaled_terms_bucketed(
+                                    buckets,
+                                    shift,
+                                    &equation.linear,
+                                    weight,
+                                );
+                            }
+                            if has_acc {
+                                local_const += Fp::reduce(acc);
+                            }
+                            for product in &relation.bit_products[bit_start..bit_end] {
+                                let slot = product.output;
+                                buckets[(slot >> shift) as usize]
+                                    .push((slot, -equations[product.equation as usize]));
+                            }
+                            local_const
+                        })
+                        .reduce(|| Fp::ZERO, |a, b| a + b);
+                    constant += local_const;
+                    reduce_buckets(&mut words, shift, task_buckets);
+                });
+                parallel_done = true;
             }
-            for product in &relation.bit_products {
-                if let Some(word) = piece.word(product.output) {
-                    *word -= equations[product.equation as usize];
+        }
+        if !parallel_done {
+            let coeffs = relation.coefficients();
+            let mut acc = <Fp as DeferredField>::Accumulator::default();
+            let mut has_acc = false;
+            for (equation, &weight) in relation.equations.iter().zip(&equations) {
+                match equation.constant.index() {
+                    0 => (),
+                    1 => constant += weight,
+                    2 => constant -= weight,
+                    idx => {
+                        Fp::mul_accumulate(&mut acc, &weight, &coeffs[idx as usize]);
+                        has_acc = true;
+                    }
                 }
             }
-        });
+            if has_acc {
+                constant += Fp::reduce(acc);
+            }
+            for (equation, &weight) in relation.equations.iter().zip(&equations) {
+                relation.add_scaled_terms_direct(&mut words, &equation.linear, weight);
+            }
+            for product in &relation.bit_products {
+                words[product.output as usize] -= equations[product.equation as usize];
+            }
+        }
         for &(equation, cell) in &relation.public {
             constant -= equations[equation] * relation.public_cell(instance, cell);
         }
@@ -302,19 +397,38 @@ fn opening_weights(
     row_tables: bool,
 ) -> ([Vec<u128>; 2], Vec<Fq2>) {
     let (row, col) = terminal.point.split_at(key.shape.log_rows());
-    let row = if row_tables {
-        eq_table(row)
-    } else {
-        Vec::new()
-    };
     let columns = eq_table(col)
         .into_iter()
         .map(|w| w * terminal.weight)
         .collect();
-    let rows = [
-        row.iter().map(|w| w.coordinates()[0]).collect(),
-        row.iter().map(|w| w.coordinates()[1]).collect(),
-    ];
+    let rows = if !row_tables {
+        [Vec::new(), Vec::new()]
+    } else if row.len() >= 2 {
+        let (low_pt, high_pt) = row.split_at(row.len() / 2);
+        let low = eq_table(low_pt);
+        let high = eq_table(high_pt);
+        let n_lo = low.len();
+        let total = n_lo * high.len();
+        let mut r0 = vec![0u128; total];
+        let mut r1 = vec![0u128; total];
+        for (&h, (out0, out1)) in high
+            .iter()
+            .zip(r0.chunks_exact_mut(n_lo).zip(r1.chunks_exact_mut(n_lo)))
+        {
+            for (&l, (s0, s1)) in low.iter().zip(out0.iter_mut().zip(out1.iter_mut())) {
+                let [c0, c1] = (l * h).coordinates();
+                *s0 = c0;
+                *s1 = c1;
+            }
+        }
+        [r0, r1]
+    } else {
+        let row = eq_table(row);
+        [
+            row.iter().map(|w| w.coordinates()[0]).collect(),
+            row.iter().map(|w| w.coordinates()[1]).collect(),
+        ]
+    };
     (rows, columns)
 }
 
