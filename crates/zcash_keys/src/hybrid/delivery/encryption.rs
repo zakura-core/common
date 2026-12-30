@@ -198,7 +198,7 @@ pub fn encrypt(
 }
 
 /// An Ironwood output prefix, prepared once for all watched addresses.
-/// A match only justifies fetching the complete transaction for authentication.
+/// The commitment and ephemeral key bind the note independently of the memo.
 pub struct CompactCandidate<'a> {
     rho: Rho,
     payload: &'a OpaquePayload,
@@ -236,26 +236,26 @@ impl<'a> CompactCandidate<'a> {
         Some(self.fields.note_key(&native, &ss))
     }
 
-    /// Tries the encrypted prefix with both recipient keys. This does not check
-    /// the authentication tag. Call Candidate::receive before recording a note.
-    pub fn matches(
+    /// Reconstructs the note and checks its recipient, commitment and ephemeral key.
+    ///
+    /// This checks only the encrypted note prefix. It does not authenticate the
+    /// memo or the complete ciphertext. Use [`Candidate::receive`] for those.
+    pub fn trial_decrypt(
         &self,
         prefix: &[u8; zcash_note_encryption::COMPACT_NOTE_SIZE],
         ivk: &PreparedIncomingViewingKey,
         kem: &MlKem1024KeyPair,
         to: &orchard::Address,
-    ) -> bool {
-        let Some(key) = self.note_key(ivk, kem) else {
-            return false;
-        };
+    ) -> Option<orchard::Note> {
+        let key = self.note_key(ivk, kem)?;
         let mut plaintext = *prefix;
         // Note encryption reserves block zero for the Poly1305 key.
         let mut cipher = ChaCha20::new((&key).into(), (&NONCE).into());
         cipher.seek(64);
         cipher.apply_keystream(&mut plaintext);
-        IronwoodDomain::for_rho(self.rho)
-            .parse_note_plaintext_without_memo_ivk(ivk, &plaintext)
-            .is_some_and(|(note, _)| note.recipient() == *to && self.fields.is_of(&note))
+        let (note, _) = IronwoodDomain::for_rho(self.rho)
+            .parse_note_plaintext_without_memo_ivk(ivk, &plaintext)?;
+        (note.recipient() == *to && self.fields.is_of(&note)).then_some(note)
     }
 }
 
