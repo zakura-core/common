@@ -77,6 +77,8 @@ impl<const N: usize, const M: usize> JoinSplitNotes<N, M> {
         mut output: impl FnMut(usize, Rho) -> Result<Note, &'static str>,
     ) -> Result<Self, &'static str> {
         const { assert!(M <= N, "each output needs an input of its own") };
+        // `None`: hardware wallet accounts never hand out one-time addresses, so a device
+        // never rebuilds a JoinSplit that spends a note under one.
         let checked = JoinSplitInputs::new(fvk, None, inputs).map_err(|error| match error {
             InputError::WrongVersion(_) => "an input note is not an Ironwood note",
             InputError::NotOwned(_) => "an input note is not for this viewing key",
