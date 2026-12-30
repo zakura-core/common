@@ -1,27 +1,38 @@
 /-
-Fold15 — standalone Lean 4.24.0, Std only. Run lean -DwarningAsError=true Fold15.lean.
-Start with Fold15.noPrior15 at the end of the file. The Fold15 section
-discharges quadratic and row uniqueness for arbitrary common linear
-matrices, and adds a root count, batching and fresh-trial accounting.
+Fold15 • standalone Lean 4.24.0 • Std only
+Run lean -DwarningAsError=true Fold15.lean
 
-Scope. The main theorem bounds one successful challenge set after
-unbatching on the good DEEP event. Lists enumerate distinct successful
-field values. Choose one successful candidate per value. The previous
-claim is the sum of the endpoint dot products on the same index list.
-The two endpoint vectors are arbitrary. The concrete code must restrict
-the index list to the occupied prefix and reconstruct padding correctly.
-Encode a row agreement as equality of the entire vector of lanes.
-The received row and DEEP responses are given by intercept and slope.
-The threshold at j=0 is 57886 and at j=4 is 58142.
+Start with Fold15.scalarFold15. Fix a pre-DEEP history, the received
+rows, the input dot product and the evaluation domain. For each possible
+challenge filter all messages by row agreement. The proof constructs one
+exceptional set of six-sample blocks with mass at most 2^-250. Outside
+it, even adaptive successful candidates satisfying the unbatched checks
+give at most 7175 distinct challenges if the preceding state is false.
+We retain 2L as a separate allowance in the 15-bit calculation.
 
-Outstanding links. Instantiate the matrices and field from Rust, show
-the residual polynomials have the required degree and nonzero evaluation,
-enumerate the residuals using the Johnson lists fixed before DEEP, and
-link the sampled tuples to the separation premise. Batch lemmas assume
-the permutation of weights and cover of errors by inconsistent candidates.
-The chain and trial lemmas are generic. They require the actual state
-transition, tree switch, query argument, and a Fiat-Shamir reduction.
-The theorem does not certify a full implementation or a deployment change.
+The scalar model reads index bits low to high using the normalized
+subspace recurrence. The four allowed tuples in geometry5 describe
+the 98975-word fixture, padded to 102144 occupied coefficients. The
+first DEEP map has eight lanes, followed by ordinary maps. Johnson
+counts row agreements across all lanes, with no independence among rows.
+The batchAll theorem bounds cancellation over the full ordered seven
+weight space for up to 6340 nonzero residual lists, without choosing
+a shared nonzero coordinate.
+
+Scope and external obligations
+* The model takes a characteristic-two field with a complete enumeration
+  of size 2^128, distinct row points, nonzero normalizers, and an exhaustive
+  duplicate-free message universe as inputs.
+* Prove the Rust field, normalizer construction, padding and optimized
+  encoders implement these maps. Connect the concrete batched state to
+  the seven residuals, successive inputs and tree switch.
+* The work inequalities use independent, fresh trial draws. The abstract
+  trials lemma does not prove Fiat-Shamir composition or oracle accounting.
+  This file makes no whole-proof soundness or deployment claim.
+
+The initial arithmetic and abstract lemmas are retained as intermediate
+results. The final scalar theorem discharges their list, degree and
+separation premises.
 -/
 import Std
 /- Numerical certificates for fresh samples at each binary fold.
@@ -378,8 +389,6 @@ Accounting for this separate gate, query transfer at the tree switch,
 and adaptive random-oracle queries remains external. Rejecting zero
 on fold one can only remove successes for an unconditioned draw.
 
-This guide is mathematical prose. The concrete Rust maps, degree facts,
-list decoding and Fiat-Shamir compilation remain external.
 -/
 
 namespace Fold15
@@ -494,6 +503,55 @@ theorem eqSame (u v : J → K) : same u v = true ↔ u = v := by
 fixed within a history. xs lists successful UNBATCHED challenges.
 The separation premise is local to triples in the precomputed lists.
 The inherited predicate below uses the actual two endpoint dot products. -/
+theorem linearFold (is : List I) (rows : List R) (nr : rows.length = n)
+    (enc : R → (I → K) → J → K) (linear : ∀ r, LinearMapOn (enc r)) (recv delta : R → J → K)
+    (deep : Fin 6 → I → K) (responses diff : Fin 6 → K)
+    (w d : I → K) (constant target square : K)
+    (j : Nat) (hj : j < 4)
+    (xs : List K) (nd : xs.Nodup) (cand : K → I → K)
+    (allowed : K → (I → K) → Prop)
+    (sep : ∀ x y z u v b, x ≠ y → allowed x u → allowed y v → allowed z b →
+      (fun i => dot (join x y z u v) (deep i) is) = (fun i => dot b (deep i) is) →
+      join x y z u v = b)
+    (ok : ∀ z ∈ xs, allowed z (cand z) ∧
+      (fun i => dot (cand z) (deep i) is) = lin responses diff z)
+    (sc : ∀ z ∈ xs, dot (cand z) (lin w d z) is = roundClaim constant target square z)
+    (cross : ∀ z ∈ xs, a+(j+1)*64 ≤ sumN rows (fun r =>
+      bit (same (enc r (cand z)) (lin (recv r) (delta r) z)))) :
+    xs.length ≤ 7175 ∨ ∃ f : K → I → K,
+      (dot (f 0) (lin w d 0) is + dot (f 1) (lin w d 1) is = target) ∧
+      a+j*64 ≤ sumN rows (fun r => bit
+        (same (enc r (f 0)) (lin (recv r) (delta r) 0) &&
+         same (enc r (f 1)) (lin (recv r) (delta r) 1))) := by
+  let fp := fun u i => dot u (deep i) is
+  let hit := fun z u r => same (enc r u) (lin (recv r) (delta r) z)
+  have al := line xs cand allowed fp (lin responses diff) join join
+    (comm fp (dotLinear is deep)) (fun x y z ne => affine x y z responses diff ne) sep ok
+  apply adaptive xs nd cand join (fun x hx y hy => al x y hx hy) hit rows nr j hj cross
+    (fun f => dot (f 0) (lin w d 0) is + dot (f 1) (lin w d 1) is = target)
+    (fun f r => hit 0 (f 0) r && hit 1 (f 1) r)
+  · intro x hx y hy ne align
+    apply endpoints is (base x y (cand x) (cand y)) (slope x y (cand x) (cand y))
+      w d constant target square xs nd
+    intro z hz
+    rw [← sc z hz, ← align z hz]
+    rfl
+  · intro x y u v ne r _ miss z t hz ht
+    apply Classical.byContradiction
+    intro nz
+    let left := enc r (base x y u v)
+    let right := enc r (slope x y u v)
+    have e (s : K) : enc r (join x y s u v) = lin left right s :=
+      linear r _ _ _
+    have h (s : K) : hit s (join x y s u v) r = true ↔
+        lin left right s = lin (recv r) (delta r) s := by
+      unfold hit
+      rw [eqSame,e]
+    have all (s : K) : hit s (join x y s u v) r = true := by
+      apply (h s).mpr
+      rw [← affine z t s left right nz,(h z).mp hz,(h t).mp ht,affine z t s _ _ nz]
+    simp [all] at miss
+
 theorem fold (is : List I) (rows : List R) (nr : rows.length = n)
     (matrix : R → J → I → K) (recv delta : R → J → K)
     (deep : Fin 6 → I → K) (responses diff : Fin 6 → K)
@@ -514,35 +572,9 @@ theorem fold (is : List I) (rows : List R) (nr : rows.length = n)
       a+j*64 ≤ sumN rows (fun r => bit
         (same (fun i => dot (f 0) (matrix r i) is) (lin (recv r) (delta r) 0) &&
          same (fun i => dot (f 1) (matrix r i) is) (lin (recv r) (delta r) 1))) := by
-  let fp := fun u i => dot u (deep i) is
-  let enc := fun r u i => dot u (matrix r i) is
-  let hit := fun z u r => same (enc r u) (lin (recv r) (delta r) z)
-  have al := line xs cand allowed fp (lin responses diff) join join
-    (comm fp (dotLinear is deep)) (fun x y z ne => affine x y z responses diff ne) sep ok
-  apply adaptive xs nd cand join (fun x hx y hy => al x y hx hy) hit rows nr j hj cross
-    (fun f => dot (f 0) (lin w d 0) is + dot (f 1) (lin w d 1) is = target)
-    (fun f r => hit 0 (f 0) r && hit 1 (f 1) r)
-  · intro x hx y hy ne align
-    apply endpoints is (base x y (cand x) (cand y)) (slope x y (cand x) (cand y))
-      w d constant target square xs nd
-    intro z hz
-    rw [← sc z hz, ← align z hz]
-    rfl
-  · intro x y u v ne r _ miss z t hz ht
-    apply Classical.byContradiction
-    intro nz
-    let left := enc r (base x y u v)
-    let right := enc r (slope x y u v)
-    have e (s : K) : enc r (join x y s u v) = lin left right s :=
-      dotLinear is (matrix r) _ _ _
-    have h (s : K) : hit s (join x y s u v) r = true ↔
-        lin left right s = lin (recv r) (delta r) s := by
-      unfold hit
-      rw [eqSame,e]
-    have all (s : K) : hit s (join x y s u v) r = true := by
-      apply (h s).mpr
-      rw [← affine z t s left right nz,(h z).mp hz,(h t).mp ht,affine z t s _ _ nz]
-    simp [all] at miss
+  exact linearFold is rows nr (fun r u i => dot u (matrix r i) is)
+    (fun r => dotLinear is (matrix r)) recv delta deep responses diff w d constant target
+    square j hj xs nd cand allowed sep ok sc cross
 #print axioms fold
 
 /-- One nonzero discrepancy coordinate after fixing the other six
@@ -740,7 +772,7 @@ theorem noPrior15 (is : List I) (rows : List R) (nr : rows.length = n)
       (fun i => dot (cand z) (deep i) is) = lin responses diff z)
     (sc : ∀ z ∈ xs, dot (cand z) (lin w d z) is = roundClaim constant target square z)
     (cross : ∀ z ∈ xs, a+(j+1)*64 ≤ sumN rows (fun r =>
-      bit (same (fun i => dot (cand z) (matrix r i) is) (lin (recv r) (delta r) z)))) 
+      bit (same (fun i => dot (cand z) (matrix r i) is) (lin (recv r) (delta r) z))))
     (noPrior : ¬ ∃ f : K → I → K,
       (dot (f 0) (lin w d 0) is + dot (f 1) (lin w d 1) is = target) ∧
       a+j*64 ≤ sumN rows (fun r => bit
@@ -752,4 +784,782 @@ theorem noPrior15 (is : List I) (rows : List R) (nr : rows.length = n)
   have k := r.resolve_right noPrior
   exact ⟨k,fold15 _ k⟩
 #print axioms noPrior15
+end Fold15
+
+namespace Fold15
+open Lean.Grind Adaptive AgreementLoss
+variable {A B K I : Type}
+
+theorem countFilter (xs : List A) (p : A → Bool) :
+    sumN xs (fun x => bit (p x)) = (xs.filter p).length := by
+  induction xs with
+  | nil => rfl
+  | cons x xs ih => cases h : p x <;> simp [sumN,bit,h] at * <;> omega
+
+theorem tupleFilter (xs : List A) (p : A → Bool) (m : Nat) :
+    (tuples xs m).filter (fun s => s.all p) = tuples (xs.filter p) m := by
+  induction m with
+  | zero => simp [tuples]
+  | succ m ih =>
+    rw [tuples,tuples,List.filter_flatMap,← ih]
+    generalize tuples xs m = ts
+    clear ih
+    induction xs with
+    | nil => rfl
+    | cons x xs h =>
+      rw [List.flatMap_cons,h,List.filter_map]
+      cases e : p x <;> simp [Function.comp_def,e,List.filter_eq_nil_iff]
+
+theorem tupleLen (xs : List A) (m : Nat) (s : List A) (hs : s ∈ tuples xs m) :
+    s.length = m := by
+  induction m generalizing s with
+  | zero => simp [tuples] at hs; simp [hs]
+  | succ m ih =>
+    rw [tuples,List.mem_flatMap] at hs
+    obtain ⟨x,_,h⟩ := hs
+    obtain ⟨t,ht,rfl⟩ := List.mem_map.mp h
+    simp [ih t ht]
+
+def pairs (xs : List A) (ys : List B) := xs.flatMap fun x => ys.map fun y => (x,y)
+theorem paired (xs : List A) (ys : List B) {x : A} {y : B} (hx : x ∈ xs) (hy : y ∈ ys) :
+    (x,y) ∈ pairs xs ys := List.mem_flatMap.mpr ⟨x,hx,List.mem_map.mpr ⟨y,hy,rfl⟩⟩
+theorem pairSize (xs : List A) (ys : List B) :
+    (pairs xs ys).length = xs.length * ys.length := by
+  induction xs with
+  | nil => simp [pairs]
+  | cons x xs ih =>
+    simp only [pairs,List.flatMap_cons,List.length_append,List.length_map,
+      List.length_cons,Nat.add_mul,Nat.one_mul] at *
+    omega
+
+abbrev Entry (K I : Type) := K × (I → K)
+abbrev Triple (K I : Type) := Entry K I × Entry K I × Entry K I
+def entries (dom : List K) (cs : K → List (I → K)) :=
+  dom.flatMap fun x => (cs x).map fun u => (x,u)
+def triples (es : List (Entry K I)) := pairs es (pairs es es)
+theorem tripleSize (dom : List K) (sz : dom.length = q) (cs : K → List (I → K))
+    (cap : ∀ x, (cs x).length ≤ L) :
+    (triples (entries dom cs)).length ≤ (q*L)^3 := by
+  have b : (entries dom cs).length ≤ q*L := by
+    rw [entries,List.length_flatMap,←sz]
+    exact capN dom _ _ (fun x _ => by simpa using cap x)
+  rw [triples,pairSize,pairSize,← Nat.mul_assoc]
+  exact Nat.mul_le_mul (Nat.mul_le_mul b b) b
+
+variable [Field K] [IsCharP K 2]
+def lhsVec (t : Triple K I) := join t.1.1 t.2.1.1 t.2.2.1 t.1.2 t.2.1.2
+def residual (is : List I) (basis : K → I → K) (t : Triple K I) (s : K) :=
+  dot (lhsVec t) (basis s) is - dot t.2.2.2 (basis s) is
+noncomputable def collision (is : List I) (basis : K → I → K)
+    (s : List K) (t : Triple K I) : Bool := by
+  classical
+  exact decide (lhsVec t ≠ t.2.2.2) && s.all (fun z => decide (residual is basis t z = 0))
+
+theorem perTriple (is : List I) (basis : K → I → K) (dom : List K) (nd : dom.Nodup)
+    (poly : ∀ u v : I → K, u ≠ v →
+      Deg 65535 (fun z => dot u (basis z) is - dot v (basis z) is) ∧
+      ∃ z, dot u (basis z) is - dot v (basis z) is ≠ 0)
+    (t : Triple K I) :
+    sumN (tuples dom 6) (fun s => bit (collision is basis s t)) ≤ (2^16)^6 := by
+  classical
+  rw [countFilter]
+  by_cases e : lhsVec t = t.2.2.2
+  · have nil : (tuples dom 6).filter (fun _ => false) = [] := by simp [List.eq_nil_iff_forall_not_mem]
+    simp [collision,e,nil]
+  obtain ⟨degree,nz⟩ := poly _ _ e
+  let p := fun z => decide (residual is basis t z = 0)
+  have h : (fun s => collision is basis s t) = (fun s : List K => s.all p) := by
+    funext s
+    simp [collision,e,p]
+  rw [h,tupleFilter]
+  exact six _ degree nz dom nd p (by simp [p,residual])
+
+noncomputable def badDraw (is : List I) (basis : K → I → K)
+    (dom : List K) (cs : K → List (I → K)) (s : List K) :=
+  (triples (entries dom cs)).any (collision is basis s)
+
+theorem deep250 (is : List I) (basis : K → I → K)
+    (dom : List K) (nd : dom.Nodup) (sz : dom.length = q)
+    (cs : K → List (I → K)) (cap : ∀ x, (cs x).length ≤ L)
+    (poly : ∀ u v : I → K, u ≠ v →
+      Deg 65535 (fun z => dot u (basis z) is - dot v (basis z) is) ∧
+      ∃ z, dot u (basis z) is - dot v (basis z) is ≠ 0) :
+    sumN (tuples dom 6) (fun s => bit (badDraw is basis dom cs s)) * 2^250 ≤ q^6 := by
+  have len : (tuples dom 6).length = q^6 := by rw [tupleSize,sz]
+  exact Nat.le_trans (separationBudget _ _ len (tripleSize dom sz cs cap)
+    (collision is basis) (badDraw is basis dom cs)
+    (fun t _ => perTriple is basis dom nd poly t)
+    (fun s _ h => List.any_eq_true.mp h)) (Nat.le_of_eq len)
+
+def samples (basis : K → I → K) (s : List K) (len : s.length = 6) (i : Fin 6) :=
+  basis (s.get ⟨i.val, by omega⟩)
+
+theorem separate (is : List I) (basis : K → I → K)
+    (dom : List K) (all : ∀ x, x ∈ dom) (cs : K → List (I → K))
+    (s : List K) (len : s.length = 6) (good : badDraw is basis dom cs s = false)
+    (x y z : K) (u v b : I → K) (_ : x ≠ y)
+    (hu : u ∈ cs x) (hv : v ∈ cs y) (hb : b ∈ cs z)
+    (eq : (fun i => dot (join x y z u v) (samples basis s len i) is) =
+      (fun i => dot b (samples basis s len i) is)) : join x y z u v = b := by
+  classical
+  apply Classical.byContradiction
+  intro ne
+  let t : Triple K I := ((x,u),(y,v),(z,b))
+  have mem (a : K) (p : I → K) (h : p ∈ cs a) : (a,p) ∈ entries dom cs :=
+    List.mem_flatMap.mpr ⟨a,all a,List.mem_map.mpr ⟨p,h,rfl⟩⟩
+  have mt : t ∈ triples (entries dom cs) :=
+    paired _ _ (mem _ _ hu) (paired _ _ (mem _ _ hv) (mem _ _ hb))
+  have c : collision is basis s t = true := by
+    rw [collision,Bool.and_eq_true,decide_eq_true_eq,List.all_eq_true]
+    refine ⟨ne,?_⟩
+    intro a ha
+    obtain ⟨i,rfl⟩ := List.mem_iff_get.mp ha
+    have h := congrFun eq (⟨i.val,by omega⟩ : Fin 6)
+    rw [decide_eq_true_eq]
+    change dot (join x y z u v) (basis (s.get i)) is = dot b (basis (s.get i)) is at h
+    change dot (join x y z u v) (basis (s.get i)) is - dot b (basis (s.get i)) is = 0
+    rw [h]
+    grind
+  have ok : badDraw is basis dom cs s = true := List.any_eq_true.mpr ⟨t,mt,c⟩
+  simp [good] at ok
+#print axioms separate
+#print axioms deep250
+
+/-- Finite Johnson bound without real arithmetic. The tangent at 700
+separates 6341 candidates by 18254 incidence units. -/
+def twicePairs (m : Nat) := m*(m-1)
+theorem tangent (m : Nat) : 1399*m ≤ 490000 + twicePairs m := by
+  unfold twicePairs
+  by_cases h : m = 0
+  · simp [h]
+  have eq : m*(m-1)+m=m*m := by
+    rw [← Nat.mul_succ,show (m-1).succ=m by omega]
+  by_cases le : m ≤ 700
+  · have b := Nat.mul_le_mul_right (700-m) le
+    rw [Nat.mul_sub,Nat.mul_sub] at b
+    have t := Nat.mul_le_mul_left m le
+    have u := Nat.mul_le_mul_left 700 le
+    omega
+  · have b := Nat.mul_le_mul_right (m-700) (show 700 ≤ m by omega)
+    rw [Nat.mul_sub,Nat.mul_sub] at b
+    have t := Nat.mul_le_mul_left m (show 700 ≤ m by omega)
+    have u := Nat.mul_le_mul_left 700 (show 700 ≤ m by omega)
+    omega
+
+theorem scaleN (l : List A) (f : A → Nat) (c : Nat) :
+    sumN l (fun a => c * f a) = c * sumN l f := by
+  induction l with
+  | nil => simp [sumN]
+  | cons a l ih =>
+    simp only [sumN,List.map_cons,List.sum_cons] at *
+    rw [ih,Nat.mul_add]
+
+theorem leN (l : List A) (f g : A → Nat) (h : ∀ x ∈ l, f x ≤ g x) :
+    sumN l f ≤ sumN l g := by
+  induction l with
+  | nil => exact Nat.le_refl _
+  | cons x l ih =>
+    exact Nat.add_le_add (h x (by simp)) (ih (fun y hy => h y (by simp [hy])))
+
+theorem nextPairs (m : Nat) : twicePairs (m+1) = twicePairs m + 2*m := by
+  unfold twicePairs
+  rw [Nat.add_sub_cancel,Nat.add_mul,Nat.one_mul]
+  by_cases h : m=0
+  · simp [h]
+  have eq : m*(m-1)+m=m*m := by
+    rw [←Nat.mul_succ,show (m-1).succ=m by omega]
+  omega
+
+def mult (cs : List A) (hit : A → B → Bool) (r : B) := sumN cs (fun c => bit (hit c r))
+
+theorem overlapTotal (cs : List A) (rs : List B) (hit : A → B → Bool)
+    (nd : cs.Nodup)
+    (overlap : ∀ c ∈ cs, ∀ d ∈ cs, c ≠ d →
+      sumN rs (fun r => bit (hit c r && hit d r)) ≤ 6383) :
+    sumN rs (fun r => twicePairs (mult cs hit r)) ≤ twicePairs cs.length * 6383 := by
+  induction cs with
+  | nil => simpa [mult,twicePairs,sumN] using (capN rs (fun _ => 0) 0 (by simp))
+  | cons c cs ih =>
+    obtain ⟨nc,nd'⟩ := List.nodup_cons.mp nd
+    have prev := ih nd' (fun u hu v hv => overlap u (by simp [hu]) v (by simp [hv]))
+    let both := fun r d => bit (hit c r && hit d r)
+    have h : sumN rs (fun r => sumN cs (both r)) ≤ cs.length * 6383 := by
+      rw [swapN]
+      apply capN
+      intro d hd
+      exact overlap c (by simp) d (by simp [hd]) (fun e => nc (e.symm ▸ hd))
+    have e : (fun r => twicePairs (mult (c::cs) hit r)) =
+        fun r => twicePairs (mult cs hit r) + 2 * sumN cs (both r) := by
+      funext r
+      change twicePairs (bit (hit c r) + mult cs hit r) = _
+      cases eq : hit c r with
+      | false =>
+        have z := capN cs (both r) 0 (by simp [both,eq,bit])
+        simp [bit] at *
+        omega
+      | true =>
+        have m : sumN cs (both r) = mult cs hit r := by simp [both,eq,mult]
+        rw [m,show bit true = 1 from rfl,Nat.add_comm,nextPairs]
+    rw [e,addN,scaleN,List.length_cons,nextPairs]
+    omega
+
+theorem johnson (cs : List A) (rs : List B) (nr : rs.length = n)
+    (hit : A → B → Bool) (nd : cs.Nodup)
+    (near : ∀ c ∈ cs, a ≤ sumN rs (fun r => bit (hit c r)))
+    (overlap : ∀ c ∈ cs, ∀ d ∈ cs, c ≠ d →
+      sumN rs (fun r => bit (hit c r && hit d r)) ≤ 6383) : cs.length ≤ L := by
+  apply Nat.le_of_not_gt
+  intro big
+  let ds := cs.take 6341
+  have len : ds.length = 6341 := by
+    unfold L at big
+    simp [ds,Nat.min_eq_left (show 6341 ≤ cs.length by omega)]
+  have sub : ds ⊆ cs := List.take_subset _ _
+  have b := overlapTotal ds rs hit (nd.take)
+    (fun c hc d hd => overlap c (sub hc) d (sub hd))
+  have lower := floorN ds (fun c => sumN rs (fun r => bit (hit c r))) a
+    (fun c hc => near c (sub hc))
+  rw [swapN,len] at lower
+  change 6341*a ≤ sumN rs (mult ds hit) at lower
+  have t := leN rs (fun r => 1399 * mult ds hit r)
+    (fun r => 490000 + twicePairs (mult ds hit r)) (fun r _ => tangent _)
+  rw [scaleN,addN] at t
+  have c := capN rs (fun _ => 490000) 490000 (by simp)
+  rw [nr] at c
+  rw [len] at b
+  unfold n at c
+  unfold a at lower
+  rw [show twicePairs 6341 = 40201940 by decide] at b
+  omega
+#print axioms johnson
+
+/-- A distinct pair differs in one lane. Their agreement with the
+same received row implies a zero of that lane difference. -/
+theorem laneList (cs : List A) (rs : List K) (nr : rs.length = n)
+    (nd : rs.Nodup) (hit : A → K → Bool) (distinct : cs.Nodup)
+    (near : ∀ c ∈ cs, a ≤ sumN rs (fun r => bit (hit c r)))
+    (lane : ∀ c ∈ cs, ∀ d ∈ cs, c ≠ d → ∃ p : K → K,
+      Deg 6383 p ∧ (∃ z, p z ≠ 0) ∧ ∀ r ∈ rs, hit c r = true → hit d r = true → p r = 0) :
+    cs.length ≤ L := by
+  apply johnson cs rs nr hit distinct near
+  intro c hc d hd ne
+  obtain ⟨p,degree,nz,zero⟩ := lane c hc d hd ne
+  rw [countFilter]
+  apply rootCount _ p degree nz _ (nd.filter _)
+  intro r hr
+  obtain ⟨mem,both⟩ := List.mem_filter.mp hr
+  rw [Bool.and_eq_true] at both
+  obtain ⟨x,y⟩ := both
+  exact zero r mem x y
+#print axioms laneList
+
+theorem uniformSeparation (is : List I) (basis : K → I → K)
+    (dom : List K) (nd : dom.Nodup) (sz : dom.length = q) (all : ∀ x, x ∈ dom)
+    (cs : K → List (I → K)) (rs : List K) (nr : rs.length = n) (dr : rs.Nodup)
+    (hit : K → (I → K) → K → Bool) (distinct : ∀ x, (cs x).Nodup)
+    (near : ∀ x, ∀ c ∈ cs x, a ≤ sumN rs (fun r => bit (hit x c r)))
+    (lane : ∀ x, ∀ c ∈ cs x, ∀ d ∈ cs x, c ≠ d → ∃ p : K → K,
+      Deg 6383 p ∧ (∃ z, p z ≠ 0) ∧
+      ∀ r ∈ rs, hit x c r = true → hit x d r = true → p r = 0)
+    (poly : ∀ u v : I → K, u ≠ v →
+      Deg 65535 (fun z => dot u (basis z) is - dot v (basis z) is) ∧
+      ∃ z, dot u (basis z) is - dot v (basis z) is ≠ 0) :
+    (∀ x, (cs x).length ≤ L) ∧
+    sumN (tuples dom 6) (fun s => bit (badDraw is basis dom cs s)) * 2^250 ≤ q^6 ∧
+    ∀ s ∈ tuples dom 6, badDraw is basis dom cs s = false → ∃ len : s.length = 6,
+      ∀ x y z u v b, x ≠ y → u ∈ cs x → v ∈ cs y → b ∈ cs z →
+       (fun i => dot (join x y z u v) (samples basis s len i) is) =
+       (fun i => dot b (samples basis s len i) is) → join x y z u v = b := by
+  have cap := fun x => laneList (cs x) rs nr dr (hit x) (distinct x) (near x) (lane x)
+  refine ⟨cap,deep250 is basis dom nd sz cs cap poly,?_⟩
+  intro s hs h
+  exact ⟨tupleLen _ _ _ hs, separate is basis dom all cs s _ h⟩
+#print axioms uniformSeparation
+end Fold15
+
+namespace Fold15
+open Lean.Grind Adaptive AgreementLoss
+variable {K : Type} [Field K] [IsCharP K 2]
+
+/-- Exact degree by a Horner representation with nonzero last coefficient. -/
+inductive Lead : Nat → (K → K) → Prop
+  | const (c : K) (nz : c ≠ 0) : Lead 0 (fun _ => c)
+  | next {n : Nat} {p : K → K} (c : K) (h : Lead n p) :
+      Lead (n+1) (fun z => c + z*p z)
+
+theorem degPad {n : Nat} {p : K → K} (h : Deg n p) : Deg (n+1) p := by
+  induction h with
+  | const c =>
+    have e : (fun _ : K => c) = (fun z => c + z * 0) := by funext z; grind
+    rw [e]
+    exact .next c (.const 0)
+  | next c _ ih => exact .next c ih
+
+theorem widen {n m : Nat} {p : K → K} (h : Deg n p) (le : n ≤ m) : Deg m p := by
+  induction le with
+  | refl => exact h
+  | step _ ih => exact degPad ih
+
+omit [IsCharP K 2] in
+theorem degree {n : Nat} {p : K → K} (h : Lead n p) : Deg n p := by
+  induction h with
+  | const c _ => exact .const c
+  | next c _ ih => exact .next c ih
+
+theorem degAdd {n : Nat} {p r : K → K} (h : Deg n p) (k : Deg n r) :
+    Deg n (fun z => p z + r z) := by
+  induction h generalizing r with
+  | const c => cases k; exact .const _
+  | @next n p c _ ih =>
+    cases k with
+    | @next _ r b kr =>
+      have e : (fun z => c + z*p z + (b+z*r z)) = (fun z => c+b+z*(p z+r z)) := by
+        funext z; grind
+      rw [e]
+      exact .next _ (ih kr)
+
+theorem leadAdd {n m : Nat} {p r : K → K} (h : Lead n p) (k : Deg m r) (lt : m < n) :
+    Lead n (fun z => p z + r z) := by
+  induction h generalizing m r with
+  | const c _ => omega
+  | @next n p c hp ih =>
+    cases k with
+    | const b =>
+      have e : (fun z => c + z*p z + b) = (fun z => c+b+z*p z) := by funext z; grind
+      rw [e]
+      exact .next _ hp
+    | @next m r b kr =>
+      have e : (fun z => c + z*p z + (b+z*r z)) = (fun z => c+b+z*(p z+r z)) := by
+        funext z; grind
+      rw [e]
+      exact .next _ (ih kr (by omega))
+
+theorem leadScale {n : Nat} {p : K → K} (h : Lead n p) (s : K) (ns : s ≠ 0) :
+    Lead n (fun z => s*p z) := by
+  induction h with
+  | const c nz => exact .const _ (by grind)
+  | @next n p c hp ih =>
+    have e : (fun z => s*(c+z*p z)) = (fun z => s*c+z*(s*p z)) := by funext z; grind
+    rw [e]
+    exact .next _ ih
+
+theorem leadMul {n m : Nat} {p r : K → K} (h : Lead n p) (k : Lead m r) :
+    Lead (n+m) (fun z => p z * r z) := by
+  induction h with
+  | const c nz => rw [Nat.zero_add]; exact leadScale k c nz
+  | @next n p c hp ih =>
+    have e : (fun z => (c+z*p z)*r z) = (fun z => (0+z*(p z*r z))+(0+c*r z)) := by
+      funext z; grind
+    rw [e,Nat.succ_add]
+    exact leadAdd (.next 0 ih) (shift (degree k) 0 c) (by omega)
+
+theorem leadQuot (d : Nat) (p : K → K) (h : Lead (d+1) p) (r : K) :
+    ∃ g : K → K, Lead d g ∧ ∀ t, p t - p r = (t-r)*g t := by
+  induction d generalizing p with
+  | zero =>
+    cases h with
+    | next a hp =>
+      cases hp with
+      | const b nz => exact ⟨_,.const b nz,by intro t; grind⟩
+  | succ d ih =>
+    cases h with
+    | @next _ f a hf =>
+      obtain ⟨g,hg,e⟩ := ih f hf
+      exact ⟨_,.next (f r) hg,by intro t; have eq := e t; grind⟩
+
+theorem leadRoots (d : Nat) (p : K → K) (h : Lead d p)
+    (roots : List K) (nd : roots.Nodup) (zero : ∀ t ∈ roots, p t = 0) :
+    roots.length ≤ d := by
+  induction d generalizing p roots with
+  | zero =>
+    cases h with
+    | const b nz =>
+      cases roots with
+      | nil => simp
+      | cons x xs => exact False.elim (nz (zero x (by simp)))
+  | succ d ih =>
+    cases roots with
+    | nil => simp
+    | cons x xs =>
+      obtain ⟨g,hg,e⟩ := leadQuot d p h x
+      have zx := zero x (by simp)
+      obtain ⟨no,nd'⟩ := List.nodup_cons.mp nd
+      apply Nat.succ_le_succ
+      apply ih g hg
+      · exact nd'
+      intro y hy
+      have ne : y ≠ x := by intro he; subst y; exact no hy
+      have zy := zero y (by simp [hy])
+      have ey := e y
+      grind
+
+/-- Scalar product of normalized factors. Read index bits low to high.
+The value update is the scalar recurrence in NovelBasis::scaled_at.
+The normalization constants must be nonzero. -/
+def novel : List K → Nat → K → K
+  | [], _, _ => 1
+  | c::cs, j, z =>
+    let tail := novel cs (j/2) (z*(z+c))
+    if j%2 = 0 then tail else (z*c⁻¹)*tail
+
+def powers : Nat → K → K
+  | 0, _ => 1
+  | n+1,z => z*powers n z
+
+theorem varLead : Lead 1 (fun z : K => z) := by
+  have e : (fun z : K => z) = fun z => 0+z*1 := by funext z; grind
+  rw [e]
+  exact .next _ (.const _ (by grind))
+
+theorem powerLead (n : Nat) : Lead n (powers (K:=K) n) := by
+  induction n with
+  | zero => exact .const 1 (by grind)
+  | succ n ih =>
+    have h := leadMul varLead ih
+    rw [Nat.add_comm] at h
+    exact h
+
+theorem novelLead (cs : List K) (nz : ∀ c ∈ cs, c ≠ 0)
+    (j : Nat) (range : j < 2^cs.length) (f : K → K) (m : Nat)
+    (hf : Lead m f) (pos : 0 < m) :
+    Lead (j*m) (fun z => novel cs j (f z)) := by
+  induction cs generalizing j m f with
+  | nil =>
+    simp at range
+    rw [show j = 0 by omega,Nat.zero_mul]
+    exact .const 1 (by grind)
+  | cons c cs ih =>
+    have nc := nz c (by simp)
+    have inv := Field.mul_inv_cancel nc
+    have sub := leadMul hf (leadAdd hf (.const c) pos)
+    simp only [List.length_cons,Nat.pow_succ] at range
+    have tail := ih (fun t ht => nz t (by simp [ht])) (j/2) (by omega) _ _ sub (by omega)
+    have e : j*m = (j/2)*(m+m)+(j%2)*m := by
+      rw [Nat.mul_add,←Nat.add_mul,←Nat.add_mul,show j/2+j/2+j%2=j by omega]
+    rw [e]
+    by_cases even : j%2 = 0
+    · simp only [novel,even,if_true,Nat.zero_mul,Nat.add_zero]
+      exact tail
+    · have odd : j%2 = 1 := by omega
+      rw [odd,Nat.one_mul,Nat.add_comm]
+      simp only [novel,odd]
+      exact leadMul (leadMul hf (.const c⁻¹ (by grind)) : Lead (m+0) _) tail
+
+/-- lanes=8 on fold one. lanes=1 on later folds and on each RS lane. -/
+def rowBasis (cs : List K) (lanes : Nat) (z : K) (i : Nat) :=
+  powers (i%lanes) z * novel cs (i/lanes) (powers lanes z)
+
+theorem rowLead (cs : List K) (nz : ∀ c ∈ cs, c ≠ 0)
+    (lanes : Nat) (pos : 0 < lanes) (i : Nat) (hi : i/lanes < 2^cs.length) :
+    Lead i (fun z => rowBasis cs lanes z i) := by
+  have h := leadMul (powerLead (K:=K) (i%lanes))
+    (novelLead cs nz _ hi _ _ (powerLead lanes) pos)
+  rw [Nat.mul_comm (i/lanes) lanes,Nat.mod_add_div] at h
+  exact h
+
+/-- A difference of two coefficient vectors is either zero on the
+index list or has exact degree equal to a differing index. -/
+theorem dotLead (basis : K → Nat → K) (is : List Nat)
+    (ord : is.Pairwise (· < ·)) (precise : ∀ i ∈ is, Lead i (fun z => basis z i))
+    (u v : Nat → K) :
+    (∀ i ∈ is, u i = v i) ∨
+    ∃ m ∈ is, Lead m (fun z => dot u (basis z) is - dot v (basis z) is) := by
+  induction is with
+  | nil => left; simp
+  | cons i is ih =>
+    obtain ⟨smaller,order⟩ := List.pairwise_cons.mp ord
+    have l := precise i (by simp)
+    rcases ih order (fun j hj => precise j (by simp [hj])) with e|⟨m,hm,h⟩
+    · by_cases eq : u i = v i
+      · left; simpa using And.intro eq e
+      have t (z : K) : dot u (basis z) is = dot v (basis z) is := by
+        clear ih smaller order precise ord
+        induction is with
+        | nil => rfl
+        | cons j js step =>
+          rw [dot,dot,e j (by simp),step (fun k hk => e k (by simp [hk]))]
+      refine .inr ⟨i,by simp,?_⟩
+      have a := leadScale l (u i-v i) (by grind)
+      have ident : (fun z => dot u (basis z) (i::is) - dot v (basis z) (i::is)) =
+          (fun z => (u i-v i)*basis z i) := by
+        funext z; rw [dot,dot,t z]; grind
+      rw [ident]
+      exact a
+    · refine .inr ⟨m,by simp [hm],?_⟩
+      have a := leadAdd h (shift (degree l) 0 (u i-v i)) (smaller m hm)
+      have eq : (fun z => dot u (basis z) (i::is) - dot v (basis z) (i::is)) =
+          (fun z => (dot u (basis z) is - dot v (basis z) is)+(0+(u i-v i)*basis z i)) := by
+        funext z; rw [dot,dot]; grind
+      rw [eq]
+      exact a
+
+def scalar (N : Nat) (cs : List K) (lanes : Nat) (z : K) (i : Fin N) :=
+  rowBasis cs lanes z i.val
+omit [IsCharP K 2] in
+theorem finDot (N : Nat) (cs : List K) (lanes : Nat) (v : Fin N → K)
+    (z : K) (is : List (Fin N)) :
+    dot v (scalar N cs lanes z) is =
+    dot (fun i => if h : i < N then v ⟨i,h⟩ else 0) (rowBasis cs lanes z) (is.map Fin.val) := by
+  induction is with
+  | nil => rfl
+  | cons i is ih => simp [dot,ih,scalar]
+
+theorem scalarPoly (N lanes D : Nat) (cs : List K) (nz : ∀ c ∈ cs, c ≠ 0)
+    (pos : 0 < lanes) (fits : ∀ i < N, i/lanes < 2^cs.length)
+    (max : N ≤ D+1) (big : D < q) (dom : List K) (nd : dom.Nodup) (sz : dom.length = q)
+    (u v : Fin N → K) (ne : u ≠ v) :
+    Deg D (fun z => dot u (scalar N cs lanes z) (List.finRange N) -
+      dot v (scalar N cs lanes z) (List.finRange N)) ∧
+    ∃ z, dot u (scalar N cs lanes z) (List.finRange N) -
+      dot v (scalar N cs lanes z) (List.finRange N) ≠ 0 := by
+  have mapped : (List.finRange N).map Fin.val = List.range N := by
+    apply List.ext_getElem (by simp)
+    intros; simp
+  simp only [finDot,mapped]
+  have pr : ∀ i ∈ List.range N, Lead i (fun z => rowBasis cs lanes z i) :=
+    fun i hi => rowLead cs nz lanes pos i (fits i (List.mem_range.mp hi))
+  rcases dotLead _ _ (List.pairwise_lt_range) pr
+      (fun i => if h : i < N then u ⟨i,h⟩ else 0)
+      (fun i => if h : i < N then v ⟨i,h⟩ else 0) with e|⟨m,hm,h⟩
+  · exfalso
+    apply ne
+    funext i
+    simpa using e i.val (List.mem_range.mpr i.isLt)
+  · have lt := List.mem_range.mp hm
+    refine ⟨widen (degree h) (by omega),?_⟩
+    apply Classical.byContradiction
+    intro none
+    have b := leadRoots m _ h dom nd (by
+      intro x _
+      exact Classical.byContradiction (fun nn => none ⟨x,nn⟩))
+    omega
+#print axioms scalarPoly
+
+/-- Each lane has 6384 active coefficients. N is the occupied prefix
+after the binary fold. Unused words in the full buffer are zeros. -/
+def laneVec (N W : Nat) (v : Fin N → K) (l : Fin W) (i : Fin 6384) : K :=
+  if h : i.val*W+l.val < N then v ⟨_,h⟩ else 0
+
+def encoded (N W : Nat) (cs : List K) (v : Fin N → K) (r : K) (l : Fin W) :=
+  dot (laneVec N W v l) (scalar 6384 cs 1 r) (List.finRange 6384)
+
+omit [IsCharP K 2] in
+theorem laneDiff (N W : Nat) (size : N = 6384*W) (pos : 0 < W)
+    (u v : Fin N → K) (ne : u ≠ v) :
+    ∃ l : Fin W, laneVec N W u l ≠ laneVec N W v l := by
+  apply Classical.byContradiction
+  intro none
+  apply ne
+  funext i
+  let l : Fin W := ⟨i.val % W, Nat.mod_lt _ pos⟩
+  let j : Fin 6384 := ⟨i.val/W, (Nat.div_lt_iff_lt_mul pos).mpr (by rw [←size]; exact i.isLt)⟩
+  have e : j.val * W + l.val = i.val := by
+    change i.val/W * W + i.val%W = i.val
+    rw [Nat.mul_comm,Nat.add_comm,Nat.mod_add_div]
+  have he : laneVec N W u l = laneVec N W v l :=
+    Classical.byContradiction fun h => none ⟨l,h⟩
+  have equal := congrFun he j
+  simpa [laneVec,e] using equal
+
+theorem laneWitness (N W : Nat) (size : N = 6384*W) (pos : 0 < W)
+    (cs : List K) (nz : ∀ c ∈ cs, c ≠ 0) (depth : cs.length = 13)
+    (dom : List K) (nd : dom.Nodup) (sz : dom.length = q)
+    (received : K → Fin W → K) (u v : Fin N → K) (ne : u ≠ v) :
+    ∃ p : K → K, Deg 6383 p ∧ (∃ z, p z ≠ 0) ∧ ∀ r,
+      encoded N W cs u r = received r → encoded N W cs v r = received r → p r = 0 := by
+  obtain ⟨l,diff⟩ := laneDiff N W size pos u v ne
+  obtain ⟨degree,nzEval⟩ := scalarPoly 6384 1 6383 cs nz (by decide)
+    (by rw [depth]; intro i hi; rw [Nat.div_one]; omega) (by decide) (by decide)
+    dom nd sz _ _ diff
+  refine ⟨fun r => encoded N W cs u r l - encoded N W cs v r l,degree,nzEval,?_⟩
+  intro r hu hv
+  dsimp only
+  rw [hu,hv]
+  grind
+
+/-- N, row width, DEEP lane count and DEEP outer log for each fold. -/
+def geometry5 (N W lanes depth : Nat) : Prop :=
+  (N=51072 ∧ W=8 ∧ lanes=8 ∧ depth=13) ∨
+  (N=25536 ∧ W=4 ∧ lanes=1 ∧ depth=15) ∨
+  (N=12768 ∧ W=2 ∧ lanes=1 ∧ depth=14) ∨
+  (N=6384 ∧ W=1 ∧ lanes=1 ∧ depth=13)
+
+theorem geometryFacts {N W lanes depth : Nat} (h : geometry5 N W lanes depth) :
+    N = 6384*W ∧ 0 < W ∧ 0 < lanes ∧ N ≤ 65535+1 ∧ ∀ i < N, i/lanes < 2^depth := by
+  rcases h with ⟨rfl,rfl,rfl,rfl⟩|⟨rfl,rfl,rfl,rfl⟩|⟨rfl,rfl,rfl,rfl⟩|⟨rfl,rfl,rfl,rfl⟩ <;> refine ⟨by decide, by decide, by decide, by decide, ?_⟩ <;> intro i hi <;> omega
+
+noncomputable def nearRow (N W : Nat) (norms : List K) (received : K → K → Fin W → K)
+    (x : K) (c : Fin N → K) (r : K) := same (encoded N W norms c r) (received x r)
+
+theorem scalarSeparation (N W lanes : Nat) (code deep : List K)
+    (geometry : geometry5 N W lanes deep.length)
+    (nc : ∀ c ∈ code, c ≠ 0) (depth : code.length = 13) (np : ∀ c ∈ deep, c ≠ 0)
+    (dom : List K) (nd : dom.Nodup) (sz : dom.length = q) (all : ∀ x, x ∈ dom)
+    (cs : K → List (Fin N → K)) (rs : List K) (nr : rs.length = n) (dr : rs.Nodup)
+    (received : K → K → Fin W → K) (distinct : ∀ x, (cs x).Nodup)
+    (near : ∀ x, ∀ c ∈ cs x, a ≤ sumN rs (fun r => bit (nearRow N W code received x c r))) :
+    (∀ x, (cs x).length ≤ L) ∧
+    sumN (tuples dom 6) (fun s => bit (badDraw (List.finRange N)
+      (scalar N deep lanes) dom cs s)) * 2^250 ≤ q^6 := by
+  obtain ⟨size,pos,lp,max,fits⟩ := geometryFacts geometry
+  have pr := scalarPoly N lanes 65535 deep np lp fits max (by decide) dom nd sz
+  have h := uniformSeparation (List.finRange N) _ dom nd sz all cs rs nr dr
+    (nearRow N W code received) distinct near (by
+      intro x u _ v _ ne
+      obtain ⟨p,d,b,zero⟩ := laneWitness N W size pos code nc depth dom nd sz (received x) u v ne
+      exact ⟨p,d,b,fun r _ hu hv => zero r ((eqSame _ _).mp hu) ((eqSame _ _).mp hv)⟩) pr
+  exact ⟨h.1,h.2.1⟩
+#print axioms scalarSeparation
+
+theorem encodedLinear (N W : Nat) (code : List K) (r : K) :
+    LinearMapOn (fun u => encoded N W code u r) := by
+  intro u v s
+  funext l
+  have e : laneVec N W (lin u v s) l = lin (laneVec N W u l) (laneVec N W v l) s := by
+    funext i
+    unfold laneVec lin
+    split <;> grind
+  change dot (laneVec N W (lin u v s) l) _ _ = _
+  rw [e]
+  exact congrFun (dotLinear (List.finRange 6384) (fun _ : Unit => scalar 6384 code 1 r)
+    (laneVec N W u l) (laneVec N W v l) s) ()
+
+/-- Fix all pre-DEEP inputs. Filter the message universe before any
+samples. The bad set is fixed before the responses, polynomial, nonce,
+or adaptive choice of candidate. Every other sample block supports
+the conditional 15-bit estimate uniformly in all such choices. -/
+theorem scalarFold15 (N W lanes : Nat) (code deep : List K)
+    (geometry : geometry5 N W lanes deep.length)
+    (nc : ∀ c ∈ code, c ≠ 0) (depth : code.length = 13) (np : ∀ c ∈ deep, c ≠ 0)
+    (dom : List K) (nd : dom.Nodup) (sz : dom.length = q) (all : ∀ x, x ∈ dom)
+    (messages : List (Fin N → K)) (uniq : messages.Nodup) (full : ∀ u, u ∈ messages)
+    (rs : List K) (nr : rs.length = n) (dr : rs.Nodup)
+    (recv delta : K → Fin W → K) (w d : Fin N → K) (target : K)
+    (j : Nat) (hj : j < 4) :
+    let is := List.finRange N
+    let hit := nearRow N W code (fun x r => lin (recv r) (delta r) x)
+    ∃ bad : List K → Bool, sumN (tuples dom 6) (fun s => bit (bad s)) * 2^250 ≤ q^6 ∧
+    ∀ s ∈ tuples dom 6, bad s = false → ∃ len : s.length = 6,
+    ∀ (responses diff : Fin 6 → K) (constant square : K)
+      (xs : List K) (_ : xs.Nodup) (cand : K → Fin N → K),
+    (∀ z ∈ xs, (fun i => dot (cand z) (samples (scalar N deep lanes) s len i) is) =
+      lin responses diff z) →
+    (∀ z ∈ xs, dot (cand z) (lin w d z) is = roundClaim constant target square z) →
+    (∀ z ∈ xs, a+(j+1)*64 ≤ sumN rs (fun r => bit (hit z (cand z) r))) →
+    (¬ ∃ f : K → Fin N → K,
+      (dot (f 0) (lin w d 0) is + dot (f 1) (lin w d 1) is = target) ∧
+      a+j*64 ≤ sumN rs (fun r => bit (hit 0 (f 0) r && hit 1 (f 1) r))) →
+    xs.length ≤ 7175 ∧ (xs.length+2*L)*q ≤ 2^15*q := by
+  intro is hit
+  let cs := fun x => messages.filter (fun u => decide (a ≤ sumN rs (fun r => bit (hit x u r))))
+  have near : ∀ x, ∀ u ∈ cs x, a ≤ sumN rs (fun r => bit (hit x u r)) :=
+    fun _ _ hu => of_decide_eq_true (List.mem_filter.mp hu).2
+  have sep := scalarSeparation N W lanes code deep geometry nc depth np dom nd sz all cs
+    rs nr dr (fun x r => lin (recv r) (delta r) x) (fun x => uniq.filter _) near
+  refine ⟨badDraw is (scalar N deep lanes) dom cs,sep.2,?_⟩
+  intro s hs good
+  have len := tupleLen _ _ _ hs
+  refine ⟨len,?_⟩
+  intro responses diff constant square xs nodup cand eval sc cross noPrior
+  have ok (z : K) (hz : z ∈ xs) : cand z ∈ cs z := by
+    apply List.mem_filter.mpr
+    exact ⟨full _,decide_eq_true (Nat.le_trans (Nat.le_add_right _ _) (cross z hz))⟩
+  have r := linearFold is rs nr (fun r u => encoded N W code u r) (encodedLinear N W code)
+    recv delta (samples (scalar N deep lanes) s len) responses diff w d constant target
+    square j hj xs nodup cand (fun x u => u ∈ cs x)
+    (separate is _ dom all cs s len good) (fun z hz => ⟨ok z hz,eval z hz⟩) sc cross
+  have k := r.resolve_right noPrior
+  exact ⟨k,fold15 _ k⟩
+#print axioms scalarFold15
+end Fold15
+
+namespace Fold15
+open Lean.Grind Adaptive AgreementLoss
+variable {K A B : Type} [Field K] [IsCharP K 2]
+
+theorem flatSum (xs : List A) (f : A → List B) (g : B → Nat) :
+    sumN (xs.flatMap f) g = sumN xs (fun x => sumN (f x) g) := by
+  induction xs with
+  | nil => rfl
+  | cons x xs ih => simp [sumN] at *; exact ih
+
+def inner : List K → List K → K
+  | u::us, v::vs => u*v + inner us vs
+  | _, _ => 0
+
+noncomputable def cancels (d g : List K) : Bool := by
+  classical
+  exact decide (inner d g = 0)
+
+theorem batchCount (dom : List K) (nd : dom.Nodup) (sz : dom.length = q)
+    (ds : List K) (nz : ∃ a ∈ ds, a ≠ 0) :
+    sumN (tuples dom ds.length) (fun g => bit (cancels ds g)) ≤ q^(ds.length-1) := by
+  classical
+  induction ds with
+  | nil => simp at nz
+  | cons d ds ih =>
+    let f := fun x t => bit (cancels (d::ds) (x::t))
+    have e : sumN (tuples dom (d::ds).length) (fun g => bit (cancels (d::ds) g)) =
+        sumN dom (fun x => sumN (tuples dom ds.length) (f x)) := by
+      rw [List.length_cons,tuples,flatSum]
+      simp [sumN,List.map_map,Function.comp_def,f]
+    rw [e,List.length_cons,Nat.add_sub_cancel]
+    by_cases z : d = 0
+    · subst d
+      obtain ⟨a,ha,hne⟩ := nz
+      have mem : a ∈ ds := (List.mem_cons.mp ha).resolve_left hne
+      have r := ih ⟨a,mem,hne⟩
+      have b := capN dom (fun x => sumN (tuples dom ds.length) (f x))
+        (q^(ds.length-1)) (by
+          intro x _
+          have ident : f x = fun t => bit (cancels ds t) := by
+            funext t
+            unfold f cancels
+            rw [inner,show (0:K)*x + inner ds t = inner ds t by grind]
+          change sumN _ (f x) ≤ _
+          rw [ident]
+          exact r)
+      have pos := List.length_pos_of_mem mem
+      rw [sz,Nat.mul_comm,← Nat.pow_succ,show (ds.length-1).succ=ds.length by omega] at b
+      exact b
+    · rw [swapN]
+      have b := capN (tuples dom ds.length) (fun t => sumN dom (fun x => f x t)) 1
+        (by
+          intro t _
+          apply batchFiber dom nd d (inner ds t) z (fun x => cancels (d::ds) (x::t))
+          intro x _ h
+          have he : inner (d::ds) (x::t) = 0 := of_decide_eq_true h
+          rw [inner] at he
+          grind)
+      simpa [tupleSize,sz] using b
+#print axioms batchCount
+
+/-- For each inconsistent candidate record the seven residuals in
+transcript order. Repetitions across candidates are harmless. -/
+theorem batchAll (dom : List K) (nd : dom.Nodup) (sz : dom.length = q)
+    (ds : List (List K)) (cap : ds.length ≤ L)
+    (bad : ∀ d ∈ ds, d.length = 7 ∧ ∃ x ∈ d, x ≠ 0) :
+    q * sumN (tuples dom 7) (fun g => bit (ds.any (fun d => cancels d g))) ≤ 2^13*q^7 := by
+  have union (gs : List (List K)) :
+      sumN gs (fun g => bit (ds.any (fun d => cancels d g))) ≤
+      sumN ds (fun d => sumN gs (fun g => bit (cancels d g))) := by
+    rw [swapN]
+    induction gs with
+    | nil => exact Nat.le_refl _
+    | cons g gs ih =>
+      apply Nat.add_le_add _ ih
+      change bit (ds.any (fun d => cancels d g)) ≤ sumN ds _
+      clear bad cap ih
+      induction ds with
+      | nil => exact Nat.le_refl _
+      | cons d ds ih =>
+        change _ ≤ bit (cancels d g) + sumN ds _
+        cases e : cancels d g <;> simp [bit,e] at * <;> omega
+  apply batchUnion ds cap _ _ _ (union _)
+  intro d hd
+  obtain ⟨len,nz⟩ := bad d hd
+  have b := batchCount dom nd sz d nz
+  rw [len] at b
+  exact b
+#print axioms batchAll
 end Fold15
