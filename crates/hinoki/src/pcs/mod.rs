@@ -650,22 +650,18 @@ impl BitLinearMap {
             .fold(F::ZERO, |sum, (&byte, table)| sum + table[byte as usize])
     }
 
-    pub(super) fn apply_slice(&self, input: &[F]) -> Vec<F> {
+    pub(super) fn apply_slice(&self, input: &[F], parallel: bool) -> Vec<F> {
+        #[cfg(feature = "multicore")]
         use crate::multicore::prelude::*;
         let mut out = vec![F::ZERO; input.len()];
-        if crate::binary_field::opt_f_enabled() {
-            let lo_tables = &self.tables[..8.min(self.tables.len())];
-            let hi_tables = if self.tables.len() > 8 {
-                &self.tables[8..]
-            } else {
-                &[]
-            };
-            const TILE: usize = 1024;
-            #[cfg(feature = "multicore")]
-            let iter = input.par_chunks(TILE).zip(out.par_chunks_mut(TILE));
-            #[cfg(not(feature = "multicore"))]
-            let iter = input.chunks(TILE).zip(out.chunks_mut(TILE));
-            iter.for_each(|(src, dst)| {
+        let apply_chunk = |src: &[F], dst: &mut [F]| {
+            if crate::binary_field::opt_f_enabled() {
+                let lo_tables = &self.tables[..8.min(self.tables.len())];
+                let hi_tables = if self.tables.len() > 8 {
+                    &self.tables[8..]
+                } else {
+                    &[]
+                };
                 for (&w, o) in src.iter().zip(dst.iter_mut()) {
                     let lo = (w.bits() as u64).to_le_bytes();
                     *o = lo
@@ -682,13 +678,40 @@ impl BitLinearMap {
                             .fold(*o, |s, (&b, t)| s + t[b as usize]);
                     }
                 }
-            });
-            return out;
+                return;
+            }
+            if let Ok(tables) = <&[[F; 256]; 16]>::try_from(self.tables.as_slice()) {
+                for (&w, o) in src.iter().zip(dst.iter_mut()) {
+                    let b = w.to_bytes();
+                    let mut s0 = tables[0][b[0] as usize] + tables[1][b[1] as usize];
+                    let mut s1 = tables[2][b[2] as usize] + tables[3][b[3] as usize];
+                    let mut s2 = tables[4][b[4] as usize] + tables[5][b[5] as usize];
+                    let mut s3 = tables[6][b[6] as usize] + tables[7][b[7] as usize];
+                    s0 += tables[8][b[8] as usize] + tables[9][b[9] as usize];
+                    s1 += tables[10][b[10] as usize] + tables[11][b[11] as usize];
+                    s2 += tables[12][b[12] as usize] + tables[13][b[13] as usize];
+                    s3 += tables[14][b[14] as usize] + tables[15][b[15] as usize];
+                    *o = (s0 + s1) + (s2 + s3);
+                }
+            } else {
+                for (&w, o) in src.iter().zip(dst.iter_mut()) {
+                    *o = self.at(0, &w.to_bytes());
+                }
+            }
+        };
+        const TILE: usize = 2048;
+        if parallel && input.len() >= 2 * TILE && crate::multicore::current_num_threads() > 1 {
+            #[cfg(feature = "multicore")]
+            input
+                .par_chunks(TILE)
+                .zip(out.par_chunks_mut(TILE))
+                .for_each(|(src, dst)| apply_chunk(src, dst));
+            #[cfg(not(feature = "multicore"))]
+            apply_chunk(input, &mut out);
+        } else {
+            apply_chunk(input, &mut out);
         }
-        input
-            .into_par_iter()
-            .map(|word| self.at(0, &word.to_bytes()))
-            .collect()
+        out
     }
 }
 
@@ -705,5 +728,19 @@ mod opening_tests {
         };
         assert_eq!(exchange.challenge(0), Some(Vec::new()));
         assert!(exchange.into_bytes().is_empty());
+    }
+
+    #[test]
+    fn bit_linear_map_apply_slice_matches_pointwise_in_serial_and_parallel() {
+        let coeffs: Vec<_> = (0..128)
+            .map(|i| F::from_bits((i as u128 + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15)))
+            .collect();
+        let map = BitLinearMap::new(&coeffs);
+        let input: Vec<_> = (0..5000)
+            .map(|i| F::from_bits((i as u128 + 7).wrapping_mul(0xbf58_476d_1ce4_e5b9)))
+            .collect();
+        let expected: Vec<_> = input.iter().map(|w| map.at(0, &w.to_bytes())).collect();
+        assert_eq!(map.apply_slice(&input, false), expected);
+        assert_eq!(map.apply_slice(&input, true), expected);
     }
 }

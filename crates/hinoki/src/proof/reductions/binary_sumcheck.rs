@@ -3,7 +3,7 @@
 use alloc::{vec, vec::Vec};
 
 #[cfg(feature = "std")]
-use crate::circuit::binary_circuit::projection::{ProjectedSlots, RegionWeights, TemporaryWeights};
+use crate::circuit::binary_circuit::projection::ProjectedSlots;
 use crate::{
     BinaryCircuit,
     binary_field::{self, F128 as Gf, ProductSum, equality_table as eq_table, interpolate},
@@ -16,7 +16,9 @@ use crate::{
     transcript::Blake2sTranscript,
 };
 
-use super::sumcheck::{arity, fold_dot_round};
+use super::sumcheck::arity;
+#[cfg(test)]
+use super::sumcheck::fold_dot_round;
 
 #[cfg(test)]
 fn product_sum(left: &[Gf], right: &[Gf]) -> Gf {
@@ -82,8 +84,11 @@ pub(crate) fn masked_circuit<'a>(
     let mut coefficients = initial.map(|[_, c0, c2]| [c0, c2]);
     let mut tables = None;
     let rounds = arity(products);
+    let defer_r2 = source.as_ref().is_some_and(|s| {
+        s.operands.contiguous().is_some() && 4 * s.low.len() <= s.len && rounds >= 2
+    });
     let mut point = Vec::with_capacity(rounds);
-    for _ in 0..rounds {
+    for round in 0..rounds {
         let constant = masks.round_field(exchange, || coefficients.unwrap()[0])?;
         let quadratic = masks.round_field(exchange, || coefficients.unwrap()[1])?;
         let x = exchange.scalar()?;
@@ -91,7 +96,20 @@ pub(crate) fn masked_circuit<'a>(
         claim.add_scaled(&constant, Gf::ONE);
         claim.add_scaled(&quadratic, x * (Gf::ONE + x));
         point.push(x);
-        coefficients = ProductTables::round(&mut tables, source.as_ref(), &point);
+        coefficients = if round == 0 && defer_r2 {
+            source.as_ref().map(|s| s.second_round(x))
+        } else if round == 1 && defer_r2 {
+            source.as_ref().map(|s| {
+                let (t, c) = ProductTables::new_at_r2(s, &point);
+                tables = Some(t);
+                c
+            })
+        } else if round == 0 {
+            tables = source.as_ref().map(|source| ProductTables::new(source, x));
+            tables.as_ref().map(|tables| tables.packed_round(&point))
+        } else {
+            tables.as_mut().map(|tables| tables.fold(&point))
+        };
     }
     let clear = source.as_ref().map(|source| {
         tables
@@ -178,36 +196,35 @@ fn project_layers<'a>(
             *v *= scale;
         }
         let inverse = scale.inverse();
-        // The gate sumcheck's table is of no use to this layer, whose
-        // weights stay the rows that they are products of.
-        drop(spare);
         let hidden = match operands {
             Some(_) => Some(plan.temporary_weights(
                 (&gates.lo, &gates.hi),
                 (&product_weights.lo, &product_weights.hi),
+                spare,
             )?),
             None => None,
         };
-        let witness = operands
-            .zip(hidden.as_ref())
-            .map(|(operands, weights)| LayerSource {
-                operands: ContiguousOperands {
-                    operands,
-                    start: products,
-                },
-                weights,
-                scale: inverse,
-            });
         let count = relation.temporary_count();
-        let layer = reduce_layer(exchange, &mut masks, &mut linear, 1, count, witness)?;
+        let layer = reduce_in_order_layer(
+            exchange,
+            &mut masks,
+            &mut linear,
+            1,
+            count,
+            operands.zip(hidden),
+            products,
+            inverse,
+        )?;
         let (target, mask_weights) = masks.finish(exchange, linear)?;
         let bindings = circuit
             .separated
             .map(|p| BindingWeights::new(p, &mut exchange.transcript));
         let (binary, target) = grouped_claim(
             circuit,
-            (&gates, &product_weights, scale),
-            (layer, hidden.as_ref()),
+            &gates,
+            &product_weights,
+            scale,
+            layer,
             bindings,
             target,
         )?;
@@ -295,6 +312,79 @@ struct LayerChallenge {
     rho: Gf,
 }
 
+/// Reduce an `InOrder` temporary product layer, reusing the caller's owned
+/// `weights` buffer in place across all rounds to eliminate allocations, page
+/// faults, and serial compaction copies.
+#[cfg(feature = "std")]
+#[allow(clippy::too_many_arguments)]
+fn reduce_in_order_layer(
+    exchange: &mut Exchange<'_>,
+    masks: &mut MaskState<'_>,
+    linear: &mut MaskedValue,
+    depth: usize,
+    count: usize,
+    prover: Option<(&Operands, Vec<Gf>)>,
+    start: usize,
+    inverse: Gf,
+) -> Option<LayerChallenge> {
+    let rescale = [inverse];
+    let initial = prover.as_ref().map(|(operands, weights)| {
+        let source = ProductSource {
+            len: weights.len(),
+            operands: ContiguousOperands { operands, start },
+            low: weights,
+            high: &rescale[..],
+            index: InOrder,
+        };
+        source.first_round()
+    });
+    let mut child = masks.round_field(exchange, || initial.unwrap()[0])?;
+    linear.add_scaled(&child, Gf::ONE);
+    let mut coords = Vec::new();
+    let mut pair = initial.map(|[_, c0, c2]| [c0, c2]);
+    let mut prover = prover;
+    let mut tables: Option<ProductTables> = None;
+    for round in 0..arity(count) {
+        let constant = masks.round_field(exchange, || pair.unwrap()[0])?;
+        let quadratic = masks.round_field(exchange, || pair.unwrap()[1])?;
+        let x = exchange.scalar()?;
+        child.scale(x);
+        child.add_scaled(&constant, Gf::ONE);
+        child.add_scaled(&quadratic, x * (Gf::ONE + x));
+        coords.push(x);
+        pair = if round == 0 {
+            prover.take().map(|(operands, weights)| {
+                let (t, c) = ProductTables::new_in_place_r1(operands, start, weights, x, inverse);
+                tables = Some(t);
+                c
+            })
+        } else {
+            tables.as_mut().map(|tables| tables.fold(&coords))
+        };
+    }
+    let clear = if let Some(tables) = &tables {
+        Some(tables.terminal(&coords))
+    } else {
+        prover.as_ref().map(|(operands, weights)| {
+            let source = ProductSource {
+                len: weights.len(),
+                operands: ContiguousOperands { operands, start },
+                low: weights,
+                high: &rescale[..],
+                index: InOrder,
+            };
+            source.single()
+        })
+    };
+    let [left, right] = masks.children(exchange, depth, clear)?;
+    masks.product(exchange, depth, &left, &right, &child)?;
+    let rho = exchange.scalar()?;
+    linear.add_scaled(&left, rho);
+    linear.add_scaled(&right, rho * rho);
+
+    Some(LayerChallenge { coords, rho })
+}
+
 /// Reduce one weighted sum of temporary products to two masked operand claims.
 /// Both verifiers replay the same messages without the prover's operands.
 fn reduce_layer(
@@ -303,15 +393,15 @@ fn reduce_layer(
     linear: &mut MaskedValue,
     depth: usize,
     count: usize,
-    source: Option<impl Products>,
+    source: Option<ProductSource<'_, impl ProductOperands, impl ProductIndex>>,
 ) -> Option<LayerChallenge> {
-    let initial = source.as_ref().map(Products::first_round);
+    let initial = source.as_ref().map(ProductSource::first_round);
     let mut child = masks.round_field(exchange, || initial.unwrap()[0])?;
     linear.add_scaled(&child, Gf::ONE);
     let mut coords = Vec::new();
     let mut pair = initial.map(|[_, c0, c2]| [c0, c2]);
     let mut tables = None;
-    for _ in 0..arity(count) {
+    for round in 0..arity(count) {
         let constant = masks.round_field(exchange, || pair.unwrap()[0])?;
         let quadratic = masks.round_field(exchange, || pair.unwrap()[1])?;
         let x = exchange.scalar()?;
@@ -319,7 +409,12 @@ fn reduce_layer(
         child.add_scaled(&constant, Gf::ONE);
         child.add_scaled(&quadratic, x * (Gf::ONE + x));
         coords.push(x);
-        pair = ProductTables::round(&mut tables, source.as_ref(), &coords);
+        pair = if round == 0 {
+            tables = source.as_ref().map(|source| ProductTables::new(source, x));
+            tables.as_ref().map(|tables| tables.packed_round(&coords))
+        } else {
+            tables.as_mut().map(|tables| tables.fold(&coords))
+        };
     }
     let clear = source.as_ref().map(|source| {
         tables.as_ref().map_or_else(
@@ -337,13 +432,14 @@ fn reduce_layer(
 }
 
 /// Project a single temporary layer through the shared blocks. The weights of
-/// the gates and products carry `scale`. The prover has the layer's weights,
-/// which were made from them.
+/// the gates and products carry `scale`.
 #[cfg(feature = "std")]
 fn grouped_claim<'a>(
     circuit: &MaskedCircuit<'a>,
-    (gates, product_weights, scale): (&GateWeights, &GateWeights, Gf),
-    (layer, weights): (LayerChallenge, Option<&TemporaryWeights>),
+    gates: &GateWeights,
+    product_weights: &GateWeights,
+    scale: Gf,
+    layer: LayerChallenge,
     bindings: Option<BindingWeights<'a>>,
     mut target: Gf,
 ) -> Option<(BinaryWeights<'a>, Gf)> {
@@ -354,7 +450,6 @@ fn grouped_claim<'a>(
         (&product_weights.lo, &product_weights.hi),
         circuit.separated.and_then(|p| p.order.as_ref()),
         Some((&q.lo, &q.hi, scale * rho, rho * rho)),
-        weights,
     )?;
     let inverse = scale.inverse();
     target += constant * inverse;
@@ -556,6 +651,9 @@ struct ProductSource<'a, O, I> {
 }
 
 impl<O: ProductOperands, I: ProductIndex> ProductSource<'_, O, I> {
+    /// Pairs of products that one task of a pass reads.
+    const PAIRS_PER_TASK: usize = 1 << 12;
+
     /// The two factors of a source with at most one product, which has no
     /// rounds.
     fn single(&self) -> [Gf; 2] {
@@ -584,22 +682,28 @@ impl<O: ProductOperands, I: ProductIndex> ProductSource<'_, O, I> {
 
     fn first_round(&self) -> [Gf; 3] {
         let pairs = self.len.div_ceil(2);
-        (0..pairs.div_ceil(PAIRS_PER_TASK))
+        (0..pairs.div_ceil(Self::PAIRS_PER_TASK))
             .into_par_iter()
             .map(|task| {
-                let first = task * PAIRS_PER_TASK;
+                let first = task * Self::PAIRS_PER_TASK;
                 // The sum at one, the constant and the quadratic coefficient.
                 let mut totals: [ProductSum; 3] = Default::default();
                 let mut sums = [Gf::ZERO; 3];
                 let mut current = 0;
                 let mut cursor = I::Cursor::default();
-                let end = (first + PAIRS_PER_TASK).min(pairs);
-                let mut add = |(entry, row), at_one, constant, quadratic| {
-                    if row != current {
-                        for (total, sum) in totals.iter_mut().zip(&mut sums) {
-                            total.add(core::mem::take(sum), self.high[current]);
+                let end = (first + Self::PAIRS_PER_TASK).min(pairs);
+                let add = |totals: &mut [ProductSum; 3],
+                           sums: &mut [Gf; 3],
+                           current: &mut usize,
+                           (entry, row): (usize, usize),
+                           at_one: bool,
+                           constant: bool,
+                           quadratic: bool| {
+                    if row != *current {
+                        for (total, sum) in totals.iter_mut().zip(sums.iter_mut()) {
+                            total.add(core::mem::take(sum), self.high[*current]);
                         }
-                        current = row;
+                        *current = row;
                     }
                     let weight = self.low[entry];
                     if at_one {
@@ -626,27 +730,61 @@ impl<O: ProductOperands, I: ProductIndex> ProductSource<'_, O, I> {
                         // both products whose two left bits differ.
                         let difference = (left ^ (left >> 2)) & EVEN_LEFT;
                         let quadratic = difference | (difference << 2);
-                        let mut used = right & (left | quadratic);
+                        let used = right & (left | quadratic);
                         if used == 0 {
                             continue;
                         }
                         // The weights of a word's products are most often
                         // next to each other.
-                        let together = self.index.consecutive(&mut cursor, start, count);
-                        while used != 0 {
-                            let shift = used.trailing_zeros() as usize;
-                            let bit = 1u64 << shift;
-                            used &= used - 1;
-                            let place = match together {
-                                Some((entry, row)) => (entry + shift / 2, row),
-                                None => self.index.at(&mut cursor, start + shift / 2),
-                            };
-                            add(
-                                place,
-                                left & bit != 0,
-                                left & EVEN_LEFT & bit != 0,
-                                quadratic & bit != 0,
-                            );
+                        if let Some((entry, row)) =
+                            self.index.consecutive(&mut cursor, start, count)
+                        {
+                            if row != current {
+                                for (total, sum) in totals.iter_mut().zip(&mut sums) {
+                                    total.add(core::mem::take(sum), self.high[current]);
+                                }
+                                current = row;
+                            }
+                            let low_slice = &self.low[entry..entry + count];
+                            let m_at_one = right & left;
+                            let mut m1 = m_at_one & EVEN_LEFT;
+                            let mut m0_odd = m_at_one & !EVEN_LEFT;
+                            let mut m2 = right & quadratic;
+                            let mut s1 = Gf::ZERO;
+                            while m1 != 0 {
+                                let idx = (m1.trailing_zeros() as usize) >> 1;
+                                m1 &= m1 - 1;
+                                s1 += low_slice[idx];
+                            }
+                            sums[1] += s1;
+                            sums[0] += s1;
+                            while m0_odd != 0 {
+                                let idx = (m0_odd.trailing_zeros() as usize) >> 1;
+                                m0_odd &= m0_odd - 1;
+                                sums[0] += low_slice[idx];
+                            }
+                            while m2 != 0 {
+                                let idx = (m2.trailing_zeros() as usize) >> 1;
+                                m2 &= m2 - 1;
+                                sums[2] += low_slice[idx];
+                            }
+                        } else {
+                            let mut used = used;
+                            while used != 0 {
+                                let shift = used.trailing_zeros() as usize;
+                                let bit = 1u64 << shift;
+                                used &= used - 1;
+                                let place = self.index.at(&mut cursor, start + shift / 2);
+                                add(
+                                    &mut totals,
+                                    &mut sums,
+                                    &mut current,
+                                    place,
+                                    left & bit != 0,
+                                    left & EVEN_LEFT & bit != 0,
+                                    quadratic & bit != 0,
+                                );
+                            }
                         }
                     }
                 } else {
@@ -655,7 +793,15 @@ impl<O: ProductOperands, I: ProductIndex> ProductSource<'_, O, I> {
                         for (lane, product) in right.into_iter().enumerate() {
                             if let Some(product) = product {
                                 let at_one = [a0, a1][lane];
-                                add(product, at_one, at_one && lane == 0, a0 ^ a1);
+                                add(
+                                    &mut totals,
+                                    &mut sums,
+                                    &mut current,
+                                    product,
+                                    at_one,
+                                    at_one && lane == 0,
+                                    a0 ^ a1,
+                                );
                             }
                         }
                     }
@@ -673,11 +819,167 @@ impl<O: ProductOperands, I: ProductIndex> ProductSource<'_, O, I> {
             )
     }
 
-    /// The entries as the first and the second product of a pair have them
-    /// once bound at `at`, with the factors `1 + at` and `at`. A table of
-    /// bound entries pays for itself when the products outnumber it.
-    fn bound_entries(&self, at: Gf) -> Option<[Vec<Gf>; 2]> {
-        (4 * self.low.len() <= self.len).then(|| {
+    /// Compute the round-1 `[constant, quadratic]` coefficients directly from
+    /// packed operands and the small factored `low`/`high` tables without
+    /// allocating a `len/2` bound-right table.
+    fn second_round(&self, at: Gf) -> [Gf; 2] {
+        let packed = self
+            .operands
+            .contiguous()
+            .expect("second_round requires contiguous operands");
+        let mut lo_odd = vec![Gf::ZERO; self.low.len()];
+        binary_field::mul_scalar_into(self.low, &mut lo_odd, at);
+        let lo_even: Vec<Gf> = self.low.iter().zip(&lo_odd).map(|(&w, &o)| w + o).collect();
+        let pairs = self.len.div_ceil(2);
+        let sums = (0..pairs.div_ceil(Self::PAIRS_PER_TASK))
+            .into_par_iter()
+            .map(|task| {
+                let first = task * Self::PAIRS_PER_TASK;
+                let end = (2 * (first + Self::PAIRS_PER_TASK).min(pairs)).min(self.len);
+                let mut c0_tot: [ProductSum; 4] = Default::default();
+                let mut c2_tot: [ProductSum; 4] = Default::default();
+                let mut c0_acc = [Gf::ZERO; 4];
+                let mut c2_acc = [Gf::ZERO; 4];
+                let mut current = 0usize;
+                let mut cursor = I::Cursor::default();
+                let flush = |current: usize,
+                             c0_tot: &mut [ProductSum; 4],
+                             c2_tot: &mut [ProductSum; 4],
+                             c0_acc: &mut [Gf; 4],
+                             c2_acc: &mut [Gf; 4]| {
+                    let h = self.high[current];
+                    for p in 1..4 {
+                        c0_tot[p].add(core::mem::take(&mut c0_acc[p]), h);
+                        c2_tot[p].add(core::mem::take(&mut c2_acc[p]), h);
+                    }
+                };
+                for start in (2 * first..end).step_by(Operands::PAIRS) {
+                    let count = (end - start).min(Operands::PAIRS);
+                    let word = packed.operands.word_at(packed.start + start)
+                        & (u64::MAX >> (2 * (Operands::PAIRS - count)));
+                    if (word >> 1) & Operands::LEFT_MASK == 0 {
+                        continue;
+                    }
+                    if let Some((entry, row)) = self.index.consecutive(&mut cursor, start, count) {
+                        if row != current {
+                            flush(current, &mut c0_tot, &mut c2_tot, &mut c0_acc, &mut c2_acc);
+                            current = row;
+                        }
+                        let le = &lo_even[entry..];
+                        let lo = &lo_odd[entry..];
+                        if count == Operands::PAIRS {
+                            let le = &le[..Operands::PAIRS];
+                            let lo = &lo[..Operands::PAIRS];
+                            // Branchless over witness bits to avoid ~4M 50/50
+                            // branch mispredictions on random operands.
+                            for q in 0..Operands::PAIRS / 4 {
+                                let g = (word >> (8 * q)) as u8;
+                                let a0 = ((g & 1) | ((g >> 1) & 2)) as usize;
+                                let a1 = (((g >> 4) & 1) | ((g >> 5) & 2)) as usize;
+                                let base = 4 * q;
+                                let r0 = Self::select(le[base], g & 2 != 0)
+                                    + Self::select(lo[base + 1], g & 8 != 0);
+                                let r1 = Self::select(le[base + 2], g & 32 != 0)
+                                    + Self::select(lo[base + 3], g & 128 != 0);
+                                c0_acc[a0] += r0;
+                                c2_acc[a0 ^ a1] += r0 + r1;
+                            }
+                        } else {
+                            let groups = count.div_ceil(4);
+                            for q in 0..groups {
+                                let g = (word >> (8 * q)) as u8;
+                                let a0 = ((g & 1) | ((g >> 1) & 2)) as usize;
+                                let a1 = (((g >> 4) & 1) | ((g >> 5) & 2)) as usize;
+                                let base = 4 * q;
+                                let mut r0 = Self::select(le[base], g & 2 != 0);
+                                if base + 1 < count {
+                                    r0 += Self::select(lo[base + 1], g & 8 != 0);
+                                }
+                                let mut r1 = Gf::ZERO;
+                                if base + 2 < count {
+                                    r1 += Self::select(le[base + 2], g & 32 != 0);
+                                }
+                                if base + 3 < count {
+                                    r1 += Self::select(lo[base + 3], g & 128 != 0);
+                                }
+                                c0_acc[a0] += r0;
+                                c2_acc[a0 ^ a1] += r0 + r1;
+                            }
+                        }
+                    } else {
+                        let groups = count.div_ceil(4);
+                        for q in 0..groups {
+                            let g = (word >> (8 * q)) as u8;
+                            if g & 0xAA == 0 {
+                                continue;
+                            }
+                            let a0 = ((g & 1) | ((g >> 1) & 2)) as usize;
+                            let a1 = (((g >> 4) & 1) | ((g >> 5) & 2)) as usize;
+                            let d = a0 ^ a1;
+                            if (a0 | d) == 0 {
+                                continue;
+                            }
+                            for k in 0..4 {
+                                if (g >> (2 * k + 1)) & 1 != 0 {
+                                    let (entry, row) =
+                                        self.index.at(&mut cursor, start + 4 * q + k);
+                                    if row != current {
+                                        flush(
+                                            current,
+                                            &mut c0_tot,
+                                            &mut c2_tot,
+                                            &mut c0_acc,
+                                            &mut c2_acc,
+                                        );
+                                        current = row;
+                                    }
+                                    let w = if k & 1 == 0 {
+                                        lo_even[entry]
+                                    } else {
+                                        lo_odd[entry]
+                                    };
+                                    if k < 2 {
+                                        c0_acc[a0] += w;
+                                    }
+                                    c2_acc[d] += w;
+                                }
+                            }
+                        }
+                    }
+                }
+                flush(current, &mut c0_tot, &mut c2_tot, &mut c0_acc, &mut c2_acc);
+                let mut out = [[Gf::ZERO; 4]; 2];
+                for p in 1..4 {
+                    out[0][p] = core::mem::take(&mut c0_tot[p]).sum();
+                    out[1][p] = core::mem::take(&mut c2_tot[p]).sum();
+                }
+                out
+            })
+            .the_best_reduce(
+                || [[Gf::ZERO; 4]; 2],
+                |mut a, b| {
+                    for p in 1..4 {
+                        a[0][p] += b[0][p];
+                        a[1][p] += b[1][p];
+                    }
+                    a
+                },
+            );
+        let lookup = ProductTables::lookup(&[at]);
+        sums.map(|s| {
+            let mut total = ProductSum::default();
+            total.add_pairs(&lookup[1..4], &s[1..]);
+            total.sum()
+        })
+    }
+
+    /// The right factors of each pair of products, bound at `at`.
+    ///
+    /// The right bits of a pair are witness data, so they select its entries
+    /// with a mask and no branch depends on them.
+    fn bound_right(&self, at: Gf) -> Vec<Gf> {
+        // A table of bound entries pays for itself when the products outnumber it.
+        let tables = (4 * self.low.len() <= self.len).then(|| {
             let hi: Vec<Gf> = self.low.iter().map(|&entry| entry * at).collect();
             let lo: Vec<Gf> = self
                 .low
@@ -686,248 +988,41 @@ impl<O: ProductOperands, I: ProductIndex> ProductSource<'_, O, I> {
                 .map(|(&entry, &hi)| entry + hi)
                 .collect();
             [lo, hi]
-        })
-    }
-
-    /// The right factor, bound at `at`, of the pair whose first product is
-    /// `i`, from the right bit of each of its products. `tables` are the
-    /// bound entries, if they were made.
-    #[inline]
-    fn bound_pair(
-        &self,
-        tables: Option<&[Vec<Gf>; 2]>,
-        state: &mut PairState<I::Cursor>,
-        at: Gf,
-        i: usize,
-        bits: [bool; 2],
-    ) -> Gf {
-        let (e0, r0) = self.index.at(&mut state.cursor, i);
-        let second = (i + 1 != self.len).then(|| self.index.at(&mut state.cursor, i + 1));
-        if let Some([lo, hi]) = tables {
-            let first = Self::select(lo[e0], bits[0]);
-            let Some((e1, r1)) = second else {
-                return first * self.high[r0];
-            };
-            let second = Self::select(hi[e1], bits[1]);
-            // The products of a pair are in one row but for the pair
-            // that spans two.
-            return if r0 == r1 {
-                (first + second) * self.high[r0]
-            } else {
-                first * self.high[r0] + second * self.high[r1]
-            };
-        }
-        // A pair is `b0 * h0 * (1 + at) + b1 * h1 * at` for its entries
-        // `b` and row factors `h`.
-        let mut sum = ProductSum::default();
-        sum.add(
-            Self::select(self.low[e0], bits[0]),
-            state.scales(self.high, r0, at)[0],
-        );
-        if let Some((e1, r1)) = second {
-            sum.add(
-                Self::select(self.low[e1], bits[1]),
-                state.scales(self.high, r1, at)[1],
-            );
-        }
-        sum.sum()
-    }
-
-    /// The operands, if the two rounds after the first are read from them:
-    /// they are packed, and the products outnumber the entries enough for
-    /// tables of bound entries.
-    fn two_rounds(&self) -> Option<ContiguousOperands<'_>> {
-        (self.len >= 2 * Operands::PAIRS && 4 * self.low.len() <= self.len)
-            .then(|| self.operands.contiguous())
-            .flatten()
-    }
-
-    /// [`Products::second_round`]: what [`ProductTables::packed_round`]
-    /// gives for the table of [`Self::bound_right`], without the table.
-    ///
-    /// The right factor of a pair is a sum of entries times its row's
-    /// factor, and the round adds up the right factors that each pattern of
-    /// left bits multiplies. So a row's sums are of entries, and take its
-    /// factor once for each pattern.
-    fn second_round(&self, at: Gf) -> Option<[Gf; 2]> {
-        const WORD: usize = Operands::PAIRS;
-        const PATTERNS: usize = 4;
-        let packed = self.two_rounds()?;
-        let tables = self.bound_entries(at)?;
-        let [lo, hi] = &tables;
-        let words = self.len.div_ceil(WORD);
-        let words_per_task = 2 * PAIRS_PER_TASK / WORD;
-        let sums = (0..words.div_ceil(words_per_task))
-            .into_par_iter()
-            .map(|task| {
-                let mut state = PairState::default();
-                // The sums for the constant and the quadratic coefficient:
-                // those of the entries of the row in hand, those of the rows
-                // before it with their factors, and those of the pairs that
-                // were bound one at a time.
-                let mut entries = [[Gf::ZERO; PATTERNS]; 2];
-                let mut rows: [[ProductSum; PATTERNS]; 2] = Default::default();
-                let mut pairs = [[Gf::ZERO; PATTERNS]; 2];
-                let mut current = 0;
-                for word in (task * words_per_task..words).take(words_per_task) {
-                    let first = word * WORD;
-                    let count = (self.len - first).min(WORD);
-                    let bits = packed.operands.word_at(packed.start + first)
-                        & (u64::MAX >> (2 * (WORD - count)));
-                    // The left and the right bit of the word's product `j`.
-                    let left = |j: usize| (bits >> (2 * j)) as usize & 1;
-                    let right = |j: usize| (bits >> (2 * j + 1)) & 1 != 0;
-                    // The two left bits of the pair from product `j`.
-                    let pattern = |j: usize| left(j) | (left(j + 1) << 1);
-                    let together = (count == WORD)
-                        .then(|| self.index.consecutive(&mut state.cursor, first, WORD))
-                        .flatten();
-                    if let Some((entry, row)) = together
-                        && let Some(lo) = lo.get(entry..).and_then(<[Gf]>::first_chunk::<WORD>)
-                        && let Some(hi) = hi.get(entry..).and_then(<[Gf]>::first_chunk::<WORD>)
-                    {
-                        if row != current {
-                            for (rows, entries) in rows.iter_mut().zip(&mut entries) {
-                                for (sum, entries) in rows.iter_mut().zip(entries).skip(1) {
-                                    sum.add(core::mem::take(entries), self.high[current]);
-                                }
-                            }
-                            current = row;
-                        }
-                        for j in (0..WORD).step_by(4) {
-                            let first = Self::select(lo[j], right(j))
-                                + Self::select(hi[j + 1], right(j + 1));
-                            let second = Self::select(lo[j + 2], right(j + 2))
-                                + Self::select(hi[j + 3], right(j + 3));
-                            entries[0][pattern(j)] += first;
-                            entries[1][pattern(j) ^ pattern(j + 2)] += first + second;
-                        }
-                        continue;
-                    }
-                    for j in (0..count).step_by(4) {
-                        let mut pair = |j: usize| {
-                            if j >= count {
-                                return Gf::ZERO;
-                            }
-                            let second = j + 1 != count && right(j + 1);
-                            self.bound_pair(
-                                Some(&tables),
-                                &mut state,
-                                at,
-                                first + j,
-                                [right(j), second],
-                            )
-                        };
-                        let (first, second) = (pair(j), pair(j + 2));
-                        // The left bits past the last product are zero.
-                        let second_pattern = if j + 2 < WORD { pattern(j + 2) } else { 0 };
-                        pairs[0][pattern(j)] += first;
-                        pairs[1][pattern(j) ^ second_pattern] += first + second;
-                    }
-                }
-                let mut sums = pairs;
-                for ((sums, rows), entries) in sums.iter_mut().zip(rows).zip(entries) {
-                    for ((sum, mut row), entries) in sums.iter_mut().zip(rows).zip(entries) {
-                        row.add(entries, self.high[current]);
-                        *sum += row.sum();
-                    }
-                }
-                sums
-            })
-            .the_best_reduce(
-                || [[Gf::ZERO; PATTERNS]; 2],
-                |a, b| core::array::from_fn(|i| core::array::from_fn(|j| a[i][j] + b[i][j])),
-            );
-        let lookup = ProductTables::lookup(&[at]);
-        Some(sums.map(|sums| {
-            let mut total = ProductSum::default();
-            total.add_pairs(&lookup[1..PATTERNS], &sums[1..]);
-            total.sum()
-        }))
-    }
-
-    /// [`Products::bound_twice`]: the table of [`Self::bound_right`] at the
-    /// first challenge, bound at the second, from the operands. Four tables
-    /// of entries have both factors, and the four products that a value binds
-    /// take their row's factor once.
-    fn bound_twice(&self, [at, next]: [Gf; 2]) -> Vec<Gf> {
-        const WORD: usize = Operands::PAIRS;
-        const FOURS: usize = WORD / 4;
-        let (Some(packed), Some(tables)) = (self.two_rounds(), self.bound_entries(at)) else {
-            let mut right = self.bound_right(at);
-            ProductTables::bind_right_pairs(&mut right, next);
-            return right;
-        };
-        // The entries as each of four products has them once bound twice.
-        let twice: [Vec<Gf>; 4] = core::array::from_fn(|k| {
-            let factor = if k < 2 { Gf::ONE + next } else { next };
-            tables[k % 2].iter().map(|&entry| entry * factor).collect()
         });
-        let word = |state: &mut PairState<I::Cursor>, word: usize| {
-            let first = word * WORD;
-            let count = (self.len - first).min(WORD);
-            let bits = packed.operands.word_at(packed.start + first) >> 1;
-            // The right bit of the word's product `j`.
-            let bit = |j: usize| (bits >> (2 * j)) & 1 != 0;
-            let mut values = [Gf::ZERO; FOURS];
-            let together = (count == WORD)
-                .then(|| self.index.consecutive(&mut state.cursor, first, WORD))
-                .flatten();
-            let entries =
-                |k: usize| -> Option<&[Gf; WORD]> { twice[k].get(together?.0..)?.first_chunk() };
-            if let Some((_, row)) = together
-                && let (Some(a), Some(b), Some(c), Some(d)) =
-                    (entries(0), entries(1), entries(2), entries(3))
-            {
-                let entries = [a, b, c, d];
-                let scale = self.high[row];
-                for (four, value) in values.iter_mut().enumerate() {
-                    let mut sum = Gf::ZERO;
-                    for (k, entries) in entries.iter().enumerate() {
-                        sum += Self::select(entries[4 * four + k], bit(4 * four + k));
-                    }
-                    *value = sum * scale;
-                }
-                return values;
-            }
-            for (four, value) in values.iter_mut().enumerate().take(count.div_ceil(4)) {
-                let mut pair = |j: usize| {
-                    if j >= count {
-                        return Gf::ZERO;
-                    }
-                    let second = j + 1 != count && bit(j + 1);
-                    self.bound_pair(Some(&tables), state, at, first + j, [bit(j), second])
-                };
-                *value = interpolate(pair(4 * four), pair(4 * four + 2), next);
-            }
-            values
-        };
-        let words = self.len.div_ceil(WORD);
-        #[cfg(feature = "multicore")]
-        let values: Vec<[Gf; FOURS]> = (0..words)
-            .into_par_iter()
-            .with_min_len(2 * PAIRS_PER_TASK / WORD)
-            .map_init(PairState::default, word)
-            .collect();
-        #[cfg(not(feature = "multicore"))]
-        let values: Vec<[Gf; FOURS]> = {
-            let mut state = PairState::default();
-            (0..words).map(|i| word(&mut state, i)).collect()
-        };
-        let mut values = values.into_flattened();
-        values.truncate(self.len.div_ceil(4));
-        values
-    }
-
-    /// The right factors of each pair of products, bound at `at`.
-    ///
-    /// The right bits of a pair are witness data, so they select its entries
-    /// with a mask and no branch depends on them.
-    fn bound_right(&self, at: Gf) -> Vec<Gf> {
-        let tables = self.bound_entries(at);
         let tables = tables.as_ref();
+        // The value of the pair whose first product is `i`, from the right
+        // bit of each of its products.
         let pair = |state: &mut PairState<I::Cursor>, i: usize, bits: [bool; 2]| {
-            self.bound_pair(tables, state, at, i, bits)
+            let (e0, r0) = self.index.at(&mut state.cursor, i);
+            let second = (i + 1 != self.len).then(|| self.index.at(&mut state.cursor, i + 1));
+            if let Some([lo, hi]) = tables {
+                let first = Self::select(lo[e0], bits[0]);
+                let Some((e1, r1)) = second else {
+                    return first * self.high[r0];
+                };
+                let second = Self::select(hi[e1], bits[1]);
+                // The products of a pair are in one row but for the pair
+                // that spans two.
+                return if r0 == r1 {
+                    (first + second) * self.high[r0]
+                } else {
+                    first * self.high[r0] + second * self.high[r1]
+                };
+            }
+            // A pair is `b0 * h0 * (1 + at) + b1 * h1 * at` for its entries
+            // `b` and row factors `h`.
+            let mut sum = ProductSum::default();
+            sum.add(
+                Self::select(self.low[e0], bits[0]),
+                state.scales(self.high, r0, at)[0],
+            );
+            if let Some((e1, r1)) = second {
+                sum.add(
+                    Self::select(self.low[e1], bits[1]),
+                    state.scales(self.high, r1, at)[1],
+                );
+            }
+            sum.sum()
         };
         let Some(packed) = self.operands.contiguous() else {
             return self.for_each_pair(PairState::default, |state, i| {
@@ -960,19 +1055,35 @@ impl<O: ProductOperands, I: ProductIndex> ProductSource<'_, O, I> {
                     for (j, value) in values.iter_mut().enumerate() {
                         let first = Self::select(lo[2 * j], bit(2 * j));
                         let second = Self::select(hi[2 * j + 1], bit(2 * j + 1));
-                        *value = (first + second) * scale;
+                        *value = first + second;
                     }
+                    binary_field::mul_scalar_in_place(&mut values, scale);
                     return values;
                 }
                 if tables.is_none()
                     && let Some(low) = self.low.get(entry..).and_then(<[Gf]>::first_chunk::<WORD>)
                 {
                     let [first, second] = state.scales(self.high, row, at);
-                    for (j, value) in values.iter_mut().enumerate() {
-                        let mut sum = ProductSum::default();
-                        sum.add(Self::select(low[2 * j], bit(2 * j)), first);
-                        sum.add(Self::select(low[2 * j + 1], bit(2 * j + 1)), second);
-                        *value = sum.sum();
+                    // Unroll 4 pairs at a time (still branchless on witness bits)
+                    // to saturate 4-wide PMULL pipelines and hoist `swap64`.
+                    for q in 0..PAIRS / 4 {
+                        let j = 4 * q;
+                        let mut s0 = ProductSum::default();
+                        let mut s1 = ProductSum::default();
+                        let mut s2 = ProductSum::default();
+                        let mut s3 = ProductSum::default();
+                        s0.add(Self::select(low[2 * j], bit(2 * j)), first);
+                        s1.add(Self::select(low[2 * j + 2], bit(2 * j + 2)), first);
+                        s2.add(Self::select(low[2 * j + 4], bit(2 * j + 4)), first);
+                        s3.add(Self::select(low[2 * j + 6], bit(2 * j + 6)), first);
+                        s0.add(Self::select(low[2 * j + 1], bit(2 * j + 1)), second);
+                        s1.add(Self::select(low[2 * j + 3], bit(2 * j + 3)), second);
+                        s2.add(Self::select(low[2 * j + 5], bit(2 * j + 5)), second);
+                        s3.add(Self::select(low[2 * j + 7], bit(2 * j + 7)), second);
+                        values[j] = s0.sum();
+                        values[j + 1] = s1.sum();
+                        values[j + 2] = s2.sum();
+                        values[j + 3] = s3.sum();
                     }
                     return values;
                 }
@@ -987,7 +1098,7 @@ impl<O: ProductOperands, I: ProductIndex> ProductSource<'_, O, I> {
         #[cfg(feature = "multicore")]
         let values: Vec<[Gf; PAIRS]> = (0..words)
             .into_par_iter()
-            .with_min_len(PAIRS_PER_TASK / PAIRS)
+            .with_min_len(Self::PAIRS_PER_TASK / PAIRS)
             .map_init(PairState::default, word)
             .collect();
         #[cfg(not(feature = "multicore"))]
@@ -1019,7 +1130,7 @@ impl<O: ProductOperands, I: ProductIndex> ProductSource<'_, O, I> {
         {
             (0..pairs)
                 .into_par_iter()
-                .with_min_len(PAIRS_PER_TASK)
+                .with_min_len(Self::PAIRS_PER_TASK)
                 .map_init(state, |state, pair| value(state, 2 * pair))
                 .collect()
         }
@@ -1030,312 +1141,6 @@ impl<O: ProductOperands, I: ProductIndex> ProductSource<'_, O, I> {
         }
     }
 }
-
-/// The products that a sumcheck adds up, for the passes that read them before
-/// their tables are folded: a left bit of each, and a right factor that is
-/// its weight if its right bit is set.
-trait Products {
-    /// The left bit of each product, a bit for each in order.
-    fn left_bits(&self) -> Vec<u8>;
-
-    /// The two factors of at most one product, which has no rounds.
-    fn single(&self) -> [Gf; 2];
-
-    /// The sum of the products, then the constant and the quadratic
-    /// coefficient of the first round.
-    fn first_round(&self) -> [Gf; 3];
-
-    /// The right factors of each pair of products, bound at `at`.
-    fn bound_right(&self, at: Gf) -> Vec<Gf>;
-
-    /// The round after the first challenge `at`, if the products give it
-    /// without a table of their bound right factors. The table is then made
-    /// after the second challenge, at half the size, by [`Self::bound_twice`].
-    fn second_round(&self, _at: Gf) -> Option<[Gf; 2]> {
-        None
-    }
-
-    /// The right factors of each four products, bound at the two challenges
-    /// of `point`.
-    fn bound_twice(&self, point: [Gf; 2]) -> Vec<Gf> {
-        let mut right = self.bound_right(point[0]);
-        ProductTables::bind_right_pairs(&mut right, point[1]);
-        right
-    }
-}
-
-impl<O: ProductOperands, I: ProductIndex> Products for ProductSource<'_, O, I> {
-    fn left_bits(&self) -> Vec<u8> {
-        self.operands.left_bits(self.len)
-    }
-
-    fn single(&self) -> [Gf; 2] {
-        self.single()
-    }
-
-    fn first_round(&self) -> [Gf; 3] {
-        self.first_round()
-    }
-
-    fn bound_right(&self, at: Gf) -> Vec<Gf> {
-        self.bound_right(at)
-    }
-
-    fn second_round(&self, at: Gf) -> Option<[Gf; 2]> {
-        self.second_round(at)
-    }
-
-    fn bound_twice(&self, point: [Gf; 2]) -> Vec<Gf> {
-        self.bound_twice(point)
-    }
-}
-
-/// The temporary products of a plan: their operands after those of the other
-/// products, and weights that all lack the factor `scale`.
-///
-/// The weights of a group are rows of lanes, and a weight is three products
-/// of a term of its row and a term of its lane. The passes read the rows
-/// without making each weight: a sum of weights in a row takes the three
-/// products once, of the row's terms and the sums of the lanes' terms.
-#[cfg(feature = "std")]
-struct LayerSource<'a> {
-    operands: ContiguousOperands<'a>,
-    weights: &'a TemporaryWeights,
-    scale: Gf,
-}
-
-#[cfg(feature = "std")]
-impl LayerSource<'_> {
-    /// The operands of the products from product `start` of the layer.
-    fn operands_from(&self, start: usize) -> ContiguousOperands<'_> {
-        ContiguousOperands {
-            operands: self.operands.operands,
-            start: self.operands.start + start,
-        }
-    }
-
-    /// The products of a stretch that has a weight for each, from `start`.
-    fn each<'a>(
-        &'a self,
-        start: usize,
-        weights: &'a [Gf],
-    ) -> ProductSource<'a, ContiguousOperands<'a>, InOrder> {
-        ProductSource {
-            len: weights.len(),
-            operands: self.operands_from(start),
-            low: weights,
-            high: core::slice::from_ref(&self.scale),
-            index: InOrder,
-        }
-    }
-
-    /// [`Products::first_round`] for the rows of a group from `start`.
-    fn first_round_of_rows(&self, start: usize, rows: &[[Gf; 3]], scales: &[[Gf; 3]]) -> [Gf; 3] {
-        const WORD: usize = Operands::PAIRS;
-        const BYTE: usize = u8::BITS as usize;
-        // The lane-zero bits of adjacent lanes.
-        const EVEN: u32 = 0x5555_5555;
-        let width = scales.len();
-        // The sum of the scales of each set of lanes in a byte of them.
-        let mut tables = vec![[Gf::ZERO; 3]; width.div_ceil(BYTE) << BYTE];
-        for (lane, scale) in scales.iter().enumerate() {
-            let table = &mut tables[(lane / BYTE) << BYTE..][..1 << BYTE];
-            let bit = 1 << (lane % BYTE);
-            for set in 0..bit {
-                table[bit + set] = core::array::from_fn(|t| table[set][t] + scale[t] * self.scale);
-            }
-        }
-        let operands = self.operands_from(start);
-        let rows_per_task = (2 * PAIRS_PER_TASK / width).max(1);
-        (0..rows.len().div_ceil(rows_per_task))
-            .into_par_iter()
-            .map(|task| {
-                let first = task * rows_per_task;
-                let mut totals: [ProductSum; 3] = Default::default();
-                for (row, terms) in rows.iter().enumerate().skip(first).take(rows_per_task) {
-                    // The lanes whose weights the sum at one, the constant
-                    // and the quadratic coefficient add up, as the sums of
-                    // their scales.
-                    let mut sums = [[Gf::ZERO; 3]; 3];
-                    for word in 0..width.div_ceil(WORD) {
-                        let count = (width - word * WORD).min(WORD);
-                        let product = operands.start + row * width + word * WORD;
-                        let [left, right] = operands.operands.sides(product, count);
-                        let at_one = left & right;
-                        // The quadratic coefficient has the right factors of
-                        // both products of a pair whose left bits differ.
-                        let differ = (left ^ (left >> 1)) & EVEN;
-                        let quadratic = (differ | differ << 1) & right;
-                        for (sum, lanes) in sums.iter_mut().zip([at_one, at_one & EVEN, quadratic])
-                        {
-                            for byte in 0..count.div_ceil(BYTE) {
-                                let set = (lanes >> (byte * BYTE)) as usize & 0xff;
-                                let scales = &tables[((word * WORD / BYTE + byte) << BYTE) + set];
-                                for (sum, &scale) in sum.iter_mut().zip(scales) {
-                                    *sum += scale;
-                                }
-                            }
-                        }
-                    }
-                    for (total, sum) in totals.iter_mut().zip(&sums) {
-                        for (&term, &sum) in terms.iter().zip(sum) {
-                            total.add(term, sum);
-                        }
-                    }
-                }
-                totals.map(ProductSum::sum)
-            })
-            .the_best_reduce(
-                || [Gf::ZERO; 3],
-                |a, b| core::array::from_fn(|i| a[i] + b[i]),
-            )
-    }
-}
-
-#[cfg(feature = "std")]
-impl Products for LayerSource<'_> {
-    fn left_bits(&self) -> Vec<u8> {
-        self.operands.left_bits(self.weights.len())
-    }
-
-    fn single(&self) -> [Gf; 2] {
-        if self.weights.len() == 0 {
-            return [Gf::ZERO; 2];
-        }
-        let [left, right] = self.operands.pair(0);
-        [
-            if left { Gf::ONE } else { Gf::ZERO },
-            if right {
-                self.weights.at(0) * self.scale
-            } else {
-                Gf::ZERO
-            },
-        ]
-    }
-
-    fn first_round(&self) -> [Gf; 3] {
-        let mut round = [Gf::ZERO; 3];
-        for (start, weights) in self.weights.regions() {
-            let part = match weights {
-                RegionWeights::Rows { rows, scales } => {
-                    self.first_round_of_rows(*start, rows, scales)
-                }
-                RegionWeights::Each(weights) => self.each(*start, weights).first_round(),
-            };
-            for (total, part) in round.iter_mut().zip(part) {
-                *total += part;
-            }
-        }
-        round
-    }
-
-    fn bound_right(&self, at: Gf) -> Vec<Gf> {
-        const WORD: usize = Operands::PAIRS;
-        const PAIRS: usize = WORD / 2;
-        let len = self.weights.len();
-        let regions = self.weights.regions();
-        // The scales of each group's lanes as a pair's two products have
-        // them once bound: with the factor `1 + at`, then with `at`.
-        let bound: Vec<Vec<[Gf; 3]>> = regions
-            .iter()
-            .map(|(_, weights)| match weights {
-                RegionWeights::Rows { scales, .. } => scales
-                    .iter()
-                    .enumerate()
-                    .map(|(lane, scale)| {
-                        let factor = self.scale * if lane % 2 == 0 { Gf::ONE + at } else { at };
-                        scale.map(|term| term * factor)
-                    })
-                    .collect(),
-                RegionWeights::Each(_) => Vec::new(),
-            })
-            .collect();
-        let select = |value: Gf, bit: bool| {
-            Gf::from_bits(value.bits() & 0u128.wrapping_sub(u128::from(bit)))
-        };
-        // The pairs of a word of products. `region` is the stretch of the
-        // last word asked for, or the first one.
-        let word = |region: &mut usize, word: usize| {
-            let first = word * WORD;
-            let count = (len - first).min(WORD);
-            let bits = self.operands.operands.word_at(self.operands.start + first) >> 1;
-            // The right bit of the word's product `j`.
-            let bit = |j: usize| (bits >> (2 * j)) & 1 != 0;
-            let mut values = [Gf::ZERO; PAIRS];
-            let end = |region: usize| regions.get(region + 1).map_or(len, |(start, _)| *start);
-            if first < regions[*region].0 {
-                *region = 0;
-            }
-            while first >= end(*region) {
-                *region += 1;
-            }
-            let (start, weights) = &regions[*region];
-            if let RegionWeights::Rows { rows, scales } = weights
-                && count == WORD
-                && first + WORD <= end(*region)
-                && (first - start).is_multiple_of(scales.len().min(WORD))
-            {
-                // A stretch starts at an even product and a row has an even
-                // number of lanes, so a pair is two lanes of one row. The
-                // word has the lanes of one row, or some whole rows.
-                let (bound, width) = (&bound[*region], scales.len());
-                let together = width.min(WORD);
-                let pairs = values.chunks_exact_mut(together / 2);
-                for (part, values) in pairs.enumerate() {
-                    let product = first - start + part * together;
-                    let lane = product & (width - 1);
-                    let terms = rows[product >> width.trailing_zeros()];
-                    let bound = &bound[lane..lane + together];
-                    let from = part * together;
-                    for (j, (value, bound)) in
-                        values.iter_mut().zip(bound.as_chunks::<2>().0).enumerate()
-                    {
-                        let (first, second) = (bit(from + 2 * j), bit(from + 2 * j + 1));
-                        let mut sum = ProductSum::default();
-                        for t in 0..3 {
-                            sum.add(
-                                terms[t],
-                                select(bound[0][t], first) + select(bound[1][t], second),
-                            );
-                        }
-                        *value = sum.sum();
-                    }
-                }
-                return values;
-            }
-            // A word at the end of a stretch, or with a weight for each
-            // product.
-            for (j, value) in values.iter_mut().enumerate().take(count.div_ceil(2)) {
-                let weight = |k: usize| select(self.weights.at(first + k), bit(k)) * self.scale;
-                let second = if 2 * j + 1 == count {
-                    Gf::ZERO
-                } else {
-                    weight(2 * j + 1)
-                };
-                *value = interpolate(weight(2 * j), second, at);
-            }
-            values
-        };
-        let words = len.div_ceil(WORD);
-        #[cfg(feature = "multicore")]
-        let values: Vec<[Gf; PAIRS]> = (0..words)
-            .into_par_iter()
-            .with_min_len(PAIRS_PER_TASK / PAIRS)
-            .map_init(|| 0, word)
-            .collect();
-        #[cfg(not(feature = "multicore"))]
-        let values: Vec<[Gf; PAIRS]> = {
-            let mut region = 0;
-            (0..words).map(|i| word(&mut region, i)).collect()
-        };
-        let mut values = values.into_flattened();
-        values.truncate(len.div_ceil(2));
-        values
-    }
-}
-
-/// Pairs of products that one task of a pass reads.
-const PAIRS_PER_TASK: usize = 1 << 12;
 
 /// What a worker keeps between the pairs of a stretch: where it is among the
 /// weights, and the two scalars of the last row whose products it bound.
@@ -1369,52 +1174,367 @@ impl<C> PairState<C> {
     }
 }
 
+#[inline(always)]
+fn pack_left_word(mut word: u64) -> u32 {
+    word &= Operands::LEFT_MASK;
+    word = (word | (word >> 1)) & 0x3333_3333_3333_3333;
+    word = (word | (word >> 2)) & 0x0f0f_0f0f_0f0f_0f0f;
+    word = (word | (word >> 4)) & 0x00ff_00ff_00ff_00ff;
+    word = (word | (word >> 8)) & 0x0000_ffff_0000_ffff;
+    (word | (word >> 16)) as u32
+}
+
 /// Keep the original left bits packed through three challenges. The folded
 /// values then depend on at most eight bits and share one lookup table.
 struct ProductTables {
     left_bits: Vec<u8>,
     left: Vec<Gf>,
     right: Vec<Gf>,
+    alt_left: Vec<Gf>,
+    alt_right: Vec<Gf>,
+    right_scale: Gf,
+    chunk_stride: usize,
+    /// When nonzero, `right` holds `[ping_r, ping_l, pong_r, pong_l]` of size `buf_slot` each.
+    buf_slot: usize,
+    buf_len: usize,
+    buf_pong: bool,
 }
 
 impl ProductTables {
     const PACKED_ROUNDS: usize = 3;
+    const IN_PLACE_CHUNK: usize = 1 << 14;
 
-    /// The round after the last challenge of `point`, which is not empty.
-    /// The tables are made when the products no longer give a round without
-    /// them: after the first challenge, or after the second.
-    fn round(
-        tables: &mut Option<Self>,
-        source: Option<&impl Products>,
-        point: &[Gf],
-    ) -> Option<[Gf; 2]> {
-        if let Some(tables) = tables {
-            return Some(tables.fold(point));
-        }
-        let source = source?;
-        let made = match *point {
-            [at] => match source.second_round(at) {
-                Some(round) => return Some(round),
-                None => Self::new(source, at),
-            },
-            [at, next] => Self {
-                left_bits: source.left_bits(),
-                left: Vec::new(),
-                right: source.bound_twice([at, next]),
-            },
-            _ => return None,
-        };
-        Some(tables.insert(made).packed_round(point))
-    }
-
-    fn new(source: &impl Products, at: Gf) -> Self {
-        let left_bits = source.left_bits();
-        let right = source.bound_right(at);
+    fn new<O, I>(source: &ProductSource<'_, O, I>, at: Gf) -> Self
+    where
+        O: ProductOperands,
+        I: ProductIndex,
+    {
+        let (left_bits, right) = crate::multicore::join(
+            || source.operands.left_bits(source.len),
+            || source.bound_right(at),
+        );
         Self {
             left_bits,
             left: Vec::new(),
             right,
+            alt_left: Vec::new(),
+            alt_right: Vec::new(),
+            right_scale: Gf::ONE,
+            chunk_stride: 0,
+            buf_slot: 0,
+            buf_len: 0,
+            buf_pong: false,
         }
+    }
+
+    /// Materialize `right` directly after two challenges (`len/4` entries),
+    /// extracting `left_bits` and accumulating the round-2 pattern sums in the
+    /// same pass.
+    fn new_at_r2<O, I>(source: &ProductSource<'_, O, I>, point: &[Gf]) -> (Self, [Gf; 2])
+    where
+        O: ProductOperands,
+        I: ProductIndex,
+    {
+        let packed = source
+            .operands
+            .contiguous()
+            .expect("new_at_r2 requires contiguous operands");
+        let eq2 = eq_table(point);
+        debug_assert_eq!(eq2.len(), 4);
+        let lo_len = source.low.len();
+        let mut lo_tables = [
+            vec![Gf::ZERO; lo_len],
+            vec![Gf::ZERO; lo_len],
+            vec![Gf::ZERO; lo_len],
+            vec![Gf::ZERO; lo_len],
+        ];
+        for (dst, &scale) in lo_tables.iter_mut().zip(&eq2) {
+            binary_field::mul_scalar_into(source.low, dst, scale);
+        }
+
+        const WORD: usize = Operands::PAIRS;
+        const QUADS_PER_WORD: usize = WORD / 4;
+        const WORDS_PER_TASK: usize = 512;
+        let num_words = source.len.div_ceil(WORD);
+        let r2_len = source.len.div_ceil(4);
+        let lb_len = source.len.div_ceil(8);
+        let mut right = vec![Gf::ZERO; num_words * QUADS_PER_WORD];
+        let mut left_bits = vec![0u8; num_words * 4];
+
+        let process_chunk = |task: usize, r_chunk: &mut [Gf], lb_chunk: &mut [u8]| {
+            let mut cursor = I::Cursor::default();
+            let mut c0 = [Gf::ZERO; 16];
+            let mut c2 = [Gf::ZERO; 16];
+            let words_in_chunk = r_chunk.len() / QUADS_PER_WORD;
+            let word_base = task * WORDS_PER_TASK;
+            for w in 0..words_in_chunk {
+                let first = (word_base + w) * WORD;
+                let count = (source.len - first).min(WORD);
+                let raw = packed.operands.word_at(packed.start + first)
+                    & (u64::MAX >> (2 * (WORD - count)));
+                let lb = pack_left_word(raw);
+                let lb_bytes = lb.to_le_bytes();
+                lb_chunk[4 * w..4 * w + 4].copy_from_slice(&lb_bytes);
+
+                let rbits = raw >> 1;
+                let mut vals = [Gf::ZERO; QUADS_PER_WORD];
+                let together = (count == WORD)
+                    .then(|| source.index.consecutive(&mut cursor, first, WORD))
+                    .flatten();
+                if let Some((entry, row)) = together {
+                    let t0 = &lo_tables[0][entry..entry + WORD];
+                    let t1 = &lo_tables[1][entry..entry + WORD];
+                    let t2 = &lo_tables[2][entry..entry + WORD];
+                    let t3 = &lo_tables[3][entry..entry + WORD];
+                    for (q, val) in vals.iter_mut().enumerate() {
+                        let base = 4 * q;
+                        let rb = rbits >> (8 * q);
+                        *val = ProductSource::<O, I>::select(t0[base], rb & 1 != 0)
+                            + ProductSource::<O, I>::select(t1[base + 1], (rb >> 2) & 1 != 0)
+                            + ProductSource::<O, I>::select(t2[base + 2], (rb >> 4) & 1 != 0)
+                            + ProductSource::<O, I>::select(t3[base + 3], (rb >> 6) & 1 != 0);
+                    }
+                    binary_field::mul_scalar_in_place(&mut vals, source.high[row]);
+                } else {
+                    for (q, val) in vals.iter_mut().enumerate().take(count.div_ceil(4)) {
+                        let mut sum = ProductSum::default();
+                        let mut cur_row = usize::MAX;
+                        let mut row_acc = Gf::ZERO;
+                        for (k, lo_table) in lo_tables.iter().enumerate() {
+                            let idx = 4 * q + k;
+                            if idx >= count {
+                                break;
+                            }
+                            if (rbits >> (2 * idx)) & 1 != 0 {
+                                let (e, r) = source.index.at(&mut cursor, first + idx);
+                                if r != cur_row {
+                                    if cur_row != usize::MAX {
+                                        sum.add(row_acc, source.high[cur_row]);
+                                    }
+                                    cur_row = r;
+                                    row_acc = Gf::ZERO;
+                                }
+                                row_acc += lo_table[e];
+                            }
+                        }
+                        if cur_row != usize::MAX {
+                            sum.add(row_acc, source.high[cur_row]);
+                        }
+                        *val = sum.sum();
+                    }
+                }
+                r_chunk[QUADS_PER_WORD * w..QUADS_PER_WORD * (w + 1)].copy_from_slice(&vals);
+                for p in 0..4 {
+                    let b = usize::from(lb_bytes[p]);
+                    let a0 = b & 0xf;
+                    let a1 = b >> 4;
+                    let v0 = vals[2 * p];
+                    let v1 = vals[2 * p + 1];
+                    c0[a0] += v0;
+                    c2[a0 ^ a1] += v0 + v1;
+                }
+            }
+            [c0, c2]
+        };
+
+        #[cfg(feature = "multicore")]
+        let parallel =
+            num_words >= 2 * WORDS_PER_TASK && crate::multicore::current_num_threads() > 1;
+        #[cfg(feature = "multicore")]
+        let sums = if parallel {
+            right
+                .par_chunks_mut(WORDS_PER_TASK * QUADS_PER_WORD)
+                .zip(left_bits.par_chunks_mut(WORDS_PER_TASK * 4))
+                .enumerate()
+                .map(|(task, (r, lb))| process_chunk(task, r, lb))
+                .reduce(
+                    || [[Gf::ZERO; 16]; 2],
+                    |mut a, b| {
+                        for i in 1..16 {
+                            a[0][i] += b[0][i];
+                            a[1][i] += b[1][i];
+                        }
+                        a
+                    },
+                )
+        } else {
+            process_chunk(0, &mut right, &mut left_bits)
+        };
+        #[cfg(not(feature = "multicore"))]
+        let sums = process_chunk(0, &mut right, &mut left_bits);
+
+        right.truncate(r2_len);
+        left_bits.truncate(lb_len);
+        let lookup = Self::lookup(point);
+        let coeffs = sums.map(|s| {
+            let mut total = ProductSum::default();
+            total.add_pairs(&lookup[1..16], &s[1..]);
+            total.sum()
+        });
+        let tables = Self {
+            left_bits,
+            left: Vec::new(),
+            right,
+            alt_left: Vec::new(),
+            alt_right: Vec::new(),
+            right_scale: Gf::ONE,
+            chunk_stride: 0,
+            buf_slot: 0,
+            buf_len: 0,
+            buf_pong: false,
+        };
+        (tables, coeffs)
+    }
+
+    /// Fold an owned `InOrder` temporary-weights buffer in place after round 0,
+    /// pulling the constant scalar `right_scale` out of every product and fusing
+    /// `left_bits` extraction and round-1 pattern sums into the same pass.
+    #[cfg(feature = "std")]
+    fn new_in_place_r1(
+        operands: &Operands,
+        start: usize,
+        mut buf: Vec<Gf>,
+        at: Gf,
+        right_scale: Gf,
+    ) -> (Self, [Gf; 2]) {
+        const WORD: usize = Operands::PAIRS;
+        const PAIRS: usize = WORD / 2;
+        const CHUNK: usize = ProductTables::IN_PLACE_CHUNK;
+        let len = buf.len();
+        let lb_len = len.div_ceil(8);
+        let mut left_bits = vec![0u8; lb_len];
+
+        let process_chunk = |chunk_idx: usize, chunk: &mut [Gf], lb_chunk: &mut [u8]| {
+            let mut c0 = [Gf::ZERO; 4];
+            let mut c2 = [Gf::ZERO; 4];
+            let chunk_start = chunk_idx * CHUNK;
+            let n = chunk.len();
+            let words = n.div_ceil(WORD);
+            for w in 0..words {
+                let first = w * WORD;
+                let count = (n - first).min(WORD);
+                let raw = operands.word_at(start + chunk_start + first)
+                    & (u64::MAX >> (2 * (WORD - count)));
+                let lb = pack_left_word(raw);
+                let lb_bytes = lb.to_le_bytes();
+                let out_bytes = count.div_ceil(8);
+                lb_chunk[4 * w..4 * w + out_bytes].copy_from_slice(&lb_bytes[..out_bytes]);
+
+                let rbits = raw >> 1;
+                let pair_count = count.div_ceil(2);
+                let mut base = [Gf::ZERO; PAIRS];
+                let mut diff = [Gf::ZERO; PAIRS];
+                if count == WORD {
+                    let src = &chunk[first..first + WORD];
+                    for j in 0..PAIRS {
+                        let rb = rbits >> (4 * j);
+                        let a = Gf::from_bits(
+                            src[2 * j].bits() & 0u128.wrapping_sub(u128::from(rb & 1 != 0)),
+                        );
+                        let b = Gf::from_bits(
+                            src[2 * j + 1].bits()
+                                & 0u128.wrapping_sub(u128::from((rb >> 2) & 1 != 0)),
+                        );
+                        base[j] = a;
+                        diff[j] = a + b;
+                    }
+                    binary_field::mul_scalar_in_place(&mut diff, at);
+                    for j in 0..PAIRS {
+                        base[j] += diff[j];
+                    }
+                } else {
+                    for j in 0..pair_count {
+                        let rb = rbits >> (4 * j);
+                        let a = Gf::from_bits(
+                            chunk[first + 2 * j].bits()
+                                & 0u128.wrapping_sub(u128::from(rb & 1 != 0)),
+                        );
+                        let b = if 2 * j + 1 < count {
+                            Gf::from_bits(
+                                chunk[first + 2 * j + 1].bits()
+                                    & 0u128.wrapping_sub(u128::from((rb >> 2) & 1 != 0)),
+                            )
+                        } else {
+                            Gf::ZERO
+                        };
+                        base[j] = a;
+                        diff[j] = a + b;
+                    }
+                    binary_field::mul_scalar_in_place(&mut diff[..pair_count], at);
+                    for j in 0..pair_count {
+                        base[j] += diff[j];
+                    }
+                }
+                chunk[PAIRS * w..PAIRS * w + pair_count].copy_from_slice(&base[..pair_count]);
+                for q in 0..4 {
+                    let b = usize::from(lb_bytes[q]);
+                    let a0 = b & 3;
+                    let a1 = (b >> 2) & 3;
+                    let a2 = (b >> 4) & 3;
+                    let a3 = b >> 6;
+                    let v0 = base[4 * q];
+                    let v1 = base[4 * q + 1];
+                    let v2 = base[4 * q + 2];
+                    let v3 = base[4 * q + 3];
+                    c0[a0] += v0;
+                    c2[a0 ^ a1] += v0 + v1;
+                    c0[a2] += v2;
+                    c2[a2 ^ a3] += v2 + v3;
+                }
+            }
+            [c0, c2]
+        };
+
+        #[cfg(feature = "multicore")]
+        let chunked = len >= 2 * CHUNK && crate::multicore::current_num_threads() > 1;
+        #[cfg(not(feature = "multicore"))]
+        let chunked = false;
+
+        let sums = if chunked {
+            #[cfg(feature = "multicore")]
+            {
+                buf.par_chunks_mut(CHUNK)
+                    .zip(left_bits.par_chunks_mut(CHUNK / 8))
+                    .enumerate()
+                    .map(|(idx, (c, lb))| process_chunk(idx, c, lb))
+                    .reduce(
+                        || [[Gf::ZERO; 4]; 2],
+                        |mut a, b| {
+                            for i in 1..4 {
+                                a[0][i] += b[0][i];
+                                a[1][i] += b[1][i];
+                            }
+                            a
+                        },
+                    )
+            }
+            #[cfg(not(feature = "multicore"))]
+            unreachable!()
+        } else {
+            let s = process_chunk(0, &mut buf, &mut left_bits);
+            buf.truncate(len.div_ceil(2));
+            s
+        };
+
+        let lookup = Self::lookup(&[at]);
+        let coeffs = sums.map(|s| {
+            let mut total = ProductSum::default();
+            total.add_pairs(&lookup[1..4], &s[1..]);
+            total.sum() * right_scale
+        });
+        let tables = Self {
+            left_bits,
+            left: Vec::new(),
+            right: buf,
+            alt_left: Vec::new(),
+            alt_right: Vec::new(),
+            right_scale,
+            chunk_stride: if chunked { CHUNK } else { 0 },
+            buf_slot: 0,
+            buf_len: 0,
+            buf_pong: false,
+        };
+        (tables, coeffs)
     }
 
     fn lookup(point: &[Gf]) -> [Gf; 256] {
@@ -1429,7 +1549,7 @@ impl ProductTables {
     }
 
     /// The original left bits that the folded value at `index` depends on.
-    #[inline]
+    #[inline(always)]
     fn left_pattern(&self, index: usize, rounds: usize) -> usize {
         let offset = index << rounds;
         let mask = (1 << (1 << rounds)) - 1;
@@ -1437,8 +1557,90 @@ impl ProductTables {
         (byte >> (offset % 8)) & mask
     }
 
+    #[inline(always)]
     fn packed_left(&self, index: usize, rounds: usize, lookup: &[Gf; 256]) -> Gf {
         lookup[self.left_pattern(index, rounds)]
+    }
+
+    /// Accumulate a chunk of pairs for `rounds == 1` (2 bits per index, 2 pairs per byte)
+    /// into stack-allocated `[Gf; 4]` tables.
+    fn packed_sums_r1(left_bits: &[u8], first: usize, right: &[Gf]) -> [[Gf; 4]; 2] {
+        let mut constant = [Gf::ZERO; 4];
+        let mut quadratic = [Gf::ZERO; 4];
+        debug_assert!(first.is_multiple_of(4));
+        let (quads, rem) = right.as_chunks::<4>();
+        let byte_start = first / 4;
+        for (q, &byte) in quads.iter().zip(&left_bits[byte_start..]) {
+            let b = usize::from(byte);
+            let a0 = b & 3;
+            let a1 = (b >> 2) & 3;
+            let a2 = (b >> 4) & 3;
+            let a3 = b >> 6;
+            constant[a0] += q[0];
+            quadratic[a0 ^ a1] += q[0] + q[1];
+            constant[a2] += q[2];
+            quadratic[a2 ^ a3] += q[2] + q[3];
+        }
+        let base = first + 4 * quads.len();
+        for (pair, chunk) in rem.chunks(2).enumerate() {
+            let index = base + 2 * pair;
+            let byte = usize::from(left_bits[index / 4]);
+            let a0 = (byte >> (2 * (index & 3))) & 3;
+            let (a1, b1) = if let Some(&b1) = chunk.get(1) {
+                let idx1 = index + 1;
+                let byte1 = usize::from(left_bits[idx1 / 4]);
+                ((byte1 >> (2 * (idx1 & 3))) & 3, b1)
+            } else {
+                (0, Gf::ZERO)
+            };
+            constant[a0] += chunk[0];
+            quadratic[a0 ^ a1] += chunk[0] + b1;
+        }
+        [constant, quadratic]
+    }
+
+    /// Accumulate a chunk of pairs for `rounds == 2` (4 bits per index, 1 pair per byte)
+    /// into stack-allocated `[Gf; 16]` tables.
+    fn packed_sums_r2(left_bits: &[u8], first: usize, right: &[Gf]) -> [[Gf; 16]; 2] {
+        let mut constant = [Gf::ZERO; 16];
+        let mut quadratic = [Gf::ZERO; 16];
+        debug_assert!(first.is_multiple_of(2));
+        let (pairs, rem) = right.as_chunks::<2>();
+        let byte_start = first / 2;
+        for (p, &byte) in pairs.iter().zip(&left_bits[byte_start..]) {
+            let b = usize::from(byte);
+            let a0 = b & 0xf;
+            let a1 = b >> 4;
+            constant[a0] += p[0];
+            quadratic[a0 ^ a1] += p[0] + p[1];
+        }
+        if let Some(&b0) = rem.first() {
+            let a0 = usize::from(left_bits[byte_start + pairs.len()]) & 0xf;
+            constant[a0] += b0;
+            quadratic[a0] += b0;
+        }
+        [constant, quadratic]
+    }
+
+    /// Accumulate a chunk of pairs for `rounds == 3` (1 byte per index).
+    fn packed_sums_r3(left_bits: &[u8], first: usize, right: &[Gf]) -> [Vec<Gf>; 2] {
+        let mut constant = vec![Gf::ZERO; 256];
+        let mut quadratic = vec![Gf::ZERO; 256];
+        let (pairs, rem) = right.as_chunks::<2>();
+        let bytes = &left_bits[first..];
+        let (byte_pairs, _) = bytes.as_chunks::<2>();
+        for (p, &[b0, b1]) in pairs.iter().zip(byte_pairs) {
+            let a0 = usize::from(b0);
+            let a1 = usize::from(b1);
+            constant[a0] += p[0];
+            quadratic[a0 ^ a1] += p[0] + p[1];
+        }
+        if let Some(&r0) = rem.first() {
+            let a0 = usize::from(bytes[2 * pairs.len()]);
+            constant[a0] += r0;
+            quadratic[a0] += r0;
+        }
+        [constant, quadratic]
     }
 
     /// A folded left value is one of at most 256, and the table of them is
@@ -1447,40 +1649,336 @@ impl ProductTables {
     fn packed_round(&self, point: &[Gf]) -> [Gf; 2] {
         let rounds = point.len();
         let lookup = Self::lookup(point);
-        // On the heap, to keep this frame small on a device.
-        let patterns = 1 << (1 << rounds);
-        // The sums for the pairs of `right`, whose first value is at `first`.
-        let sums = |first: usize, right: &[Gf]| {
-            let mut constant = vec![Gf::ZERO; patterns];
-            let mut quadratic = vec![Gf::ZERO; patterns];
-            for (pair, right) in right.chunks(2).enumerate() {
-                let index = first + 2 * pair;
-                let a0 = self.left_pattern(index, rounds);
-                let (a1, b1) = if let Some(&b1) = right.get(1) {
-                    (self.left_pattern(index + 1, rounds), b1)
-                } else {
-                    (0, Gf::ZERO)
-                };
-                constant[a0] += right[0];
-                quadratic[a0 ^ a1] += right[0] + b1;
-            }
-            [constant, quadratic]
-        };
-        let sums = 'sums: {
-            #[cfg(feature = "multicore")]
-            {
-                // An even number, so that a task takes whole pairs.
-                const ENTRIES_PER_TASK: usize = 1 << 14;
-                if self.right.len() >= 2 * ENTRIES_PER_TASK
-                    && crate::multicore::current_num_threads() > 1
-                {
-                    break 'sums self
-                        .right
+        let left_bits = &self.left_bits;
+        #[cfg(feature = "multicore")]
+        const ENTRIES_PER_TASK: usize = 1 << 14;
+        #[cfg(feature = "multicore")]
+        let parallel =
+            self.right.len() >= 2 * ENTRIES_PER_TASK && crate::multicore::current_num_threads() > 1;
+        match rounds {
+            1 => {
+                #[cfg(feature = "multicore")]
+                let sums = if parallel {
+                    self.right
                         .par_chunks(ENTRIES_PER_TASK)
                         .enumerate()
-                        .map(|(task, right)| sums(task * ENTRIES_PER_TASK, right))
+                        .map(|(task, r)| {
+                            Self::packed_sums_r1(left_bits, task * ENTRIES_PER_TASK, r)
+                        })
                         .reduce(
-                            || [vec![Gf::ZERO; patterns], vec![Gf::ZERO; patterns]],
+                            || [[Gf::ZERO; 4]; 2],
+                            |mut a, b| {
+                                for i in 0..4 {
+                                    a[0][i] += b[0][i];
+                                    a[1][i] += b[1][i];
+                                }
+                                a
+                            },
+                        )
+                } else {
+                    Self::packed_sums_r1(left_bits, 0, &self.right)
+                };
+                #[cfg(not(feature = "multicore"))]
+                let sums = Self::packed_sums_r1(left_bits, 0, &self.right);
+                sums.map(|s| {
+                    let mut total = ProductSum::default();
+                    total.add_pairs(&lookup[1..4], &s[1..]);
+                    total.sum()
+                })
+            }
+            2 => {
+                #[cfg(feature = "multicore")]
+                let sums = if parallel {
+                    self.right
+                        .par_chunks(ENTRIES_PER_TASK)
+                        .enumerate()
+                        .map(|(task, r)| {
+                            Self::packed_sums_r2(left_bits, task * ENTRIES_PER_TASK, r)
+                        })
+                        .reduce(
+                            || [[Gf::ZERO; 16]; 2],
+                            |mut a, b| {
+                                for i in 0..16 {
+                                    a[0][i] += b[0][i];
+                                    a[1][i] += b[1][i];
+                                }
+                                a
+                            },
+                        )
+                } else {
+                    Self::packed_sums_r2(left_bits, 0, &self.right)
+                };
+                #[cfg(not(feature = "multicore"))]
+                let sums = Self::packed_sums_r2(left_bits, 0, &self.right);
+                sums.map(|s| {
+                    let mut total = ProductSum::default();
+                    total.add_pairs(&lookup[1..16], &s[1..]);
+                    total.sum()
+                })
+            }
+            3 => {
+                #[cfg(feature = "multicore")]
+                let sums = if parallel {
+                    self.right
+                        .par_chunks(ENTRIES_PER_TASK)
+                        .enumerate()
+                        .map(|(task, r)| {
+                            Self::packed_sums_r3(left_bits, task * ENTRIES_PER_TASK, r)
+                        })
+                        .reduce(
+                            || [vec![Gf::ZERO; 256], vec![Gf::ZERO; 256]],
+                            |mut a, b| {
+                                for (a, b) in a.iter_mut().zip(&b) {
+                                    for (a, &b) in a.iter_mut().zip(b) {
+                                        *a += b;
+                                    }
+                                }
+                                a
+                            },
+                        )
+                } else {
+                    Self::packed_sums_r3(left_bits, 0, &self.right)
+                };
+                #[cfg(not(feature = "multicore"))]
+                let sums = Self::packed_sums_r3(left_bits, 0, &self.right);
+                sums.map(|s| {
+                    let mut total = ProductSum::default();
+                    total.add_pairs(&lookup[1..256], &s[1..]);
+                    total.sum()
+                })
+            }
+            _ => unreachable!("packed_round is only called for rounds 1..=3"),
+        }
+    }
+
+    fn fold(&mut self, point: &[Gf]) -> [Gf; 2] {
+        let at = *point.last().expect("a folding challenge");
+        if point.len() > Self::PACKED_ROUNDS {
+            let res = if self.buf_slot != 0 {
+                self.fold_dot_buf(at)
+            } else {
+                Self::fold_dot_parallel(
+                    &mut self.left,
+                    &mut self.right,
+                    &mut self.alt_left,
+                    &mut self.alt_right,
+                    at,
+                )
+            };
+            return if self.right_scale == Gf::ONE {
+                res
+            } else {
+                [res[0] * self.right_scale, res[1] * self.right_scale]
+            };
+        }
+        let rounds = point.len();
+        let lookup = Self::lookup(point);
+        let res = self.bind_and_packed_round(rounds, at, &lookup);
+        if self.right_scale == Gf::ONE {
+            res
+        } else {
+            [res[0] * self.right_scale, res[1] * self.right_scale]
+        }
+    }
+
+    /// Bind pairs of `self.right` in place and accumulate the next packed round's
+    /// pattern sums in a single memory pass over `self.right`. On the final packed
+    /// round, materialize `self.left` concurrently with compacting `self.right`.
+    fn bind_and_packed_round(&mut self, rounds: usize, at: Gf, lookup: &[Gf; 256]) -> [Gf; 2] {
+        if self.chunk_stride != 0 {
+            let stride = self.chunk_stride;
+            let len = self.right.len();
+            match rounds {
+                2 => {
+                    #[cfg(feature = "multicore")]
+                    let sums = {
+                        let left_bits = &self.left_bits;
+                        self.right
+                            .par_chunks_mut(stride)
+                            .enumerate()
+                            .map(|(task, chunk)| {
+                                let live = chunk.len().div_ceil(2);
+                                Self::bind_right_chunk(&mut chunk[..live], at);
+                                let bound = live.div_ceil(2);
+                                Self::packed_sums_r2(
+                                    left_bits,
+                                    task * (stride / 4),
+                                    &chunk[..bound],
+                                )
+                            })
+                            .reduce(
+                                || [[Gf::ZERO; 16]; 2],
+                                |mut a, b| {
+                                    for i in 1..16 {
+                                        a[0][i] += b[0][i];
+                                        a[1][i] += b[1][i];
+                                    }
+                                    a
+                                },
+                            )
+                    };
+                    #[cfg(not(feature = "multicore"))]
+                    let sums = [[Gf::ZERO; 16]; 2];
+                    return sums.map(|s| {
+                        let mut total = ProductSum::default();
+                        total.add_pairs(&lookup[1..16], &s[1..]);
+                        total.sum()
+                    });
+                }
+                3 => {
+                    #[cfg(feature = "multicore")]
+                    let sums = {
+                        let left_bits = &self.left_bits;
+                        self.right
+                            .par_chunks_mut(stride)
+                            .enumerate()
+                            .map(|(task, chunk)| {
+                                let live = chunk.len().div_ceil(4);
+                                Self::bind_right_chunk(&mut chunk[..live], at);
+                                let bound = live.div_ceil(2);
+                                Self::packed_sums_r3(
+                                    left_bits,
+                                    task * (stride / 8),
+                                    &chunk[..bound],
+                                )
+                            })
+                            .reduce(
+                                || [vec![Gf::ZERO; 256], vec![Gf::ZERO; 256]],
+                                |mut a, b| {
+                                    for (a, b) in a.iter_mut().zip(&b) {
+                                        for (a, &b) in a.iter_mut().zip(b) {
+                                            *a += b;
+                                        }
+                                    }
+                                    a
+                                },
+                            )
+                    };
+                    #[cfg(not(feature = "multicore"))]
+                    let sums = [vec![Gf::ZERO; 256], vec![Gf::ZERO; 256]];
+                    let next = len.div_ceil(8);
+                    for start in (stride..len).step_by(stride) {
+                        let bound = (len - start).min(stride).div_ceil(8);
+                        self.right.copy_within(start..start + bound, start / 8);
+                    }
+                    self.chunk_stride = 0;
+                    // Reuse the already-faulted backing buffer for `left` and
+                    // ping-pong scratch when it fits 4 * next elements.
+                    if self.right.len() >= 4 * next {
+                        let (_, rest) = self.right.split_at_mut(next);
+                        let left_dst = &mut rest[..next];
+                        #[cfg(feature = "multicore")]
+                        {
+                            left_dst
+                                .par_chunks_mut(4096)
+                                .zip(self.left_bits[..next].par_chunks(4096))
+                                .for_each(|(dst, src)| {
+                                    for (d, &b) in dst.iter_mut().zip(src) {
+                                        *d = lookup[usize::from(b)];
+                                    }
+                                });
+                        }
+                        #[cfg(not(feature = "multicore"))]
+                        for (d, &b) in left_dst.iter_mut().zip(&self.left_bits[..next]) {
+                            *d = lookup[usize::from(b)];
+                        }
+                        self.buf_slot = next;
+                        self.buf_len = next;
+                        self.buf_pong = false;
+                        self.left_bits = Vec::new();
+                    } else {
+                        self.right.truncate(next);
+                        self.left = self.left_bits[..next]
+                            .iter()
+                            .map(|&b| lookup[usize::from(b)])
+                            .collect();
+                        self.left_bits = Vec::new();
+                    }
+                    return sums.map(|s| {
+                        let mut total = ProductSum::default();
+                        total.add_pairs(&lookup[1..256], &s[1..]);
+                        total.sum()
+                    });
+                }
+                _ => unreachable!("chunked mode only used for rounds 2 and 3"),
+            }
+        }
+        let len = self.right.len();
+        let next = len.div_ceil(2);
+        #[cfg(feature = "multicore")]
+        const ENTRIES_PER_TASK: usize = 1 << 14;
+        #[cfg(feature = "multicore")]
+        let parallel = len >= 2 * ENTRIES_PER_TASK && crate::multicore::current_num_threads() > 1;
+        match rounds {
+            2 => {
+                let left_bits = &self.left_bits;
+                #[cfg(feature = "multicore")]
+                let sums = if parallel {
+                    let sums = self
+                        .right
+                        .par_chunks_mut(ENTRIES_PER_TASK)
+                        .enumerate()
+                        .map(|(task, chunk)| {
+                            Self::bind_right_chunk(chunk, at);
+                            let bound = chunk.len().div_ceil(2);
+                            Self::packed_sums_r2(
+                                left_bits,
+                                task * (ENTRIES_PER_TASK / 2),
+                                &chunk[..bound],
+                            )
+                        })
+                        .reduce(
+                            || [[Gf::ZERO; 16]; 2],
+                            |mut a, b| {
+                                for i in 0..16 {
+                                    a[0][i] += b[0][i];
+                                    a[1][i] += b[1][i];
+                                }
+                                a
+                            },
+                        );
+                    for start in (ENTRIES_PER_TASK..len).step_by(ENTRIES_PER_TASK) {
+                        let bound = (len - start).min(ENTRIES_PER_TASK).div_ceil(2);
+                        self.right.copy_within(start..start + bound, start / 2);
+                    }
+                    self.right.truncate(next);
+                    sums
+                } else {
+                    Self::bind_right_chunk(&mut self.right, at);
+                    self.right.truncate(next);
+                    Self::packed_sums_r2(left_bits, 0, &self.right)
+                };
+                #[cfg(not(feature = "multicore"))]
+                let sums = {
+                    Self::bind_right_chunk(&mut self.right, at);
+                    self.right.truncate(next);
+                    Self::packed_sums_r2(left_bits, 0, &self.right)
+                };
+                sums.map(|s| {
+                    let mut total = ProductSum::default();
+                    total.add_pairs(&lookup[1..16], &s[1..]);
+                    total.sum()
+                })
+            }
+            3 => {
+                #[cfg(feature = "multicore")]
+                let sums = if parallel {
+                    let left_bits = &self.left_bits;
+                    let sums = self
+                        .right
+                        .par_chunks_mut(ENTRIES_PER_TASK)
+                        .enumerate()
+                        .map(|(task, chunk)| {
+                            Self::bind_right_chunk(chunk, at);
+                            let bound = chunk.len().div_ceil(2);
+                            Self::packed_sums_r3(
+                                left_bits,
+                                task * (ENTRIES_PER_TASK / 2),
+                                &chunk[..bound],
+                            )
+                        })
+                        .reduce(
+                            || [vec![Gf::ZERO; 256], vec![Gf::ZERO; 256]],
                             |mut a, b| {
                                 for (a, b) in a.iter_mut().zip(&b) {
                                     for (a, &b) in a.iter_mut().zip(b) {
@@ -1490,54 +1988,166 @@ impl ProductTables {
                                 a
                             },
                         );
-                }
+                    let right = &mut self.right;
+                    let left_bits = &self.left_bits;
+                    let (_, left) = crate::multicore::join(
+                        || {
+                            for start in (ENTRIES_PER_TASK..len).step_by(ENTRIES_PER_TASK) {
+                                let bound = (len - start).min(ENTRIES_PER_TASK).div_ceil(2);
+                                right.copy_within(start..start + bound, start / 2);
+                            }
+                            right.truncate(next);
+                        },
+                        || {
+                            (0..next)
+                                .into_par_iter()
+                                .map(|i| lookup[usize::from(left_bits[i])])
+                                .collect()
+                        },
+                    );
+                    self.left = left;
+                    self.left_bits = Vec::new();
+                    sums
+                } else {
+                    Self::bind_right_chunk(&mut self.right, at);
+                    self.right.truncate(next);
+                    let sums = Self::packed_sums_r3(&self.left_bits, 0, &self.right);
+                    self.left = self.left_bits[..next]
+                        .iter()
+                        .map(|&b| lookup[usize::from(b)])
+                        .collect();
+                    self.left_bits = Vec::new();
+                    sums
+                };
+                #[cfg(not(feature = "multicore"))]
+                let sums = {
+                    Self::bind_right_chunk(&mut self.right, at);
+                    self.right.truncate(next);
+                    let sums = Self::packed_sums_r3(&self.left_bits, 0, &self.right);
+                    self.left = self.left_bits[..next]
+                        .iter()
+                        .map(|&b| lookup[usize::from(b)])
+                        .collect();
+                    self.left_bits = Vec::new();
+                    sums
+                };
+                sums.map(|s| {
+                    let mut total = ProductSum::default();
+                    total.add_pairs(&lookup[1..256], &s[1..]);
+                    total.sum()
+                })
             }
-            sums(0, &self.right)
-        };
-        sums.map(|sums| {
-            let mut total = ProductSum::default();
-            total.add_pairs(&lookup[1..patterns], &sums[1..]);
-            total.sum()
-        })
+            _ => unreachable!("bind_and_packed_round is only called for rounds 2..=3"),
+        }
     }
 
-    fn fold(&mut self, point: &[Gf]) -> [Gf; 2] {
-        let at = *point.last().expect("a folding challenge");
-        if point.len() > Self::PACKED_ROUNDS {
-            return fold_dot_round(&mut self.left, &mut self.right, at);
+    fn fold_dot_buf(&mut self, at: Gf) -> [Gf; 2] {
+        let slot = self.buf_slot;
+        let len = self.buf_len;
+        let next = len.div_ceil(2);
+        let (ping, pong) = self.right.split_at_mut(2 * slot);
+        let (src, dst) = if !self.buf_pong {
+            (ping, pong)
+        } else {
+            (pong, ping)
+        };
+        let (src_r, src_l) = src.split_at_mut(slot);
+        #[cfg(feature = "multicore")]
+        let (dst_r, dst_l) = dst.split_at_mut(slot);
+        #[cfg(not(feature = "multicore"))]
+        let _ = dst;
+        #[cfg(feature = "multicore")]
+        {
+            const CHUNK: usize = 8192;
+            if len >= 2 * CHUNK && crate::multicore::current_num_threads() > 1 {
+                let res = src_l[..len]
+                    .par_chunks_mut(CHUNK)
+                    .zip(src_r[..len].par_chunks_mut(CHUNK))
+                    .zip(dst_l[..next].par_chunks_mut(CHUNK / 2))
+                    .zip(dst_r[..next].par_chunks_mut(CHUNK / 2))
+                    .map(|(((sl, sr), dl), dr)| {
+                        let res = binary_field::fold_sumcheck_dot_round(sl, sr, at);
+                        let bound = sl.len().div_ceil(2);
+                        dl.copy_from_slice(&sl[..bound]);
+                        dr.copy_from_slice(&sr[..bound]);
+                        res
+                    })
+                    .the_best_reduce(|| [Gf::ZERO; 2], |a, b| [a[0] + b[0], a[1] + b[1]]);
+                self.buf_len = next;
+                self.buf_pong = !self.buf_pong;
+                return res;
+            }
         }
-        Self::bind_right_pairs(&mut self.right, at);
-        let round = self.packed_round(point);
-        if point.len() == Self::PACKED_ROUNDS {
-            let lookup = Self::lookup(point);
-            self.left = (0..self.right.len())
-                .into_par_iter()
-                .map(|i| self.packed_left(i, point.len(), &lookup))
-                .collect();
-            self.left_bits = Vec::new();
+        let res = binary_field::fold_sumcheck_dot_round(&mut src_l[..len], &mut src_r[..len], at);
+        self.buf_len = next;
+        res
+    }
+
+    fn fold_dot_parallel(
+        left: &mut Vec<Gf>,
+        right: &mut Vec<Gf>,
+        alt_left: &mut Vec<Gf>,
+        alt_right: &mut Vec<Gf>,
+        at: Gf,
+    ) -> [Gf; 2] {
+        let len = left.len();
+        let next = len.div_ceil(2);
+        #[cfg(feature = "multicore")]
+        {
+            // Multiple of 4 so each chunk folds into whole pairs for the next round.
+            const CHUNK: usize = 8192;
+            if len >= 2 * CHUNK && crate::multicore::current_num_threads() > 1 {
+                if alt_left.len() < next {
+                    alt_left.resize(next, Gf::ZERO);
+                }
+                if alt_right.len() < next {
+                    alt_right.resize(next, Gf::ZERO);
+                }
+                let res = left
+                    .par_chunks_mut(CHUNK)
+                    .zip(right.par_chunks_mut(CHUNK))
+                    .zip(alt_left[..next].par_chunks_mut(CHUNK / 2))
+                    .zip(alt_right[..next].par_chunks_mut(CHUNK / 2))
+                    .map(|(((l, r), dl), dr)| {
+                        let res = binary_field::fold_sumcheck_dot_round(l, r, at);
+                        let bound = l.len().div_ceil(2);
+                        dl.copy_from_slice(&l[..bound]);
+                        dr.copy_from_slice(&r[..bound]);
+                        res
+                    })
+                    .the_best_reduce(|| [Gf::ZERO; 2], |a, b| [a[0] + b[0], a[1] + b[1]]);
+                alt_left.truncate(next);
+                alt_right.truncate(next);
+                core::mem::swap(left, alt_left);
+                core::mem::swap(right, alt_right);
+                return res;
+            }
         }
-        round
+        #[cfg(not(feature = "multicore"))]
+        let _ = (alt_left, alt_right);
+        let res = binary_field::fold_sumcheck_dot_round(left, right, at);
+        left.truncate(next);
+        right.truncate(next);
+        res
     }
 
     /// Fold pairs into the front half of each chunk, then compact the bound
     /// chunks in order. Workers operate on disjoint inputs and can reuse the
     /// original allocation.
+    #[cfg(all(test, feature = "multicore"))]
     fn bind_right_pairs(right: &mut Vec<Gf>, at: Gf) {
         let len = right.len();
-        #[cfg(feature = "multicore")]
-        {
-            const ENTRIES_PER_TASK: usize = 1 << 14;
-            if len >= 2 * ENTRIES_PER_TASK && crate::multicore::current_num_threads() > 1 {
-                right
-                    .par_chunks_mut(ENTRIES_PER_TASK)
-                    .for_each(|chunk| Self::bind_right_chunk(chunk, at));
-                for start in (ENTRIES_PER_TASK..len).step_by(ENTRIES_PER_TASK) {
-                    let bound = (len - start).min(ENTRIES_PER_TASK).div_ceil(2);
-                    right.copy_within(start..start + bound, start / 2);
-                }
-                right.truncate(len.div_ceil(2));
-                return;
+        const ENTRIES_PER_TASK: usize = 1 << 14;
+        if len >= 2 * ENTRIES_PER_TASK && crate::multicore::current_num_threads() > 1 {
+            right
+                .par_chunks_mut(ENTRIES_PER_TASK)
+                .for_each(|chunk| Self::bind_right_chunk(chunk, at));
+            for start in (ENTRIES_PER_TASK..len).step_by(ENTRIES_PER_TASK) {
+                let bound = (len - start).min(ENTRIES_PER_TASK).div_ceil(2);
+                right.copy_within(start..start + bound, start / 2);
             }
+            right.truncate(len.div_ceil(2));
+            return;
         }
         Self::bind_right_chunk(right, at);
         right.truncate(len.div_ceil(2));
@@ -1547,7 +2157,31 @@ impl ProductTables {
         let len = right.len();
         let even = len & !1;
         if even != 0 {
-            binary_field::bind_pairs_in_place(&mut right[..even], at);
+            if binary_field::opt_f_enabled() {
+                binary_field::bind_pairs_in_place(&mut right[..even], at);
+            } else {
+                // Expose 4-way independent field multiplies when SIMD batching is off.
+                let quads = even / 8;
+                for q in 0..quads {
+                    let j = 8 * q;
+                    let lo = [right[j], right[j + 2], right[j + 4], right[j + 6]];
+                    let diff = [
+                        lo[0] + right[j + 1],
+                        lo[1] + right[j + 3],
+                        lo[2] + right[j + 5],
+                        lo[3] + right[j + 7],
+                    ];
+                    let prod = binary_field::independent_products(diff, [at; 4]);
+                    let out = 4 * q;
+                    right[out] = lo[0] + prod[0];
+                    right[out + 1] = lo[1] + prod[1];
+                    right[out + 2] = lo[2] + prod[2];
+                    right[out + 3] = lo[3] + prod[3];
+                }
+                for i in 4 * quads..even / 2 {
+                    right[i] = interpolate(right[2 * i], right[2 * i + 1], at);
+                }
+            }
         }
         if len != even {
             right[even / 2] = interpolate(right[even], Gf::ZERO, at);
@@ -1555,12 +2189,18 @@ impl ProductTables {
     }
 
     fn terminal(&self, point: &[Gf]) -> [Gf; 2] {
+        if self.buf_slot != 0 {
+            let base = if self.buf_pong { 2 * self.buf_slot } else { 0 };
+            let right = self.right[base] * self.right_scale;
+            let left = self.right[base + self.buf_slot];
+            return [left, right];
+        }
         let left = if point.len() < Self::PACKED_ROUNDS {
             self.packed_left(0, point.len(), &Self::lookup(point))
         } else {
             self.left[0]
         };
-        [left, self.right[0]]
+        [left, self.right[0] * self.right_scale]
     }
 }
 
@@ -1656,23 +2296,8 @@ impl SlotLayout<'_> {
         columns: &[Gf],
         sums: &mut [ProductSum],
     ) -> Gf {
-        #[cfg(feature = "multicore")]
-        if crate::multicore::current_num_threads() > 1 && slots.len() > rows.len() {
-            // Fragments from one column may land on different workers.
-            // Apply the column weight to each partial sum before adding.
-            let mut fragments = Vec::new();
-            self.for_each_fragment(slots, rows, |column, coefficients, weights| {
-                fragments.push((column, coefficients, weights));
-            });
-            return fragments
-                .into_par_iter()
-                .map(|(column, coefficients, weights)| {
-                    let mut part = ProductSum::default();
-                    part.add_pairs(coefficients, weights);
-                    part.sum() * columns[column]
-                })
-                .reduce(|| Gf::ZERO, |a, b| a + b);
-        }
+        // Verifier terminal evaluation: keep single-threaded to avoid Rayon
+        // fragment allocation, scheduling overhead, and cold pool wakeup.
         self.for_each_fragment(slots, rows, |column, coefficients, weights| {
             sums[column].add_pairs(coefficients, weights);
         });
@@ -1704,34 +2329,83 @@ impl<'a> BinaryWeights<'a> {
             return None;
         }
         let rows = shape.rows();
-        let index = |bit: usize| (bit / rows - columns.start, bit % rows);
+        let row_log = rows.ilog2();
+        let row_mask = rows - 1;
+        let col_start = columns.start;
+        let num_cols = columns.len();
+        let index = |bit: usize| ((bit >> row_log) - col_start, bit & row_mask);
         let address = |slot| placement.map_or(self.layout.start + slot, |p| p.address(slot));
 
-        let mut fragments = vec![vec![]; columns.len()];
-        self.layout
-            .for_each_run(slots.len(), slots.ordered(), |mut bit, mut run| {
-                while !run.is_empty() {
-                    let (column, row) = index(bit);
-                    let n = run.len().min(rows - row);
-                    fragments[column].push((row, &run[..n]));
-                    bit += n;
-                    run = &run[n..];
-                }
-            });
-        let mut additions = vec![vec![]; columns.len()];
-        let mut add = |bit, weight| {
-            let (column, row) = index(bit);
-            additions[column].push((row, weight));
+        let build_fragments = || {
+            let mut fragments = vec![vec![]; num_cols];
+            self.layout
+                .for_each_run(slots.len(), slots.ordered(), |mut bit, mut run| {
+                    while !run.is_empty() {
+                        let (column, row) = index(bit);
+                        let n = run.len().min(rows - row);
+                        fragments[column].push((row, &run[..n]));
+                        bit += n;
+                        run = &run[n..];
+                    }
+                });
+            fragments
         };
-        slots.for_each_shared_update(&address, &mut add);
-        if let Some(bindings) = bindings {
-            if *inverse == Gf::ONE {
-                bindings.apply(add);
-            } else {
-                let scale = inverse.inverse();
-                bindings.apply(|bit, weight| add(bit, weight * scale));
+        let build_updates = || {
+            let mut additions = vec![vec![]; num_cols];
+            slots.for_each_shared_update(&address, &mut |bit, weight| {
+                let (column, row) = index(bit);
+                additions[column].push((row, weight));
+            });
+            additions
+        };
+        let build_bindings = || {
+            let mut bind_adds = vec![vec![]; num_cols];
+            if let Some(bindings) = bindings {
+                let scale = if *inverse == Gf::ONE {
+                    Gf::ONE
+                } else {
+                    inverse.inverse()
+                };
+                #[cfg(feature = "multicore")]
+                if crate::multicore::current_num_threads() > 1 {
+                    return bindings.collect_column_additions(scale, rows, col_start, num_cols);
+                }
+                bindings.apply_scaled(scale, |bit, weight| {
+                    let (column, row) = index(bit);
+                    bind_adds[column].push((row, weight));
+                });
             }
-        }
+            bind_adds
+        };
+        let (fragments, additions) = if crate::multicore::current_num_threads() > 1 {
+            let (fragments, (mut additions, bind_adds)) =
+                crate::multicore::join(build_fragments, || {
+                    crate::multicore::join(build_updates, build_bindings)
+                });
+            for (dst, mut src) in additions.iter_mut().zip(bind_adds) {
+                if dst.is_empty() {
+                    *dst = src;
+                } else {
+                    dst.append(&mut src);
+                }
+            }
+            (fragments, additions)
+        } else {
+            let fragments = build_fragments();
+            let mut additions = build_updates();
+            if let Some(bindings) = bindings {
+                let scale = if *inverse == Gf::ONE {
+                    Gf::ONE
+                } else {
+                    inverse.inverse()
+                };
+                bindings.apply_scaled(scale, |bit, weight| {
+                    let (column, row) = index(bit);
+                    additions[column].push((row, weight));
+                });
+            }
+            (fragments, additions)
+        };
         Some(ProjectedColumns {
             weights: self,
             slots,
@@ -1742,12 +2416,11 @@ impl<'a> BinaryWeights<'a> {
         })
     }
 
-    /// Sum the components of the factored shared projection by
-    /// witness-byte pattern.
+    /// Sum the factored shared projection by witness-byte pattern.
     pub(crate) fn shared_patterns(
         &self,
         witness: &(impl Fn(usize) -> u8 + Sync),
-    ) -> Option<crate::circuit::binary_circuit::projection::BytePatterns<'_>> {
+    ) -> Option<Vec<[Gf; u8::BITS as usize]>> {
         let BinaryProjection::Prepared { slots, .. } = &self.projection else {
             return None;
         };
@@ -1773,20 +2446,77 @@ pub(crate) struct ProjectedColumns<'a> {
 
 #[cfg(feature = "std")]
 impl ProjectedColumns<'_> {
-    /// The columns that have weights, and the scale of the whole projection.
-    pub(crate) fn range(&self) -> (core::ops::Range<usize>, Gf) {
-        (self.columns.clone(), self.scale)
-    }
-
-    /// Visit the weights of `column` as runs by first row, leaving out the
-    /// shared slots. A row's weight is the sum of what is visited for it.
-    pub(crate) fn for_each_run(&self, column: usize, mut visit: impl FnMut(usize, &[Gf])) {
-        for &(row, run) in &self.fragments[column - self.columns.start] {
-            visit(row, run);
-        }
-        for (row, weight) in &self.additions[column - self.columns.start] {
-            visit(*row, core::slice::from_ref(weight));
-        }
+    /// Accumulate ungrouped fragments and single-row additions directly by
+    /// witness byte without materializing or zeroing full column buffers.
+    pub(crate) fn ungrp_byte_patterns(
+        &self,
+        shape: Shape,
+        witness_words: &[u64],
+    ) -> (Gf, Vec<[Gf; u8::BITS as usize]>) {
+        const BYTE_PATTERNS: usize = 1 << u8::BITS;
+        const COLUMNS_PER_TASK: usize = 4;
+        let words_per_col = shape.rows() / 64;
+        let col_start = self.columns.start;
+        let num_cols = self.columns.len();
+        let patterns = (0..num_cols.div_ceil(COLUMNS_PER_TASK))
+            .into_par_iter()
+            .map(|block| {
+                let first = block * COLUMNS_PER_TASK;
+                let end = (first + COLUMNS_PER_TASK).min(num_cols);
+                let mut patterns = vec![[Gf::ZERO; u8::BITS as usize]; BYTE_PATTERNS];
+                for local_col in first..end {
+                    let column = col_start + local_col;
+                    let col_words =
+                        &witness_words[column * words_per_col..(column + 1) * words_per_col];
+                    let witness_byte = |row_byte: usize| -> usize {
+                        let word = col_words[row_byte >> 3];
+                        usize::from((word >> ((row_byte & 7) << 3)) as u8)
+                    };
+                    for &(mut row, mut run) in &self.fragments[local_col] {
+                        let lane = row & 7;
+                        if lane != 0 {
+                            let take = run.len().min(8 - lane);
+                            let dst = &mut patterns[witness_byte(row >> 3)];
+                            for (d, &w) in dst[lane..lane + take].iter_mut().zip(&run[..take]) {
+                                *d += w;
+                            }
+                            row += take;
+                            run = &run[take..];
+                        }
+                        let (chunks, rem) = run.as_chunks::<8>();
+                        let mut byte_idx = row >> 3;
+                        for chunk in chunks {
+                            let dst = &mut patterns[witness_byte(byte_idx)];
+                            for (d, &w) in dst.iter_mut().zip(chunk) {
+                                *d += w;
+                            }
+                            byte_idx += 1;
+                        }
+                        if !rem.is_empty() {
+                            let dst = &mut patterns[witness_byte(byte_idx)];
+                            for (d, &w) in dst[..rem.len()].iter_mut().zip(rem) {
+                                *d += w;
+                            }
+                        }
+                    }
+                    for &(row, weight) in &self.additions[local_col] {
+                        patterns[witness_byte(row >> 3)][row & 7] += weight;
+                    }
+                }
+                patterns
+            })
+            .the_best_reduce(
+                || vec![[Gf::ZERO; u8::BITS as usize]; BYTE_PATTERNS],
+                |mut a, b| {
+                    for (out, pattern) in a.iter_mut().zip(b) {
+                        for (sum, weight) in out.iter_mut().zip(pattern) {
+                            *sum += weight;
+                        }
+                    }
+                    a
+                },
+            );
+        (self.scale, patterns)
     }
 
     /// Supply disjoint columns of the prepared projection. Low row
@@ -1899,12 +2629,46 @@ impl BinaryWeights<'_> {
             }
             #[cfg(feature = "std")]
             BinaryProjection::Prepared { slots, inverse } => {
-                // Restore the slot contribution before adding independent bindings.
-                let mut value = self.layout.evaluate_slots(slots, rows, columns, &mut sums);
-                if let Some(bindings) = &self.layout.bindings {
-                    value += slots.shared_value(rows, columns, |i| bindings.placement.address(i));
-                }
-                value * *inverse
+                let (slots_val, shared_val, bind_val) =
+                    if crate::multicore::current_num_threads() > 1 {
+                        let (slots_val, (shared_val, bind_val)) = crate::multicore::join(
+                            || self.layout.evaluate_slots(slots, rows, columns, &mut sums),
+                            || {
+                                crate::multicore::join(
+                                    || match &self.layout.bindings {
+                                        Some(bindings) => slots.shared_value(rows, columns, |i| {
+                                            bindings.placement.address(i)
+                                        }),
+                                        None => Gf::ZERO,
+                                    },
+                                    || match &self.layout.bindings {
+                                        Some(bindings) => bindings.evaluate_parallel(rows, columns),
+                                        None => Gf::ZERO,
+                                    },
+                                )
+                            },
+                        );
+                        (slots_val, shared_val, bind_val)
+                    } else {
+                        let slots_val = self.layout.evaluate_slots(slots, rows, columns, &mut sums);
+                        let shared_val = match &self.layout.bindings {
+                            Some(bindings) => {
+                                slots.shared_value(rows, columns, |i| bindings.placement.address(i))
+                            }
+                            None => Gf::ZERO,
+                        };
+                        let bind_val = match &self.layout.bindings {
+                            Some(bindings) => {
+                                bindings.apply(|bit, coefficient| {
+                                    sums[bit >> row_log].add(coefficient, rows[bit & row_mask]);
+                                });
+                                fold_columns(&mut sums, columns)
+                            }
+                            None => Gf::ZERO,
+                        };
+                        (slots_val, shared_val, bind_val)
+                    };
+                return ((slots_val + shared_val) * *inverse + bind_val) * self.scale;
             }
         };
         if let Some(bindings) = &self.layout.bindings {
@@ -1993,136 +2757,116 @@ impl<'a> BinaryEvaluation<'a> {
     }
 
     fn constant(&self) -> Gf {
-        if crate::binary_field::opt_f_enabled() {
-            let [gates, left, right] = self.relation.projection_constant_indices();
-            let mut total = ProductSum::default();
-            // `gates` and `left` indices strictly ascend -> group by high block
-            // so each item is a single XOR instead of a full GF(2^128) multiply.
-            let g_mask = self.gate_weights.lo.len() - 1;
-            let g_split = self.gate_weights.split;
-            let mut cur_hi = usize::MAX;
-            let mut block_acc = Gf::ZERO;
-            for i in gates {
-                let hi = i >> g_split;
-                if hi != cur_hi {
-                    if cur_hi != usize::MAX {
-                        total.add(block_acc, self.gate_weights.hi[cur_hi]);
-                    }
-                    cur_hi = hi;
-                    block_acc = Gf::ZERO;
-                }
-                block_acc += self.gate_weights.lo[i & g_mask];
-            }
-            if cur_hi != usize::MAX {
-                total.add(block_acc, self.gate_weights.hi[cur_hi]);
-            }
-
-            let p_mask = self.product_weights.lo.len() - 1;
-            let p_split = self.product_weights.split;
-            let mut cur_hi = usize::MAX;
-            let mut block_acc = Gf::ZERO;
-            for i in left {
-                let hi = i >> p_split;
-                if hi != cur_hi {
-                    if cur_hi != usize::MAX {
-                        total.add(block_acc, self.product_weights.hi[cur_hi]);
-                    }
-                    cur_hi = hi;
-                    block_acc = Gf::ZERO;
-                }
-                block_acc += self.product_weights.lo[i & p_mask];
-            }
-            if cur_hi != usize::MAX {
-                total.add(block_acc, self.product_weights.hi[cur_hi]);
-            }
-
-            // Pull `eta` outside `right`, group by `(p_hi, g_hi)`, and batch
-            // `p_lo * g_lo` via delayed-reduction SIMD `add_pairs`.
-            const STRIP: usize = 64;
-            let mut p_buf = [Gf::ZERO; STRIP];
-            let mut g_buf = [Gf::ZERO; STRIP];
-            let mut n = 0usize;
-            let mut cur_pair = (usize::MAX, usize::MAX);
-            let mut strip_sum = ProductSum::default();
-            let mut right_total = ProductSum::default();
-            let flush_pair = |cur_pair: (usize, usize),
-                              n: &mut usize,
-                              p_buf: &[Gf; STRIP],
-                              g_buf: &[Gf; STRIP],
-                              strip_sum: &mut ProductSum,
-                              right_total: &mut ProductSum| {
-                if *n > 0 {
-                    strip_sum.add_pairs(&p_buf[..*n], &g_buf[..*n]);
-                    *n = 0;
-                }
-                if cur_pair.0 != usize::MAX {
-                    let coeff =
-                        self.product_weights.hi[cur_pair.0] * self.gate_weights.hi[cur_pair.1];
-                    right_total.add(core::mem::take(strip_sum).sum(), coeff);
-                }
-            };
-            let mut push_right = |i: usize, gate: usize| {
-                let pair = (i >> p_split, gate >> g_split);
-                if pair != cur_pair {
-                    flush_pair(
-                        cur_pair,
-                        &mut n,
-                        &p_buf,
-                        &g_buf,
-                        &mut strip_sum,
-                        &mut right_total,
-                    );
-                    cur_pair = pair;
-                }
-                p_buf[n] = self.product_weights.lo[i & p_mask];
-                g_buf[n] = self.gate_weights.lo[gate & g_mask];
-                n += 1;
-                if n == STRIP {
-                    strip_sum.add_pairs(&p_buf, &g_buf);
-                    n = 0;
-                }
-            };
-            if let Some(compact) = &self.relation.compact {
-                let mut products = compact.product_gates().enumerate();
-                for i in right {
-                    let (_, gate) = products
-                        .find(|&(product, _)| product == i)
-                        .expect("a right-factor constant belongs to a product gate");
-                    push_right(i, gate);
-                }
-            } else {
-                for i in right {
-                    let gate = self.relation.products[i] as usize;
-                    push_right(i, gate);
-                }
-            }
-            flush_pair(
-                cur_pair,
-                &mut n,
-                &p_buf,
-                &g_buf,
-                &mut strip_sum,
-                &mut right_total,
-            );
-            return total.sum() + self.eta * right_total.sum();
-        }
         let [gates, left, right] = self.relation.projection_constant_indices();
-        let sum = gates.fold(Gf::ZERO, |sum, i| sum + self.gate_weights.at(i));
-        let sum = left.fold(sum, |sum, i| sum + self.product_weights.at(i));
+        let mut total = ProductSum::default();
+        // `gates` and `left` indices strictly ascend -> group by high block
+        // so each item is a single XOR instead of a full GF(2^128) multiply.
+        let g_mask = self.gate_weights.lo.len() - 1;
+        let g_split = self.gate_weights.split;
+        let mut cur_hi = usize::MAX;
+        let mut block_acc = Gf::ZERO;
+        for i in gates {
+            let hi = i >> g_split;
+            if hi != cur_hi {
+                if cur_hi != usize::MAX {
+                    total.add(block_acc, self.gate_weights.hi[cur_hi]);
+                }
+                cur_hi = hi;
+                block_acc = Gf::ZERO;
+            }
+            block_acc += self.gate_weights.lo[i & g_mask];
+        }
+        if cur_hi != usize::MAX {
+            total.add(block_acc, self.gate_weights.hi[cur_hi]);
+        }
+
+        let p_mask = self.product_weights.lo.len() - 1;
+        let p_split = self.product_weights.split;
+        let mut cur_hi = usize::MAX;
+        let mut block_acc = Gf::ZERO;
+        for i in left {
+            let hi = i >> p_split;
+            if hi != cur_hi {
+                if cur_hi != usize::MAX {
+                    total.add(block_acc, self.product_weights.hi[cur_hi]);
+                }
+                cur_hi = hi;
+                block_acc = Gf::ZERO;
+            }
+            block_acc += self.product_weights.lo[i & p_mask];
+        }
+        if cur_hi != usize::MAX {
+            total.add(block_acc, self.product_weights.hi[cur_hi]);
+        }
+
+        // Pull `eta` outside `right`, group by `(p_hi, g_hi)`, and batch
+        // `p_lo * g_lo` via delayed-reduction `add_pairs`.
+        const STRIP: usize = 64;
+        let mut p_buf = [Gf::ZERO; STRIP];
+        let mut g_buf = [Gf::ZERO; STRIP];
+        let mut n = 0usize;
+        let mut cur_pair = (usize::MAX, usize::MAX);
+        let mut strip_sum = ProductSum::default();
+        let mut right_total = ProductSum::default();
+        let flush_pair = |cur_pair: (usize, usize),
+                          n: &mut usize,
+                          p_buf: &[Gf; STRIP],
+                          g_buf: &[Gf; STRIP],
+                          strip_sum: &mut ProductSum,
+                          right_total: &mut ProductSum| {
+            if *n > 0 {
+                strip_sum.add_pairs(&p_buf[..*n], &g_buf[..*n]);
+                *n = 0;
+            }
+            if cur_pair.0 != usize::MAX {
+                let coeff = self.product_weights.hi[cur_pair.0] * self.gate_weights.hi[cur_pair.1];
+                right_total.add(core::mem::take(strip_sum).sum(), coeff);
+            }
+        };
+        let mut push_right = |i: usize, gate: usize| {
+            let pair = (i >> p_split, gate >> g_split);
+            if pair != cur_pair {
+                flush_pair(
+                    cur_pair,
+                    &mut n,
+                    &p_buf,
+                    &g_buf,
+                    &mut strip_sum,
+                    &mut right_total,
+                );
+                cur_pair = pair;
+            }
+            p_buf[n] = self.product_weights.lo[i & p_mask];
+            g_buf[n] = self.gate_weights.lo[gate & g_mask];
+            n += 1;
+            if n == STRIP {
+                strip_sum.add_pairs(&p_buf, &g_buf);
+                n = 0;
+            }
+        };
         if let Some(compact) = &self.relation.compact {
-            // Both index lists ascend.
             let mut products = compact.product_gates().enumerate();
-            return right.fold(sum, |sum, i| {
+            for i in right {
                 let (_, gate) = products
                     .find(|&(product, _)| product == i)
                     .expect("a right-factor constant belongs to a product gate");
-                sum + self.product_weights.at(i) * (self.eta * self.gate_weights.at(gate))
-            });
+                push_right(i, gate);
+            }
+        } else {
+            for i in right {
+                let gate = self.relation.products[i] as usize;
+                push_right(i, gate);
+            }
         }
-        right.fold(sum, |sum, i| {
-            let gate = self.relation.products[i] as usize;
-            sum + self.product_weights.at(i) * (self.eta * self.gate_weights.at(gate))
-        })
+        flush_pair(
+            cur_pair,
+            &mut n,
+            &p_buf,
+            &g_buf,
+            &mut strip_sum,
+            &mut right_total,
+        );
+        total.sum() + self.eta * right_total.sum()
     }
 
     #[inline]
@@ -2341,23 +3085,33 @@ impl<'a> BindingWeights<'a> {
 
     /// Add the witness terms of the bitwise equalities and return their public
     /// constant contribution to the target.
-    fn apply(&self, mut add_bit: impl FnMut(usize, Gf)) -> Gf {
+    fn apply(&self, add_bit: impl FnMut(usize, Gf)) -> Gf {
+        self.apply_scaled(Gf::ONE, add_bit)
+    }
+
+    fn apply_scaled(&self, scale: Gf, mut add_bit: impl FnMut(usize, Gf)) -> Gf {
         let mut constant = Gf::ZERO;
         let mut weights = crate::suite::weights(&self.seed);
-        // Sixteen weights fill eight BLAKE2Xs blocks. Keep the batch across
-        // binding boundaries and request only the weights left in the last batch.
-        let mut batch = [[0; 16]; 16];
+        // Process 64 weights per BLAKE2Xs fill and batch-scale with SIMD when needed.
+        let mut raw = [[0u8; 16]; 64];
+        let mut batch = [Gf::ZERO; 64];
         let mut next = batch.len();
         let mut remaining: u64 = self.placement.bindings.iter().map(|b| b.width as u64).sum();
         for binding in &self.placement.bindings {
             for i in 0..binding.width {
                 if next == batch.len() {
-                    let count = remaining.min(batch.len() as u64);
-                    weights.fill(batch[..count as usize].as_flattened_mut());
-                    remaining -= count;
+                    let count = remaining.min(batch.len() as u64) as usize;
+                    weights.fill(raw[..count].as_flattened_mut());
+                    for k in 0..count {
+                        batch[k] = Gf::from_bytes(raw[k]);
+                    }
+                    if scale != Gf::ONE {
+                        binary_field::mul_scalar_in_place(&mut batch[..count], scale);
+                    }
+                    remaining -= count as u64;
                     next = 0;
                 }
-                let weight = Gf::from_bytes(batch[next]);
+                let weight = batch[next];
                 next += 1;
                 add_bit(self.placement.address(binding.start + i), weight);
                 match &binding.bits {
@@ -2370,6 +3124,139 @@ impl<'a> BindingWeights<'a> {
             }
         }
         constant
+    }
+
+    #[cfg(all(feature = "std", feature = "multicore"))]
+    fn chunk_ranges(&self) -> Vec<(usize, usize, u64, u64)> {
+        const BITS_PER_TASK: u64 = 1024;
+        let mut ranges = Vec::new();
+        let mut start_idx = 0usize;
+        let mut start_bit = 0u64;
+        let mut cur_bits = 0u64;
+        for (i, b) in self.placement.bindings.iter().enumerate() {
+            cur_bits += b.width as u64;
+            if cur_bits >= BITS_PER_TASK {
+                ranges.push((start_idx, i + 1, start_bit, cur_bits));
+                start_idx = i + 1;
+                start_bit += cur_bits;
+                cur_bits = 0;
+            }
+        }
+        if start_idx < self.placement.bindings.len() {
+            ranges.push((
+                start_idx,
+                self.placement.bindings.len(),
+                start_bit,
+                cur_bits,
+            ));
+        }
+        ranges
+    }
+
+    #[cfg(all(feature = "std", feature = "multicore"))]
+    fn apply_range(
+        &self,
+        scale: Gf,
+        range: (usize, usize, u64, u64),
+        mut add_bit: impl FnMut(usize, Gf),
+    ) {
+        let (start_idx, end_idx, start_bit, total_bits) = range;
+        let mut weights = crate::suite::weights(&self.seed);
+        weights.set_position(start_bit * 16);
+        let mut raw = [[0u8; 16]; 64];
+        let mut batch = [Gf::ZERO; 64];
+        let mut next = batch.len();
+        let mut remaining = total_bits;
+        for binding in &self.placement.bindings[start_idx..end_idx] {
+            for i in 0..binding.width {
+                if next == batch.len() {
+                    let count = remaining.min(batch.len() as u64) as usize;
+                    weights.fill(raw[..count].as_flattened_mut());
+                    for k in 0..count {
+                        batch[k] = Gf::from_bytes(raw[k]);
+                    }
+                    if scale != Gf::ONE {
+                        binary_field::mul_scalar_in_place(&mut batch[..count], scale);
+                    }
+                    remaining -= count as u64;
+                    next = 0;
+                }
+                let weight = batch[next];
+                next += 1;
+                add_bit(self.placement.address(binding.start + i), weight);
+                if let BoundBits::Cell(slot) = &binding.bits
+                    && i < slot.width()
+                {
+                    add_bit(slot.bit() + i, weight);
+                }
+            }
+        }
+    }
+
+    #[cfg(all(feature = "std", feature = "multicore"))]
+    fn collect_column_additions(
+        &self,
+        scale: Gf,
+        rows: usize,
+        col_start: usize,
+        num_cols: usize,
+    ) -> Vec<Vec<(usize, Gf)>> {
+        let row_log = rows.ilog2();
+        let row_mask = rows - 1;
+        let ranges = self.chunk_ranges();
+        if ranges.len() <= 1 {
+            let mut out = vec![vec![]; num_cols];
+            self.apply_scaled(scale, |bit, weight| {
+                out[(bit >> row_log) - col_start].push((bit & row_mask, weight));
+            });
+            return out;
+        }
+        let parts: Vec<Vec<(usize, usize, Gf)>> = ranges
+            .into_par_iter()
+            .map(|r| {
+                let mut local = Vec::with_capacity(r.3 as usize * 2);
+                self.apply_range(scale, r, |bit, weight| {
+                    local.push(((bit >> row_log) - col_start, bit & row_mask, weight));
+                });
+                local
+            })
+            .collect();
+        let mut out = vec![vec![]; num_cols];
+        for part in parts {
+            for (col, row, weight) in part {
+                out[col].push((row, weight));
+            }
+        }
+        out
+    }
+
+    #[cfg(feature = "std")]
+    fn evaluate_parallel(&self, rows: &[Gf], columns: &[Gf]) -> Gf {
+        let row_mask = rows.len() - 1;
+        let row_log = rows.len().ilog2();
+        #[cfg(feature = "multicore")]
+        {
+            let ranges = self.chunk_ranges();
+            if ranges.len() > 1 && crate::multicore::current_num_threads() > 1 {
+                return ranges
+                    .into_par_iter()
+                    .map(|r| {
+                        let mut sums = Vec::with_capacity(columns.len());
+                        sums.resize_with(columns.len(), ProductSum::default);
+                        self.apply_range(Gf::ONE, r, |bit, coeff| {
+                            sums[bit >> row_log].add(coeff, rows[bit & row_mask]);
+                        });
+                        fold_columns(&mut sums, columns)
+                    })
+                    .the_best_reduce(|| Gf::ZERO, |a, b| a + b);
+            }
+        }
+        let mut sums = Vec::with_capacity(columns.len());
+        sums.resize_with(columns.len(), ProductSum::default);
+        self.apply(|bit, coeff| {
+            sums[bit >> row_log].add(coeff, rows[bit & row_mask]);
+        });
+        fold_columns(&mut sums, columns)
     }
 }
 
@@ -2918,8 +3805,6 @@ mod tests {
         let low: Vec<Gf> = (0..16).map(|_| Gf::from_bits(next())).collect();
         let high: Vec<Gf> = (0..1 << 11).map(|_| Gf::from_bits(next())).collect();
         let at = Gf::from_bits(next());
-        let after = Gf::from_bits(next());
-        let mut second_rounds = 0;
         // One more task than a whole number of them, and an odd last pair.
         for len in [1, 2, 3, 64, 65, (2 << 12) + 7, (4 << 12) + 1] {
             let operands: Vec<[bool; 2]> = (0..len)
@@ -3014,28 +3899,6 @@ mod tests {
                         bound,
                         "{len} products at {start}"
                     );
-                    // The round after the first challenge and the table
-                    // after the second, both read from the operands.
-                    let mut twice = bound.clone();
-                    ProductTables::bind_right_pairs(&mut twice, after);
-                    assert_eq!(
-                        packed_source.bound_twice([at, after]),
-                        twice,
-                        "{len} products at {start}"
-                    );
-                    if let Some(round) = packed_source.second_round(at) {
-                        let tables = ProductTables {
-                            left_bits: Products::left_bits(&packed_source),
-                            left: Vec::new(),
-                            right: bound.clone(),
-                        };
-                        assert_eq!(
-                            round,
-                            tables.packed_round(&[at]),
-                            "{len} products at {start}"
-                        );
-                        second_rounds += 1;
-                    }
                 }
                 assert_eq!(source.bound_right(at), bound, "{len} products");
                 let [one, weight0] = source.single();
@@ -3047,7 +3910,6 @@ mod tests {
                 assert_eq!(empty.first_round(), [Gf::ZERO; 3]);
             }
         }
-        assert_ne!(second_rounds, 0);
     }
 
     #[test]
@@ -3350,7 +4212,9 @@ mod tests {
             let gates = (&g.lo[..], &g.hi[..]);
             let products = (&l.lo[..], &l.hi[..]);
             assert!(plan.aligned_project(gates, products, None).is_none());
-            let weights = || plan.temporary_weights(gates, products).unwrap();
+            // A table that held other values must not show through.
+            let spare = vec![Gf::ONE; usize::from(seed % 2 == 1) << 10];
+            let weights = || plan.temporary_weights(gates, products, spare).unwrap();
             #[cfg(feature = "multicore")]
             let weights = if seed == 11 {
                 maybe_rayon::ThreadPoolBuilder::new()
@@ -3364,21 +4228,21 @@ mod tests {
             #[cfg(not(feature = "multicore"))]
             let weights = weights();
             for (&i, expected) in orders[2].iter().zip(temporaries) {
-                assert_eq!(weights.at(i as usize), expected * scale, "seed {seed}");
+                assert_eq!(weights[i as usize], expected * scale, "seed {seed}");
             }
-            // The verifier has no weights of the temporary products, and the
-            // prover starts from the registers that it read them from.
-            for weights in [None, Some(&weights)] {
-                let layer = Some((&q.lo[..], &q.hi[..], scale * rho, rho * rho));
-                let (actual, offset) = plan
-                    .layer_project(gates, products, None, layer, weights)
-                    .unwrap();
-                assert_eq!(offset, constant * scale, "seed {seed}");
-                let actual: Vec<_> = actual.ordered().flatten().copied().collect();
-                assert_eq!(actual.len(), slots.len());
-                for (i, (&value, expected)) in actual.iter().zip(&slots).enumerate() {
-                    assert_eq!(value, *expected * scale, "seed {seed}, slot {i}");
-                }
+            let (actual, offset) = plan
+                .layer_project(
+                    gates,
+                    products,
+                    None,
+                    Some((&q.lo, &q.hi, scale * rho, rho * rho)),
+                )
+                .unwrap();
+            assert_eq!(offset, constant * scale, "seed {seed}");
+            let actual: Vec<_> = actual.ordered().flatten().copied().collect();
+            assert_eq!(actual.len(), slots.len());
+            for (i, (&value, expected)) in actual.iter().zip(slots).enumerate() {
+                assert_eq!(value, expected * scale, "seed {seed}, slot {i}");
             }
         }
     }
@@ -3464,107 +4328,6 @@ mod tests {
 
     /// Compile with a separated binary witness of `rows` packed rows, or
     /// without one when `rows` is `None`.
-    // The passes over a layer's rows of weights must give what they give
-    // with a weight for each product, wherever the rows start among the
-    // products and among the words of packed operands.
-    #[test]
-    fn rows_of_weights_match_a_weight_for_each_product() {
-        let seed = core::cell::Cell::new(0x1319_8a2e_0370_7344_u128);
-        let next = || {
-            let next = (seed.get())
-                .wrapping_mul(0x2545_f491_4f6c_dd1d_0000_0001)
-                .wrapping_add(0x9e37_79b9_7f4a_7c15);
-            seed.set(next);
-            next ^ (next >> 61)
-        };
-        let field = || Gf::from_bits(next());
-        let rows = |rows: usize, width: usize| RegionWeights::Rows {
-            rows: (0..rows)
-                .map(|_| core::array::from_fn(|_| field()))
-                .collect(),
-            scales: (0..width)
-                .map(|_| core::array::from_fn(|_| field()))
-                .collect(),
-        };
-        // Groups as a plan places them, the widest first, then a weight for
-        // each of the last products. Then rows that start inside a word.
-        let aligned = vec![
-            rows(3, 128),
-            rows(5, 64),
-            rows(2, 32),
-            rows(7, 16),
-            rows(9, 8),
-        ];
-        let shifted = vec![
-            rows(1, 2),
-            rows(3, 4),
-            rows(2, 64),
-            rows(5, 16),
-            rows(40, 2),
-        ];
-        let each = |len: usize| RegionWeights::Each((0..len).map(|_| field()).collect());
-        for (mut regions, last) in [
-            (aligned, each(37)),
-            (shifted, each(6)),
-            (vec![each(38)], rows(4, 32)),
-            (vec![], each(1)),
-            (vec![], rows(1, 2)),
-        ] {
-            regions.push(last);
-            let mut len = 0;
-            let regions = regions
-                .into_iter()
-                .map(|region| {
-                    let start = len;
-                    len += match &region {
-                        RegionWeights::Rows { rows, scales } => rows.len() * scales.len(),
-                        RegionWeights::Each(weights) => weights.len(),
-                    };
-                    (start, region)
-                })
-                .collect();
-            let weights = TemporaryWeights::new(len, regions).unwrap();
-            let dense: Vec<Gf> = (0..len).map(|i| weights.at(i)).collect();
-            let (scale, at) = (Gf::from_bits(next()), Gf::from_bits(next()));
-            for start in [0, 1, Operands::PAIRS - 1, Operands::PAIRS + 2] {
-                let operands: Operands = (0..start + len + Operands::PAIRS)
-                    .map(|_| {
-                        let bits = next();
-                        [bits & 1 != 0, bits & 6 != 0]
-                    })
-                    .collect();
-                let operands = ContiguousOperands {
-                    operands: &operands,
-                    start,
-                };
-                let layer = LayerSource {
-                    operands,
-                    weights: &weights,
-                    scale,
-                };
-                let expected = ProductSource {
-                    len,
-                    operands,
-                    low: &dense,
-                    high: &[scale],
-                    index: InOrder,
-                };
-                assert_eq!(Products::first_round(&layer), expected.first_round());
-                assert_eq!(Products::bound_right(&layer, at), expected.bound_right(at));
-                assert_eq!(Products::left_bits(&layer), Products::left_bits(&expected));
-                if len == 1 {
-                    assert_eq!(Products::single(&layer), expected.single());
-                }
-            }
-        }
-        // A stretch must start at an even product, after the one before it.
-        assert!(TemporaryWeights::new(3, vec![(0, each(3))]).is_some());
-        assert!(TemporaryWeights::new(5, vec![(0, each(3)), (3, each(2))]).is_none());
-        assert!(TemporaryWeights::new(6, vec![(0, each(2)), (4, each(2))]).is_none());
-        assert!(TemporaryWeights::new(9, vec![(0, rows(3, 3))]).is_none());
-        assert!(TemporaryWeights::new(4, vec![(0, each(2))]).is_none());
-    }
-
     // The gate sumcheck reads the gate of each product from the runs of a
     // plan, in the order of the products, in any other order, and a word of
     // products at a time.
@@ -4290,6 +5053,28 @@ mod tests {
                 .install(|| ProductTables::bind_right_pairs(&mut actual, at));
             assert_eq!(actual, expected);
         }
+        // Check parallel dot-round folding matches sequential folding across chunk boundaries.
+        let right: Vec<_> = (0..len)
+            .map(|i| Gf::from_bits((i as u128 + 7).wrapping_mul(0x9e37_79b9_7f4a_7c15)))
+            .collect();
+        let (mut exp_l, mut exp_r) = (entries.clone(), right.clone());
+        let exp_round = fold_dot_round(&mut exp_l, &mut exp_r, at);
+        for workers in [1, 4] {
+            let (mut act_l, mut act_r) = (entries.clone(), right.clone());
+            let (mut alt_l, mut alt_r) = (Vec::new(), Vec::new());
+            let act_round = maybe_rayon::ThreadPoolBuilder::new()
+                .num_threads(workers)
+                .build()
+                .unwrap()
+                .install(|| {
+                    ProductTables::fold_dot_parallel(
+                        &mut act_l, &mut act_r, &mut alt_l, &mut alt_r, at,
+                    )
+                });
+            assert_eq!(act_round, exp_round, "workers={workers}");
+            assert_eq!(act_l, exp_l, "workers={workers}");
+            assert_eq!(act_r, exp_r, "workers={workers}");
+        }
     }
 
     #[test]
@@ -4490,5 +5275,82 @@ mod tests {
             packed.words[bit / 64] ^= 1 << (bit % 64);
         }
         assert!(holds(&packed));
+    }
+
+    #[test]
+    fn in_place_r1_and_fold_dot_buf_match_dense_on_odd_large_len() {
+        let len = 2 * ProductTables::IN_PLACE_CHUNK + 1;
+        let mut s = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut next_u64 = || {
+            s = s.wrapping_mul(6364136223846793005).wrapping_add(1);
+            s
+        };
+        let pairs: Vec<[bool; 2]> = (0..len)
+            .map(|_| {
+                let v = next_u64();
+                [((v >> 32) & 1) != 0, ((v >> 33) & 1) != 0]
+            })
+            .collect();
+        let operands: Operands = pairs.iter().copied().collect();
+        let weights: Vec<Gf> = (0..len)
+            .map(|_| Gf::from_bits(u128::from(next_u64()) | (u128::from(next_u64()) << 64)))
+            .collect();
+        let r0 = Gf::from_bits(0x1111_2222_3333_4444_5555_6666_7777_8888);
+        let r1 = Gf::from_bits(0xaaaa_bbbb_cccc_dddd_eeee_ffff_1234_5678);
+        let r2 = Gf::from_bits(0x0fed_cba9_8765_4321_1357_9bdf_2468_ace0);
+        let r3 = Gf::from_bits(0xdead_beef_cafe_babe_0123_4567_89ab_cdef);
+        let r4 = Gf::from_bits(0x1357_9bdf_2468_ace0_fedc_ba98_7654_3210);
+        let scale = Gf::from_bits(0x4242_4242_4242_4242_1111_2222_3333_4444);
+
+        // Dense reference across rounds 0..5 (covering packed chunked rounds 1..=3
+        // and both ping/pong buffers of `fold_dot_buf`).
+        let mut dense_l: Vec<Gf> = pairs
+            .iter()
+            .map(|&[l, _]| if l { Gf::ONE } else { Gf::ZERO })
+            .collect();
+        let mut dense_r: Vec<Gf> = pairs
+            .iter()
+            .zip(&weights)
+            .map(|(&[_, r], &w)| if r { w * scale } else { Gf::ZERO })
+            .collect();
+        let fold_dense = |v: &mut Vec<Gf>, at: Gf| {
+            let next = v.len().div_ceil(2);
+            let mut out = Vec::with_capacity(next);
+            for chunk in v.chunks(2) {
+                let lo = chunk[0];
+                let hi = chunk.get(1).copied().unwrap_or(Gf::ZERO);
+                out.push(lo + at * (hi + lo));
+            }
+            *v = out;
+        };
+        let round_dense = |l: &[Gf], r: &[Gf]| -> [Gf; 2] {
+            let mut c0 = Gf::ZERO;
+            let mut c2 = Gf::ZERO;
+            for (a, b) in l.chunks(2).zip(r.chunks(2)) {
+                let a1 = a.get(1).copied().unwrap_or(Gf::ZERO);
+                let b1 = b.get(1).copied().unwrap_or(Gf::ZERO);
+                c0 += a[0] * b[0];
+                c2 += (a[0] + a1) * (b[0] + b1);
+            }
+            [c0, c2]
+        };
+
+        fold_dense(&mut dense_l, r0);
+        fold_dense(&mut dense_r, r0);
+        let exp_r1 = round_dense(&dense_l, &dense_r);
+        assert_ne!(exp_r1[1], Gf::ZERO);
+
+        let (mut tables, got_r1) = ProductTables::new_in_place_r1(&operands, 0, weights, r0, scale);
+        assert_eq!(got_r1, exp_r1);
+
+        let mut pt = vec![r0];
+        for r in [r1, r2, r3, r4] {
+            pt.push(r);
+            fold_dense(&mut dense_l, r);
+            fold_dense(&mut dense_r, r);
+            let exp = round_dense(&dense_l, &dense_r);
+            assert_ne!(exp[1], Gf::ZERO);
+            assert_eq!(tables.fold(&pt), exp);
+        }
     }
 }

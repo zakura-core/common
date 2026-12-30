@@ -10,6 +10,7 @@ use alloc::{vec, vec::Vec};
 
 use super::super::{BitLinearMap, Exchange, F, PACKING_LOG, dot};
 use super::{PackedPoint, PackedWeights};
+use crate::binary_field::ProductSum;
 
 const LANES: usize = 1 << PACKING_LOG;
 pub(in crate::pcs) const MASK_WORDS: usize = LANES + 2;
@@ -92,12 +93,8 @@ pub(super) fn reduce(
         let mut values = core::array::from_fn::<_, LANES, _>(|i| {
             let seed = seeds[i];
             let bit = claim.target.bits() >> i & 1;
-            let sq = if crate::binary_field::opt_f_enabled() {
-                seed.square()
-            } else {
-                seed * seed
-            };
-            sq + seed
+            seed.square()
+                + seed
                 + basis.dual[i] * mask_eval
                 + F::from_bits(rho.bits() & 0u128.wrapping_sub(bit))
         });
@@ -117,13 +114,8 @@ pub(super) fn reduce(
     }
 
     let delta = exchange.challenge(LANES)?;
-    let gamma: Vec<_> = if crate::binary_field::opt_f_enabled() {
-        let mut g = vec![F::ZERO; delta.len()];
-        crate::binary_field::square_slice(&delta, &mut g);
-        g
-    } else {
-        delta.iter().map(|&d| d * d).collect()
-    };
+    let mut gamma = vec![F::ZERO; delta.len()];
+    crate::binary_field::square_slice(&delta, &mut gamma);
     let a = exchange.field(|| {
         let (_, seeds, blind) = prover.as_ref().unwrap();
         *blind + dot(seeds, &delta)
@@ -133,49 +125,31 @@ pub(super) fn reduce(
     // Batch both linear checks after A has been absorbed. Squaring A
     // cancels the quadratic seed terms without an extra product proof.
     let batch = BitLinearMap::new(&gamma);
-    let a_sq = if crate::binary_field::opt_f_enabled() {
-        a.square()
-    } else {
-        a * a
-    };
     let target =
-        dot(&gamma, &values) + rho * batch.at(0, &claim.target.to_bytes()) + a_sq + eta * a;
-    let packed_map = if crate::binary_field::opt_f_enabled() {
-        let mut sums = vec![F::ZERO; LANES];
-        for (&weight, &dual) in claim.lane_weights.iter().zip(&basis.dual) {
-            let mut cur = weight;
-            for dst in &mut sums {
-                *dst += dual * batch.at(0, &cur.to_bytes());
-                cur = cur.mul_by_x();
-            }
-        }
-        sums
-    } else {
-        (0..LANES)
-            .map(|i| {
-                let beta = F::from_bits(1 << i);
-                claim
-                    .lane_weights
-                    .iter()
-                    .zip(&basis.dual)
-                    .fold(F::ZERO, |sum, (&weight, &dual)| {
-                        sum + dual * batch.at(0, &(beta * weight).to_bytes())
-                    })
-            })
-            .collect::<Vec<_>>()
-    };
-    let mask_multiplier = dot(&basis.dual, &gamma);
-    let mut masks = vec![F::ZERO; claim.sumcheck_weights.len()];
-    if crate::binary_field::opt_f_enabled() {
-        crate::binary_field::mul_scalar_into(claim.sumcheck_weights, &mut masks, mask_multiplier);
-    } else {
-        for (mask, &weight) in masks.iter_mut().zip(claim.sumcheck_weights) {
-            *mask = weight * mask_multiplier;
+        dot(&gamma, &values) + rho * batch.at(0, &claim.target.to_bytes()) + a.square() + eta * a;
+    let mut sums: Vec<ProductSum> = (0..LANES).map(|_| ProductSum::default()).collect();
+    for (&weight, &dual) in claim.lane_weights.iter().zip(&basis.dual) {
+        let mut cur = weight;
+        for dst in &mut sums {
+            dst.add(dual, batch.at(0, &cur.to_bytes()));
+            cur = cur.mul_by_x();
         }
     }
+    let packed_map: Vec<F> = sums.into_iter().map(ProductSum::sum).collect();
+    let mask_multiplier = dot(&basis.dual, &gamma);
+    let mut masks = vec![F::ZERO; claim.sumcheck_weights.len()];
+    crate::binary_field::mul_scalar_into(claim.sumcheck_weights, &mut masks, mask_multiplier);
     masks.extend(delta.iter().zip(&gamma).map(|(&d, &g)| g + eta * d));
     masks.extend([eta, F::ONE]);
-    Some((PackedWeights::new(claim.point, packed_map, masks), target))
+    Some((
+        PackedWeights::new(
+            claim.point,
+            packed_map,
+            masks,
+            crate::multicore::current_num_threads() > 1,
+        ),
+        target,
+    ))
 }
 
 /// Add the slice contributions with one rolling row of shifted weights.
@@ -187,22 +161,47 @@ fn accumulate_shifted(
     dual: &[F; LANES],
     slices: &[F; LANES],
 ) {
-    // A shifted weight has about 64 coordinates. Its 16 bytes each add the
-    // contribution to one of 256 sums instead, and the sums of a byte are
-    // split by bit at the end. On the heap: 64 KiB.
-    let mut sums = vec![[F::ZERO; 256]; LANES / 8];
+    // Accumulate contributions by byte of the 128-bit shifted weight into
+    // 16 byte-indexed tables (64 KiB, matching `BitLinearMap`), replacing
+    // ~1M branchy per-bit loops with 262K branchless XORs.
     let mut shifted = *lane_weights;
+    let mut contribs = [F::ZERO; LANES];
+    let mut buckets = vec![[F::ZERO; 256]; LANES / 8];
     for &slice in slices {
-        for (weight, &dual) in shifted.iter_mut().zip(dual) {
-            let contribution = dual * slice;
-            for (sums, byte) in sums.iter_mut().zip(weight.to_bytes()) {
-                sums[usize::from(byte)] += contribution;
-            }
+        crate::binary_field::mul_scalar_into(dual, &mut contribs, slice);
+        for (weight, &contribution) in shifted.iter_mut().zip(&contribs) {
+            let bits = weight.bits();
+            let lo = bits as u64;
+            let hi = (bits >> 64) as u64;
+            buckets[0][(lo & 0xff) as usize] += contribution;
+            buckets[1][((lo >> 8) & 0xff) as usize] += contribution;
+            buckets[2][((lo >> 16) & 0xff) as usize] += contribution;
+            buckets[3][((lo >> 24) & 0xff) as usize] += contribution;
+            buckets[4][((lo >> 32) & 0xff) as usize] += contribution;
+            buckets[5][((lo >> 40) & 0xff) as usize] += contribution;
+            buckets[6][((lo >> 48) & 0xff) as usize] += contribution;
+            buckets[7][(lo >> 56) as usize] += contribution;
+            buckets[8][(hi & 0xff) as usize] += contribution;
+            buckets[9][((hi >> 8) & 0xff) as usize] += contribution;
+            buckets[10][((hi >> 16) & 0xff) as usize] += contribution;
+            buckets[11][((hi >> 24) & 0xff) as usize] += contribution;
+            buckets[12][((hi >> 32) & 0xff) as usize] += contribution;
+            buckets[13][((hi >> 40) & 0xff) as usize] += contribution;
+            buckets[14][((hi >> 48) & 0xff) as usize] += contribution;
+            buckets[15][(hi >> 56) as usize] += contribution;
             *weight = weight.mul_by_x();
         }
     }
-    for (sums, values) in sums.iter_mut().zip(values.as_chunks_mut::<8>().0) {
-        super::add_sums_by_bit(sums, values);
+    for (byte_idx, table) in buckets.iter().enumerate() {
+        let base = byte_idx * 8;
+        for (pattern, &sum) in table.iter().enumerate().skip(1) {
+            let mut bits = pattern;
+            while bits != 0 {
+                let bit = bits.trailing_zeros() as usize;
+                values[base + bit] += sum;
+                bits &= bits - 1;
+            }
+        }
     }
 }
 
