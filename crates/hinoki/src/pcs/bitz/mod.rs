@@ -1,6 +1,6 @@
 //! Private BitZ opening for the bit sumcheck over the fp64 extension.
 //!
-//! The data lanes check two integer row folds. Spare lanes check the
+//! The data lanes check two integer column folds. Spare lanes check the
 //! Pallas bridge under three fresh prime projections and the recomposition
 //! of the two extension coordinates. All auxiliary leaves are affine in bits of
 //! pads committed alongside the witness.
@@ -20,7 +20,7 @@ use ff::{Field, FromUniformBytes, PrimeField};
 use pasta_curves::pallas::Base as Fp;
 
 use self::{
-    integer_folds::{POWERS, Powers, integer_folds_prefix, row_claim, row_images},
+    integer_folds::{POWERS, Powers, fold_claim, integer_folds_prefix, row_images},
     prime_fingerprints::Canonical,
 };
 use super::{
@@ -742,7 +742,7 @@ pub(super) fn reduce(
         }
     }
     drop(row_low);
-    let mut result = row_claim(shape, images, &data_point, target)?;
+    let mut result = fold_claim(shape, images, &data_point, target)?;
     let [(rows, columns)] = result.terms.as_mut_slice() else {
         unreachable!()
     };
