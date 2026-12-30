@@ -19,6 +19,10 @@ mod evaluation;
 pub(crate) use evaluation::Bits;
 // Only `std` builds hold circuits as blocks.
 #[cfg(feature = "std")]
+mod input_bits;
+#[cfg(feature = "std")]
+pub use input_bits::InputBits;
+#[cfg(feature = "std")]
 pub(crate) mod projection;
 #[cfg(feature = "std")]
 pub(crate) mod repeated_blocks;
