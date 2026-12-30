@@ -192,6 +192,12 @@ impl HybridViewingKey {
         }
     }
 
+    /// Export a standalone external viewing key. This also reveals ordinary
+    /// external Ironwood receipts. Treat the encoded key as private.
+    pub fn to_uivk(&self) -> UnifiedIncomingViewingKey {
+        self.to_incoming_viewing_key().to_uivk()
+    }
+
     fn external_root(&self) -> [u8; 32] {
         blake2b(b"ZakuraIwHybExt01", &[&self.root()])
     }
@@ -279,7 +285,8 @@ mod tests {
         let sk = orchard::keys::SpendingKey::from_bytes([7; 32]).unwrap();
         let full = HybridViewingKey::new(FullViewingKey::from(&sk));
         let incoming = full.to_incoming_viewing_key();
-        let uivk = incoming.to_uivk();
+        let uivk = full.to_uivk();
+        assert_eq!(uivk, incoming.to_uivk());
         let encoded = uivk.encode(&MAIN_NETWORK).unwrap();
         assert!(uivk.encode_revision(&MAIN_NETWORK, Revision::R0).is_err());
         assert!(UnifiedIncomingViewingKey::decode(&TEST_NETWORK, &encoded).is_err());
