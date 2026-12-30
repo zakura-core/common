@@ -51,12 +51,13 @@ impl ProjectedSlots<'_> {
         }
     }
 
-    /// Sum shared slot weights by the witness byte that they multiply.
+    /// Sum the components of the shared slots by the witness byte that
+    /// their weights multiply.
     pub(crate) fn byte_patterns(
         &self,
         address: &impl Fn(usize) -> usize,
         witness: &(impl Fn(usize) -> u8 + Sync),
-    ) -> Option<Vec<[F; u8::BITS as usize]>> {
+    ) -> Option<super::BytePatterns<'_>> {
         Some(
             self.shared
                 .as_ref()?
