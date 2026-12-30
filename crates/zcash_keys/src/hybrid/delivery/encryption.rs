@@ -4,6 +4,10 @@ use super::{
     tags::{Tag, split},
 };
 use crate::hybrid::{PQHybridIronwood, blake2b};
+use chacha20::{
+    ChaCha20,
+    cipher::{KeyIvInit, StreamCipher, StreamCipherSeek},
+};
 use chacha20poly1305::{ChaCha20Poly1305, KeyInit, aead::AeadInOut};
 use core::cell::OnceCell;
 use libcrux_ml_kem::mlkem1024::{self, MlKem1024KeyPair};
@@ -193,33 +197,89 @@ pub fn encrypt(
     Ok((output, payload, note_key))
 }
 
-/// An output of a transaction, to try with several keys.
-pub struct Candidate<'a> {
-    output: &'a JoinSplitOutput,
+/// An Ironwood output prefix, prepared once for all watched addresses.
+/// A match only justifies fetching the complete transaction for authentication.
+pub struct CompactCandidate<'a> {
     rho: Rho,
     payload: &'a OpaquePayload,
     fields: Fields,
     ciphertext: OnceCell<[u8; kemeleon::RAW_LEN]>,
 }
 
-impl<'a> Candidate<'a> {
-    /// Prepare one output for attempts with multiple viewing keys.
-    pub fn new(output: &'a JoinSplitOutput, rho: Rho, payload: &'a OpaquePayload) -> Self {
+impl<'a> CompactCandidate<'a> {
+    /// Use the nullifier paired with this output as its rho.
+    pub fn new(
+        cmx: ExtractedNoteCommitment,
+        epk: &EphemeralKeyBytes,
+        rho: Rho,
+        payload: &'a OpaquePayload,
+    ) -> Self {
         Self {
-            fields: Fields::new(*output.cmx(), &output.ephemeral_key(), payload),
-            output,
+            fields: Fields::new(cmx, epk, payload),
             rho,
             payload,
             ciphertext: OnceCell::new(),
         }
     }
 
+    fn note_key(
+        &self,
+        ivk: &PreparedIncomingViewingKey,
+        kem: &MlKem1024KeyPair,
+    ) -> Option<NoteKey> {
+        let encoded = split(self.payload).0;
+        let ciphertext = *(self.ciphertext).get_or_init(|| kemeleon::decode_compact(encoded));
+        let ss = mlkem1024::decapsulate(kem.private_key(), &ciphertext.into());
+        let epk = EphemeralKeyBytes(self.fields.epk);
+        let point = IronwoodDomain::prepare_epk(IronwoodDomain::epk(&epk)?);
+        let native = native_key(IronwoodDomain::ka_agree_dec(ivk, &point), &epk);
+        Some(self.fields.note_key(&native, &ss))
+    }
+
+    /// Tries the encrypted prefix with both recipient keys. This does not check
+    /// the authentication tag. Call Candidate::receive before recording a note.
+    pub fn matches(
+        &self,
+        prefix: &[u8; zcash_note_encryption::COMPACT_NOTE_SIZE],
+        ivk: &PreparedIncomingViewingKey,
+        kem: &MlKem1024KeyPair,
+        to: &orchard::Address,
+    ) -> bool {
+        let Some(key) = self.note_key(ivk, kem) else {
+            return false;
+        };
+        let mut plaintext = *prefix;
+        // Note encryption reserves block zero for the Poly1305 key.
+        let mut cipher = ChaCha20::new((&key).into(), (&NONCE).into());
+        cipher.seek(64);
+        cipher.apply_keystream(&mut plaintext);
+        IronwoodDomain::for_rho(self.rho)
+            .parse_note_plaintext_without_memo_ivk(ivk, &plaintext)
+            .is_some_and(|(note, _)| note.recipient() == *to && self.fields.is_of(&note))
+    }
+}
+
+/// An output of a transaction, to try with several keys.
+pub struct Candidate<'a> {
+    output: &'a JoinSplitOutput,
+    compact: CompactCandidate<'a>,
+}
+
+impl<'a> Candidate<'a> {
+    /// Prepare one output for attempts with multiple viewing keys.
+    pub fn new(output: &'a JoinSplitOutput, rho: Rho, payload: &'a OpaquePayload) -> Self {
+        Self {
+            compact: CompactCandidate::new(*output.cmx(), &output.ephemeral_key(), rho, payload),
+            output,
+        }
+    }
+
     pub fn cmx(&self) -> [u8; 32] {
-        self.fields.cmx.to_bytes()
+        self.compact.fields.cmx.to_bytes()
     }
 
     pub fn tag(&self) -> Tag {
-        split(self.payload).1
+        split(self.compact.payload).1
     }
 
     /// Reads the note with the keys of the address `to`, if it was sent there.
@@ -229,31 +289,25 @@ impl<'a> Candidate<'a> {
         kem: &MlKem1024KeyPair,
         to: &orchard::Address,
     ) -> Option<Opened> {
-        let encoded = split(self.payload).0;
-        let ciphertext = *(self.ciphertext).get_or_init(|| kemeleon::decode_compact(encoded));
-        let ss = mlkem1024::decapsulate(kem.private_key(), &ciphertext.into());
-        let epk = EphemeralKeyBytes(self.fields.epk);
-        let point = IronwoodDomain::prepare_epk(IronwoodDomain::epk(&epk)?);
-        let native = native_key(IronwoodDomain::ka_agree_dec(ivk, &point), &epk);
-        let key = self.fields.note_key(&native, &ss);
+        let key = self.compact.note_key(ivk, kem)?;
         let plaintext = NotePlaintextBytes(open(&key, self.output.enc_ciphertext())?);
-        let domain = IronwoodDomain::for_rho(self.rho);
+        let domain = IronwoodDomain::for_rho(self.compact.rho);
         let (note, _) = domain.parse_note_plaintext_without_memo_ivk(ivk, &plaintext.0)?;
         // Someone who knows two addresses could mix their keys to learn if one wallet has both.
-        (note.recipient() == *to && self.fields.is_of(&note))
+        (note.recipient() == *to && self.compact.fields.is_of(&note))
             .then(|| (note, domain.extract_memo(&plaintext), key))
     }
 
     /// Reads the note as the holder of `ovk`, who sent it.
     pub fn recover(&self, ovk: &OutgoingViewingKey) -> Option<Opened> {
-        let key = (self.fields).outgoing_key(ovk, &self.rho.to_bytes());
+        let key = (self.compact.fields).outgoing_key(ovk, &self.compact.rho.to_bytes());
         let outgoing = OutPlaintextBytes(open(&key, self.output.out_ciphertext())?);
         let to = IronwoodDomain::extract_pk_d(&outgoing)?;
         let key: NoteKey = outgoing.0[32..].try_into().ok()?;
         let plaintext = NotePlaintextBytes(open(&key, self.output.enc_ciphertext())?);
-        let domain = IronwoodDomain::for_rho(self.rho);
+        let domain = IronwoodDomain::for_rho(self.compact.rho);
         let (note, _) = domain.parse_note_plaintext_without_memo_ovk(&to, &plaintext)?;
-        (self.fields.is_of(&note)).then(|| (note, domain.extract_memo(&plaintext), key))
+        (self.compact.fields.is_of(&note)).then(|| (note, domain.extract_memo(&plaintext), key))
     }
 }
 

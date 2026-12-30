@@ -6,7 +6,9 @@
 mod encryption;
 pub mod kemeleon;
 pub mod tags;
-pub use encryption::{Candidate, EncryptionError, Memo, NoteKey, Opened, encrypt};
+pub use encryption::{
+    Candidate, CompactCandidate, EncryptionError, Memo, NoteKey, Opened, encrypt,
+};
 
 #[cfg(feature = "test-dependencies")]
 pub use encryption::test_outgoing_key;
@@ -358,6 +360,51 @@ mod tests {
         let (received, read_memo, _) = candidate
             .receive(&incoming.prepare(), &kem, address.ironwood())
             .unwrap();
+        let compact = CompactCandidate::new(*output.cmx(), &output.ephemeral_key(), rho, &payload);
+        let mut prefix: [u8; 52] = output.enc_ciphertext()[..52].try_into().unwrap();
+        assert!(compact.matches(&prefix, &incoming.prepare(), &kem, address.ironwood()));
+        assert!(!compact.matches(&prefix, &incoming.prepare(), &kem, other.ironwood()));
+        assert!(!compact.matches(
+            &prefix,
+            &sender.prepare(Scope::External),
+            &kem,
+            address.ironwood()
+        ));
+        // A change note with an unexpected discovery tag still matches. Damage
+        // beyond the prefix can only be detected by authenticating the full note.
+        let (change, pair) = recipient.derive((Scope::Internal, 0u32.into()));
+        let note_change =
+            Note::from_parts(*change.ironwood(), note.value(), rho, seed, NoteVersion::V3).unwrap();
+        let (out, data, _) =
+            encrypt(&note_change, &memo, &change, &ovk, [9; 32], &mut rng).unwrap();
+        let ivk = recipient.prepare(Scope::Internal);
+        let mut ciphertext = *out.enc_ciphertext();
+        ciphertext[100] ^= 1;
+        let bad = JoinSplitOutput::from_parts(
+            *out.cmx(),
+            out.ephemeral_key(),
+            ciphertext,
+            *out.out_ciphertext(),
+        );
+        let trial = CompactCandidate::new(*bad.cmx(), &bad.ephemeral_key(), rho, &data);
+        assert!(trial.matches(
+            bad.enc_ciphertext()[..52].try_into().unwrap(),
+            &ivk,
+            &pair,
+            change.ironwood()
+        ));
+        assert!(
+            Candidate::new(&bad, rho, &data)
+                .receive(&ivk, &pair, change.ironwood())
+                .is_none()
+        );
+        assert!(
+            Candidate::new(&out, rho, &data)
+                .receive(&ivk, &pair, change.ironwood())
+                .is_some()
+        );
+        prefix[0] ^= 1;
+        assert!(!compact.matches(&prefix, &incoming.prepare(), &kem, address.ironwood()));
         assert_eq!(candidate.tag(), tag);
         assert_eq!(received, note);
         assert_eq!(read_memo, memo);
