@@ -167,3 +167,6 @@ fn kemeleon_round_trips() {
         }
     }
 }
+
+#[cfg(all(test, feature = "std"))]
+mod benchmark;

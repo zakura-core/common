@@ -152,6 +152,21 @@ pub fn encrypt(
     tag: Tag,
     rng: &mut impl CryptoRng,
 ) -> Result<(JoinSplitOutput, OpaquePayload, NoteKey), EncryptionError> {
+    encrypt_with(note, memo, to, ovk, tag, || {
+        let (ciphertext, ss) =
+            mlkem1024::encapsulate(&(*to.encapsulation_key()).into(), rng.random());
+        (kemeleon::encode(ciphertext.as_slice(), rng), ss)
+    })
+}
+
+pub(super) fn encrypt_with(
+    note: &orchard::Note,
+    memo: &Memo,
+    to: &PQHybridIronwood,
+    ovk: &OutgoingViewingKey,
+    tag: Tag,
+    encapsulate: impl FnOnce() -> (alloc::vec::Vec<u8>, [u8; 32]),
+) -> Result<(JoinSplitOutput, OpaquePayload, NoteKey), EncryptionError> {
     if note.version() != NoteVersion::V3 {
         return Err(EncryptionError::UnsupportedNoteVersion);
     }
@@ -162,8 +177,7 @@ pub fn encrypt(
     let epk = IronwoodDomain::epk_bytes(&IronwoodDomain::ka_derive_public(note, &esk));
     let agreed = IronwoodDomain::ka_agree_enc(&esk, &IronwoodDomain::get_pk_d(note));
 
-    let (ciphertext, ss) = mlkem1024::encapsulate(&(*to.encapsulation_key()).into(), rng.random());
-    let mut payload = kemeleon::encode(ciphertext.as_slice(), rng);
+    let (mut payload, ss) = encapsulate();
     payload.extend(tag);
     let payload =
         OpaquePayload::from_bytes(payload).map_err(|_| EncryptionError::InvalidPayload)?;
@@ -221,8 +235,18 @@ impl<'a> Candidate<'a> {
         kem: &MlKem1024KeyPair,
         to: &orchard::Address,
     ) -> Option<Opened> {
+        self.receive_with(ivk, kem, to, kemeleon::decode)
+    }
+
+    pub(super) fn receive_with(
+        &self,
+        ivk: &PreparedIncomingViewingKey,
+        kem: &MlKem1024KeyPair,
+        to: &orchard::Address,
+        decode: impl FnOnce(&[u8; kemeleon::ENCODED_LEN]) -> [u8; kemeleon::RAW_LEN],
+    ) -> Option<Opened> {
         let encoded = split(self.payload).0;
-        let ciphertext = *(self.ciphertext).get_or_init(|| kemeleon::decode(encoded));
+        let ciphertext = *(self.ciphertext).get_or_init(|| decode(encoded));
         let ss = mlkem1024::decapsulate(kem.private_key(), &ciphertext.into());
         let epk = EphemeralKeyBytes(self.fields.epk);
         let point = IronwoodDomain::prepare_epk(IronwoodDomain::epk(&epk)?);

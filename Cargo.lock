@@ -3650,6 +3650,7 @@ dependencies = [
  "hex",
  "libcrux-ml-kem",
  "nonempty",
+ "num-bigint 0.4.8",
  "proptest",
  "rand 0.10.2",
  "rand_chacha 0.10.0",
