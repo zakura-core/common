@@ -92,9 +92,9 @@ fn tree(f: &[u64], out: &mut [u8]) {
     if f.len() == 1 {
         const Q4: u64 = (Q as u64).pow(4);
         let mut x = ((u128::from(f[0]) * u128::from(Q4)) >> 64) as u64;
-        for a in out.chunks_exact_mut(2) {
+        for a in out.as_chunks_mut::<2>().0 {
             let d = x % Q as u64;
-            a.copy_from_slice(&(d as u16).to_le_bytes());
+            *a = (d as u16).to_le_bytes();
             x /= Q as u64;
         }
         return;
@@ -141,12 +141,14 @@ fn convert<const W: usize, const P: usize>(input: &[u8], recip: &[u64], out: &mu
     let n = if W == 188 { 1024 } else { 256 };
     tree(&f, &mut buf[..2 * n]);
     for (v, b) in buf[..2 * n]
-        .chunks_exact(16)
+        .as_chunks::<16>()
+        .0
+        .iter()
         .zip(out.chunks_exact_mut(d as usize))
     {
         let mut x = 0u128;
-        for (i, pair) in v.chunks_exact(2).enumerate() {
-            let raw = u16::from_le_bytes([pair[0], pair[1]]);
+        for (i, pair) in v.as_chunks::<2>().0.iter().enumerate() {
+            let raw = u16::from_le_bytes(*pair);
             x |= (compress(d, raw as u32) as u128) << (i * d as usize);
         }
         b.copy_from_slice(&x.to_le_bytes()[..d as usize]);
@@ -160,7 +162,7 @@ pub(super) fn decode(b: &[u8; ENCODED_LEN], format: Format) -> [u8; RAW_LEN] {
         out[FIRST..].copy_from_slice(&b[VECTOR..COMPACT]);
     } else {
         let mut dst = out.as_mut_slice();
-        for (i, block) in b.chunks_exact(BLOCK_LEN).enumerate() {
+        for (i, block) in b.as_chunks::<BLOCK_LEN>().0.iter().enumerate() {
             let d = bits(i);
             let (poly, rest) = dst.split_at_mut(N * d as usize / 8);
             convert::<48, 47>(block, &RECIP256, poly, d);
