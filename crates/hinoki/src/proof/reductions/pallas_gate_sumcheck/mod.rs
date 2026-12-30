@@ -15,7 +15,7 @@ use super::{
     masked_pallas::{Affine, Exchange},
     sumcheck::{arity, dot_round, eq_table, fold},
 };
-use crate::circuit::relation::{BitProduct, ProductRun, Relation, SELECTION_LOG, scatter};
+use crate::circuit::relation::{BitProduct, Product, ProductRun, Relation, SELECTION_LOG, scatter};
 #[cfg(feature = "multicore")]
 use crate::multicore::{current_num_threads, prelude::*};
 
@@ -347,7 +347,9 @@ impl Layout {
         let mut power = Fp::ONE;
         // The weight of each factor of each product, and of a group's bit
         // products. They are worked out before any is added to a slot, so
-        // that the workers that add them share one copy.
+        // that the workers that add them share one copy. One worker goes
+        // through the products once, and works each weight out as it adds it.
+        let shared = crate::multicore::current_num_threads() > 1;
         let groups: Vec<_> = (self.groups.iter())
             .map(|group| {
                 let mut weights = Vec::with_capacity(group.degree);
@@ -362,22 +364,34 @@ impl Layout {
                 // makes that case panic.
                 let (run_weights, bit_weights) =
                     eq[..group.terms + group.bit_groups].split_at(group.terms);
-                let factors = run.map(|run| {
-                    let factors =
-                        factor_weights(run, relation, &batch.equations, run_weights, &weights);
-                    (run, factors)
-                });
                 let bits = (group.bit_groups != 0).then_some((weights[0], weights[1], bit_weights));
+                let factors = run.map(|run| {
+                    let weights = RunWeights::new(run, relation, run_weights, weights);
+                    let factors = shared.then(|| weights.factors(run, &batch.equations));
+                    (run, weights, factors)
+                });
                 (factors, bits)
             })
             .collect();
         let equations = &batch.equations;
         scatter(&mut batch.words, |piece| {
             for (factors, bits) in &groups {
-                if let Some((run, factors)) = factors {
-                    for ((_, forms), weights) in run.iter().zip(factors.chunks_exact(run.degree)) {
-                        for (form, &weight) in forms.zip(weights) {
-                            relation.add_scaled_terms_in(piece, &form, weight);
+                if let Some((run, weights, factors)) = factors {
+                    if let Some(factors) = factors {
+                        for ((_, forms), weights) in
+                            run.iter().zip(factors.chunks_exact(run.degree))
+                        {
+                            for (form, &weight) in forms.zip(weights) {
+                                relation.add_scaled_terms_in(piece, &form, weight);
+                            }
+                        }
+                    } else {
+                        let mut factors = vec![Fp::ZERO; run.degree];
+                        for ((term, forms), &w) in run.iter().zip(weights.eq) {
+                            weights.fill(term, w, equations, &mut factors);
+                            for (form, &weight) in forms.zip(&factors) {
+                                relation.add_scaled_terms_in(piece, &form, weight);
+                            }
                         }
                     }
                 }
@@ -421,42 +435,74 @@ impl Layout {
     }
 }
 
-/// The weight that the terminal claim gives each factor of each product of
-/// `run`, a product after another: `weights` for the factors of a product,
-/// and `eq` and its equation's weight for the product.
-fn factor_weights(
-    run: ProductRun<'_>,
-    relation: &Relation,
-    equations: &[Fp],
-    eq: &[Fp],
-    weights: &[Fp],
-) -> Vec<Fp> {
-    let degree = run.degree;
-    let fill = |run: ProductRun<'_>, eq: &[Fp], factors: &mut [Fp]| {
-        for (((term, _), &w), factors) in (run.iter().zip(eq)).zip(factors.chunks_exact_mut(degree))
-        {
-            let last = relation
-                .scaled_coefficient(term.coefficient, w * equations[term.equation as usize]);
-            for (i, (factor, &weight)) in factors.iter_mut().zip(weights).enumerate() {
-                *factor = weight * if i + 1 == degree { last } else { w };
+/// What weights the factors of the products of a run in the terminal claim.
+struct RunWeights<'a> {
+    /// The weight of each product.
+    eq: &'a [Fp],
+    /// The weight of each factor of a product.
+    factors: Vec<Fp>,
+    /// The weight of the last factor times each coefficient that a product
+    /// of the run has, at the coefficient's index. A run has few distinct
+    /// coefficients for its products, so this spares a product one
+    /// multiplication.
+    last: Vec<Fp>,
+}
+
+impl<'a> RunWeights<'a> {
+    fn new(run: ProductRun<'_>, relation: &Relation, eq: &'a [Fp], factors: Vec<Fp>) -> Self {
+        let weight = factors[run.degree - 1];
+        let mut last = vec![Fp::ZERO; relation.coefficients().len()];
+        let mut known = vec![false; last.len()];
+        for (term, _) in run.iter() {
+            let index = term.coefficient.index() as usize;
+            if !known[index] {
+                known[index] = true;
+                last[index] = relation.scaled_coefficient(term.coefficient, weight);
             }
         }
-    };
-    let mut factors = vec![Fp::ZERO; run.len() * degree];
-    #[cfg(feature = "multicore")]
-    {
-        const PRODUCTS_PER_PIECE: usize = 1 << 11;
-        if run.len() >= 4 * PRODUCTS_PER_PIECE && current_num_threads() > 1 {
-            let pieces: Vec<_> = run.pieces(PRODUCTS_PER_PIECE).collect();
-            (pieces.into_par_iter())
-                .zip(eq.par_chunks(PRODUCTS_PER_PIECE))
-                .zip(factors.par_chunks_mut(PRODUCTS_PER_PIECE * degree))
-                .for_each(|((run, eq), factors)| fill(run, eq, factors));
-            return factors;
-        }
+        Self { eq, factors, last }
     }
-    fill(run, eq, &mut factors);
-    factors
+
+    /// The weight that the terminal claim gives each factor of a product
+    /// with the weight `w`: the factor's own weight times `w`, and for the
+    /// last factor also the weight of the product's equation and the
+    /// product's coefficient.
+    #[inline]
+    fn fill(&self, term: &Product, w: Fp, equations: &[Fp], factors: &mut [Fp]) {
+        let (last, earlier) = factors.split_last_mut().expect("a product has a factor");
+        for (factor, &weight) in earlier.iter_mut().zip(&self.factors) {
+            *factor = weight * w;
+        }
+        *last =
+            w * equations[term.equation as usize] * self.last[term.coefficient.index() as usize];
+    }
+
+    /// [`Self::fill`] for each product of `run`, a product after another.
+    fn factors(&self, run: ProductRun<'_>, equations: &[Fp]) -> Vec<Fp> {
+        let degree = run.degree;
+        let fill = |run: ProductRun<'_>, eq: &[Fp], factors: &mut [Fp]| {
+            for (((term, _), &w), factors) in
+                (run.iter().zip(eq)).zip(factors.chunks_exact_mut(degree))
+            {
+                self.fill(term, w, equations, factors);
+            }
+        };
+        let mut factors = vec![Fp::ZERO; run.len() * degree];
+        #[cfg(feature = "multicore")]
+        {
+            const PRODUCTS_PER_PIECE: usize = 1 << 11;
+            if run.len() >= 4 * PRODUCTS_PER_PIECE && current_num_threads() > 1 {
+                let pieces: Vec<_> = run.pieces(PRODUCTS_PER_PIECE).collect();
+                (pieces.into_par_iter())
+                    .zip(self.eq.par_chunks(PRODUCTS_PER_PIECE))
+                    .zip(factors.par_chunks_mut(PRODUCTS_PER_PIECE * degree))
+                    .for_each(|((run, eq), factors)| fill(run, eq, factors));
+                return factors;
+            }
+        }
+        fill(run, self.eq, &mut factors);
+        factors
+    }
 }
 
 /// Add the coefficients of sum_i product_j (a_ji + (b_ji-a_ji) X).
