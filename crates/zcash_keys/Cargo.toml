@@ -19,6 +19,8 @@ rustdoc-args = ["--cfg", "docsrs"]
 name = "zcash_keys"
 
 [dependencies]
+blake2b_simd = { version = "1", default-features = false, optional = true }
+libcrux-ml-kem = { version = "=0.0.12", default-features = false, features = ["mlkem1024"], optional = true }
 bech32 = { version = "0.11", features = ["alloc"], default-features = false }
 bip0039 = { version = "0.12", features = ["std"], optional = true, default-features = false }
 bip32 = { version = "0.6", features = ["alloc"], optional = true, default-features = false }
@@ -47,12 +49,14 @@ rand = { version = "0.10", default-features = false }
 rand_chacha = "0.10"
 secp256k1 = { version = "0.33", features = ["alloc"], default-features = false }
 serde_json = "1.0"
+sha2 = { version = "0.10", default-features = false }
 subtle = { version = "2.2.3", default-features = false }
 transparent = { workspace = true, features = ["test-dependencies"] }
 zcash_address = { workspace = true, features = ["test-dependencies"] }
 zcash_script.workspace = true
 
 [features]
+hybrid-kem = ["backend-halo2", "orchard", "zip32-addresses", "zcash_address/hybrid-kem", "dep:blake2b_simd", "dep:libcrux-ml-kem"]
 backend-halo2 = ["orchard?/backend-halo2"]
 # Wallet key derivation and spending transaction construction, enabled by default.
 wallet = ["dep:zip32", "orchard?/wallet", "sapling?/wallet", "transparent/wallet"]
