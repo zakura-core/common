@@ -948,6 +948,10 @@ pub(crate) mod private {
             let mut result = vec![];
             while cursor.position() < encoded.len().try_into().unwrap() {
                 let (tc_val, data) = read_raw_item(&mut cursor)?;
+                // Whether this is the only item of the container, metadata included.
+                #[cfg(feature = "hybrid-kem")]
+                let sole_item =
+                    result.is_empty() && cursor.position() == u64::try_from(encoded.len()).unwrap();
 
                 match Typecode::try_from(tc_val)? {
                     Typecode::Data(dtc) => {
@@ -959,6 +963,15 @@ pub(crate) mod private {
                             && !Self::IS_ADDRESS
                             && dtc == super::DataTypecode::P2sh
                         {
+                            super::DataTypecode::Unknown(u32::from(dtc))
+                        } else {
+                            dtc
+                        };
+                        // A hybrid Ironwood item is read as one only when it stands alone.
+                        // Beside other items it stays opaque, as it is for a reader built
+                        // without hybrid support, so the other items remain usable.
+                        #[cfg(feature = "hybrid-kem")]
+                        let dtc = if dtc == super::DataTypecode::PQHybridIronwood && !sole_item {
                             super::DataTypecode::Unknown(u32::from(dtc))
                         } else {
                             dtc
@@ -999,9 +1012,19 @@ pub(crate) mod private {
                     )));
                 }
 
+                // The hybrid rules apply to an item that is read as hybrid: the sole item
+                // of an address or incoming viewing key, or a typed receiver that a caller
+                // built. An opaque item with this typecode beside other items is ignored,
+                // as ZIP 316 requires of an unknown item.
                 #[cfg(feature = "hybrid-kem")]
                 if (Self::IS_ADDRESS || Self::IS_UIVK)
                     && t.typecode_value() == super::hybrid::TYPECODE
+                    && (items.len() == 1
+                        || matches!(
+                            item,
+                            Uitem::Data(d)
+                                if d.typecode() == super::DataTypecode::PQHybridIronwood
+                        ))
                 {
                     if revision != Revision::R2 {
                         return Err(ParseError::NotDefinedInRevision {
@@ -1406,6 +1429,8 @@ pub trait Encoding: private::SealedContainer {
         revision: Revision,
         mut items: Vec<Uitem<Self::Item>>,
     ) -> Result<Self, ParseError> {
+        #[cfg(feature = "hybrid-kem")]
+        let sole_item = items.len() == 1;
         for item in &mut items {
             match item {
                 Uitem::Data(d) => {
@@ -1415,6 +1440,10 @@ pub trait Encoding: private::SealedContainer {
                             // Decoding keeps this item opaque too.
                             Typecode::Data(DataTypecode::P2sh)
                                 if revision == Revision::R0 && !Self::IS_ADDRESS => {}
+                            // Decoding reads a hybrid Ironwood item only when it stands
+                            // alone, and keeps it opaque beside other items.
+                            #[cfg(feature = "hybrid-kem")]
+                            Typecode::Data(DataTypecode::PQHybridIronwood) if !sole_item => {}
                             Typecode::Data(known) => *d = Self::Item::parse(known, d.data())?,
                             Typecode::Metadata(_) => {
                                 return Err(ParseError::InvalidEncoding(format!(

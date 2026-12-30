@@ -1,8 +1,12 @@
 //! Opt-in ZIP 316 codec for hybrid Ironwood delivery from the hybrid-kem feature.
 //!
-//! Readers without the feature keep this item opaque. A hybrid sender accepts only a
-//! single receiver, so there is no fallback to ordinary delivery. Callers must
-//! validate the Ironwood address and ML-KEM key before using the receiver.
+//! Readers without the feature keep this item opaque. A reader with it reads the item as
+//! a hybrid receiver only when it is the sole item of a Revision 2 address or incoming
+//! viewing key. Beside other items it stays opaque, as ZIP 316 requires of an unknown
+//! item, so both kinds of reader accept the same strings and use the same other items.
+//! A hybrid sender accepts only a single receiver, so there is no fallback to ordinary
+//! delivery. Callers must validate the Ironwood address and ML-KEM key before using the
+//! receiver.
 
 use super::{Address, Container, Encoding, R2AddressPrefix, Receiver, Revision, Uitem};
 use alloc::{boxed::Box, string::String, vec};
@@ -170,7 +174,44 @@ mod tests {
     }
 
     #[test]
-    fn reject_other_typecodes_lengths_prefixes_and_companions() {
+    fn beside_other_items_the_typecode_stays_opaque() {
+        use crate::unified::MetadataItem;
+        use zcash_protocol::PoolType;
+        let orchard = Uitem::Data(Receiver::Orchard([0; 43]));
+        // A short item, a malformed inline receiver and a well-formed one.
+        for len in [32, RECEIVER_LEN - 1, RECEIVER_LEN] {
+            let opaque = Uitem::Data(Receiver::Unknown {
+                typecode: TYPECODE,
+                data: vec![0; len],
+            });
+            for (revision, items) in [
+                (Revision::R0, vec![orchard.clone(), opaque.clone()]),
+                (Revision::R2, vec![orchard.clone(), opaque.clone()]),
+                (
+                    Revision::R2,
+                    vec![
+                        opaque.clone(),
+                        Uitem::Metadata(MetadataItem::ExpiryHeight(100)),
+                    ],
+                ),
+            ] {
+                let ua = Address::try_from_items(revision, items.clone()).unwrap();
+                let text = ua.encode(&Test);
+                let (_, _, decoded) = Address::decode(&text).unwrap();
+                assert_eq!(decoded.items_as_parsed(), items.as_slice());
+                assert_eq!(decoded.encode(&Test), text);
+                assert_eq!(
+                    decoded.has_receiver_of_type(PoolType::ORCHARD),
+                    items.contains(&orchard)
+                );
+                assert!(!decoded.has_receiver_of_type(PoolType::IRONWOOD));
+                assert_eq!(decode(Test, &text), None);
+            }
+        }
+    }
+
+    #[test]
+    fn reject_other_typecodes_lengths_prefixes_and_typed_companions() {
         assert!(encode(Test, &[0; SCHEME_OFFSET]).is_err());
         let item = |typecode, len| {
             Uitem::Data(Receiver::Unknown {
@@ -188,7 +229,11 @@ mod tests {
         for items in [
             vec![item(TYPECODE, RECEIVER_LEN - 1)],
             vec![item(TYPECODE, RECEIVER_LEN + 1)],
-            vec![Uitem::Data(Receiver::Orchard([0; 43])), hybrid.clone()],
+            // A receiver that a caller built as hybrid cannot have a companion.
+            vec![
+                Uitem::Data(Receiver::Orchard([0; 43])),
+                Uitem::Data(Receiver::PQHybridIronwood([0; RECEIVER_LEN].into())),
+            ],
         ] {
             assert!(Address::try_from_items(Revision::R2, items).is_err());
         }

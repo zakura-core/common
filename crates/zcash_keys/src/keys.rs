@@ -1860,9 +1860,12 @@ impl UnifiedIncomingViewingKey {
                     #[cfg(not(feature = "transparent-inputs"))]
                     unknown.push((u32::from(unified::Typecode::P2SH), data.to_vec()));
                 }
+                // A hybrid item is a key only when it is the sole item. Beside other
+                // items it stays opaque, as it is for a reader without hybrid support.
                 #[cfg(feature = "hybrid-kem")]
                 Uitem::Data(unified::Ivk::Unknown { typecode, data })
                     if *typecode == unified::hybrid::TYPECODE
+                        && uivk.items_as_parsed().len() == 1
                         && data.first() == Some(&unified::hybrid::INLINE_ML_KEM_1024) =>
                 {
                     hybrid = Some(

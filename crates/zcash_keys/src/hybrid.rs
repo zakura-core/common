@@ -44,7 +44,8 @@ impl fmt::Debug for PQHybridIronwood {
 pub enum HybridReceiver<'a> {
     /// The validated inline receiver.
     Supported(&'a PQHybridIronwood),
-    /// A preserved receiver whose scheme this wallet cannot pay.
+    /// A preserved receiver that this wallet cannot pay: its scheme is unsupported, or it
+    /// does not stand alone.
     Unsupported,
     /// No hybrid receiver is present.
     Absent,
@@ -409,15 +410,23 @@ mod tests {
         let other = UnifiedIncomingViewingKey::decode(&MAIN_NETWORK, &future).unwrap();
         assert!(other.pq_hybrid_ironwood().is_none());
         assert_eq!(other.encode(&MAIN_NETWORK).unwrap(), future);
-        assert!(
-            Uivk::try_from_items(
-                Revision::R2,
-                vec![
-                    item(incoming.to_bytes().to_vec()),
-                    Uitem::Data(Ivk::Orchard([0; 64]))
-                ]
-            )
-            .is_err()
+        // Beside another key the hybrid item stays opaque, and the other key stays usable.
+        let orchard = full.payment_viewing_key().to_ivk(Scope::External);
+        let beside = Uivk::try_from_items(
+            Revision::R2,
+            vec![
+                item(incoming.to_bytes().to_vec()),
+                Uitem::Data(Ivk::Orchard(orchard.to_bytes())),
+            ],
+        )
+        .unwrap()
+        .encode(&NetworkType::Main);
+        let parsed = UnifiedIncomingViewingKey::decode(&MAIN_NETWORK, &beside).unwrap();
+        assert!(parsed.pq_hybrid_ironwood().is_none());
+        assert!(parsed.orchard().is_some());
+        assert_eq!(
+            parsed.encode_revision(&MAIN_NETWORK, Revision::R2).unwrap(),
+            beside
         );
     }
 
@@ -470,6 +479,30 @@ mod tests {
             assert_eq!(
                 parsed.prune_retaining(&parsed.receiver_types()).unwrap(),
                 Some(parsed)
+            );
+        }
+        // Beside an Orchard receiver the hybrid item stays opaque, and Orchard stays payable.
+        {
+            use zcash_address::unified::{self, Encoding as _, Uitem};
+            let items = vec![
+                Uitem::Data(unified::Receiver::Orchard(
+                    r.ironwood().to_raw_address_bytes(),
+                )),
+                Uitem::Data(unified::Receiver::Unknown {
+                    typecode: hybrid::TYPECODE,
+                    data: r.to_bytes().to_vec(),
+                }),
+            ];
+            let text = unified::Address::try_from_items(Revision::R2, items)
+                .unwrap()
+                .encode(&NetworkType::Main);
+            let parsed = UnifiedAddress::decode(&MAIN_NETWORK, &text).unwrap();
+            assert_eq!(parsed.orchard(), Some(r.ironwood()));
+            assert!(parsed.pq_hybrid_ironwood().is_none());
+            assert_eq!(parsed.hybrid_receiver(), HybridReceiver::Unsupported);
+            assert_eq!(
+                parsed.encode_revision(&MAIN_NETWORK, Revision::R2).unwrap(),
+                text
             );
         }
         for range in [0..43, 44..ADDRESS_LEN] {

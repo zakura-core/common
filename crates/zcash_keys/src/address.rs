@@ -331,7 +331,8 @@ impl UnifiedAddress {
         self.hybrid.as_deref()
     }
 
-    /// Distinguish a missing receiver from a preserved but unsupported scheme.
+    /// Distinguish a missing receiver from a preserved one that cannot be paid: one with an
+    /// unsupported scheme, or one that does not stand alone.
     #[cfg(feature = "hybrid-kem")]
     pub fn hybrid_receiver(&self) -> crate::hybrid::HybridReceiver<'_> {
         use crate::hybrid::HybridReceiver;
@@ -1517,15 +1518,6 @@ mod tests {
                 other => panic!("unknown network {other}"),
             };
             let address = case["address"].as_str().unwrap();
-            // These vectors use a short opaque item at the provisional hybrid code.
-            if !matches!(
-                Typecode::try_from(5u32),
-                Ok(Typecode::Data(DataTypecode::Unknown(_)))
-            ) && (name.ends_with("_and_unknown_receiver") || name == "unknown_receiver_only")
-            {
-                assert!(unified::Address::decode(address).is_err());
-                continue;
-            }
             let (found, _, container) = unified::Address::decode(address)
                 .unwrap_or_else(|e| panic!("{name} ({net:?}): {e}"));
             assert_eq!(found, net, "{name}");
