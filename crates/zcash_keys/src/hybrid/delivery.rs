@@ -237,7 +237,8 @@ mod tests {
         // A change to any published field that the note key or the sender's key covers stops
         // both the recipient and the sender.
         let other_point = &to.ironwood().to_raw_address_bytes()[11..];
-        let changes: [(&str, &dyn Fn(&mut Published)); 8] = [
+        type Change<'a> = &'a dyn Fn(&mut Published);
+        let changes: [(&str, Change<'_>); 8] = [
             ("the ML-KEM ciphertext", &|p| p.payload[0] ^= 1),
             ("the end of the ML-KEM ciphertext", &|p| {
                 p.payload[1919] ^= 1
@@ -260,13 +261,13 @@ mod tests {
         // The sender's ciphertext is the sender's alone. The recipient does not depend on it.
         let mut changed = published.clone();
         changed.out_ciphertext[0] ^= 1;
-        assert_eq!(read(&changed), [received.clone(), None]);
+        assert_eq!(read(&changed), [received, None]);
 
         // No other key reads the output.
         let (other_to, other_kem) = recipient.derive((Scope::External, 1u32.into()));
         let stranger = account(&vectors["accounts"][0]);
         let receive = |ivk: &PreparedIncomingViewingKey, kem: &MlKem1024KeyPair, to| {
-            published.read(ivk, kem, to, &ovk)[0].clone()
+            published.read(ivk, kem, to, &ovk)[0]
         };
         assert_eq!(receive(&ivk, &other_kem, to.ironwood()), None);
         assert_eq!(receive(&ivk, &kem, other_to.ironwood()), None);
