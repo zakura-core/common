@@ -1,6 +1,7 @@
 // Experimental fixed-point radix conversion. All limbs are little-endian.
 use super::{
-    BLOCK_LEN, COMPACT, DU, ENCODED_LEN, FIRST, Format, N, Q, RAW_LEN, VECTOR, bits, compress,
+    BLOCK_LEN, COMPACT_LEN, COMPACT_VECTOR_LEN, DU, ENCODED_LEN, Format, N, Q, RAW_LEN,
+    RAW_VECTOR_LEN, bits, compress,
 };
 use alloc::vec::Vec;
 use num_bigint::BigUint;
@@ -158,8 +159,13 @@ fn convert<const W: usize, const P: usize>(input: &[u8], recip: &[u64], out: &mu
 pub(super) fn decode(b: &[u8; ENCODED_LEN], format: Format) -> [u8; RAW_LEN] {
     let mut out = [0u8; RAW_LEN];
     if matches!(format, Format::Compact) {
-        convert::<188, 188>(&b[..VECTOR], &RECIP1024, &mut out[..FIRST], DU);
-        out[FIRST..].copy_from_slice(&b[VECTOR..COMPACT]);
+        convert::<188, 188>(
+            &b[..COMPACT_VECTOR_LEN],
+            &RECIP1024,
+            &mut out[..RAW_VECTOR_LEN],
+            DU,
+        );
+        out[RAW_VECTOR_LEN..].copy_from_slice(&b[COMPACT_VECTOR_LEN..COMPACT_LEN]);
     } else {
         let mut dst = out.as_mut_slice();
         for (i, block) in b.as_chunks::<BLOCK_LEN>().0.iter().enumerate() {
