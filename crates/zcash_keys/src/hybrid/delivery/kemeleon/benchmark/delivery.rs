@@ -1,8 +1,8 @@
-//! Time the original and both optimized formats through the same note delivery path.
-use super::{Format, baseline, encode_compact, encode_standard};
+//! Time the compact wire format through the wallet delivery API.
+use super::{decode_compact, encode_compact};
 use crate::hybrid::{
     HybridViewingKey,
-    delivery::{Candidate, encryption::encrypt_with, tags},
+    delivery::{Candidate, encrypt, tags},
 };
 use alloc::vec::Vec;
 use libcrux_ml_kem::mlkem1024;
@@ -24,7 +24,6 @@ const WINDOWS: [usize; 3] = [10, 50, 100];
 
 #[derive(Default)]
 struct Samples {
-    attempts: u64,
     encode: Vec<u64>,
     send: Vec<u64>,
     hit: Vec<u64>,
@@ -33,10 +32,8 @@ struct Samples {
 }
 
 impl Samples {
-    fn report(&mut self, format: Format) {
-        println!("{format:?}  samples  median_us  p95_us  mean_us");
-        let total = self.attempts;
-        println!("{} attempts for {} sends", total, self.send.len());
+    fn report(&mut self) {
+        println!("Compact  samples  median_us  p95_us  mean_us");
         let row = |name: &str, values: &mut [u64]| {
             values.sort_unstable();
             let n = values.len();
@@ -69,104 +66,65 @@ fn compare_delivery() {
     let ovk = OutgoingViewingKey::from([13; 32]);
     let tag = tags::first_tag(&[4; 32], to);
     let rho = Rho::from_bytes(&[1; 32]).unwrap();
-    let mut cases = [
-        (Format::Baseline, Samples::default()),
-        (Format::Standard, Samples::default()),
-        (Format::Compact, Samples::default()),
-    ];
+    let mut samples = Samples::default();
     for round in 0..ROUNDS {
-        cases.rotate_left(1);
-        for (format, samples) in &mut cases {
-            let mut rng = ChaCha12Rng::seed_from_u64(5000 + round);
-            // Time one raw call separately. Use identical ciphertexts for all three
-            // cases and keep the measurement RNG independent of delivery retries.
-            let mut inputs = ChaCha12Rng::seed_from_u64(6000 + round);
-            let mut encoder = ChaCha12Rng::seed_from_u64(7000 + round);
-            for i in 0..WARMUP + SENDS_PER_ROUND {
-                let (ct, _) =
-                    mlkem1024::encapsulate(&(*to.encapsulation_key()).into(), inputs.random());
-                let raw = black_box(ct.as_slice());
-                let start = Instant::now();
-                match format {
-                    Format::Baseline => {
-                        black_box(baseline::encode(raw, &mut encoder));
-                    }
-                    Format::Standard => {
-                        black_box(encode_standard(raw, &mut encoder));
-                    }
-                    Format::Compact => {
-                        black_box(encode_compact(raw, &mut encoder));
-                    }
-                }
-                if i >= WARMUP {
-                    samples.encode.push(start.elapsed().as_nanos() as u64);
-                }
+        let mut rng = ChaCha12Rng::seed_from_u64(5000 + round);
+        // Time one raw call separately. Keep the measurement RNG independent of delivery retries.
+        let mut inputs = ChaCha12Rng::seed_from_u64(6000 + round);
+        let mut encoder = ChaCha12Rng::seed_from_u64(7000 + round);
+        for i in 0..WARMUP + SENDS_PER_ROUND {
+            let (ct, _) =
+                mlkem1024::encapsulate(&(*to.encapsulation_key()).into(), inputs.random());
+            let raw = black_box(ct.as_slice());
+            let start = Instant::now();
+            let _ = black_box(encode_compact(raw, &mut encoder));
+            if i >= WARMUP {
+                samples.encode.push(start.elapsed().as_nanos() as u64);
+            }
 
-                let seed = RandomSeed::from_bytes(rng.random(), &rho).unwrap();
-                let note = Note::from_parts(
-                    *to.ironwood(),
-                    NoteValue::from_raw(123),
-                    rho,
-                    seed,
-                    NoteVersion::V3,
-                )
-                .unwrap();
-                let mut attempts = 0;
-                let start = Instant::now();
-                let (out, payload, nk) = black_box(
-                    encrypt_with(&note, &[3; 512], to, &ovk, tag, || {
-                        loop {
-                            attempts += 1;
-                            let (ct, ss) = mlkem1024::encapsulate(
-                                &(*to.encapsulation_key()).into(),
-                                rng.random(),
-                            );
-                            if let Some(mut b) = format.attempt(ct.as_slice(), &mut rng) {
-                                // Only the delivery benchmark pads compact to the current wire length.
-                                b.resize(super::ENCODED_LEN, 0);
-                                break (b, ss);
-                            }
-                        }
-                    })
-                    .unwrap(),
-                );
-                let send = start.elapsed();
-                let start = Instant::now();
-                let candidate = Candidate::new(&out, rho, &payload);
-                assert_eq!(candidate.tag(), tag);
-                let read = black_box(
-                    candidate.receive_with(&ivk, kem, to.ironwood(), |b| format.decode(b)),
-                );
-                let hit = start.elapsed();
-                assert_eq!(read, Some((note, [3; 512], nk)));
-                let b = tags::split(&payload).0;
-                let start = Instant::now();
-                black_box(format.decode(black_box(b)));
-                let decode = start.elapsed();
-                if i >= WARMUP {
-                    samples.send.push(send.as_nanos() as u64);
-                    samples.hit.push(hit.as_nanos() as u64);
-                    samples.decode.push(decode.as_nanos() as u64);
-                    samples.attempts += attempts;
-                }
-                if i < WARMUP + MISSES_PER_ROUND {
-                    for (n, times) in WINDOWS.into_iter().zip(&mut samples.misses) {
-                        let start = Instant::now();
-                        let candidate = Candidate::new(&out, rho, &payload);
-                        let found = keys[1..=n].iter().find_map(|(a, k)| {
-                            candidate.receive_with(&ivk, k, a.ironwood(), |b| format.decode(b))
-                        });
-                        let miss = start.elapsed();
-                        assert!(found.is_none());
-                        if i >= WARMUP {
-                            times.push(miss.as_nanos() as u64);
-                        }
+            let seed = RandomSeed::from_bytes(rng.random(), &rho).unwrap();
+            let note = Note::from_parts(
+                *to.ironwood(),
+                NoteValue::from_raw(123),
+                rho,
+                seed,
+                NoteVersion::V3,
+            )
+            .unwrap();
+            let start = Instant::now();
+            let (out, payload, nk) =
+                black_box(encrypt(&note, &[3; 512], to, &ovk, tag, &mut rng).unwrap());
+            let send = start.elapsed();
+            let start = Instant::now();
+            let candidate = Candidate::new(&out, rho, &payload);
+            assert_eq!(candidate.tag(), tag);
+            let read = black_box(candidate.receive(&ivk, kem, to.ironwood()));
+            let hit = start.elapsed();
+            assert_eq!(read, Some((note, [3; 512], nk)));
+            let b = tags::split(&payload).0;
+            let start = Instant::now();
+            black_box(decode_compact(black_box(b)));
+            let decode = start.elapsed();
+            if i >= WARMUP {
+                samples.send.push(send.as_nanos() as u64);
+                samples.hit.push(hit.as_nanos() as u64);
+                samples.decode.push(decode.as_nanos() as u64);
+            }
+            if i < WARMUP + MISSES_PER_ROUND {
+                for (n, times) in WINDOWS.into_iter().zip(&mut samples.misses) {
+                    let start = Instant::now();
+                    let candidate = Candidate::new(&out, rho, &payload);
+                    let found = keys[1..=n]
+                        .iter()
+                        .find_map(|(a, k)| candidate.receive(&ivk, k, a.ironwood()));
+                    let miss = start.elapsed();
+                    assert!(found.is_none());
+                    if i >= WARMUP {
+                        times.push(miss.as_nanos() as u64);
                     }
                 }
             }
         }
     }
-    for (format, samples) in &mut cases {
-        samples.report(*format);
-    }
+    samples.report();
 }

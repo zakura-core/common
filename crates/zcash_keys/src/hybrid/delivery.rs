@@ -11,7 +11,7 @@ pub use encryption::{Candidate, EncryptionError, Memo, NoteKey, Opened, encrypt}
 #[cfg(feature = "test-dependencies")]
 pub use encryption::test_outgoing_key;
 #[cfg(feature = "test-dependencies")]
-pub use kemeleon::decode_standard as test_decode;
+pub use kemeleon::decode_compact as test_decode;
 
 #[cfg(test)]
 mod tests {
@@ -151,7 +151,7 @@ mod tests {
             // The input that the specification defines for these vectors.
             let encoded = core::array::from_fn(|i| ((i * i + 7 * i + 3) * (i / 256 + scale)) as u8);
             assert_eq!(
-                sha256(&kemeleon::decode_standard(&encoded)),
+                sha256(&kemeleon::decode_compact(&encoded)),
                 bytes(&case["ciphertext_sha256"])
             );
         }
@@ -188,7 +188,7 @@ mod tests {
 
         // Each secret on the way to the note key.
         let (output, payload) = (published.output(), published.payload());
-        let ciphertext = kemeleon::decode_standard(tags::split(&payload).0);
+        let ciphertext = kemeleon::decode_compact(tags::split(&payload).0);
         let ss = mlkem1024::decapsulate(kem.private_key(), &ciphertext.into());
         assert_eq!(ss, bytes::<32>(&expected["ss"]));
         let epk = output.ephemeral_key();
@@ -241,9 +241,9 @@ mod tests {
         let changes: [(&str, Change<'_>); 8] = [
             ("the ML-KEM ciphertext", &|p| p.payload[0] ^= 1),
             ("the end of the ML-KEM ciphertext", &|p| {
-                p.payload[1919] ^= 1
+                p.payload[kemeleon::COMPACT_LEN - 1] ^= 1
             }),
-            ("the tag", &|p| p.payload[1951] ^= 1),
+            ("the tag", &|p| *p.payload.last_mut().unwrap() ^= 1),
             ("the encrypted note", &|p| p.enc_ciphertext[0] ^= 1),
             ("the authentication tag of the note", &|p| {
                 *p.enc_ciphertext.last_mut().unwrap() ^= 1

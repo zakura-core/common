@@ -127,6 +127,8 @@ pub enum EncryptionError {
     MissingEphemeralKey,
     /// The encoded ciphertext and tag did not fit the payload.
     InvalidPayload,
+    /// No compact encoding succeeded within the retry budget.
+    EncodingExhausted,
 }
 
 impl core::fmt::Display for EncryptionError {
@@ -135,6 +137,7 @@ impl core::fmt::Display for EncryptionError {
             Self::UnsupportedNoteVersion => "Hybrid Ironwood delivery requires a V3 note",
             Self::RecipientMismatch => "The note recipient differs from the hybrid receiver",
             Self::MissingEphemeralKey => "The note has no ephemeral key",
+            Self::EncodingExhausted => "Compact encoding exhausted its retry budget",
             Self::InvalidPayload => "The hybrid payload has the wrong length",
         })
     }
@@ -152,24 +155,6 @@ pub fn encrypt(
     tag: Tag,
     rng: &mut impl CryptoRng,
 ) -> Result<(JoinSplitOutput, OpaquePayload, NoteKey), EncryptionError> {
-    encrypt_with(note, memo, to, ovk, tag, || {
-        let (ciphertext, ss) =
-            mlkem1024::encapsulate(&(*to.encapsulation_key()).into(), rng.random());
-        (
-            kemeleon::encode_standard(ciphertext.as_slice(), rng).to_vec(),
-            ss,
-        )
-    })
-}
-
-pub(super) fn encrypt_with(
-    note: &orchard::Note,
-    memo: &Memo,
-    to: &PQHybridIronwood,
-    ovk: &OutgoingViewingKey,
-    tag: Tag,
-    encapsulate: impl FnOnce() -> (alloc::vec::Vec<u8>, [u8; 32]),
-) -> Result<(JoinSplitOutput, OpaquePayload, NoteKey), EncryptionError> {
     if note.version() != NoteVersion::V3 {
         return Err(EncryptionError::UnsupportedNoteVersion);
     }
@@ -180,7 +165,13 @@ pub(super) fn encrypt_with(
     let epk = IronwoodDomain::epk_bytes(&IronwoodDomain::ka_derive_public(note, &esk));
     let agreed = IronwoodDomain::ka_agree_enc(&esk, &IronwoodDomain::get_pk_d(note));
 
-    let (mut payload, ss) = encapsulate();
+    // Discard both results of a rejected encapsulation. A retry needs fresh coins.
+    let (mut payload, ss) = (0..64)
+        .find_map(|_| {
+            let (ct, ss) = mlkem1024::encapsulate(&(*to.encapsulation_key()).into(), rng.random());
+            kemeleon::encode_compact(ct.as_slice(), rng).map(|encoded| (encoded.to_vec(), ss))
+        })
+        .ok_or(EncryptionError::EncodingExhausted)?;
     payload.extend(tag);
     let payload =
         OpaquePayload::from_bytes(payload).map_err(|_| EncryptionError::InvalidPayload)?;
@@ -238,18 +229,8 @@ impl<'a> Candidate<'a> {
         kem: &MlKem1024KeyPair,
         to: &orchard::Address,
     ) -> Option<Opened> {
-        self.receive_with(ivk, kem, to, kemeleon::decode_standard)
-    }
-
-    pub(super) fn receive_with(
-        &self,
-        ivk: &PreparedIncomingViewingKey,
-        kem: &MlKem1024KeyPair,
-        to: &orchard::Address,
-        decode: impl FnOnce(&[u8; kemeleon::ENCODED_LEN]) -> [u8; kemeleon::RAW_LEN],
-    ) -> Option<Opened> {
         let encoded = split(self.payload).0;
-        let ciphertext = *(self.ciphertext).get_or_init(|| decode(encoded));
+        let ciphertext = *(self.ciphertext).get_or_init(|| kemeleon::decode_compact(encoded));
         let ss = mlkem1024::decapsulate(kem.private_key(), &ciphertext.into());
         let epk = EphemeralKeyBytes(self.fields.epk);
         let point = IronwoodDomain::prepare_epk(IronwoodDomain::epk(&epk)?);

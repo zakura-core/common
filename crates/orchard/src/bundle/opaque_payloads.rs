@@ -6,9 +6,9 @@ use core::{fmt, num::NonZeroUsize};
 use corez::io::{self, Read, Write};
 use nonempty::NonEmpty;
 
-/// Bytes per JoinSplit output, including padding. This accommodates a 1,920-byte
-/// Kemeleon encoding and up to 32 bytes of discovery data.
-pub const OPAQUE_PAYLOAD_LEN: usize = 1_952;
+/// Bytes per JoinSplit output, including padding. This accommodates a 1,658-byte
+/// compact Kemeleon encoding and up to 32 bytes of discovery data.
+pub const OPAQUE_PAYLOAD_LEN: usize = 1_690;
 
 /// An output's opaque payload has the wrong size.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -168,11 +168,12 @@ mod tests {
     fn rejects_wrong_sizes_and_overflow() {
         // The previous variable-length format allowed payloads up to 2,048 bytes.
         const PREVIOUS_MAX_LEN: usize = 2_048;
-        const PREVIOUS_FIXED_LEN: usize = 1_600;
+        const PREVIOUS_FIXED_LEN: usize = 1_952;
         for n in [
             0,
             OPAQUE_PAYLOAD_LEN - 1,
             OPAQUE_PAYLOAD_LEN + 1,
+            1_600,
             PREVIOUS_FIXED_LEN,
             PREVIOUS_MAX_LEN,
         ] {
