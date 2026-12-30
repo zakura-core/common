@@ -380,6 +380,7 @@ impl<const N: usize> BonsaiJoinSplitKey<N> {
         authorization: &BonsaiAuthorization,
         witness: &JoinSplitWitness<N>,
         sighash: [u8; SIGHASH_BYTES],
+        first_input: u16,
         max_attempts: usize,
     ) -> Result<Proof, super::super::super::retry::ProveRetryError> {
         let fvk = witness.viewing_key();
@@ -389,11 +390,11 @@ impl<const N: usize> BonsaiJoinSplitKey<N> {
             ));
         }
         let qk = bonsai_qk(&authorization.public_key);
-        let circuit = BonsaiPayment::new(fvk, qk, witness.notes());
-        let preimages = preimages::capture_payment(witness, &qk)
+        let circuit = BonsaiPayment::new(fvk, false, NO_SPENDING_KEY, qk, witness.notes());
+        let preimages = preimages::capture_payment(witness, &NO_SPENDING_KEY, &qk)
             .map_err(|err| super::super::super::retry::ProveRetryError::Failed(err.into()))?;
-        let signature = signature::witness(authorization, &sighash);
-        let columns = witness.instance(sighash).to_halo2_instance();
+        let signature = signature::witness(authorization, false, &sighash, first_input);
+        let columns = public_inputs(&witness.instance(sighash), first_input);
         super::super::super::retry::prove_with_retries(max_attempts, || {
             self.prove_circuit_checked(&circuit, &preimages, &signature, &columns)
                 .map(|proof| Proof::new(proof.to_bytes()))

@@ -135,13 +135,27 @@ fn a_device_build_proves_the_pinned_proof() {
         assert!(phone.verify(&commitment, &[MESSAGE_BYTE; _], &pinned));
     }
 
-    // A generator that fails gives no proof, and leaves the next proof as it was.
+    // A generator that fails consumes the witness and gives no proof; synthesizing a
+    // fresh witness and retrying with a working generator produces the pinned proof.
+    let key = KeySwitchDeviceKey::decode(KEY).unwrap();
+    let sk = spending_key();
+    let extra = extra();
+    let trapdoor = trapdoor();
     let failing = Device {
         fill_random: |_| false,
         ..FIXED
     };
-    assert!(prove(failing).is_err());
-    assert_eq!(prove(FIXED).unwrap(), proof);
+    let first_witness = key
+        .synthesize(&sk, &extra, &trapdoor, &[MESSAGE_BYTE; _])
+        .unwrap();
+    assert!(matches!(
+        first_witness.prove(&key, failing),
+        Err(ProveError::Failed(_))
+    ));
+    let retry_witness = key
+        .synthesize(&sk, &extra, &trapdoor, &[MESSAGE_BYTE; _])
+        .unwrap();
+    assert_eq!(retry_witness.prove(&key, FIXED).unwrap(), proof);
 
     // A proof that starts while another runs is refused, and leaves that one as it was.
     assert_eq!(prove(NESTING).unwrap(), proof);

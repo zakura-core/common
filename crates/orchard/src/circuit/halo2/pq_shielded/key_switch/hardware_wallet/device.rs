@@ -236,6 +236,10 @@ impl KeySwitchWitness {
     /// Returns the bytes of a `KeySwitchAuthProof`, a [`ProveError::Retryable`] on a
     /// retryable [`PublicAbort`], or a [`ProveError::Failed`] when `device` has no
     /// randomness to give or another device proof is running.
+    ///
+    /// Because this method consumes `self` even when it returns
+    /// [`ProveError::Retryable`], callers (such as hardware-wallet firmware) must
+    /// synthesize a fresh [`KeySwitchWitness`] before retrying.
     pub fn prove(self, key: &KeySwitchDeviceKey, device: Device) -> Result<Vec<u8>, ProveError> {
         let device = hinoki::Device {
             fill_random: device.fill_random,

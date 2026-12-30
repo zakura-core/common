@@ -2178,14 +2178,14 @@ mod tests {
         starts.push(total - 1);
 
         let words: Vec<_> = (0..policy.data_words).map(|_| stream.random()).collect();
-        let weights: Vec<_> = (0..policy.data_words).map(|_| stream.random()).collect();
-        let (message, mixer_seed) = policy.prepare_message(&words).unwrap();
+        let weights = PackedWeights::for_test(policy.data_words, || stream.random());
+        let (message, masking_seed) = policy.prepare_message(&words).unwrap();
         let oracle = policy.initial_params().commit(&message, None);
         let root = oracle.root();
-        let binding = policy.bind(root, &message, mixer_seed);
+        let binding = policy.bind(root, &message, masking_seed);
         let extended = policy
             .mask_layout()
-            .extend_weights(&weights, &mixer_seed)
+            .extend_weights(&weights.clone().into_dense(), &masking_seed)
             .unwrap();
         let target = dot(&extended, &message);
         let claim = || PackedClaim {

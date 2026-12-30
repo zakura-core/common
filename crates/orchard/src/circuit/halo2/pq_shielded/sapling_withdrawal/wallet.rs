@@ -303,9 +303,10 @@ impl SaplingRecoveryKey {
         sighash: [u8; 32],
         max_attempts: usize,
     ) -> Result<Vec<u8>, super::super::retry::ProveRetryError> {
-        let public = instance(witness.effects, pre_quantum_spend_limit, sighash).ok_or_else(
-            || super::super::retry::ProveRetryError::Failed("invalid recovery effects".into()),
-        )?;
+        let public =
+            instance(witness.effects, pre_quantum_spend_limit, sighash).ok_or_else(|| {
+                super::super::retry::ProveRetryError::Failed("invalid recovery effects".into())
+            })?;
         let authority = known(witness.circuit.authority.as_ref())
             .map_err(|err| super::super::retry::ProveRetryError::Failed(err.into()))?;
         if matches!(authority, SpendAuthority::Underived(_))

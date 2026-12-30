@@ -407,5 +407,27 @@ fn decoded_frames(file: &[u8]) -> Vec<Vec<u8>> {
     frames
 }
 
+#[test]
+fn prove_with_retries_recovers_from_zero_coin_abort() {
+    let case = Case::vector(0);
+    let (circuit, preimages) = case.witness();
+    let instance = case.instance();
+    let auth_key = key();
+    let mut attempts = 0usize;
+    let proof = super::super::super::retry::prove_with_retries(2, || {
+        attempts += 1;
+        if attempts == 1 {
+            Err(hinoki::ProveError::Retryable(hinoki::PublicAbort::ZeroCoin))
+        } else {
+            auth_key
+                .prove_with_preimages(&circuit, &preimages, &instance)
+                .map(|proof| KeySwitchAuthProof(proof.to_bytes()))
+        }
+    })
+    .expect("retry after zero-coin abort should succeed on attempt 2");
+    assert_eq!(attempts, 2);
+    assert!(auth_key.verify(&case.commitment, &case.message, &proof));
+}
+
 #[cfg(feature = "test-rigidity")]
 mod statement_tests;

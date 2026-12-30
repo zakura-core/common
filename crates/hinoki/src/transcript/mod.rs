@@ -620,7 +620,7 @@ mod tests {
         timed.track_nonce_search(true);
         assert_eq!(timed.grind(4), reference.grind(4));
         timed.report_nonce_search("test");
-        assert_eq!(timed.1, Some(std::time::Duration::ZERO));
+        assert_eq!(timed.nonce_search, Some(std::time::Duration::ZERO));
         assert_eq!(timed.field(), reference.field());
     }
 
