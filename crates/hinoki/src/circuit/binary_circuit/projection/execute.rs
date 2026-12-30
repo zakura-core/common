@@ -421,7 +421,7 @@ impl Block {
         self.propagate(work);
         let imports = &work[self.imports_start()..];
         for (&(owner, register), &weight) in self.imports.iter().zip(imports) {
-            pending[owner].push((register, weight));
+            pending[owner as usize].push((register as usize, weight));
         }
         work[0]
     }
