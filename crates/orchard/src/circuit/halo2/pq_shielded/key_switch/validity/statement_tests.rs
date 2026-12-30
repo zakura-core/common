@@ -13,7 +13,7 @@ use super::{
             tests::{
                 claims::Claim,
                 mutations::follow_cells,
-                wallet::{SIGHASH, Wallet},
+                wallet::{REFUND, SIGHASH, Wallet},
             },
         },
         testing::{
@@ -32,7 +32,7 @@ use crate::{
         ff::{Field, PrimeField},
         halo2_gadgets::utilities::hinoki::blake2b::binary::CapturedHash,
     },
-    hardware_wallet::{KEY_BYTES, KEY_COMMITMENT_EXTRA_BYTES},
+    hardware_wallet::{KEY_BYTES, KEY_COMMITMENT_EXTRA_BYTES, ONE_TIME_SUFFIX_BYTES},
     keys::{FullViewingKey, Scope},
 };
 
@@ -84,7 +84,7 @@ impl<'a> Switch<'a> {
             setup,
             shape: shape.clone(),
             edit,
-            circuit: circuit(&claim.fvk, notes),
+            circuit: circuit(&claim.fvk, notes).with_one_time_key(claim.one_time),
             owner,
             claim,
         }
@@ -122,7 +122,9 @@ impl<'a> Switch<'a> {
     ) -> ReferenceClaim<'b, N, M> {
         ReferenceClaim {
             internal_rivk: &calls[0],
-            notes: &calls[1..calls.len() - 1],
+            one_time_rivk: &calls[1],
+            one_time: scopes.map(|_| self.claim.one_time.is_some()),
+            notes: &calls[2..calls.len() - 1],
             paths: &self.claim.paths,
             scopes,
             instance,
@@ -142,7 +144,7 @@ impl MutationAdapter<KeySwitchValidity> for &Switch<'_> {
             (self.setup.leaves).map(|leaf| leaf.map(|cell| trace.value(cell).expect("a leaf")));
         let claim = || Claim::new(&self.owner, &self.shape, self.edit);
         let notes = follow_cells(claim, trace.instance(), &leaves)?;
-        Some(circuit(&self.claim.fvk, notes))
+        Some(circuit(&self.claim.fvk, notes).with_one_time_key(self.claim.one_time))
     }
 
     fn instance(&self, trace: &AdviceTrace, instance: &mut [Vec<Fp>]) {
@@ -174,6 +176,17 @@ fn the_constraints_take_a_key_switch_exactly_if_it_is_true() {
 
 #[test]
 fn a_key_switch_accepts_only_mutations_that_leave_it_true() {
+    check_key_switch_mutations(None);
+}
+
+#[test]
+fn a_key_switch_from_a_one_time_key_accepts_only_mutations_that_leave_it_true() {
+    check_key_switch_mutations(Some(REFUND));
+}
+
+/// Mutates the assignment of a key switch, and checks that what the constraints accept is
+/// true.
+fn check_key_switch_mutations(one_time: Option<[u8; ONE_TIME_SUFFIX_BYTES]>) {
     let setup = Setup::new();
     let mut inputs = vec![0; N];
     inputs[..3].copy_from_slice(&[9, 5, 3]);
@@ -181,6 +194,7 @@ fn a_key_switch_accepts_only_mutations_that_leave_it_true() {
         seed: 1,
         inputs,
         outputs: vec![3; M],
+        one_time,
     };
     let switch = Switch::new(&setup, &shape, Edit::Nothing);
     let report = switch
@@ -214,6 +228,7 @@ fn a_key_switch_accepts_only_mutations_that_leave_it_true() {
             "limb carry",
             "nk",
             "offset signed balance",
+            "one-time key choice",
             "packed word",
             "quotient limb",
             "remainder limb",

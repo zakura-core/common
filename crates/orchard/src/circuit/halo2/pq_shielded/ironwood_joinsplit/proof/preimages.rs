@@ -10,7 +10,8 @@ use alloc::{vec, vec::Vec};
 use crate::backend::{ff::PrimeField, halo2_proofs::circuit::Value};
 
 use crate::hardware_wallet::{
-    KEY_COMMITMENT_EXTRA_BYTES, KEY_SWITCH_INPUTS, KEY_SWITCH_OUTPUTS, QK_RIVK_DOMAIN,
+    KEY_COMMITMENT_EXTRA_BYTES, KEY_SWITCH_INPUTS, KEY_SWITCH_OUTPUTS, ONE_TIME_RIVK_DOMAIN,
+    ONE_TIME_SUFFIX_BYTES, QK_RIVK_DOMAIN,
 };
 use crate::keys::{
     CommitIvkRandomness, FullViewingKey, NullifierDerivingKey, SpendAuthorizingKey,
@@ -18,7 +19,8 @@ use crate::keys::{
 };
 
 use super::super::{
-    FIELD_BYTES, InputNote, IronwoodJoinSplit, JoinSplitWitness, KEY_BYTES, OutputNote, key_bytes,
+    FIELD_BYTES, InputNote, IronwoodJoinSplit, JoinSplitWitness, KEY_BYTES, OneTimeKey, OutputNote,
+    key_bytes,
     note::{PREIMAGE_BYTES, qr_preimage, qr_preimage_from_parts},
     prf_expand::{ASK_DOMAIN, INTERNAL_RIVK_DOMAIN, LEGACY_RIVK_DOMAIN, NK_DOMAIN, PSI_DOMAIN},
 };
@@ -36,6 +38,8 @@ const CALLS_PER_NOTE: usize = 2;
 const KEY_PREIMAGE_BYTES: usize = KEY_BYTES + DOMAIN_BYTES;
 /// The internal-rivk PRF additionally absorbs canonical `ak` and `nk`.
 const INTERNAL_PREIMAGE_BYTES: usize = KEY_PREIMAGE_BYTES + 2 * FIELD_BYTES;
+/// The PRF of a one-time `rivk` absorbs what names the key after those.
+const ONE_TIME_PREIMAGE_BYTES: usize = INTERNAL_PREIMAGE_BYTES + ONE_TIME_SUFFIX_BYTES;
 /// `psi` absorbs the note's canonical `rho` after the key and domain byte.
 const PSI_PREIMAGE_BYTES: usize = KEY_PREIMAGE_BYTES + FIELD_BYTES;
 
@@ -65,18 +69,22 @@ pub(super) fn lengths(inputs: usize, outputs: usize) -> Vec<usize> {
 }
 
 /// The call lengths of a key switch validity statement: the JoinSplit's without the
-/// calls on `sk`, then the commitment's.
+/// calls on `sk`, with the one of a one-time `rivk` after the internal one, then the
+/// commitment's.
 pub(crate) fn validity_lengths() -> Vec<usize> {
     let mut lengths = lengths(KEY_SWITCH_INPUTS, KEY_SWITCH_OUTPUTS).split_off(SPENDING_KEY_CALLS);
+    lengths.insert(1, ONE_TIME_PREIMAGE_BYTES);
     lengths.push(COMMITMENT_PREIMAGE_BYTES);
     lengths
 }
 
 /// The call lengths of a payment of `notes` inputs and outputs: the JoinSplit's, with one
-/// call that derives `rivk_ext` from `qk` after the calls on `sk`.
+/// call that derives `rivk_ext` from `qk` after the calls on `sk`, and one that derives a
+/// one-time `rivk` after the internal one.
 pub(super) fn payment_lengths(notes: usize) -> Vec<usize> {
     let mut lengths = lengths(notes, notes);
     lengths.insert(SPENDING_KEY_CALLS, INTERNAL_PREIMAGE_BYTES);
+    lengths.insert(SHARED_KEY_CALLS + 1, ONE_TIME_PREIMAGE_BYTES);
     lengths
 }
 
@@ -108,7 +116,10 @@ pub(crate) fn capture_validity(
     commitment: Vec<u8>,
 ) -> Result<Vec<Vec<u8>>, &'static str> {
     let (inputs, outputs) = witness.notes();
-    let mut preimages = vec![internal_rivk(witness.viewing_key())];
+    let mut preimages = vec![
+        internal_rivk(witness.viewing_key()),
+        one_time_rivk(witness.viewing_key(), witness.one_time_key()),
+    ];
     push_note_calls(&mut preimages, &inputs, &outputs)?;
     preimages.push(commitment);
     Ok(preimages)
@@ -129,6 +140,7 @@ pub(super) fn capture_payment<const N: usize>(
         prf(sk, LEGACY_RIVK_DOMAIN, &[]),
         prf(qk, QK_RIVK_DOMAIN, &[&ak, &nk]),
         internal_rivk(witness.viewing_key()),
+        one_time_rivk(witness.viewing_key(), witness.one_time_key()),
     ];
     push_note_calls(&mut preimages, &inputs, &outputs)?;
     Ok(preimages)
@@ -176,6 +188,14 @@ pub(crate) fn keys(sk: &SpendingKey) -> [Vec<u8>; SHARED_KEY_CALLS] {
 pub(crate) fn internal_rivk(fvk: &FullViewingKey) -> Vec<u8> {
     let [ak, nk, rivk] = key_bytes(fvk);
     prf(&rivk, INTERNAL_RIVK_DOMAIN, &[&ak, &nk])
+}
+
+/// The preimage of a one-time `rivk` of `fvk`. The circuit hashes a zero suffix if there
+/// is no one-time key.
+fn one_time_rivk(fvk: &FullViewingKey, one_time: OneTimeKey) -> Vec<u8> {
+    let [ak, nk, rivk] = key_bytes(fvk);
+    let suffix = one_time.unwrap_or_default();
+    prf(&rivk, ONE_TIME_RIVK_DOMAIN, &[&ak, &nk, &suffix])
 }
 
 /// The preimages of the `psi` and `rcm` of an output note.

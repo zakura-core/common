@@ -48,6 +48,29 @@ impl core::ops::Deref for CheckedBit {
 #[derive(Clone, Debug)]
 pub struct CheckedWord(pub(crate) Cell);
 
+impl CheckedWord {
+    /// Select each word of `left` when the bit `choice` is clear and of `right` when it is
+    /// set. One bit selects every word, so the result is one of the two.
+    pub fn select<const WORDS: usize>(
+        chip: &CondSwapChip<pallas::Base>,
+        mut layouter: impl Layouter<pallas::Base>,
+        choice: &AssignedCell<pallas::Base, pallas::Base>,
+        left: &[Self; WORDS],
+        right: &[Self; WORDS],
+    ) -> Result<[Self; WORDS], Error> {
+        let mut words = left.clone();
+        for (word, right) in words.iter_mut().zip(right) {
+            word.0 = chip.mux(
+                &mut layouter,
+                choice.clone(),
+                word.0.clone(),
+                right.0.clone(),
+            )?;
+        }
+        Ok(words)
+    }
+}
+
 impl core::ops::Deref for CheckedWord {
     type Target = Cell;
 
@@ -86,21 +109,12 @@ impl<F> CanonicalWords<F> {
     /// selects every limb, so the result is one of the two canonical integers.
     pub fn select(
         chip: &CondSwapChip<pallas::Base>,
-        mut layouter: impl Layouter<pallas::Base>,
+        layouter: impl Layouter<pallas::Base>,
         choice: &AssignedCell<pallas::Base, pallas::Base>,
         left: &Self,
         right: &Self,
     ) -> Result<Self, Error> {
-        let mut words = left.words.clone();
-        for (word, right) in words.iter_mut().zip(&right.words) {
-            word.0 = chip.mux(
-                &mut layouter,
-                choice.clone(),
-                word.0.clone(),
-                right.0.clone(),
-            )?;
-        }
-        Ok(Self::new(words))
+        CheckedWord::select(chip, layouter, choice, &left.words, &right.words).map(Self::new)
     }
 }
 

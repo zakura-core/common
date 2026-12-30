@@ -193,7 +193,8 @@ impl KeySwitchValidityKey {
     ) -> Result<Proof, String> {
         let fvk = witness.viewing_key();
         self.prove_circuit(
-            &KeySwitchValidity::new(fvk, extra, trapdoor, witness.notes()),
+            &KeySwitchValidity::new(fvk, extra, trapdoor, witness.notes())
+                .with_one_time_key(witness.one_time_key()),
             &preimages::capture_validity(witness, commitment_preimage(fvk, extra, trapdoor))?,
             &columns(
                 &witness.instance(sighash),
@@ -328,7 +329,7 @@ mod tests {
         note_encryption::testing::fake_compact_action,
         pq_shielded::{
             KeySwitchOrchardWitness, OrchardRecoveryTree,
-            ironwood_joinsplit::tests::wallet::{SIGHASH, Wallet},
+            ironwood_joinsplit::tests::wallet::{REFUND, SIGHASH, Wallet},
         },
         value::{NoteValue, ValueSum},
     };
@@ -480,6 +481,57 @@ mod tests {
         assert!(!key.verify_validity(&instance, &commitment, &Proof::new(bytes)));
     }
 
+    /// One key switch moves notes of the external key and of a one-time key. Its witness
+    /// takes no note of the internal key or of another one-time key beside them, and the
+    /// device's authorization proof does not change.
+    #[test]
+    fn a_key_switch_moves_the_notes_of_a_one_time_key() {
+        let mut wallet = Wallet::new().with_one_time_key(REFUND);
+        let witness: Witness = wallet.witness();
+        let (extra, trapdoor) = opening(&wallet.sk, &witness);
+        let commitment = KeyCommitment::derive(&wallet.fvk, &extra, &trapdoor);
+        let authorization = KeySwitchAuthKey::new().unwrap();
+        let approved = (authorization.prove(&wallet.sk, &extra, &trapdoor, &SIGHASH)).unwrap();
+        let key = KeySwitchValidityKey::new().unwrap();
+        let proof = key.prove(&witness, &extra, &trapdoor, SIGHASH).unwrap();
+        assert!(key.verify(
+            &authorization,
+            &KeySwitchOrchardKey::new().unwrap(),
+            &commitment,
+            approved.as_bytes(),
+            &[(&witness.instance(SIGHASH), &proof)],
+            &[],
+        ));
+
+        let inputs: [_; KEY_SWITCH_INPUTS] = core::array::from_fn(|index| wallet.input(index));
+        for other in [None, Some([1; 9])] {
+            wallet.one_time = other;
+            let refused = wallet.spend::<KEY_SWITCH_INPUTS, KEY_SWITCH_OUTPUTS>(inputs.clone(), 1);
+            assert!(refused.unwrap_err().contains("does not belong"));
+        }
+    }
+
+    /// The circuit refuses a note of a one-time key under any other claim about the key.
+    #[test]
+    fn rejects_a_one_time_note_under_another_key() {
+        let honest = || {
+            let mut wallet = Wallet::new().with_one_time_key(REFUND);
+            let witness = wallet.witness();
+            Honest::spending(&wallet, &witness)
+        };
+        honest().mock().assert_satisfied();
+        // Told that it is the internal key, or another one-time key.
+        for other in [None, Some([1; 9]), Some([0, 1, 2, 3, 4, 5, 6, 7, 9])] {
+            let mut changed = honest();
+            changed.circuit = changed.circuit.with_one_time_key(other);
+            assert!(changed.mock().verify().is_err(), "{other:?}");
+        }
+        // Notes of the internal key, told that it is a one-time key.
+        let mut changed = Honest::new();
+        changed.circuit = changed.circuit.with_one_time_key(Some(REFUND));
+        assert!(changed.mock().verify().is_err());
+    }
+
     #[test]
     fn rejects_a_valid_raw_proof_with_a_repeated_nullifier() {
         // The bare relation lets one note fill two inputs. Only the checks around it
@@ -628,7 +680,8 @@ mod tests {
             let (extra, trapdoor) = opening(&wallet.sk, witness);
             let preimage = commitment_preimage(&wallet.fvk, &extra, &trapdoor);
             Self {
-                circuit: KeySwitchValidity::new(&wallet.fvk, &extra, &trapdoor, witness.notes()),
+                circuit: KeySwitchValidity::new(&wallet.fvk, &extra, &trapdoor, witness.notes())
+                    .with_one_time_key(witness.one_time_key()),
                 preimages: preimages::capture_validity(witness, preimage).unwrap(),
                 instance: witness.instance(SIGHASH),
                 commitment: KeyCommitment::derive(&wallet.fvk, &extra, &trapdoor),

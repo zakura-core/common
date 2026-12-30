@@ -37,7 +37,8 @@ use crate::backend::pasta_curves::pallas::Base as Fp;
 
 use super::super::{
     super::ironwood_joinsplit::{
-        Config, FIELD_BYTES, InputNote, KeyWords, OutputNote, join_split, key_bytes, viewing_keys,
+        Config, FIELD_BYTES, InputNote, KeyWords, OneTimeKey, OutputNote, join_split, key_bytes,
+        viewing_keys,
     },
     hardware_wallet::{
         KEY_BYTES, KEY_COMMITMENT_EXTRA_BYTES, KEY_SWITCH_INPUTS, KEY_SWITCH_OUTPUTS,
@@ -53,6 +54,8 @@ pub(super) struct KeySwitchValidity {
     pub(super) keys: Value<[[u8; FIELD_BYTES]; 3]>,
     pub(super) extra: Value<[u8; KEY_COMMITMENT_EXTRA_BYTES]>,
     pub(super) trapdoor: Value<[u8; KEY_BYTES]>,
+    /// The one-time key in the place of the internal one, if any.
+    one_time: Value<OneTimeKey>,
     pub(super) inputs: [InputNote; KEY_SWITCH_INPUTS],
     pub(super) outputs: [OutputNote; KEY_SWITCH_OUTPUTS],
 }
@@ -73,9 +76,16 @@ impl KeySwitchValidity {
             keys: Value::known(key_bytes(fvk)),
             extra: Value::known(extra.to_bytes()),
             trapdoor: Value::known(trapdoor.to_bytes()),
+            one_time: Value::known(None),
             inputs,
             outputs,
         }
+    }
+
+    /// This witness, with `one_time` in the place of the internal key.
+    pub(super) fn with_one_time_key(mut self, one_time: OneTimeKey) -> Self {
+        self.one_time = Value::known(one_time);
+        self
     }
 
     /// The circuit without witnesses, which compiles to the same key.
@@ -84,6 +94,7 @@ impl KeySwitchValidity {
             keys: Value::unknown(),
             extra: Value::unknown(),
             trapdoor: Value::unknown(),
+            one_time: Value::unknown(),
             inputs: core::array::from_fn(|_| InputNote::unknown()),
             outputs: core::array::from_fn(|_| OutputNote::unknown()),
         }
@@ -129,7 +140,12 @@ impl Circuit<Fp> for KeySwitchValidity {
         config.curve.load(&mut layouter)?;
 
         let keys = KeyWords::witness(reduction, layouter.namespace(|| "keys"), self.keys)?;
-        let (nk, ivks) = viewing_keys(&config, layouter.namespace(|| "viewing keys"), &keys)?;
+        let (nk, ivks) = viewing_keys(
+            &config,
+            layouter.namespace(|| "viewing keys"),
+            &keys,
+            Some(self.one_time),
+        )?;
         join_split(
             &config,
             layouter.namespace(|| "JoinSplit"),

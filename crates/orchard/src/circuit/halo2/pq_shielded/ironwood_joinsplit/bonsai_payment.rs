@@ -13,11 +13,12 @@
 //!   over `SigHash` and a range of input positions verifies under `pk`, and the range has
 //!   every input of the statement.
 //!
-//! The address of each input commits to `rivk_ext`, `ak` and `nk` through its incoming
-//! viewing key. The two derivations hash different messages to `rivk_ext`, so an address can
-//! be spent only by the one it was made with. The public inputs are the JoinSplit's and the
-//! position of its first input among the transaction's. The choice, the signature, its range
-//! and `pk` stay private, since any of them could link a wallet's payments.
+//! The address of each input, a one-time address too, commits to `rivk_ext`, `ak` and `nk`
+//! through its incoming viewing key. The two derivations hash different messages to
+//! `rivk_ext`, so an address can be spent only by the one it was made with. The public inputs
+//! are the JoinSplit's and the position of its first input among the transaction's. The
+//! choice, the signature, its range and `pk` stay private, since any of them could link a
+//! wallet's payments.
 //!
 //! The circuit computes both derivations, whichever the bit chooses, and the prover fills the
 //! other one with constants. The binary circuit hashes `pk`, and checks the signature and its
@@ -33,7 +34,7 @@ use crate::backend::halo2_proofs::{
 };
 
 use super::{
-    Config, FIELD_BYTES, FIELD_WORDS, Fp, InputNote, KEY_BYTES, KeyWords, OutputNote,
+    Config, FIELD_BYTES, FIELD_WORDS, Fp, InputNote, KEY_BYTES, KeyWords, OneTimeKey, OutputNote,
     SIGHASH_WORDS, join_split, key_bytes,
     keys::{legacy_key_limbs, rivk_limbs, spend_validating_key_x},
     viewing_keys,
@@ -58,6 +59,8 @@ pub(super) struct BonsaiPayment<const N: usize> {
     pub(super) ak: Value<[u8; FIELD_BYTES]>,
     nk: Value<[u8; FIELD_BYTES]>,
     pub(super) qk: Value<[u8; KEY_BYTES]>,
+    /// The one-time key in the place of the internal one, if any.
+    one_time: Value<OneTimeKey>,
     pub(super) inputs: [InputNote; N],
     outputs: [OutputNote; N],
 }
@@ -79,9 +82,16 @@ impl<const N: usize> BonsaiPayment<N> {
             ak: Value::known(ak),
             nk: Value::known(nk),
             qk: Value::known(qk),
+            one_time: Value::known(None),
             inputs,
             outputs,
         }
+    }
+
+    /// This witness, with `one_time` in the place of the internal key.
+    pub(super) fn with_one_time_key(mut self, one_time: OneTimeKey) -> Self {
+        self.one_time = Value::known(one_time);
+        self
     }
 
     /// The circuit without witnesses, which compiles to the same key.
@@ -92,6 +102,7 @@ impl<const N: usize> BonsaiPayment<N> {
             ak: Value::unknown(),
             nk: Value::unknown(),
             qk: Value::unknown(),
+            one_time: Value::unknown(),
             inputs: core::array::from_fn(|_| InputNote::unknown()),
             outputs: core::array::from_fn(|_| OutputNote::unknown()),
         }
@@ -183,7 +194,12 @@ impl<const N: usize> Circuit<Fp> for BonsaiPayment<N> {
 
         let keys = KeyWords { ak, nk, rivk };
         let ak = reduction.base_from_words(layouter.namespace(|| "ak"), &keys.ak)?;
-        let (nk, ivks) = viewing_keys(&config, layouter.namespace(|| "viewing keys"), &keys)?;
+        let (nk, ivks) = viewing_keys(
+            &config,
+            layouter.namespace(|| "viewing keys"),
+            &keys,
+            Some(self.one_time),
+        )?;
         for (key, from_sk) in [(&ak, &ak_from_sk), (&nk, &nk_from_sk)] {
             let expected =
                 (config.payment).mux(layouter.namespace(|| "key from sk"), &by_sk, key, from_sk)?;

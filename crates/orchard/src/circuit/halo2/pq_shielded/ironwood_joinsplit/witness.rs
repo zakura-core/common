@@ -6,13 +6,15 @@ use core::fmt;
 use rand::CryptoRng;
 
 use super::{
-    InputNote, Instance, OutputNote, SIGHASH_BYTES,
+    InputNote, Instance, OneTimeKey, OutputNote, SIGHASH_BYTES,
     tree::{LegacyLeaf, RecoveryAnchor, RecoveryPath},
 };
 use crate::{
     Address, NoteVersion,
     backend::{group::Curve, halo2_proofs::circuit::Value},
-    hardware_wallet::{InputError, JoinSplitInputs, JoinSplitNotes},
+    hardware_wallet::{
+        InputError, JoinSplitInputs, JoinSplitNotes, ONE_TIME_SUFFIX_BYTES, one_time_viewing_key,
+    },
     keys::{Diversifier, FullViewingKey, Scope},
     note::{ExtractedNoteCommitment, Note, Nullifier, Rho},
     value::{NoteValue, ValueSum},
@@ -22,6 +24,7 @@ use crate::{
 /// that its inputs are under, and the path of each input to one anchor.
 pub struct JoinSplitWitness<const N: usize, const M: usize = N> {
     fvk: FullViewingKey,
+    one_time: OneTimeKey,
     notes: JoinSplitNotes<N, M>,
     anchor: RecoveryAnchor,
     paths: [RecoveryPath; N],
@@ -47,15 +50,49 @@ impl<const N: usize, const M: usize> JoinSplitWitness<N, M> {
         outputs: [(Address, NoteValue); M],
         rng: impl CryptoRng,
     ) -> Result<Self, String> {
+        Self::with_keys(fvk, None, anchor, inputs, outputs, rng)
+    }
+
+    /// Spends notes at one one-time address of the account of `fvk`, and at its external
+    /// addresses, as [`Self::new`] does. It refuses a note at an internal address or at
+    /// another one-time address, which needs a JoinSplit of its own.
+    ///
+    /// `one_time` names the address's key. See [`one_time_viewing_key`].
+    pub fn with_one_time_key(
+        fvk: FullViewingKey,
+        one_time: [u8; ONE_TIME_SUFFIX_BYTES],
+        anchor: RecoveryAnchor,
+        inputs: [(Note, RecoveryPath); N],
+        outputs: [(Address, NoteValue); M],
+        rng: impl CryptoRng,
+    ) -> Result<Self, String> {
+        Self::with_keys(fvk, Some(one_time), anchor, inputs, outputs, rng)
+    }
+
+    /// [`Self::with_one_time_key`] if there is one, and [`Self::new`] otherwise.
+    pub(super) fn with_keys(
+        fvk: FullViewingKey,
+        one_time: OneTimeKey,
+        anchor: RecoveryAnchor,
+        inputs: [(Note, RecoveryPath); N],
+        outputs: [(Address, NoteValue); M],
+        rng: impl CryptoRng,
+    ) -> Result<Self, String> {
         let spent = inputs.each_ref().map(|(note, _)| *note);
-        let checked = JoinSplitInputs::new(&fvk, spent).map_err(|error| match error {
-            InputError::WrongVersion(index) => {
-                alloc::format!("input {index} is not an Ironwood note")
-            }
-            InputError::NotOwned(index) => {
-                alloc::format!("input {index} does not belong to the viewing key")
-            }
-        })?;
+        let second = one_time
+            .map(|suffix| {
+                one_time_viewing_key(&fvk, &suffix).ok_or("the one-time key is not valid")
+            })
+            .transpose()?;
+        let checked =
+            JoinSplitInputs::new(&fvk, second.as_ref(), spent).map_err(|error| match error {
+                InputError::WrongVersion(index) => {
+                    alloc::format!("input {index} is not an Ironwood note")
+                }
+                InputError::NotOwned(index) => {
+                    alloc::format!("input {index} does not belong to the viewing key")
+                }
+            })?;
         for (index, (note, path)) in inputs.iter().enumerate() {
             if path.leaf != LegacyLeaf::from(note).encoded()
                 || (note.value() != NoteValue::ZERO && path.root() != anchor)
@@ -68,6 +105,7 @@ impl<const N: usize, const M: usize> JoinSplitWitness<N, M> {
             .map_err(|_| String::from("the net value leaving the pool is out of range"))?;
         Ok(Self {
             fvk,
+            one_time,
             notes,
             anchor,
             paths: inputs.map(|(_, path)| path),
@@ -117,6 +155,11 @@ impl<const N: usize, const M: usize> JoinSplitWitness<N, M> {
     /// The viewing key that the inputs are under.
     pub(crate) fn viewing_key(&self) -> &FullViewingKey {
         &self.fvk
+    }
+
+    /// The one-time key that the inputs may be under, if any.
+    pub(crate) fn one_time_key(&self) -> OneTimeKey {
+        self.one_time
     }
 
     /// The circuit's private inputs for each note.

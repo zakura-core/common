@@ -77,7 +77,7 @@ impl<const N: usize, const M: usize> JoinSplitNotes<N, M> {
         mut output: impl FnMut(usize, Rho) -> Result<Note, &'static str>,
     ) -> Result<Self, &'static str> {
         const { assert!(M <= N, "each output needs an input of its own") };
-        let checked = JoinSplitInputs::new(fvk, inputs).map_err(|error| match error {
+        let checked = JoinSplitInputs::new(fvk, None, inputs).map_err(|error| match error {
             InputError::WrongVersion(_) => "an input note is not an Ironwood note",
             InputError::NotOwned(_) => "an input note is not for this viewing key",
         })?;
@@ -134,13 +134,22 @@ pub(crate) enum InputError {
 }
 
 /// Each of `notes` with the scope of its address, if all of them are notes of `version` for
-/// `fvk`.
+/// `fvk`. With `one_time`, the internal scope stands for the addresses of that one-time key
+/// and not for the internal ones.
 pub(super) fn owned_notes<const N: usize>(
     fvk: &FullViewingKey,
+    one_time: Option<&FullViewingKey>,
     notes: [Note; N],
     version: NoteVersion,
 ) -> Result<[(Note, Scope); N], InputError> {
-    let ivks = [Scope::External, Scope::Internal].map(|scope| (scope, fvk.to_ivk(scope)));
+    let second = one_time.map_or_else(
+        || fvk.to_ivk(Scope::Internal),
+        |key| key.to_ivk(Scope::External),
+    );
+    let ivks = [
+        (Scope::External, fvk.to_ivk(Scope::External)),
+        (Scope::Internal, second),
+    ];
     let mut scoped = Vec::with_capacity(N);
     for (index, note) in notes.into_iter().enumerate() {
         if note.version() != version {
@@ -157,8 +166,12 @@ pub(super) fn owned_notes<const N: usize>(
 }
 
 impl<const N: usize> JoinSplitInputs<N> {
-    pub(crate) fn new(fvk: &FullViewingKey, inputs: [Note; N]) -> Result<Self, InputError> {
-        let inputs = owned_notes(fvk, inputs, NoteVersion::V3)?;
+    pub(crate) fn new(
+        fvk: &FullViewingKey,
+        one_time: Option<&FullViewingKey>,
+        inputs: [Note; N],
+    ) -> Result<Self, InputError> {
+        let inputs = owned_notes(fvk, one_time, inputs, NoteVersion::V3)?;
         let nullifiers = inputs.map(|(note, _)| note.nullifier(fvk));
         Ok(Self { inputs, nullifiers })
     }

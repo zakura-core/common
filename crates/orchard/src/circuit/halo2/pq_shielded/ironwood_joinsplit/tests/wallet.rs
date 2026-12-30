@@ -11,7 +11,10 @@ use super::super::{
 };
 use crate::{
     NoteVersion,
-    hardware_wallet::{CONTEXT, DeviceSecrets, bonsai_viewing_key, payment_message},
+    hardware_wallet::{
+        CONTEXT, DeviceSecrets, ONE_TIME_SUFFIX_BYTES, bonsai_viewing_key, one_time_viewing_key,
+        payment_message,
+    },
     keys::{Diversifier, FullViewingKey, Scope, SpendingKey},
     note::{Note, Nullifier, Rho},
     value::NoteValue,
@@ -24,6 +27,9 @@ pub const SIGHASH: [u8; SIGHASH_BYTES] = *b"0123456789ABCDEFGHIJKLMNOPQRSTUV";
 const VALUES: [u64; 12] = [9, 5, 8, 3, 7, 2, 6, 4, 11, 1, 12, 10];
 /// The signed net value that every witness here leaves.
 pub const FEE: u64 = 1;
+
+/// What names a one-time key: the purpose of a refund, and an index whose bytes differ.
+pub const REFUND: [u8; ONE_TIME_SUFFIX_BYTES] = [0, 1, 2, 3, 4, 5, 6, 7, 8];
 
 /// The signature over [`SIGHASH`] and `inputs` of the Bonsai key that the device of `sk`
 /// derives.
@@ -47,6 +53,9 @@ pub fn bonsai_authorization(sk: &SpendingKey, inputs: Range<u16>) -> BonsaiAutho
 pub struct Wallet {
     pub sk: SpendingKey,
     pub fvk: FullViewingKey,
+    /// The one-time key that has the notes at odd positions. Without one they are at
+    /// internal addresses.
+    pub one_time: Option<[u8; ONE_TIME_SUFFIX_BYTES]>,
     notes: Vec<Note>,
     tree: RecoveryTree,
     pub rng: StdRng,
@@ -70,15 +79,36 @@ impl Wallet {
     }
 
     /// A wallet whose notes are at addresses of `fvk`.
-    pub fn with_viewing_key(sk: SpendingKey, fvk: FullViewingKey, mut rng: StdRng) -> Self {
+    pub fn with_viewing_key(sk: SpendingKey, fvk: FullViewingKey, rng: StdRng) -> Self {
+        Self::with_keys(sk, fvk, None, rng)
+    }
+
+    /// The wallet of the same keys, with `one_time` for its notes at odd positions.
+    pub fn with_one_time_key(self, one_time: [u8; ONE_TIME_SUFFIX_BYTES]) -> Self {
+        Self::with_keys(self.sk, self.fvk, Some(one_time), StdRng::seed_from_u64(2))
+    }
+
+    /// A wallet whose notes are at addresses of `fvk`, and of `one_time` if there is one.
+    fn with_keys(
+        sk: SpendingKey,
+        fvk: FullViewingKey,
+        one_time: Option<[u8; ONE_TIME_SUFFIX_BYTES]>,
+        mut rng: StdRng,
+    ) -> Self {
+        let second = one_time.map(|suffix| one_time_viewing_key(&fvk, &suffix).unwrap());
         let (_, _, other) = Note::dummy(&mut rng, None, NoteVersion::V3);
         let notes: Vec<_> = VALUES
             .into_iter()
             .zip([Scope::External, Scope::Internal].into_iter().cycle())
             .map(|(value, scope)| {
                 let rho = Rho::from_nf_old(Nullifier::dummy(&mut rng));
+                let diversifier = Diversifier::from_bytes([1; 11]);
+                let recipient = match (scope, &second) {
+                    (Scope::Internal, Some(key)) => key.address(diversifier, Scope::External),
+                    _ => fvk.address(diversifier, scope),
+                };
                 Note::new(
-                    fvk.address(Diversifier::from_bytes([1; 11]), scope),
+                    recipient,
                     NoteValue::from_raw(value),
                     rho,
                     NoteVersion::V3,
@@ -91,6 +121,7 @@ impl Wallet {
         Self {
             sk,
             fvk,
+            one_time,
             notes,
             tree,
             rng,
@@ -136,6 +167,7 @@ impl Wallet {
             (recipient, NoteValue::from_raw(value))
         });
         let anchor = self.tree.anchor();
-        JoinSplitWitness::new(self.fvk.clone(), anchor, inputs, outputs, &mut self.rng)
+        let fvk = self.fvk.clone();
+        JoinSplitWitness::with_keys(fvk, self.one_time, anchor, inputs, outputs, &mut self.rng)
     }
 }

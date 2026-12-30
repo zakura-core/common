@@ -99,6 +99,11 @@ pub(crate) const BONSAI_QK_PERSONALIZATION: &[u8; 16] = b"ZcashBonsaiLt_qk";
 /// one `rivk_ext` from both kinds of `qk` is a collision in `PRF^expand` reduced to a
 /// scalar, even if the two are equal. Not assigned yet.
 pub(crate) const QK_RIVK_DOMAIN: u8 = 0x0e;
+/// The `PRF^expand` domain that derives the `rivk` of a one-time key. Not assigned yet.
+pub(crate) const ONE_TIME_RIVK_DOMAIN: u8 = 0x85;
+/// The byte length of what names a one-time key of an account: a purpose byte, then a
+/// little-endian 64-bit index.
+pub const ONE_TIME_SUFFIX_BYTES: usize = 1 + size_of::<u64>();
 
 /// The commitment `C` to a wallet's keys and to `extra`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -276,6 +281,24 @@ pub fn bonsai_viewing_key(
     FullViewingKey::from_bytes(&keys)
 }
 
+/// The viewing key of the one-time address that `suffix` names, for the account of `fvk`.
+///
+/// It keeps `ak` and `nk`, and hashes `rivk_ext` as the internal key does, with another
+/// domain and `suffix` at the end. The one-time address is an external address of the result.
+///
+/// Returns `None` if an incoming viewing key would be zero, as [`bonsai_viewing_key`] does.
+pub fn one_time_viewing_key(
+    fvk: &FullViewingKey,
+    suffix: &[u8; ONE_TIME_SUFFIX_BYTES],
+) -> Option<FullViewingKey> {
+    let mut keys = fvk.to_bytes();
+    let (ak_nk, rivk) = keys.split_at_mut(2 * KEY_BYTES);
+    let key = (&*rivk).try_into().expect("32 bytes");
+    let digest = prf_expand(&key, &[&[ONE_TIME_RIVK_DOMAIN], ak_nk, suffix]);
+    rivk.copy_from_slice(&to_scalar(digest).to_repr());
+    FullViewingKey::from_bytes(&keys)
+}
+
 /// The message that a Bonsai key signs for a payment, under the context of [`BONSAI_V2`]:
 /// the transaction's `SigHash`, and then the start and the end of `inputs` in little-endian
 /// order.
@@ -428,6 +451,52 @@ mod tests {
         let changed = bonsai_viewing_key(&fvk, &public_key).unwrap().to_bytes();
         assert_eq!(changed[..64], fvk.to_bytes()[..64]);
         assert_eq!(changed[64..], BONSAI_RIVK);
+    }
+
+    /// The vectors of the wallet library that hands out these addresses, for the first
+    /// [`keys`](crate::test_vectors::keys) vector.
+    #[test]
+    fn one_time_viewing_key_matches_the_wallet_library() {
+        let fvk = FullViewingKey::from(&SpendingKey::from_bytes(test_vectors()[0].sk).unwrap());
+        for (purpose, index, rivk) in [
+            (
+                0,
+                0,
+                "c62d1d453d308975c1d53ab90e2a42f903c9876d1e483ca2f658962b4598b51a",
+            ),
+            (
+                0,
+                1,
+                "b6090a2d7127881a1c28d8d510febf7b5a71165c5df522fc0fe26577ba5f8b2a",
+            ),
+            (
+                0,
+                u64::MAX,
+                "f174448c90c42c4a2fe76d4f9fd295788785baff9d8ef4c9f6b857de7f149538",
+            ),
+            (
+                1,
+                0,
+                "10e384d13e762fb4d3c1053309eb9c646346fd4e74d47a440866fee16dba6516",
+            ),
+            (
+                1,
+                1,
+                "2643cde3b73a021d31078bbd15b31ee9b2a1292a0093566ea482eafd2ed18c3a",
+            ),
+            (
+                1,
+                u64::MAX,
+                "79ba5df3624911169a4abb49d39eeeac86be805b3a38296ce6af20c40e2a9b00",
+            ),
+        ] {
+            let mut suffix = [0; ONE_TIME_SUFFIX_BYTES];
+            suffix[0] = purpose;
+            suffix[1..].copy_from_slice(&u64::to_le_bytes(index));
+            let key = one_time_viewing_key(&fvk, &suffix).unwrap().to_bytes();
+            assert_eq!(key[..64], fvk.to_bytes()[..64]);
+            assert_eq!(key[64..], hex::decode(rivk).unwrap());
+        }
     }
 
     /// A device that signs without this crate has to lay out the same bytes.

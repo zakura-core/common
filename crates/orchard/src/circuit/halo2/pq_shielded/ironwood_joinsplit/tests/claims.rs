@@ -1,6 +1,6 @@
 //! Construct the private inputs and public claim for a generated JoinSplit.
 use super::super::{
-    Fp, InputNote, LegacyLeaf, OutputNote, RecoveryAnchor, RecoveryPath, RecoveryTree,
+    Fp, InputNote, LegacyLeaf, OneTimeKey, OutputNote, RecoveryAnchor, RecoveryPath, RecoveryTree,
     commitment_row,
 };
 use super::mutations::turn;
@@ -11,6 +11,7 @@ use crate::pq_shielded::testing::{
 use crate::{
     Note, NoteVersion,
     backend::{ff::Field, group::Curve, halo2_proofs::circuit::Value},
+    hardware_wallet::one_time_viewing_key,
     keys::{Diversifier, FullViewingKey, Scope, SpendingKey},
     note::{Nullifier, RandomSeed, Rho},
     value::NoteValue,
@@ -22,6 +23,8 @@ use rand::{SeedableRng, rngs::StdRng};
 pub(in super::super::super) struct Claim<const N: usize, const M: usize> {
     /// The keys that the circuit receives. The notes are at addresses of `Self::new`'s.
     pub(in super::super::super) fvk: FullViewingKey,
+    /// The one-time key that the circuit receives.
+    pub(in super::super::super) one_time: OneTimeKey,
     pub(in super::super::super) notes: ([InputNote; N], [OutputNote; M]),
     pub(in super::super::super) anchor: RecoveryAnchor,
     /// The viewing key that each input says its address is under.
@@ -44,7 +47,13 @@ impl<const N: usize, const M: usize> Claim<N, M> {
             } else {
                 fvk
             };
-            let recipient = owner.address(Diversifier::from_bytes([index as u8; 11]), scope);
+            let diversifier = Diversifier::from_bytes([index as u8; 11]);
+            let recipient = match (scope, &shape.one_time) {
+                (Scope::Internal, Some(suffix)) => one_time_viewing_key(owner, suffix)
+                    .expect("a one-time key")
+                    .address(diversifier, Scope::External),
+                _ => owner.address(diversifier, scope),
+            };
             let rho = Rho::from_nf_old(Nullifier::dummy(&mut rng));
             let value = NoteValue::from_raw(shape.inputs[index]);
             (
@@ -139,8 +148,19 @@ impl<const N: usize, const M: usize> Claim<N, M> {
             path: circuit_paths.next(),
             scope: Value::known(scope),
         });
+        let mut one_time = shape.one_time;
+        match edit {
+            Edit::SecondKey => one_time = one_time.is_none().then_some([0; _]),
+            Edit::OneTimeKey(byte) => {
+                if let Some(suffix) = &mut one_time {
+                    suffix[byte] ^= 1;
+                }
+            }
+            _ => {}
+        }
         Self {
             fvk: edited_key(fvk, &other, edit),
+            one_time,
             notes: (inputs, outputs),
             anchor,
             scopes,
