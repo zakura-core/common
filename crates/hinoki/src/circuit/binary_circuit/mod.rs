@@ -509,23 +509,6 @@ impl Operands {
         word
     }
 
-    /// The left operands of the `count` products from `start`, a bit for
-    /// each in order, and their right operands: at most a word of products.
-    #[inline]
-    pub(crate) fn sides(&self, start: usize, count: usize) -> [u32; 2] {
-        debug_assert!((1..=Self::PAIRS).contains(&count));
-        let word = self.word_at(start);
-        [word, word >> 1].map(|mut side| {
-            // Drop the other side and move the bits together in order.
-            side &= Self::LEFT_MASK;
-            side = (side | (side >> 1)) & 0x3333_3333_3333_3333;
-            side = (side | (side >> 2)) & 0x0f0f_0f0f_0f0f_0f0f;
-            side = (side | (side >> 4)) & 0x00ff_00ff_00ff_00ff;
-            side = (side | (side >> 8)) & 0x0000_ffff_0000_ffff;
-            (side | (side >> 16)) as u32 & (u32::MAX >> (Self::PAIRS - count))
-        })
-    }
-
     /// Pack the left bits of a contiguous range in product order.
     /// The unused high bits of the final byte are zero.
     pub(crate) fn left_bits(&self, range: Range<usize>) -> Vec<u8> {

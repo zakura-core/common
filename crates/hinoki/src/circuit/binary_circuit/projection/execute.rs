@@ -51,13 +51,12 @@ impl ProjectedSlots<'_> {
         }
     }
 
-    /// Sum the components of the shared slots by the witness byte that
-    /// their weights multiply.
+    /// Sum shared slot weights by the witness byte that they multiply.
     pub(crate) fn byte_patterns(
         &self,
         address: &impl Fn(usize) -> usize,
         witness: &(impl Fn(usize) -> u8 + Sync),
-    ) -> Option<super::BytePatterns<'_>> {
+    ) -> Option<Vec<[F; u8::BITS as usize]>> {
         Some(
             self.shared
                 .as_ref()?
@@ -258,17 +257,97 @@ pub(super) trait Coefficient:
     fn gate(x: F) -> Self;
     fn left(x: F) -> Self;
     fn right(x: F) -> Self;
+
+    #[inline(always)]
+    fn add_gate(&mut self, x: F) {
+        *self += Self::gate(x);
+    }
+    #[inline(always)]
+    fn add_left(&mut self, x: F) {
+        *self += Self::left(x);
+    }
+    #[inline(always)]
+    fn add_right(&mut self, x: F) {
+        *self += Self::right(x);
+    }
+    #[inline(always)]
+    fn add_gl(&mut self, g: F, l: F) {
+        self.add_gate(g);
+        self.add_left(l);
+    }
+    #[inline(always)]
+    fn add_gr(&mut self, g: F, r: F) {
+        self.add_gate(g);
+        self.add_right(r);
+    }
+    #[inline(always)]
+    fn add_lr(&mut self, l: F, r: F) {
+        self.add_left(l);
+        self.add_right(r);
+    }
+    #[inline(always)]
+    fn add_glr(&mut self, g: F, l: F, r: F) {
+        self.add_gate(g);
+        self.add_left(l);
+        self.add_right(r);
+    }
+    /// Add only the base (gate/left/right) components. Used by `Block::propagate`,
+    /// which only runs on blocks without temporary products so components `3..` are zero.
+    #[inline(always)]
+    fn add_base(&mut self, other: Self) {
+        *self += other;
+    }
+    fn is_zero(self) -> bool;
 }
 
 impl Coefficient for F {
+    #[inline(always)]
     fn gate(x: F) -> Self {
         x
     }
+    #[inline(always)]
     fn left(x: F) -> Self {
         x
     }
+    #[inline(always)]
     fn right(x: F) -> Self {
         x
+    }
+    #[inline(always)]
+    fn add_gate(&mut self, x: F) {
+        *self += x;
+    }
+    #[inline(always)]
+    fn add_left(&mut self, x: F) {
+        *self += x;
+    }
+    #[inline(always)]
+    fn add_right(&mut self, x: F) {
+        *self += x;
+    }
+    #[inline(always)]
+    fn add_gl(&mut self, g: F, l: F) {
+        *self += g + l;
+    }
+    #[inline(always)]
+    fn add_gr(&mut self, g: F, r: F) {
+        *self += g + r;
+    }
+    #[inline(always)]
+    fn add_lr(&mut self, l: F, r: F) {
+        *self += l + r;
+    }
+    #[inline(always)]
+    fn add_glr(&mut self, g: F, l: F, r: F) {
+        *self += g + l + r;
+    }
+    #[inline(always)]
+    fn add_base(&mut self, other: Self) {
+        *self += other;
+    }
+    #[inline(always)]
+    fn is_zero(self) -> bool {
+        self == F::ZERO
     }
 }
 
@@ -276,84 +355,235 @@ impl Coefficient for F {
 pub(super) struct Components<const N: usize>(pub(super) [F; N]);
 
 impl<const N: usize> Coefficient for Components<N> {
+    #[inline(always)]
     fn gate(x: F) -> Self {
         let mut terms = [F::ZERO; N];
         terms[0] = x;
         Self(terms)
     }
+    #[inline(always)]
     fn left(x: F) -> Self {
         let mut terms = [F::ZERO; N];
         terms[1] = x;
         Self(terms)
     }
+    #[inline(always)]
     fn right(x: F) -> Self {
         let mut terms = [F::ZERO; N];
         terms[2] = x;
         Self(terms)
     }
+    #[inline(always)]
+    fn add_gate(&mut self, x: F) {
+        self.0[0] += x;
+    }
+    #[inline(always)]
+    fn add_left(&mut self, x: F) {
+        self.0[1] += x;
+    }
+    #[inline(always)]
+    fn add_right(&mut self, x: F) {
+        self.0[2] += x;
+    }
+    #[inline(always)]
+    fn add_gl(&mut self, g: F, l: F) {
+        self.0[0] += g;
+        self.0[1] += l;
+    }
+    #[inline(always)]
+    fn add_gr(&mut self, g: F, r: F) {
+        self.0[0] += g;
+        self.0[2] += r;
+    }
+    #[inline(always)]
+    fn add_lr(&mut self, l: F, r: F) {
+        self.0[1] += l;
+        self.0[2] += r;
+    }
+    #[inline(always)]
+    fn add_glr(&mut self, g: F, l: F, r: F) {
+        self.0[0] += g;
+        self.0[1] += l;
+        self.0[2] += r;
+    }
+    #[inline(always)]
+    fn add_base(&mut self, other: Self) {
+        debug_assert!(other.0[N.min(3)..].iter().all(|&x| x == F::ZERO));
+        for i in 0..N.min(3) {
+            self.0[i] += other.0[i];
+        }
+    }
+    #[inline(always)]
+    fn is_zero(self) -> bool {
+        self.0 == [F::ZERO; N]
+    }
 }
 
 impl<const N: usize> std::ops::Add for Components<N> {
     type Output = Self;
+    #[inline(always)]
     fn add(self, other: Self) -> Self {
         Self(std::array::from_fn(|i| self.0[i] + other.0[i]))
     }
 }
 impl<const N: usize> std::ops::AddAssign for Components<N> {
+    #[inline(always)]
     fn add_assign(&mut self, other: Self) {
-        *self = *self + other;
+        for i in 0..N {
+            self.0[i] += other.0[i];
+        }
     }
 }
 
 // A form is its length followed by that many destinations. Only a gate's
 // linear form can have the product flag and two additional forms.
-#[inline]
-fn scatter<C: Coefficient>(code: &mut &[u32], work: &mut [C], weight: C) -> bool {
+#[inline(always)]
+fn scatter_base<C: Coefficient>(code: &mut &[u32], work: &mut [C], weight: C) -> bool {
     let header = code[0];
     let (indices, rest) = code[1..].split_at((header & !PRODUCT) as usize);
     *code = rest;
     for &i in indices {
-        work[i as usize] += weight;
+        work[i as usize].add_base(weight);
     }
     header & PRODUCT != 0
+}
+
+#[inline(always)]
+fn scatter_gate<C: Coefficient>(code: &mut &[u32], work: &mut [C], g: F) -> bool {
+    let header = code[0];
+    let (indices, rest) = code[1..].split_at((header & !PRODUCT) as usize);
+    *code = rest;
+    for &i in indices {
+        work[i as usize].add_gate(g);
+    }
+    header & PRODUCT != 0
+}
+
+#[inline(always)]
+fn scatter_left<C: Coefficient>(code: &mut &[u32], work: &mut [C], l: F) {
+    let header = code[0];
+    let (indices, rest) = code[1..].split_at((header & !PRODUCT) as usize);
+    *code = rest;
+    for &i in indices {
+        work[i as usize].add_left(l);
+    }
+}
+
+#[inline(always)]
+fn scatter_right<C: Coefficient>(code: &mut &[u32], work: &mut [C], r: F) {
+    let header = code[0];
+    let (indices, rest) = code[1..].split_at((header & !PRODUCT) as usize);
+    *code = rest;
+    for &i in indices {
+        work[i as usize].add_right(r);
+    }
 }
 
 // Keep the updates in gate order. The two products are independent even
 // when their inputs or outputs contribute to the same register.
 #[inline(always)]
 fn add_compact<C: Coefficient>(work: &mut [C], short: &[u32], g: F, l: F, r: F) {
-    let (g, l, r) = (C::gate(g), C::left(l), C::right(r));
-    work[(short[0] & !PRODUCT) as usize] += g;
+    work[(short[0] & !PRODUCT) as usize].add_gate(g);
     if short[1] & PRODUCT != 0 {
-        let (sum, other) = if short[2] & PRODUCT == 0 {
-            (l, r)
+        if short[2] & PRODUCT == 0 {
+            work[(short[1] & !PRODUCT) as usize].add_gr(g, r);
+            work[(short[2] & !PRODUCT) as usize].add_left(l);
         } else {
-            (r, l)
-        };
-        work[(short[1] & !PRODUCT) as usize] += g + other;
-        work[(short[2] & !PRODUCT) as usize] += sum;
+            work[(short[1] & !PRODUCT) as usize].add_gl(g, l);
+            work[(short[2] & !PRODUCT) as usize].add_right(r);
+        }
         if short[3] != u32::MAX {
-            work[short[3] as usize] += l + r;
+            work[short[3] as usize].add_lr(l, r);
         }
         return;
     }
-    work[short[1] as usize] += g + l + r;
-    work[short[2] as usize] += l;
-    work[short[3] as usize] += r;
+    work[short[1] as usize].add_glr(g, l, r);
+    work[short[2] as usize].add_left(l);
+    work[short[3] as usize].add_right(r);
 }
 
-// Coefficients of the previous output and the two advancing registers.
-// l names the left factor, r the right. The new output always receives g.
+// Apply a single step of a carry run directly into `work` without constructing
+// full `Components<N>` temporaries.
 #[inline(always)]
-fn run_weights<C: Coefficient>(kind: u32, g: F, l: F, r: F) -> [C; 3] {
-    let (g, l, r) = (C::gate(g), C::left(l), C::right(r));
-    match kind {
-        LEFT_SUM => [l + r, g + r, l],
-        LEFT_FEEDBACK => [g + r, l + r, l],
-        RIGHT_FEEDBACK => [g + l, l + r, r],
-        COMPACT_FEEDBACK => [r, g + l + r, l],
+fn apply_run_step<const KIND: u32, C: Coefficient>(
+    work: &mut [C],
+    [out_prev, a_idx, sum_idx]: [usize; 3],
+    prev_g: F,
+    [g, l, r]: [F; 3],
+) {
+    match KIND {
+        LEFT_SUM => {
+            work[out_prev].add_glr(prev_g, l, r);
+            work[a_idx].add_gr(g, r);
+            work[sum_idx].add_left(l);
+        }
+        LEFT_FEEDBACK => {
+            work[out_prev].add_gr(prev_g + g, r);
+            work[a_idx].add_lr(l, r);
+            work[sum_idx].add_left(l);
+        }
+        RIGHT_FEEDBACK => {
+            work[out_prev].add_gl(prev_g + g, l);
+            work[a_idx].add_lr(l, r);
+            work[sum_idx].add_right(r);
+        }
+        COMPACT_FEEDBACK => {
+            work[out_prev].add_gr(prev_g, r);
+            work[a_idx].add_glr(g, l, r);
+            work[sum_idx].add_left(l);
+        }
         _ => unreachable!("only compiler-generated runs are evaluated"),
     }
+}
+
+#[inline(always)]
+fn eval_run<const KIND: u32, C: Coefficient>(
+    work: &mut [C],
+    gate: &impl Weights,
+    product: &impl Weights,
+    [i, p, count]: [usize; 3],
+    [out, a, sum]: [usize; 3],
+) {
+    assert!(
+        out >= 1
+            && work.len() >= out + count
+            && work.len() >= a + count
+            && work.len() >= sum + count
+    );
+    let mut prev_g = F::ZERO;
+    let paired = count / 4 * 4;
+    for base in (0..paired).step_by(4) {
+        let (gs, ls, rs) = if crate::binary_field::opt_f_enabled()
+            && let (Some((glo, ghi)), Some((llo, lhi))) = (
+                gate.four_factored(i + base),
+                product.four_factored(p + base),
+            ) {
+            crate::binary_field::triple_products_4(glo, ghi, llo, lhi)
+        } else {
+            let gs = gate.four(i + base);
+            let ls = product.four(p + base);
+            let rs = independent_products(gs, ls);
+            (gs, ls, rs)
+        };
+        for n in 0..4 {
+            let k = base + n;
+            apply_run_step::<KIND, C>(
+                work,
+                [out - 1 + k, a + k, sum + k],
+                prev_g,
+                [gs[n], ls[n], rs[n]],
+            );
+            prev_g = gs[n];
+        }
+    }
+    for k in paired..count {
+        let g = gate.at(i + k);
+        let l = product.at(p + k);
+        let r = g * l;
+        apply_run_step::<KIND, C>(work, [out - 1 + k, a + k, sum + k], prev_g, [g, l, r]);
+        prev_g = g;
+    }
+    work[out + count - 1].add_gate(prev_g);
 }
 
 // Read the current weight only after later definitions have contributed
@@ -372,7 +602,7 @@ fn propagate_fixed<const N: usize, C: Coefficient>(
         *j -= 1;
         let weight = work[*j];
         for s in 0..N {
-            work[run[k * stride + 1 + s] as usize] += weight;
+            work[run[k * stride + 1 + s] as usize].add_base(weight);
         }
     }
     *code = rest;
@@ -454,51 +684,52 @@ impl Block {
                     let out = code[3] as usize;
                     let a = code[4] as usize;
                     let sum = code[5] as usize;
-                    assert!(
-                        work.len() >= out + count
-                            && work.len() >= a + count
-                            && work.len() >= sum + count
-                    );
-                    // Merge each output weight into the next carry update.
-                    // The first carry and the final output occur just once.
-                    let mut previous = C::gate(F::ZERO);
-                    let paired = count / 4 * 4;
-                    for base in (0..paired).step_by(4) {
-                        let (gs, ls, rs) = if crate::binary_field::opt_f_enabled()
-                            && let (Some((glo, ghi)), Some((llo, lhi))) = (
-                                gate.four_factored(i + base),
-                                product.four_factored(p + base),
-                            ) {
-                            crate::binary_field::triple_products_4(glo, ghi, llo, lhi)
-                        } else {
-                            let gs = gate.four(i + base);
-                            let ls = product.four(p + base);
-                            let rs = independent_products(gs, ls);
-                            (gs, ls, rs)
-                        };
-                        for n in 0..4 {
-                            let k = base + n;
-                            let [carry, x, s] = run_weights::<C>(kind, gs[n], ls[n], rs[n]);
-                            work[out - 1 + k] += previous + carry;
-                            previous = C::gate(gs[n]);
-                            work[a + k] += x;
-                            work[sum + k] += s;
+                    let span = [i, p, count];
+                    let regs = [out, a, sum];
+                    match kind {
+                        LEFT_SUM => eval_run::<LEFT_SUM, C>(work, gate, product, span, regs),
+                        LEFT_FEEDBACK => {
+                            eval_run::<LEFT_FEEDBACK, C>(work, gate, product, span, regs)
                         }
+                        RIGHT_FEEDBACK => {
+                            eval_run::<RIGHT_FEEDBACK, C>(work, gate, product, span, regs)
+                        }
+                        COMPACT_FEEDBACK => {
+                            eval_run::<COMPACT_FEEDBACK, C>(work, gate, product, span, regs)
+                        }
+                        _ => unreachable!("only compiler-generated runs are evaluated"),
                     }
-                    for k in paired..count {
-                        let g = gate.at(i + k);
-                        let l = product.at(p + k);
-                        let r = g * l;
-                        let [carry, x, s] = run_weights::<C>(kind, g, l, r);
-                        work[out - 1 + k] += previous + carry;
-                        previous = C::gate(g);
-                        work[a + k] += x;
-                        work[sum + k] += s;
-                    }
-                    work[out + count - 1] += previous;
                     i += count;
                     p += count;
                     code = &code[6..];
+                    continue;
+                }
+                // Batch four consecutive compact instructions when possible so
+                // `four` / `triple_products_4` expose 4-way field multiply ILP.
+                if code.len() >= 16
+                    && code[0] > PRODUCT
+                    && code[4] > PRODUCT
+                    && code[8] > PRODUCT
+                    && code[12] > PRODUCT
+                {
+                    let (gs, ls, rs) = if crate::binary_field::opt_f_enabled()
+                        && let (Some((glo, ghi)), Some((llo, lhi))) =
+                            (gate.four_factored(i), product.four_factored(p))
+                    {
+                        crate::binary_field::triple_products_4(glo, ghi, llo, lhi)
+                    } else {
+                        let gs = gate.four(i);
+                        let ls = product.four(p);
+                        let rs = independent_products(gs, ls);
+                        (gs, ls, rs)
+                    };
+                    add_compact(work, &code[..4], gs[0], ls[0], rs[0]);
+                    add_compact(work, &code[4..8], gs[1], ls[1], rs[1]);
+                    add_compact(work, &code[8..12], gs[2], ls[2], rs[2]);
+                    add_compact(work, &code[12..16], gs[3], ls[3], rs[3]);
+                    i += 4;
+                    p += 4;
+                    code = &code[16..];
                     continue;
                 }
                 // Only pair single compact instructions. A run or a
@@ -524,13 +755,13 @@ impl Block {
                     code = rest;
                     continue;
                 }
-                work[code[0] as usize] += C::gate(g);
+                work[code[0] as usize].add_gate(g);
                 code = &code[1..];
-                if scatter(&mut code, work, C::gate(g)) {
+                if scatter_gate(&mut code, work, g) {
                     let l = product.at(p);
                     p += 1;
-                    scatter(&mut code, work, C::left(l));
-                    scatter(&mut code, work, C::right(l * g));
+                    scatter_left(&mut code, work, l);
+                    scatter_right(&mut code, work, l * g);
                 }
             }
         }
@@ -555,7 +786,7 @@ impl Block {
                                 &mut above[end - j - count..end - j]
                             };
                             for (dst, src) in dest.iter_mut().zip(source.iter()) {
-                                *dst += *src;
+                                dst.add_base(*src);
                             }
                         }
                         j -= count;
@@ -567,7 +798,7 @@ impl Block {
                     6 => propagate_fixed::<6, _>(&mut code, &mut j, work),
                     _ => {
                         j -= 1;
-                        scatter(&mut code, work, work[j]);
+                        scatter_base(&mut code, work, work[j]);
                     }
                 }
             }
@@ -961,7 +1192,7 @@ mod tests {
                     while !code.is_empty() {
                         j -= 1;
                         let w = reference[j];
-                        scatter(&mut code, &mut reference, w);
+                        scatter_base(&mut code, &mut reference, w);
                     }
                 }
                 block.propagate(&mut grouped);
