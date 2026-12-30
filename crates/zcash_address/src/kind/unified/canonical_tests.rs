@@ -91,7 +91,7 @@ fn arb_item(kind: Kind) -> impl Strategy<Value = RawItem> {
         Just(EXPIRY_HEIGHT),
         Just(EXPIRY_TIME),
         // Unknown data items, which a consumer ignores.
-        0x05u32..=0x08,
+        0x06u32..=0x08,
         Just(0xFFFA),
         // Unknown SHOULD-understand metadata, which a consumer ignores.
         METADATA_TYPECODE_MIN..MUST_UNDERSTAND_METADATA_MIN,

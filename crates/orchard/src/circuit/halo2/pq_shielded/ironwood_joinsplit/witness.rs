@@ -12,7 +12,9 @@ use super::{
 use crate::{
     Address, NoteVersion,
     backend::{group::Curve, halo2_proofs::circuit::Value},
-    hardware_wallet::{InputError, JoinSplitInputs, JoinSplitNotes},
+    hardware_wallet::{
+        InputError, JoinSplitInputs, JoinSplitNotes, OneTimeKeyId, one_time_viewing_key,
+    },
     keys::{Diversifier, FullViewingKey, Scope},
     note::{ExtractedNoteCommitment, Note, Nullifier, Rho},
     value::{NoteValue, ValueSum},
@@ -22,6 +24,7 @@ use crate::{
 /// that its inputs are under, and the path of each input to one anchor.
 pub struct JoinSplitWitness<const N: usize, const M: usize = N> {
     fvk: FullViewingKey,
+    one_time: Option<OneTimeKeyId>,
     notes: JoinSplitNotes<N, M>,
     anchor: RecoveryAnchor,
     paths: [RecoveryPath; N],
@@ -38,24 +41,33 @@ impl<const N: usize, const M: usize> JoinSplitWitness<N, M> {
     /// new note for each recipient and value of `outputs`. Output `i` takes the
     /// nullifier of input `i` as its `rho`.
     ///
+    /// With `one_time`, each input is under that one-time key of the account or at an
+    /// external address of `fvk`. Notes at internal addresses or under another one-time key
+    /// need a JoinSplit of their own.
+    ///
     /// Fill unused inputs with [`Self::dummy_input`], and unused outputs with
     /// zero-value ones.
     pub fn new(
         fvk: FullViewingKey,
+        one_time: Option<OneTimeKeyId>,
         anchor: RecoveryAnchor,
         inputs: [(Note, RecoveryPath); N],
         outputs: [(Address, NoteValue); M],
         rng: impl CryptoRng,
     ) -> Result<Self, String> {
         let spent = inputs.each_ref().map(|(note, _)| *note);
-        let checked = JoinSplitInputs::new(&fvk, spent).map_err(|error| match error {
-            InputError::WrongVersion(index) => {
-                alloc::format!("input {index} is not an Ironwood note")
-            }
-            InputError::NotOwned(index) => {
-                alloc::format!("input {index} does not belong to the viewing key")
-            }
-        })?;
+        let second = one_time
+            .map(|id| one_time_viewing_key(&fvk, id).ok_or("the one-time key is not valid"))
+            .transpose()?;
+        let checked =
+            JoinSplitInputs::new(&fvk, second.as_ref(), spent).map_err(|error| match error {
+                InputError::WrongVersion(index) => {
+                    alloc::format!("input {index} is not an Ironwood note")
+                }
+                InputError::NotOwned(index) => {
+                    alloc::format!("input {index} does not belong to the viewing key")
+                }
+            })?;
         for (index, (note, path)) in inputs.iter().enumerate() {
             if path.leaf != LegacyLeaf::from(note).encoded()
                 || (note.value() != NoteValue::ZERO && path.root() != anchor)
@@ -68,6 +80,7 @@ impl<const N: usize, const M: usize> JoinSplitWitness<N, M> {
             .map_err(|_| String::from("the net value leaving the pool is out of range"))?;
         Ok(Self {
             fvk,
+            one_time,
             notes,
             anchor,
             paths: inputs.map(|(_, path)| path),
@@ -119,6 +132,11 @@ impl<const N: usize, const M: usize> JoinSplitWitness<N, M> {
         &self.fvk
     }
 
+    /// The one-time key that the inputs may be under, if any.
+    pub(crate) fn one_time_key(&self) -> Option<OneTimeKeyId> {
+        self.one_time
+    }
+
     /// The circuit's private inputs for each note.
     pub(crate) fn notes(&self) -> ([InputNote; N], [OutputNote; M]) {
         let inputs = core::array::from_fn(|index| {
@@ -147,7 +165,7 @@ mod tests {
     use crate::{
         hardware_wallet::{KEY_SWITCH_INPUTS, KEY_SWITCH_OUTPUTS},
         keys::SpendingKey,
-        pq_shielded::ironwood_joinsplit::tests::wallet::{SIGHASH, Wallet},
+        pq_shielded::ironwood_joinsplit::tests::wallet::{REFUND, SIGHASH, Wallet},
     };
 
     /// A hardware wallet that gets the witness's notes rebuilds its public inputs.
@@ -213,6 +231,20 @@ mod tests {
         let other = FullViewingKey::from(&SpendingKey::random(&mut wallet.rng));
         let foreign = JoinSplitWitness::<2>::dummy_input(&other, &mut wallet.rng);
         assert!(wallet.spend::<2, 2>([first.clone(), foreign], 1).is_err());
+        // A note of the internal key where a one-time key is named, and one of a one-time
+        // key where another or none is.
+        for (mut owner, named) in [
+            (Wallet::new(), Some(REFUND)),
+            (
+                Wallet::new().with_one_time_key(REFUND),
+                Some(OneTimeKeyId([1; _])),
+            ),
+            (Wallet::new().with_one_time_key(REFUND), None),
+        ] {
+            let inputs = [0, 1].map(|index| owner.input(index));
+            owner.one_time = named;
+            assert!(owner.spend::<2, 2>(inputs, 1).is_err());
+        }
         // A net value below the signed 64-bit range.
         assert!(
             wallet

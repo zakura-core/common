@@ -281,7 +281,14 @@ impl<'a> Forest<'a> {
         let width = self.lanes.columns;
         let cases: [[F; CASES]; ARITHMETIC_FOLDS] = core::array::from_fn(|i| {
             if i < self.images.len() {
-                let cases = cases(rows.map(|row| self.images.at(i, row)));
+                // A loop and not `map`, whose call for each row the compiler
+                // has left in this pass when code elsewhere in the crate
+                // changed. The masks below are read the same way.
+                let mut images = [F::ZERO; ROWS];
+                for (image, &row) in images.iter_mut().zip(&rows) {
+                    *image = self.images.at(i, row);
+                }
+                let cases = cases(images);
                 if scale == F::ONE {
                     cases
                 } else {
@@ -292,7 +299,10 @@ impl<'a> Forest<'a> {
             }
         });
         for block in 0..width.div_ceil(64) {
-            let masks = rows.map(|row| self.mask(row, block));
+            let mut masks = [0; ROWS];
+            for (mask, &row) in masks.iter_mut().zip(&rows) {
+                *mask = self.mask(row, block);
+            }
             let cols = 64.min(width - 64 * block);
             for group in (0..cols).step_by(16) {
                 let mut patterns = 0;
@@ -921,7 +931,8 @@ struct ExtraLanes<'a> {
 /// The first product joins two blocks of lanes. Subsequent layers put that
 /// coordinate below the row coordinates, so the packed witness routines still
 /// process an ordinary witness row table. The auxiliary lanes contribute
-/// corrections to each row sumcheck and are materialized after the row folds.
+/// corrections to each row sumcheck and are materialized after the column
+/// folds.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn reduce_witness_with_auxiliary(
     exchange: &mut Exchange<'_>,

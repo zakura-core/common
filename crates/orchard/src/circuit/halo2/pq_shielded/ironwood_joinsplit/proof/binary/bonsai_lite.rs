@@ -119,18 +119,6 @@ fn conditional_swap(g: &mut Builder, slots: &mut [Bits], i: usize, distance: usi
     }
 }
 
-/// The bytes of an address, of an address and a node, and of an address
-/// and two nodes. Each fits the final BLAKE2s block.
-const ADDRESS_BYTES: usize = 22;
-const SINGLE: usize = ADDRESS_BYTES + BYTES;
-const PARENT: usize = SINGLE + BYTES;
-
-/// Whether a literal zero of a node's final block may stay a constant: the
-/// high address bytes and the trailing padding are fixed across the hashes.
-fn fixed_zero(byte: usize) -> bool {
-    matches!(byte, 0..=6 | 14..=16 | 18..=19) || byte >= PARENT
-}
-
 /// The address plus one or two nodes fits the final BLAKE2s block.
 /// Keep the first group of single nodes short, then share the parent layout.
 fn short_node(
@@ -139,13 +127,19 @@ fn short_node(
     message: &[Wire],
     budget: &core::cell::Cell<usize>,
 ) -> Bits {
+    const ADDRESS_BYTES: usize = 22;
+    const SINGLE: usize = ADDRESS_BYTES + BYTES;
+    const PARENT: usize = SINGLE + BYTES;
     let short = message.len() == SINGLE * 8 && budget.get() > 0;
     if short {
         budget.set(budget.get() - 1);
     }
     let bytes = if short { SINGLE } else { PARENT };
+    // High address bytes and trailing padding are fixed across these hashes.
     state
-        .finish(g, message, BYTES, bytes.div_ceil(4), fixed_zero)
+        .finish(g, message, BYTES, bytes.div_ceil(4), |byte| {
+            matches!(byte, 0..=6 | 14..=16 | 18..=19) || byte >= PARENT
+        })
         .unwrap()
 }
 
@@ -175,23 +169,14 @@ impl Hashes {
         kind: u8,
     ) -> Bits {
         for (level, other) in path.as_chunks::<NODE>().0.iter().enumerate() {
-            // A level orders its two children and hashes them with its
-            // address. The levels differ in their wires and in the literal
-            // bits of their addresses, so each is a copy of one that was
-            // built, for every level of every path.
-            let address = pos.address(kind, level + 1, &shift(index, level + 1));
-            node = (self.short)
-                .finish_path_level(
-                    g,
-                    address,
-                    &node,
-                    other,
-                    &index[level],
-                    BYTES,
-                    PARENT.div_ceil(4),
-                    fixed_zero,
-                )
+            // Every level of every path orders its two children with the
+            // same gates, so they are a block that is built once and copied.
+            let mut pair = vec![Wire::constant(false); 2 * NODE];
+            let direction = core::slice::from_ref(&index[level]);
+            g.repeated_block(&[], &[&node, other, direction], &mut pair, order_children)
                 .unwrap();
+            let address = pos.address(kind, level + 1, &shift(index, level + 1));
+            node = self.node(g, address, &pair);
         }
         node
     }
@@ -379,77 +364,36 @@ type Switch = (usize, usize, Wire);
 // is set for a zero digit. A zero digit needs an F hash, and the network of
 // [`runs`] moves the chains that have one to the front. The inverse permutation
 // restores every chain after hashing.
-//
-// The gates are the same in every layer, each with its own digits, so they
-// are a run that the first layer builds and the others copy.
 fn compact(g: &mut Builder, digits: &[Wire], rows: &mut [Bits], checks: &mut Bits) -> Vec<Switch> {
     assert_eq!(rows.len(), CHAINS);
-    let places: Vec<_> = switch_places().collect();
-    let mut wires = vec![Wire::default(); CHAINS * 8 + compact_checks() + places.len()];
-    g.repeated_run(&[], &[&digits[..CHAINS]], &mut wires, compact_gates)
-        .unwrap();
-    let (tags, rest) = wires.split_at(CHAINS * 8);
-    let (failed, flags) = rest.split_at(compact_checks());
-    for (row, tag) in rows.iter_mut().zip(tags.as_chunks::<8>().0) {
-        row.extend_from_slice(tag);
-    }
-    checks.extend_from_slice(failed);
-    (places.into_iter().zip(flags))
-        .map(|((low, stride), flag)| (low, stride, flag.clone()))
-        .collect()
-}
-
-/// The checks of [`compact`]: the bits of the digit sum, and a mark for
-/// each chain that is hashed.
-fn compact_checks() -> usize {
-    8 + hashes()
-}
-
-/// The gates of [`compact`], as a run for [`Builder::repeated_run`]: from
-/// the digits, the number of the chain in each row, then the checks, then
-/// the flag of each switch in the order of [`switch_places`].
-fn compact_gates(
-    g: &mut Builder,
-    _: &[usize],
-    inputs: &[&[Wire]],
-    outputs: &mut [Wire],
-) -> Result<(), &'static str> {
-    let &[digits] = inputs else {
-        return Err("compacting takes the digits");
-    };
-    if digits.len() != CHAINS {
-        return Err("a digit for each chain");
-    }
-    let mut rows = vec![Bits::new(); CHAINS];
-    let mut checks = Bits::with_capacity(compact_checks());
     let mut skipped = number::<8>(0);
     for (i, row) in rows.iter_mut().enumerate() {
         let digit = &digits[i ^ 7];
         row.extend(number::<8>(i as u64));
-        row.push(g.xor(digit, &Wire::constant(true))?);
+        row.push(g.xor(digit, &Wire::constant(true)).unwrap());
         skipped = increment(g, &skipped, digit);
     }
     // Eight bits cover even the all-ones input. Check the full sum before
     // relying on its bound to omit unreachable switches.
     for (a, b) in skipped.iter().zip(number::<8>(sum() as u64)) {
-        checks.push(g.xor(a, &b)?);
+        checks.push(g.xor(a, &b).unwrap());
     }
     let mark = |rows: &[Bits], i: usize| rows[i].last().unwrap().clone();
-    let mut flags = Bits::new();
+    let mut switches = Vec::new();
     for run in runs(CHAINS, hashes()) {
         // The parity of the marks before each pair.
         let mut parity = if run.odd {
-            mark(&rows, run.base)
+            mark(rows, run.base)
         } else {
             Wire::constant(false)
         };
         for low in run.switches() {
-            let [a, b] = [low, low + run.stride].map(|i| mark(&rows, i));
-            let before = g.xor(&parity, &a)?;
-            let flag = g.xor(&before, &Wire::constant(!run.odd))?;
-            parity = g.derive(g.xor(&before, &b)?)?;
-            conditional_swap(g, &mut rows, low, run.stride, &flag);
-            flags.push(flag);
+            let [a, b] = [low, low + run.stride].map(|i| mark(rows, i));
+            let before = g.xor(&parity, &a).unwrap();
+            let flag = g.xor(&before, &Wire::constant(!run.odd)).unwrap();
+            parity = g.derive(g.xor(&before, &b).unwrap()).unwrap();
+            conditional_swap(g, rows, low, run.stride, &flag);
+            switches.push((low, run.stride, flag));
         }
     }
     // The chains at the front are hashed. Each of them must have a zero digit,
@@ -457,20 +401,10 @@ fn compact_gates(
     for (i, row) in rows.iter_mut().enumerate() {
         let mark = row.pop().unwrap();
         if i < hashes() {
-            checks.push(g.xor(&mark, &Wire::constant(true))?);
+            checks.push(g.xor(&mark, &Wire::constant(true)).unwrap());
         }
     }
-    // The gates are a block of their own, as they are with the hashes
-    // that follow, which begin one.
-    g.projection_boundary();
-    let wires = (rows.into_iter().flatten()).chain(checks).chain(flags);
-    if outputs.len() != CHAINS * 8 + compact_checks() + switch_places().count() {
-        return Err("compacting gives the chain numbers, the checks and the flags");
-    }
-    for (output, wire) in outputs.iter_mut().zip(wires) {
-        *output = wire;
-    }
-    Ok(())
+    switches
 }
 
 /// Undo the switches of [`compact`] on `nodes`, which are the rows one
@@ -501,7 +435,7 @@ fn switch_places() -> impl Iterator<Item = (usize, usize)> {
 /// copies, apart from its compressions.
 #[cfg(feature = "multicore")]
 pub(super) fn block_bodies() -> [hinoki::BlockBody; 2] {
-    [undo_switches, temporary::order_children]
+    [undo_switches, order_children]
 }
 
 /// The gates of [`restore`]: the nodes and then the flag of each switch.
@@ -553,6 +487,26 @@ fn switch_nodes(
     conditional_swap(g, &mut rows, 0, 1, flag);
     for (output, bit) in outputs.iter_mut().zip(rows.into_iter().flatten()) {
         *output = bit;
+    }
+    Ok(())
+}
+
+/// The gates that order two children by a direction bit: the node, its
+/// sibling and the bit, giving the left child and then the right.
+fn order_children(
+    g: &mut Builder,
+    _: &[usize],
+    inputs: &[&[Wire]],
+    outputs: &mut [Wire],
+) -> Result<(), &'static str> {
+    let &[node, other, [direction]] = inputs else {
+        return Err("ordering takes a node, its sibling and a direction");
+    };
+    for i in 0..NODE {
+        let delta = g.xor(&node[i], &other[i])?;
+        let [left, right] = ordered_pair(g, direction, &node[i], delta);
+        outputs[i] = left;
+        outputs[i + NODE] = right;
     }
     Ok(())
 }
@@ -981,6 +935,34 @@ fn node_prefix_matches_blake2s_before_and_after_the_budget_runs_out() {
                 .into_iter()
                 .flat_map(super::byte_bits)
                 .collect::<Vec<_>>()
+        );
+    }
+}
+
+fn ordered_pair(g: &mut Builder, direction: &Wire, node: &Wire, delta: Wire) -> [Wire; 2] {
+    // The product toggles the left bit only when the children differ and
+    // direction selects the sibling. XOR with their difference gives the other bit.
+    let left = g
+        .assign(node.clone(), Some([direction.clone(), delta.clone()]))
+        .unwrap();
+    let right = g.assign(g.xor(&left, &delta).unwrap(), None).unwrap();
+    [left, right]
+}
+
+#[test]
+fn path_pair_preserves_both_children_in_either_direction() {
+    let mut g = Builder::new().with_constant_folding();
+    let [direction, node, sibling] = core::array::from_fn(|_| g.input().unwrap());
+    let delta = g.xor(&node, &sibling).unwrap();
+    let slots =
+        ordered_pair(&mut g, &direction, &node, delta).map(|bit| g.wire_index(&bit).unwrap());
+    let circuit = g.build().unwrap();
+    for i in 0..8 {
+        let [swap, a, b] = [1, 2, 4].map(|mask| i & mask != 0);
+        let witness = circuit.evaluate(&[swap, a, b]).unwrap();
+        assert_eq!(
+            slots.map(|slot| witness[slot]),
+            if swap { [b, a] } else { [a, b] }
         );
     }
 }

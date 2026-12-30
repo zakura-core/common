@@ -503,68 +503,6 @@ impl Compiler {
         self.end = end;
     }
 
-    /// Append a copy of each of `blocks`, a run of this compiler's blocks,
-    /// which ends at `end`.
-    ///
-    /// `imports` holds what each block of the run imports, one block after
-    /// another, and `import_ends` where the imports of each block end. An
-    /// import of a block of the run names that block by its index in the
-    /// run. Any other has `u32::MAX` for its block, and its place is the
-    /// entry of `outside` that its register names.
-    pub(in crate::circuit::binary_circuit) fn copy_run(
-        &mut self,
-        blocks: core::ops::Range<usize>,
-        end: Boundary,
-        imports: &[(u32, u32)],
-        import_ends: &[u32],
-        outside: &[(usize, usize)],
-    ) {
-        let Some(from) = self.blocks.get(blocks.start) else {
-            return;
-        };
-        let base = self.blocks.len();
-        let to = self.end;
-        let was = Boundary {
-            bits: from.slots.start,
-            gates: from.gate,
-            derived: from.derived.start,
-            products: from.product,
-        };
-        let (hidden_was, hidden) = (from.hidden_start, self.hidden_end());
-        self.blocks.reserve(blocks.len());
-        let mut first = 0;
-        for (block, &last) in blocks.zip(import_ends) {
-            let imports = imports[first..last as usize]
-                .iter()
-                .map(|&(source, register)| {
-                    if source == u32::MAX {
-                        outside[register as usize]
-                    } else {
-                        (base + source as usize, register as usize)
-                    }
-                })
-                .collect();
-            first = last as usize;
-            let block = &self.blocks[block];
-            let copy = Block {
-                slots: block.slots.start - was.bits + to.bits..block.slots.end - was.bits + to.bits,
-                derived: block.derived.start - was.derived + to.derived
-                    ..block.derived.end - was.derived + to.derived,
-                gate: block.gate - was.gates + to.gates,
-                product: block.product - was.products + to.products,
-                imports,
-                shape: block.shape.clone(),
-                gates: block.gates.clone(),
-                definitions: block.definitions.clone(),
-                hidden_start: block.hidden_start - hidden_was + hidden,
-                hidden_len: block.hidden_len,
-                layered: block.layered.clone(),
-            };
-            self.blocks.push(copy);
-        }
-        self.end = end;
-    }
-
     /// Append a copy of `block`, a block of another compiler, that ends at
     /// `end` and reads `imports`, and return its index.
     ///
