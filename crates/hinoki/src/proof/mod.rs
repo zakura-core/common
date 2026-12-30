@@ -68,6 +68,15 @@ pub struct OpeningProfile<'a> {
     pub query_grinding: usize,
     /// Base-two logarithm of the final table length, or zero for automatic BEEP sizing.
     pub final_log: usize,
+    /// Rows by which each fold of BEEP's first level raises the agreement it
+    /// asks of its output over that of its input, or zero for one agreement
+    /// threshold for the level.
+    ///
+    /// With a raise a fold does less proof of work, and the first-level
+    /// queries are counted at the agreement after the last fold. A key is
+    /// not made if the ladder has no Johnson slacks, or if the raise would
+    /// take more queries than one threshold does.
+    pub fold_raise: usize,
 }
 
 /// Key for masked fp64 proofs with prime fingerprints.
@@ -190,6 +199,11 @@ impl HinokiKey {
     /// Number of packed words in the masked BEEP commitment domain.
     pub fn packed_words(&self) -> usize {
         self.beep.packed_words()
+    }
+
+    /// Proof-of-work bits of a BEEP fold at each level, in opening order.
+    pub fn beep_fold_work(&self) -> [usize; 2] {
+        self.beep.fold_work()
     }
 
     /// Number of BEEP queries at each level, in opening order.

@@ -27,6 +27,9 @@ const JOHNSON_SLACK_LOG: u32 = 8;
 const MIN_SLACK_LOG: u8 = 8;
 const MAX_SLACK_LOG: u8 = 14;
 const FIRST_FOLD_LOG: usize = 4;
+// A raise is a few dozen rows a fold. This bound keeps it far below a tree.
+const MAX_FOLD_RAISE: usize = 1 << 10;
+const FOLD_RAISE_DOMAIN: &[u8] = b"Halo2 BEEP fold agreement raise v1";
 const MAX_SECOND_FOLD_LOG: usize = 4;
 // The transcript frame binds the compact mask and the trailing-zero layout.
 const COMPACT_MASK_FLAGS: u8 = 0b1110_0000;
@@ -67,12 +70,20 @@ pub(crate) struct Policy {
     query_work: usize,
     slack_logs: Option<[u8; 2]>,
     data_words: usize,
+    /// The rows by which each fold of the first level raises the agreement
+    /// it asks of its output. Zero keeps one threshold for the level.
+    ///
+    /// A stored device key has no place for it, and none is made with one.
+    #[cfg_attr(any(feature = "device-key", feature = "device-prover"), serde(skip))]
+    fold_raise: usize,
 }
 
 struct Security {
     positions: usize,
     #[cfg(test)]
     agreement: usize,
+    /// The agreement that the level's last fold asks of its output.
+    final_agreement: usize,
     list: usize,
     fold_work: usize,
     batch_work: usize,
@@ -138,6 +149,7 @@ impl Policy {
             query_work,
             slack_logs,
             data_words,
+            fold_raise: 0,
         };
         let initial = policy.security(&policy.initial_params(), 0);
         let next = policy.security(&policy.params(1, packed_log - FIRST_FOLD_LOG), 1);
@@ -156,6 +168,58 @@ impl Policy {
             return None;
         }
         Some(policy)
+    }
+
+    /// Have each fold of the first level ask `rows` more agreeing rows of
+    /// its output than of its input.
+    ///
+    /// A fold whose input is far from the code then succeeds for few
+    /// challenges: a challenge that succeeds needs `rows + 1` rows of its
+    /// own to agree, so `successes * (rows + 1)` is at most the rows outside
+    /// the agreement, plus one. The fold's work covers that count in place
+    /// of every row outside the agreement. The queries are counted at the
+    /// agreement after the last fold, which is the level's largest.
+    ///
+    /// A raise is refused where the policy has no finite list bound to
+    /// start from, and where it would take more queries than one threshold
+    /// does: the bound on the fold's work is argued at a fixed query count.
+    pub(crate) fn with_fold_raise(self, rows: usize) -> Result<Self, &'static str> {
+        if rows == 0 {
+            return Ok(self);
+        }
+        if self.slack_logs.is_none() {
+            return Err("a BEEP fold raise needs Johnson slacks");
+        }
+        if rows > MAX_FOLD_RAISE {
+            return Err("BEEP fold raise is too large");
+        }
+        let params = self.initial_params();
+        let raised = Self {
+            fold_raise: rows,
+            ..self
+        };
+        let plain = self.security(&params, 0);
+        let security = raised.security(&params, 0);
+        if security.final_agreement >= security.positions || security.queries != plain.queries {
+            return Err("BEEP fold raise costs this key a query");
+        }
+        Ok(raised)
+    }
+
+    /// The rows a fold of the first level raises its agreement by.
+    #[cfg(any(test, feature = "device-key"))]
+    pub(crate) fn fold_raise(&self) -> usize {
+        self.fold_raise
+    }
+
+    /// Proof-of-work bits of a fold at each level, in opening order.
+    pub(crate) fn fold_work(&self) -> [usize; 2] {
+        let mut log = self.packed_log;
+        core::array::from_fn(|level| {
+            let params = self.params(level, log);
+            log -= params.lanes_log;
+            self.security(&params, level).fold_work
+        })
     }
 
     /// The pads held back from the disclosed linear functions: as many as a
@@ -302,12 +366,21 @@ impl Policy {
         digest.update(&JOHNSON_SLACK_LOG.to_le_bytes());
         digest.update(&(BINDING_SAMPLES as u64).to_le_bytes());
         digest.update(&self.slack_logs.unwrap_or([JOHNSON_SLACK_LOG as u8; 2]));
+        // A key without a raise keeps the digest it had before raises.
+        if self.fold_raise != 0 {
+            digest.update(FOLD_RAISE_DOMAIN);
+            digest.update(&(self.fold_raise as u64).to_le_bytes());
+        }
     }
 
     fn bind_policy(&self, challenger: &mut Blake2sTranscript, root: Hash, seed: &Seed) {
         challenger.absorb_slice(&root);
         challenger.absorb_slice(&self.frame());
         challenger.absorb_slice(&(self.data_words as u64).to_le_bytes());
+        if self.fold_raise != 0 {
+            challenger.absorb_slice(FOLD_RAISE_DOMAIN);
+            challenger.absorb_slice(&(self.fold_raise as u64).to_le_bytes());
+        }
         challenger.absorb_slice(seed);
     }
 
@@ -396,10 +469,18 @@ impl Policy {
             default_sample_bits
         };
         let work = self.query_work;
+        // Only the first level raises its agreement, a fold at a time. The
+        // queries then meet the agreement its last fold asks for.
+        let fold_raise = if level == 0 { self.fold_raise } else { 0 };
+        let final_agreement = positions - bad_positions + self.levels[level].lanes_log * fold_raise;
         let queries = if self.slack_logs.is_some() {
             // Give each of the two query stages half of the target error
             // budget, using the bound for sampling without replacement.
-            distinct_queries(positions, positions - bad_positions, TARGET + 1 - work)
+            distinct_queries(
+                positions,
+                final_agreement.min(positions - 1),
+                TARGET + 1 - work,
+            )
         } else {
             independent_queries(positions, positions - bad_positions, TARGET - work) + 1
         };
@@ -407,9 +488,14 @@ impl Policy {
             positions,
             #[cfg(test)]
             agreement: positions - bad_positions,
+            final_agreement,
             list,
             queries,
-            fold_work: ceil_log2(bad_positions + 1 + 2 * list),
+            // A fold succeeds for at most this many challenges when its
+            // input is far from the code, and the list adds two for each
+            // codeword. Without a raise it is every row outside the
+            // agreement, plus one.
+            fold_work: ceil_log2((bad_positions + 1) / (fold_raise + 1) + 2 * list),
             batch_work: ceil_log2(list),
             fold_sample_bits,
         }
@@ -2028,6 +2114,123 @@ mod tests {
             assert_eq!(security.fold_work, 13);
             assert_eq!(params.positions(), 8_192);
         }
+    }
+
+    /// A raise of 64 rows a fold takes the first level's fold work of a
+    /// five-note payment from 19 bits to 15 and keeps its 35 queries. The
+    /// second level and a policy without a raise are as they were.
+    #[test]
+    fn a_fold_raise_lowers_the_first_level_fold_work_and_keeps_the_queries() {
+        let payment = |words| Policy::new(17, [6, 8], 18, 4, words, Some([14, 10])).unwrap();
+        // The size the bound was worked out for, the payment's size, and
+        // sizes on both sides of the step from 35 queries to 36.
+        for (words, queries) in [
+            (90_881, [35, 27]),
+            (97_792, [35, 27]),
+            (98_975, [35, 27]),
+            (100_097, [36, 27]),
+            (101_888, [36, 27]),
+        ] {
+            let plain = payment(words);
+            assert_eq!(plain.fold_work(), [19, 17], "{words} words");
+            assert_eq!(plain.with_fold_raise(0).unwrap().fold_raise(), 0);
+            let raised = plain.with_fold_raise(64).unwrap();
+            assert_eq!(raised.fold_raise(), 64, "{words} words");
+            assert_eq!(raised.fold_work(), [15, 17], "{words} words");
+            assert_eq!(raised.query_counts(), queries, "{words} words");
+            assert_eq!(plain.query_counts(), queries, "{words} words");
+            assert_eq!(raised.view_count(), plain.view_count());
+        }
+
+        // The numbers of the bound at 98,975 occupied words: 466,403 rows
+        // outside the agreement, plus one, in shares of 65, and the list.
+        let raised = payment(98_975).with_fold_raise(64).unwrap();
+        let security = raised.security(&raised.initial_params(), 0);
+        assert_eq!(security.agreement, 57_886);
+        assert_eq!(security.final_agreement, 57_886 + 4 * 64);
+        assert_eq!(security.list, 6_340);
+        assert_eq!((security.positions - security.agreement + 1) / 65, 7_175);
+        assert!(7_175 + 2 * security.list <= 1 << security.fold_work);
+        // The queries meet the last fold's agreement, where one fewer fails.
+        let bits = TARGET + 1 - raised.query_work;
+        let (positions, last) = (security.positions, security.final_agreement);
+        assert_eq!(distinct_queries(positions, last, bits), 35);
+        assert_eq!(distinct_queries(positions, last + 67, bits), 36);
+    }
+
+    /// A raise that would cost a query is refused, and so is one with no
+    /// finite list bound or beyond the limit.
+    #[test]
+    fn a_fold_raise_that_costs_a_query_is_refused() {
+        let payment = |words| Policy::new(17, [6, 8], 18, 4, words, Some([14, 10])).unwrap();
+        // These sizes are within 256 rows of agreement of the next query.
+        for words in [99_500, 100_096] {
+            assert_eq!(
+                payment(words).with_fold_raise(64).err(),
+                Some("BEEP fold raise costs this key a query"),
+                "{words} words",
+            );
+        }
+        // A smaller raise still fits the first of them.
+        let small = payment(99_500).with_fold_raise(22).unwrap();
+        assert_eq!((small.fold_raise(), small.fold_work()), (22, [16, 17]));
+
+        assert!(payment(98_975).with_fold_raise(MAX_FOLD_RAISE + 1).is_err());
+        let unslacked = Policy::new(16, [6, 7], 18, 4, 33_427, None).unwrap();
+        assert_eq!(
+            unslacked.with_fold_raise(64).err(),
+            Some("a BEEP fold raise needs Johnson slacks"),
+        );
+        assert!(unslacked.with_fold_raise(0).is_ok());
+    }
+
+    /// A raise is part of the key digest and of the opening's transcript,
+    /// and a policy without one keeps the digest it had.
+    #[test]
+    fn a_fold_raise_is_bound_by_the_key_digest_and_the_transcript() {
+        let plain = Policy::new(17, [6, 8], 18, 4, 98_975, Some([14, 10])).unwrap();
+        let digest = |policy: &Policy| {
+            let mut state = blake2s_simd::State::new();
+            policy.update_key_digest(&mut state);
+            *state.finalize().as_array()
+        };
+        let challenge = |policy: &Policy| {
+            let mut transcript = Blake2sTranscript::with_domain(OPENING_DOMAIN);
+            policy.bind_policy(&mut transcript, [7; 32], &[9; 32]);
+            transcript.field()
+        };
+        let raised = plain.with_fold_raise(64).unwrap();
+        let other = plain.with_fold_raise(80).unwrap();
+        assert_eq!(raised.frame(), plain.frame());
+        assert_eq!(digest(&plain.with_fold_raise(0).unwrap()), digest(&plain));
+        assert_ne!(digest(&raised), digest(&plain));
+        assert_ne!(digest(&raised), digest(&other));
+        assert_ne!(challenge(&raised), challenge(&plain));
+        assert_ne!(challenge(&raised), challenge(&other));
+    }
+
+    /// An opening made with a raise verifies with it and with no other
+    /// policy, and one made without does not verify with it.
+    #[test]
+    fn an_opening_verifies_only_with_the_raise_it_was_made_with() {
+        let mut stream = Stream(5);
+        let plain = Policy::new(15, [6, 8], 18, 3, 29_076, Some([14, 10])).unwrap();
+        let raised = plain.with_fold_raise(16).unwrap();
+        assert_eq!(raised.fold_raise(), 16);
+        assert!(raised.fold_work()[0] < plain.fold_work()[0]);
+        assert_eq!(raised.query_counts(), plain.query_counts());
+
+        let opening = Opening::new(raised, &mut stream);
+        assert!(raised.accepts_proof_len(opening.proof.len()));
+        assert!(verify(&raised, opening.claim(), &opening.proof));
+        assert!(!verify(&plain, opening.claim(), &opening.proof));
+        let other = plain.with_fold_raise(8).unwrap();
+        assert_eq!(other.fold_raise(), 8);
+        assert!(!verify(&other, opening.claim(), &opening.proof));
+
+        let opening = Opening::new(plain, &mut stream);
+        assert!(verify(&plain, opening.claim(), &opening.proof));
+        assert!(!verify(&raised, opening.claim(), &opening.proof));
     }
 
     #[test]

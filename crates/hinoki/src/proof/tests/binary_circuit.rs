@@ -80,6 +80,7 @@ fn separated_binary_claim_binds_halo2_cells() {
             recursive_k: 3,
             query_grinding: 0,
             final_log: 0,
+            fold_raise: 0,
         },
     )
     .unwrap();
@@ -246,6 +247,7 @@ fn word_profile(ladder: &str, row_log: Option<usize>) -> OpeningProfile<'_> {
         recursive_k: 3,
         query_grinding: 0,
         final_log: 0,
+        fold_raise: 0,
     }
 }
 

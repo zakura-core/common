@@ -430,9 +430,10 @@ impl HinokiKey {
     ///
     /// # Panics
     ///
-    /// Panics if the circuit's projection is aligned or it has temporary
-    /// products. Alignment reorders the sumchecks for the verifier, and a
-    /// device key keeps only the ordinary order.
+    /// Panics if the circuit's projection is aligned, it has temporary
+    /// products, or its opening raises the agreement of its folds. Alignment
+    /// reorders the sumchecks for the verifier, and a device key keeps only
+    /// the ordinary order and stores no raise.
     pub fn into_device(self) -> DeviceKey {
         let mut key = self;
         let projection = key.relation.binary.projection.as_ref();
@@ -444,6 +445,11 @@ impl HinokiKey {
             key.relation.binary.temporary_count(),
             0,
             "a device key can't use temporary products"
+        );
+        assert_eq!(
+            key.beep.fold_raise(),
+            0,
+            "a device key can't raise the agreement of its folds"
         );
         key.relation.binary.compact();
         DeviceKey { key }

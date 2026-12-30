@@ -1070,6 +1070,7 @@ mod capture_tests {
         recursive_k: 3,
         query_grinding: 0,
         final_log: 0,
+        fold_raise: 0,
     };
     const LANES: usize = 2;
     /// Three bytes whose six nibbles all differ.
@@ -2335,6 +2336,7 @@ mod tests {
                 recursive_k: 3,
                 query_grinding: 0,
                 final_log: 0,
+                fold_raise: 0,
             },
         )
         .unwrap();

@@ -20,6 +20,7 @@ const PROFILE: OpeningProfile<'static> = OpeningProfile {
     recursive_k: 3,
     query_grinding: 18,
     final_log: 0,
+    fold_raise: 0,
 };
 
 fn key(
