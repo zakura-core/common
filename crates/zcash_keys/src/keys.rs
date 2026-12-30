@@ -2114,13 +2114,8 @@ impl UnifiedIncomingViewingKey {
         if let (Some(key), UnifiedAddressRequest::AllAvailableKeys) =
             (self.pq_hybrid_ironwood(), request)
         {
-            let (low, high) = _j.as_bytes().split_at(4);
-            if high.iter().any(|&byte| byte != 0) {
-                return Err(AddressGenerationError::DiversifierSpaceExhausted);
-            }
-            let index = u32::from_le_bytes(low.try_into().expect("four index bytes"));
             return Ok(UnifiedAddress::from_pq_hybrid_ironwood_receiver(
-                key.receiver_at(index),
+                key.receiver_at(_j),
             ));
         }
         let request = self
@@ -2295,6 +2290,11 @@ impl UnifiedIncomingViewingKey {
     #[cfg(feature = "zip32-addresses")]
     #[cfg_attr(docsrs, doc(cfg(feature = "zip32-addresses")))]
     pub fn decrypt_diversifiers(&self, ua: &UnifiedAddress) -> BTreeSet<DiversifierIndex> {
+        #[cfg(feature = "hybrid-kem")]
+        if let (Some(key), Some(receiver)) = (self.pq_hybrid_ironwood(), ua.pq_hybrid_ironwood()) {
+            return key.diversifier_index(receiver).into_iter().collect();
+        }
+
         #[cfg(not(feature = "sapling"))]
         let sapling_di: Option<DiversifierIndex> = None;
 

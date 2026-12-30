@@ -6,7 +6,9 @@ use crate::keys::UnifiedIncomingViewingKey;
 use blake2b_simd::Params;
 use core::fmt;
 use libcrux_ml_kem::mlkem1024::{self, MlKem1024KeyPair};
-use orchard::keys::{FullViewingKey, IncomingViewingKey, PreparedIncomingViewingKey, Scope};
+use orchard::keys::{
+    DiversifierIndex, FullViewingKey, IncomingViewingKey, PreparedIncomingViewingKey, Scope,
+};
 use secrecy::{ExposeSecret, Secret};
 use zcash_address::unified::hybrid::{self, RECEIVER_LEN as ADDRESS_LEN};
 use zcash_protocol::consensus::NetworkType;
@@ -22,7 +24,7 @@ fn blake2b<const L: usize>(personal: &[u8; 16], parts: &[&[u8]]) -> [u8; L] {
 }
 
 /// The scope and the diversifier index of an address.
-pub type AddressIndex = (Scope, u32);
+pub type AddressIndex = (Scope, DiversifierIndex);
 
 /// What a sender needs to pay a wallet: an Ironwood address and an ML-KEM-1024 public key.
 #[derive(Clone, PartialEq, Eq)]
@@ -130,7 +132,11 @@ impl HybridIncomingViewingKey {
     }
 
     /// Derive an external receiver with the corresponding decapsulation key.
-    pub fn derive(&self, index: u32) -> (PQHybridIronwood, MlKem1024KeyPair) {
+    pub fn derive(
+        &self,
+        index: impl Into<DiversifierIndex>,
+    ) -> (PQHybridIronwood, MlKem1024KeyPair) {
+        let index = index.into();
         let pair = mlkem1024::generate_key_pair(external_seed(self.root.expose_secret(), index));
         let receiver = PQHybridIronwood {
             ironwood: self.external.address_at(index),
@@ -140,13 +146,19 @@ impl HybridIncomingViewingKey {
     }
 
     /// Derive an external receiver. Coordinate issuance with the owner's scan window.
-    pub fn receiver_at(&self, index: u32) -> PQHybridIronwood {
+    pub fn receiver_at(&self, index: impl Into<DiversifierIndex>) -> PQHybridIronwood {
         self.derive(index).0
+    }
+
+    /// Recover an external index only when both halves of the receiver belong to this key.
+    pub fn diversifier_index(&self, receiver: &PQHybridIronwood) -> Option<DiversifierIndex> {
+        let index = self.external.diversifier_index(receiver.ironwood())?;
+        (self.receiver_at(index) == *receiver).then_some(index)
     }
 }
 
-fn external_seed(root: &[u8; 32], index: u32) -> [u8; 64] {
-    blake2b(b"ZakuraIwDivKemSd", &[root, &[0], &index.to_le_bytes()])
+fn external_seed(root: &[u8; 32], index: DiversifierIndex) -> [u8; 64] {
+    blake2b(b"ZakuraIwDivKemSd", &[root, &[0], index.as_bytes()])
 }
 
 /// Views every hybrid payment that an account receives and sends, and can spend none. All of it
@@ -195,8 +207,25 @@ impl HybridViewingKey {
     }
 
     /// Derives the receiver at a scope and index.
-    pub fn receiver_at(&self, at: AddressIndex) -> PQHybridIronwood {
-        self.derive(at).0
+    pub fn receiver_at(
+        &self,
+        index: impl Into<DiversifierIndex>,
+        scope: Scope,
+    ) -> PQHybridIronwood {
+        self.derive((scope, index.into())).0
+    }
+
+    /// Recover the scope and index after verifying the complete receiver.
+    pub fn diversifier_index(&self, receiver: &PQHybridIronwood) -> Option<AddressIndex> {
+        [Scope::External, Scope::Internal]
+            .into_iter()
+            .find_map(|scope| {
+                let index = self
+                    .payment
+                    .to_ivk(scope)
+                    .diversifier_index(receiver.ironwood())?;
+                (self.receiver_at(index, scope) == *receiver).then_some((scope, index))
+            })
     }
 
     /// The root of the hybrid keys. It takes the whole viewing key, because an address tells a
@@ -224,10 +253,9 @@ impl HybridViewingKey {
     fn kem_seed(&self, (scope, index): AddressIndex) -> [u8; 64] {
         match scope {
             Scope::External => external_seed(&self.external_root(), index),
-            Scope::Internal => blake2b(
-                b"ZakuraIwDivKemSd",
-                &[&self.root(), &[1], &index.to_le_bytes()],
-            ),
+            Scope::Internal => {
+                blake2b(b"ZakuraIwDivKemSd", &[&self.root(), &[1], index.as_bytes()])
+            }
         }
     }
 
@@ -259,14 +287,40 @@ mod tests {
         assert_eq!(parsed, uivk);
         assert!(parsed.orchard().is_none());
         assert_eq!(parsed.encode(&MAIN_NETWORK).unwrap(), encoded);
-        for index in [0u32, 300, u32::MAX] {
+        for n in [
+            0u128,
+            1,
+            300,
+            (1 << 32) - 1,
+            1 << 32,
+            1 << 64,
+            (1 << 88) - 1,
+        ] {
+            let index = DiversifierIndex::try_from(n).unwrap();
             let addr = parsed
-                .address(index.into(), UnifiedAddressRequest::AllAvailableKeys)
+                .address(index, UnifiedAddressRequest::AllAvailableKeys)
                 .unwrap();
             let actual = addr.pq_hybrid_ironwood().unwrap();
-            assert_eq!(actual, &full.receiver_at((Scope::External, index)));
-            assert_ne!(actual, &full.receiver_at((Scope::Internal, index)));
+            assert_eq!(actual, &full.receiver_at(index, Scope::External));
+            assert_eq!(
+                parsed.decrypt_diversifiers(&addr),
+                [index].into_iter().collect()
+            );
+            assert_eq!(
+                full.diversifier_index(actual),
+                Some((Scope::External, index))
+            );
+            let change = full.receiver_at(index, Scope::Internal);
+            assert_eq!(
+                full.diversifier_index(&change),
+                Some((Scope::Internal, index))
+            );
+            assert_eq!(incoming.diversifier_index(&change), None);
         }
+        let mut mixed = incoming.receiver_at(0u32);
+        mixed.ek = incoming.receiver_at(1u64 << 32).ek;
+        assert_eq!(incoming.diversifier_index(&mixed), None);
+        assert_eq!(full.diversifier_index(&mixed), None);
         let item = |data| {
             Uitem::Data(Ivk::Unknown {
                 typecode: hybrid::TYPECODE,
@@ -303,8 +357,8 @@ mod tests {
     fn hybrid_receiver_is_indivisible() {
         let sk = orchard::keys::SpendingKey::from_bytes([7; 32]).unwrap();
         let key = HybridViewingKey::new(FullViewingKey::from(&sk));
-        let r = key.receiver_at((Scope::External, 1));
-        assert_ne!(r, key.receiver_at((Scope::Internal, 1)));
+        let r = key.receiver_at(1u32, Scope::External);
+        assert_ne!(r, key.receiver_at(1u32, Scope::Internal));
         let ua = UnifiedAddress::from_pq_hybrid_ironwood_receiver(r.clone());
         let text = ua.encode(&MAIN_NETWORK);
         assert_eq!(
