@@ -2112,10 +2112,6 @@ mod tests {
             weights,
             target,
         } = statement;
-        let weights = policy
-            .mask_layout()
-            .extend_weights(&weights, &binding.mixer_seed)
-            .unwrap();
         let basis = NovelBasis::new(policy.packed_log);
         let mut log = policy.packed_log;
         let mut params = policy.params(0, log);
@@ -2126,13 +2122,16 @@ mod tests {
             initial: oracle,
             switched: None,
         };
-        let mut dense = weights;
-        policy.bind_policy(&mut transcript.challenger, root, &binding.mixer_seed);
+        policy.bind_policy(&mut transcript.challenger, root, &binding.masking_seed);
         transcript.challenger.absorb_slice(&binding.values);
         transcript.challenger.absorb_slice(&context);
-        transcript.challenger.absorb_fields(&dense);
+        weights.absorb(&mut transcript.challenger);
+        let mut dense = policy
+            .mask_layout()
+            .extend_weights(&weights.into_dense(), &binding.masking_seed)
+            .unwrap();
         transcript.challenger.absorb_slice(&target.to_bytes());
-        let pins = policy.binding_points(root, &binding.mixer_seed);
+        let pins = policy.binding_points(root, &binding.masking_seed);
         let (encoded_pins, _) = binding.values.as_chunks();
         let pin_claims: Vec<_> = encoded_pins.iter().copied().map(F::from_bytes).collect();
         transcript.work(initial.batch_work, Work::Batch).unwrap();
@@ -2222,7 +2221,7 @@ mod tests {
                     let dim0 = policy.code_dimension(&params);
                     witness.message[dim0] += F::from_bits(0xdead_beef);
                 }
-                let new_oracle = commit(new_params, &witness.message).unwrap();
+                let new_oracle = new_params.commit(&witness.message, Some(random_seed().unwrap()));
                 let new_root = transcript
                     .framed_bytes(1, || vec![new_oracle.root()])
                     .unwrap()[0];
@@ -2266,9 +2265,11 @@ mod tests {
             let _siblings = transcript
                 .framed_bytes(hash_count, || witness.oracle().open(&indices))
                 .unwrap();
-            let _salts = transcript
-                .framed_bytes(indices.len(), || witness.oracle().salts(&indices))
-                .unwrap();
+            if salted(level) {
+                let _salts = transcript
+                    .framed_bytes(indices.len(), || witness.oracle().salts(&indices))
+                    .unwrap();
+            }
             let folded_queries: Vec<_> = opened
                 .chunks_exact(width)
                 .map(|row| dot(row, &fold_basis))
@@ -2314,17 +2315,19 @@ mod tests {
         assert!(end < policy.packed_words());
 
         let words: Vec<_> = (0..policy.data_words).map(|_| stream.random()).collect();
-        let weights: Vec<_> = (0..policy.data_words).map(|_| stream.random()).collect();
-        let (mut message, mixer_seed) = policy.prepare_message(&words).unwrap();
+        let weights = PackedWeights::for_test(policy.data_words, || stream.random());
+        let (mut message, masking_seed) = policy.prepare_message(&words).unwrap();
         assert!(message[end..].iter().all(|&w| w == F::ZERO));
 
         // Positive control: with a clean zero tail and no level-1 injection,
         // `cheating_prove` must produce a proof that `verify` accepts.
         let (clean_message, clean_seed) = policy.prepare_message(&words).unwrap();
-        let clean_oracle = commit(policy.initial_params(), &clean_message).unwrap();
+        let clean_oracle = policy.initial_params().commit(&clean_message, None);
         let clean_root = clean_oracle.root();
         let clean_binding = policy.bind(clean_root, &clean_message, clean_seed);
-        let clean_ext = layout.extend_weights(&weights, &clean_seed).unwrap();
+        let clean_ext = layout
+            .extend_weights(&weights.clone().into_dense(), &clean_seed)
+            .unwrap();
         let clean_target = dot(&clean_ext, &clean_message);
         let clean_proof = cheating_prove(
             &policy,
@@ -2353,12 +2356,14 @@ mod tests {
         ));
 
         // Attack 1: place nonzero values in the Level-0 padded tail and commit C_0.
-        let extended = layout.extend_weights(&weights, &mixer_seed).unwrap();
+        let extended = layout
+            .extend_weights(&weights.clone().into_dense(), &masking_seed)
+            .unwrap();
         let honest_target = dot(&extended, &message);
         message[end] = F::from_bits(0xcafe_babe);
-        let bad_oracle = commit(policy.initial_params(), &message).unwrap();
+        let bad_oracle = policy.initial_params().commit(&message, None);
         let bad_root = bad_oracle.root();
-        let bad_binding = policy.bind(bad_root, &message, mixer_seed);
+        let bad_binding = policy.bind(bad_root, &message, masking_seed);
         let claim = PackedClaim {
             root: bad_root,
             binding: &bad_binding,
@@ -2500,19 +2505,17 @@ mod tests {
         let opening = Opening::new(p_a, &mut stream);
         assert!(verify(&p_a, opening.claim(), &opening.proof));
         assert_ne!(
-            p_a.binding_points(opening.root, &opening.binding.mixer_seed),
-            p_b.binding_points(opening.root, &opening.binding.mixer_seed)
+            p_a.binding_points(opening.root, &opening.binding.masking_seed),
+            p_b.binding_points(opening.root, &opening.binding.masking_seed)
         );
-        // Even if the verifier receives weights zero-padded to p_b.data_words,
+        // Even if the verifier receives weights sized for p_b.data_words,
         // `verify` must reject because `data_words` is bound in the transcript
         // and fixes the proof length and code dimension.
-        let mut extended_weights = opening.weights.clone();
-        extended_weights.resize(p_b.data_words, F::ZERO);
         let claim_b = PackedClaim {
             root: opening.root,
             binding: &opening.binding,
             context: [7; 32],
-            weights: extended_weights,
+            weights: PackedWeights::for_test(p_b.data_words, || stream.random()),
             target: opening.target,
         };
         assert!(!p_b.accepts_proof_len(opening.proof.len()));
