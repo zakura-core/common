@@ -25,7 +25,7 @@ check() {
         # In the order of their imports.
         for file in Fold15Erasures Fold15Rounds Fold15Chain Fold15Switch \
             OracleRounds Fold15Oracle Fold15List2 Fold15Init Fold15Masked \
-            Fold15Opening; do
+            Fold15Opening Fold15MaskedOracle Fold15MaskedOpening Fold15Sound; do
             sed "s/7175/$2/g; s/6384/$3/g" "$OLDPWD/$file.lean" > "$file.lean"
             LEAN_PATH=. $lean -o "$file.olean" "$file.lean" > "$file.log"
         done
