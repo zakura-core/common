@@ -167,8 +167,7 @@ impl KeySwitchValidityKey {
                     layout.leaves,
                     layout.roots,
                     &layout.hashes,
-                    0,
-                    PRF_WORD_BUDGET,
+                    binary::Additions::Words(PRF_WORD_BUDGET),
                     None,
                 )?;
                 recipe = Some(made);
