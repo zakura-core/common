@@ -22,14 +22,17 @@ fn product(a: &[u64], b: &[u64], out: &mut [u64], start: usize) {
         if lo >= end {
             continue;
         }
-        let mut c = 0u128;
+        let mut c = 0u64;
         for (dst, &y) in out[i + lo..i + end].iter_mut().zip(&b[lo..end]) {
-            c += u128::from(x) * u128::from(y) + u128::from(*dst);
-            *dst = c as u64;
-            c >>= 64;
+            // Compute the product and destination sum independently of the incoming carry.
+            // Even with both addends at u64::MAX, the full sum fits in u128.
+            let t = u128::from(x) * u128::from(y) + u128::from(*dst);
+            let (word, overflow) = (t as u64).overflowing_add(c);
+            *dst = word;
+            c = (t >> 64) as u64 + u64::from(overflow);
         }
         if i + end < out.len() {
-            out[i + end] = c as u64;
+            out[i + end] = c;
         }
     }
 }
@@ -201,6 +204,16 @@ pub(super) fn encode(digits: &[u32], b: &mut [u8], m: u128) -> Option<()> {
         dst.copy_from_slice(&x[8 - dst.len()..]);
     }
     Some(())
+}
+
+#[test]
+fn product_propagates_a_full_word_carry() {
+    let max = u64::MAX;
+    // The first word generates a maximum carry. Adding it to the second
+    // word wraps the low half and brings the high half back to the maximum.
+    let mut out = [max, max - 1, 0];
+    product(&[max], &[max, max], &mut out, 0);
+    assert_eq!(out, [0, max - 1, max]);
 }
 
 #[test]
