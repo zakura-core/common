@@ -17,6 +17,9 @@ use crate::{
 
 const CHUNK_LOG: usize = 18;
 const CHUNK_BITS: usize = 1 << CHUNK_LOG;
+// A worker's share of the words in a packed round. Its products are reduced
+// together.
+const SHARE: usize = 1 << 10;
 // Fold at most 32 bits per group before building the dense tables.
 const MAX_PACKED_ROUNDS: usize = 5;
 // A packed round passes over every word, and a dense round over tables
@@ -153,41 +156,47 @@ impl BitChunks {
         };
         // For the quadratic term, each weight at i is multiplied by
         // b_i - b_(i xor 1). Word reads batch these sums on the packed bits.
-        (&self.words)
-            .into_par_iter()
-            .zip(coefficients)
-            .map(|(&interval, &weight)| {
+        // The sums are the constant term, and what the quadratic term adds
+        // and what it takes away.
+        let share = |(words, weights): (&[Interval], &[S])| {
+            let mut sums = [S::Products::default(); 3];
+            for (&interval, &weight) in words.iter().zip(weights) {
                 if S::SKIP_ZERO && weight == S::SC_ZERO {
-                    return [S::SC_ZERO; 2];
+                    continue;
                 }
                 let word = interval.word();
-                if word.width == 1 {
-                    let bit = witness.bit(word.bit);
-                    let adjacent = witness.bit(word.bit ^ 1);
-                    let constant = if word.bit.is_multiple_of(2) && bit {
-                        weight
-                    } else {
-                        S::SC_ZERO
-                    };
-                    let quadratic = match (bit, adjacent) {
-                        (true, false) => weight,
-                        (false, true) => S::SC_ZERO - weight,
-                        _ => S::SC_ZERO,
-                    };
-                    return [constant, quadratic];
-                }
-                let value = witness.read(word);
-                let adjacent = swapped.read(word);
+                let (value, adjacent) = if word.width == 1 {
+                    (
+                        u64::from(witness.bit(word.bit)),
+                        u64::from(witness.bit(word.bit ^ 1)),
+                    )
+                } else {
+                    (witness.read(word), swapped.read(word))
+                };
                 let even = if word.bit.is_multiple_of(2) {
                     EVEN
                 } else {
                     !EVEN
                 };
-                [
-                    scale(weight, i128::from(value & even)),
-                    scale(weight, i128::from(value) - i128::from(adjacent)),
-                ]
-            })
+                S::add_scaled(&mut sums[0], weight, value & even);
+                if value >= adjacent {
+                    S::add_scaled(&mut sums[1], weight, value - adjacent);
+                } else {
+                    S::add_scaled(&mut sums[2], weight, adjacent - value);
+                }
+            }
+            let [constant, added, taken] = sums.map(S::products_sum);
+            [constant, added - taken]
+        };
+        #[cfg(feature = "multicore")]
+        let shares = self
+            .words
+            .par_chunks(SHARE)
+            .zip(coefficients.par_chunks(SHARE));
+        #[cfg(not(feature = "multicore"))]
+        let shares = self.words.chunks(SHARE).zip(coefficients.chunks(SHARE));
+        shares
+            .map(share)
             .the_best_reduce(|| [S::SC_ZERO; 2], |a, b| [a[0] + b[0], a[1] + b[1]])
     }
 
@@ -197,21 +206,12 @@ impl BitChunks {
         witness: &Packed,
         fold: &ChunkFold<S>,
     ) -> [S; 2] {
-        // A worker's share of the words. Its products are reduced together.
-        const SHARE: usize = 1 << 10;
         let width = fold.width;
         let pair_width = 2 * width;
         let tables = fold.aligned_round_tables();
         let boundaries = BoundaryResponses::new(fold);
-        // The coefficients of a pair of groups, and the power of two they
-        // are still to be multiplied by.
-        let pair_round = |word: WordShape, start: usize| match &boundaries {
-            Some(responses) => (
-                responses.round(word, start, witness),
-                start.saturating_sub(word.bit) as u32,
-            ),
-            None => (fold.pair_round(word, start, witness), 0),
-        };
+        let pair_round =
+            |word: WordShape, start: usize| pair_round(&boundaries, fold, witness, word, start);
 
         // Add each word's weight contribution independently. The round
         // coefficients are linear in these weights, including overlapping views.
@@ -391,6 +391,25 @@ impl BitChunks {
     }
 }
 
+/// The coefficients of a pair of groups, and the power of two they are still
+/// to be multiplied by.
+#[inline(always)]
+fn pair_round<S: PackedField>(
+    boundaries: &Option<BoundaryResponses<S>>,
+    fold: &ChunkFold<S>,
+    witness: &Packed,
+    word: WordShape,
+    start: usize,
+) -> ([S; 2], u32) {
+    match boundaries {
+        Some(responses) => (
+            responses.round(word, start, witness),
+            start.saturating_sub(word.bit) as u32,
+        ),
+        None => (fold.pair_round(word, start, witness), 0),
+    }
+}
+
 /// With the low coordinates fixed, a packed group is evaluated
 /// directly from its bits and each word interval from its geometric weights.
 struct ChunkFold<S> {
@@ -548,6 +567,7 @@ impl<S: PackedField> BoundaryResponses<S> {
 
     /// The round coefficients of the pair at `start`, short of the power of
     /// two that a word starting before the pair multiplies them by.
+    #[inline(always)]
     fn round(&self, word: WordShape, start: usize, witness: &Packed) -> [S; 2] {
         let pair = 2 * self.width;
         let lo = word.bit.saturating_sub(start);
@@ -579,6 +599,8 @@ pub(super) trait PackedField: SumcheckField {
     fn shift_sum(sum: Self::Shifted, shift: u32) -> Self::Shifted;
     fn shifted_sum(sum: Self::Shifted) -> Self;
     fn add_product(sum: &mut Self::Products, a: Self, b: Self);
+    /// Add `a` times the integer `by`.
+    fn add_scaled(sum: &mut Self::Products, a: Self, by: u64);
     fn products_sum(sum: Self::Products) -> Self;
 }
 
@@ -613,6 +635,10 @@ impl PackedField for Fp {
 
     fn add_product(sum: &mut Self, a: Self, b: Self) {
         *sum += a * b;
+    }
+
+    fn add_scaled(sum: &mut Self, a: Self, by: u64) {
+        *sum += a * Self::from(by);
     }
 
     fn products_sum(sum: Self) -> Self {
@@ -661,6 +687,11 @@ impl PackedField for Fq2 {
     #[inline]
     fn add_product(sum: &mut Fq2Products, a: Self, b: Self) {
         sum.add(a, b);
+    }
+
+    #[inline]
+    fn add_scaled(sum: &mut Fq2Products, a: Self, by: u64) {
+        sum.add_scaled(a, by);
     }
 
     #[inline]

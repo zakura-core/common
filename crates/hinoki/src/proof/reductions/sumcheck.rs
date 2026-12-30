@@ -125,6 +125,18 @@ pub(in crate::proof) trait SumcheckField:
     fn fold_dot_round_slice(left: &mut Vec<Self>, right: &mut Vec<Self>, at: Self) -> [Self; 2] {
         scalar_fold_dot_round(left, right, at)
     }
+
+    /// The two coefficients of a round over one worker's share of the tables.
+    fn dot_sums(left: &[Self], right: &[Self]) -> [Self; 2] {
+        let mut sums = [Self::SC_ZERO; 2];
+        for (a, b) in left.chunks(2).zip(right.chunks(2)) {
+            let a1 = a.get(1).copied().unwrap_or(Self::SC_ZERO);
+            let b1 = b.get(1).copied().unwrap_or(Self::SC_ZERO);
+            sums[0] = sums[0] + a[0] * b[0];
+            sums[1] = sums[1] + (a1 - a[0]) * (b1 - b[0]);
+        }
+        sums
+    }
 }
 
 impl SumcheckField for Fp {
@@ -341,14 +353,7 @@ fn fold_dot_round_into<S: SumcheckField>(
         let end = (start + 2 * a.len()).min(left.len());
         fold(&left[start..end], a);
         fold(&right[start..end], b);
-        let mut sums = [S::SC_ZERO; 2];
-        for (a, b) in a.chunks(2).zip(b.chunks(2)) {
-            let a1 = a.get(1).copied().unwrap_or(S::SC_ZERO);
-            let b1 = b.get(1).copied().unwrap_or(S::SC_ZERO);
-            sums[0] = sums[0] + a[0] * b[0];
-            sums[1] = sums[1] + (a1 - a[0]) * (b1 - b[0]);
-        }
-        sums
+        S::dot_sums(a, b)
     };
     #[cfg(feature = "multicore")]
     let chunks = folded_left
