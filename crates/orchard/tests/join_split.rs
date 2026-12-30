@@ -48,7 +48,7 @@ fn a_switched_note_pays_with_a_signature() {
     });
     let outputs = [9, 0].map(|value| (address(&new), NoteValue::from_raw(value)));
     let switch =
-        JoinSplitWitness::<10, 2>::new(old.clone(), tree.anchor(), inputs, outputs, &mut rng)
+        JoinSplitWitness::<10, 2>::new(old.clone(), None, tree.anchor(), inputs, outputs, &mut rng)
             .unwrap();
     let extra = KeyCommitmentExtra::for_key_switch(&switch.nullifiers()[0]);
     let trapdoor = secrets.trapdoor_secret.trapdoor(&extra);
@@ -78,7 +78,7 @@ fn a_switched_note_pays_with_a_signature() {
         (notes[index], path)
     });
     let outputs = [8, 0].map(|value| (address(&new), NoteValue::from_raw(value)));
-    let payment = JoinSplitWitness::<2>::new(new, tree.anchor(), inputs, outputs, &mut rng);
+    let payment = JoinSplitWitness::<2>::new(new, None, tree.anchor(), inputs, outputs, &mut rng);
     let payment = payment.unwrap();
     let sighash = [5; 32];
     let message = payment_message(&sighash, &(0..2));

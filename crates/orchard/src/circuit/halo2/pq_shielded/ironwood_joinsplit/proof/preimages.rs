@@ -11,7 +11,7 @@ use crate::backend::{ff::PrimeField, halo2_proofs::circuit::Value};
 
 use crate::hardware_wallet::{
     KEY_COMMITMENT_EXTRA_BYTES, KEY_SWITCH_INPUTS, KEY_SWITCH_OUTPUTS, ONE_TIME_RIVK_DOMAIN,
-    ONE_TIME_SUFFIX_BYTES, QK_RIVK_DOMAIN,
+    ONE_TIME_SUFFIX_BYTES, OneTimeKeyId, QK_RIVK_DOMAIN,
 };
 use crate::keys::{
     CommitIvkRandomness, FullViewingKey, NullifierDerivingKey, SpendAuthorizingKey,
@@ -19,8 +19,7 @@ use crate::keys::{
 };
 
 use super::super::{
-    FIELD_BYTES, InputNote, IronwoodJoinSplit, JoinSplitWitness, KEY_BYTES, OneTimeKey, OutputNote,
-    key_bytes,
+    FIELD_BYTES, InputNote, IronwoodJoinSplit, JoinSplitWitness, KEY_BYTES, OutputNote, key_bytes,
     note::{PREIMAGE_BYTES, qr_preimage, qr_preimage_from_parts},
     prf_expand::{ASK_DOMAIN, INTERNAL_RIVK_DOMAIN, LEGACY_RIVK_DOMAIN, NK_DOMAIN, PSI_DOMAIN},
 };
@@ -192,9 +191,9 @@ pub(crate) fn internal_rivk(fvk: &FullViewingKey) -> Vec<u8> {
 
 /// The preimage of a one-time `rivk` of `fvk`. The circuit hashes a zero suffix if there
 /// is no one-time key.
-fn one_time_rivk(fvk: &FullViewingKey, one_time: OneTimeKey) -> Vec<u8> {
+fn one_time_rivk(fvk: &FullViewingKey, one_time: Option<OneTimeKeyId>) -> Vec<u8> {
     let [ak, nk, rivk] = key_bytes(fvk);
-    let suffix = one_time.unwrap_or_default();
+    let suffix = one_time.map_or([0; _], |id| id.0);
     prf(&rivk, ONE_TIME_RIVK_DOMAIN, &[&ak, &nk, &suffix])
 }
 

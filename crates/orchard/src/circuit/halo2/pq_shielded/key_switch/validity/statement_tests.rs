@@ -9,7 +9,7 @@ use proptest::strategy::Strategy;
 use super::{
     super::super::{
         ironwood_joinsplit::{
-            InputNote, OneTimeKey, OutputNote,
+            InputNote, OutputNote,
             tests::{
                 claims::Claim,
                 mutations::follow_cells,
@@ -32,7 +32,7 @@ use crate::{
         ff::{Field, PrimeField},
         halo2_gadgets::utilities::hinoki::blake2b::binary::CapturedHash,
     },
-    hardware_wallet::{KEY_BYTES, KEY_COMMITMENT_EXTRA_BYTES},
+    hardware_wallet::{KEY_BYTES, KEY_COMMITMENT_EXTRA_BYTES, OneTimeKeyId},
     keys::{FullViewingKey, Scope},
 };
 
@@ -134,7 +134,7 @@ impl<'a> Switch<'a> {
 
 fn circuit(
     fvk: &FullViewingKey,
-    one_time: OneTimeKey,
+    one_time: Option<OneTimeKeyId>,
     notes: ([InputNote; N], [OutputNote; M]),
 ) -> KeySwitchValidity {
     let extra = KeyCommitmentExtra::from_bytes([3; KEY_COMMITMENT_EXTRA_BYTES]);

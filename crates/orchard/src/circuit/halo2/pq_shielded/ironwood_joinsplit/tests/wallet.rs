@@ -7,13 +7,12 @@ use rand::{SeedableRng, rngs::StdRng};
 use zpq_blake2_144::{KeyMode, SigningKey};
 
 use super::super::{
-    BonsaiAuthorization, JoinSplitWitness, LegacyLeaf, OneTimeKey, RecoveryPath, RecoveryTree,
-    SIGHASH_BYTES,
+    BonsaiAuthorization, JoinSplitWitness, LegacyLeaf, RecoveryPath, RecoveryTree, SIGHASH_BYTES,
 };
 use crate::{
     NoteVersion,
     hardware_wallet::{
-        CONTEXT, DeviceSecrets, ONE_TIME_SUFFIX_BYTES, bonsai_viewing_key, one_time_viewing_key,
+        CONTEXT, DeviceSecrets, OneTimeKeyId, bonsai_viewing_key, one_time_viewing_key,
         payment_message,
     },
     keys::{Diversifier, FullViewingKey, Scope, SpendingKey},
@@ -29,8 +28,8 @@ const VALUES: [u64; 12] = [9, 5, 8, 3, 7, 2, 6, 4, 11, 1, 12, 10];
 /// The signed net value that every witness here leaves.
 pub const FEE: u64 = 1;
 
-/// What names a one-time key: the purpose of a refund, and an index whose bytes differ.
-pub const REFUND: [u8; ONE_TIME_SUFFIX_BYTES] = [0, 1, 2, 3, 4, 5, 6, 7, 8];
+/// A one-time key for a refund, at an index whose bytes differ.
+pub const REFUND: OneTimeKeyId = OneTimeKeyId([0, 1, 2, 3, 4, 5, 6, 7, 8]);
 
 /// The signature over [`SIGHASH`] and `inputs` of the Bonsai key that the device of `sk`
 /// derives.
@@ -56,7 +55,7 @@ pub struct Wallet {
     pub fvk: FullViewingKey,
     /// The one-time key that has the notes at odd positions. Without one they are at
     /// internal addresses.
-    pub one_time: OneTimeKey,
+    pub one_time: Option<OneTimeKeyId>,
     notes: Vec<Note>,
     tree: RecoveryTree,
     pub rng: StdRng,
@@ -83,7 +82,7 @@ impl Wallet {
     }
 
     /// The wallet of the same keys, with `one_time` for its notes at odd positions.
-    pub fn with_one_time_key(self, one_time: [u8; ONE_TIME_SUFFIX_BYTES]) -> Self {
+    pub fn with_one_time_key(self, one_time: OneTimeKeyId) -> Self {
         Self::with_viewing_key(self.sk, self.fvk, Some(one_time), self.rng)
     }
 
@@ -91,10 +90,10 @@ impl Wallet {
     pub fn with_viewing_key(
         sk: SpendingKey,
         fvk: FullViewingKey,
-        one_time: OneTimeKey,
+        one_time: Option<OneTimeKeyId>,
         mut rng: StdRng,
     ) -> Self {
-        let second = one_time.map(|suffix| one_time_viewing_key(&fvk, &suffix).unwrap());
+        let second = one_time.map(|id| one_time_viewing_key(&fvk, id).unwrap());
         let (_, _, other) = Note::dummy(&mut rng, None, NoteVersion::V3);
         let notes: Vec<_> = VALUES
             .into_iter()
@@ -168,11 +167,6 @@ impl Wallet {
         let anchor = self.tree.anchor();
         let fvk = self.fvk.clone();
         let rng = &mut self.rng;
-        match self.one_time {
-            None => JoinSplitWitness::new(fvk, anchor, inputs, outputs, rng),
-            Some(key) => {
-                JoinSplitWitness::with_one_time_key(fvk, key, anchor, inputs, outputs, rng)
-            }
-        }
+        JoinSplitWitness::new(fvk, self.one_time, anchor, inputs, outputs, rng)
     }
 }

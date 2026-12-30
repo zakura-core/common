@@ -6,14 +6,14 @@ use core::fmt;
 use rand::CryptoRng;
 
 use super::{
-    InputNote, Instance, OneTimeKey, OutputNote, SIGHASH_BYTES,
+    InputNote, Instance, OutputNote, SIGHASH_BYTES,
     tree::{LegacyLeaf, RecoveryAnchor, RecoveryPath},
 };
 use crate::{
     Address, NoteVersion,
     backend::{group::Curve, halo2_proofs::circuit::Value},
     hardware_wallet::{
-        InputError, JoinSplitInputs, JoinSplitNotes, ONE_TIME_SUFFIX_BYTES, one_time_viewing_key,
+        InputError, JoinSplitInputs, JoinSplitNotes, OneTimeKeyId, one_time_viewing_key,
     },
     keys::{Diversifier, FullViewingKey, Scope},
     note::{ExtractedNoteCommitment, Note, Nullifier, Rho},
@@ -24,7 +24,7 @@ use crate::{
 /// that its inputs are under, and the path of each input to one anchor.
 pub struct JoinSplitWitness<const N: usize, const M: usize = N> {
     fvk: FullViewingKey,
-    one_time: OneTimeKey,
+    one_time: Option<OneTimeKeyId>,
     notes: JoinSplitNotes<N, M>,
     anchor: RecoveryAnchor,
     paths: [RecoveryPath; N],
@@ -41,38 +41,15 @@ impl<const N: usize, const M: usize> JoinSplitWitness<N, M> {
     /// new note for each recipient and value of `outputs`. Output `i` takes the
     /// nullifier of input `i` as its `rho`.
     ///
+    /// With `one_time`, each input is under that one-time key of the account or at an
+    /// external address of `fvk`. Notes at internal addresses or under another one-time key
+    /// need a JoinSplit of their own.
+    ///
     /// Fill unused inputs with [`Self::dummy_input`], and unused outputs with
     /// zero-value ones.
     pub fn new(
         fvk: FullViewingKey,
-        anchor: RecoveryAnchor,
-        inputs: [(Note, RecoveryPath); N],
-        outputs: [(Address, NoteValue); M],
-        rng: impl CryptoRng,
-    ) -> Result<Self, String> {
-        Self::with_keys(fvk, None, anchor, inputs, outputs, rng)
-    }
-
-    /// Spends notes under one one-time key of the account of `fvk`, and at its external
-    /// addresses, as [`Self::new`] does. It refuses a note at an internal address or under
-    /// another one-time key, which needs a JoinSplit of its own.
-    ///
-    /// `one_time` names the key. See [`one_time_viewing_key`].
-    pub fn with_one_time_key(
-        fvk: FullViewingKey,
-        one_time: [u8; ONE_TIME_SUFFIX_BYTES],
-        anchor: RecoveryAnchor,
-        inputs: [(Note, RecoveryPath); N],
-        outputs: [(Address, NoteValue); M],
-        rng: impl CryptoRng,
-    ) -> Result<Self, String> {
-        Self::with_keys(fvk, Some(one_time), anchor, inputs, outputs, rng)
-    }
-
-    /// [`Self::with_one_time_key`] if there is one, and [`Self::new`] otherwise.
-    fn with_keys(
-        fvk: FullViewingKey,
-        one_time: OneTimeKey,
+        one_time: Option<OneTimeKeyId>,
         anchor: RecoveryAnchor,
         inputs: [(Note, RecoveryPath); N],
         outputs: [(Address, NoteValue); M],
@@ -80,9 +57,7 @@ impl<const N: usize, const M: usize> JoinSplitWitness<N, M> {
     ) -> Result<Self, String> {
         let spent = inputs.each_ref().map(|(note, _)| *note);
         let second = one_time
-            .map(|suffix| {
-                one_time_viewing_key(&fvk, &suffix).ok_or("the one-time key is not valid")
-            })
+            .map(|id| one_time_viewing_key(&fvk, id).ok_or("the one-time key is not valid"))
             .transpose()?;
         let checked =
             JoinSplitInputs::new(&fvk, second.as_ref(), spent).map_err(|error| match error {
@@ -158,7 +133,7 @@ impl<const N: usize, const M: usize> JoinSplitWitness<N, M> {
     }
 
     /// The one-time key that the inputs may be under, if any.
-    pub(crate) fn one_time_key(&self) -> OneTimeKey {
+    pub(crate) fn one_time_key(&self) -> Option<OneTimeKeyId> {
         self.one_time
     }
 
@@ -260,7 +235,10 @@ mod tests {
         // key where another or none is.
         for (mut owner, named) in [
             (Wallet::new(), Some(REFUND)),
-            (Wallet::new().with_one_time_key(REFUND), Some([1; _])),
+            (
+                Wallet::new().with_one_time_key(REFUND),
+                Some(OneTimeKeyId([1; _])),
+            ),
             (Wallet::new().with_one_time_key(REFUND), None),
         ] {
             let inputs = [0, 1].map(|index| owner.input(index));

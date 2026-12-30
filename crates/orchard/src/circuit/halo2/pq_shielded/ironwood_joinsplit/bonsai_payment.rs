@@ -33,12 +33,15 @@ use crate::backend::halo2_proofs::{
 };
 
 use super::{
-    Config, FIELD_BYTES, FIELD_WORDS, Fp, InputNote, KEY_BYTES, KeyWords, OneTimeKey, OutputNote,
+    Config, FIELD_BYTES, FIELD_WORDS, Fp, InputNote, KEY_BYTES, KeyWords, OutputNote,
     SIGHASH_WORDS, Scalar, join_split, key_bytes,
     keys::{legacy_key_limbs, rivk_digest, spend_validating_key_x},
     viewing_keys,
 };
-use crate::{hardware_wallet::QK_RIVK_DOMAIN, keys::FullViewingKey};
+use crate::{
+    hardware_wallet::{OneTimeKeyId, QK_RIVK_DOMAIN},
+    keys::FullViewingKey,
+};
 
 /// Region of the cells that the binary circuit binds: the words of `qk`, the public words
 /// of `SigHash`, the public position of the first input, whether `sk` authorizes the payment,
@@ -59,7 +62,7 @@ pub(super) struct BonsaiPayment<const N: usize> {
     nk: Value<[u8; FIELD_BYTES]>,
     pub(super) qk: Value<[u8; KEY_BYTES]>,
     /// The one-time key in the place of the internal one, if any.
-    one_time: Value<OneTimeKey>,
+    one_time: Value<Option<OneTimeKeyId>>,
     pub(super) inputs: [InputNote; N],
     outputs: [OutputNote; N],
 }
@@ -72,7 +75,7 @@ impl<const N: usize> BonsaiPayment<N> {
         by_sk: bool,
         sk: [u8; KEY_BYTES],
         qk: [u8; KEY_BYTES],
-        one_time: OneTimeKey,
+        one_time: Option<OneTimeKeyId>,
         (inputs, outputs): ([InputNote; N], [OutputNote; N]),
     ) -> Self {
         let [ak, nk, _] = key_bytes(fvk);

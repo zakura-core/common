@@ -183,7 +183,7 @@ pub(super) const FIELD_WORDS: usize = FIELD_BYTES / WORD_BYTES;
 pub(super) const WORD_BITS: usize = u64::BITS as usize;
 
 use crate::hardware_wallet::{
-    KEY_BYTES, KEY_SWITCH_INPUTS, KEY_SWITCH_OUTPUTS, ONE_TIME_RIVK_DOMAIN, ONE_TIME_SUFFIX_BYTES,
+    KEY_BYTES, KEY_SWITCH_INPUTS, KEY_SWITCH_OUTPUTS, ONE_TIME_RIVK_DOMAIN, OneTimeKeyId,
 };
 
 /// Circuit domain size for the BLAKE2b layout with one lane per note, for a JoinSplit
@@ -611,19 +611,16 @@ pub(super) fn derive_keys<const N: usize>(
     })
 }
 
-/// What names the one-time key in the place of the internal one, if any.
-pub(super) type OneTimeKey = Option<[u8; ONE_TIME_SUFFIX_BYTES]>;
-
 /// Derive `nk` as a field element, and the incoming viewing key of each scope.
 ///
 /// A statement with `one_time` has a private bit that puts a one-time key of the account in
-/// the place of its internal key. It allows any suffix, since every one-time `rivk` is a
-/// hash of `rivk_ext`, `ak` and `nk`.
+/// the place of its internal key. It allows any [`OneTimeKeyId`], since every one-time
+/// `rivk` is a hash of `rivk_ext`, `ak` and `nk`.
 pub(super) fn viewing_keys<const N: usize, const M: usize>(
     config: &Config<N, M>,
     mut layouter: impl Layouter<Fp>,
     keys: &KeyWords,
-    one_time: Option<Value<OneTimeKey>>,
+    one_time: Option<Value<Option<OneTimeKeyId>>>,
 ) -> Result<(Cell, [Cell; 2]), Error> {
     let Config {
         reduction, curve, ..
@@ -647,7 +644,9 @@ pub(super) fn viewing_keys<const N: usize, const M: usize>(
             &keys.rivk,
             &keys.ak,
             &keys.nk,
-            &one_time.map(Option::unwrap_or_default).transpose_array(),
+            &one_time
+                .map(|id| id.map_or([0; _], |id| id.0))
+                .transpose_array(),
         )?;
         let choice = layouter.assign_region(
             || "one-time key choice",

@@ -1,6 +1,6 @@
 //! Construct the private inputs and public claim for a generated JoinSplit.
 use super::super::{
-    Fp, InputNote, LegacyLeaf, OneTimeKey, OutputNote, RecoveryAnchor, RecoveryPath, RecoveryTree,
+    Fp, InputNote, LegacyLeaf, OutputNote, RecoveryAnchor, RecoveryPath, RecoveryTree,
     commitment_row,
 };
 use super::mutations::turn;
@@ -11,7 +11,7 @@ use crate::pq_shielded::testing::{
 use crate::{
     Note, NoteVersion,
     backend::{ff::Field, group::Curve, halo2_proofs::circuit::Value},
-    hardware_wallet::one_time_viewing_key,
+    hardware_wallet::{OneTimeKeyId, one_time_viewing_key},
     keys::{Diversifier, FullViewingKey, Scope, SpendingKey},
     note::{Nullifier, RandomSeed, Rho},
     value::NoteValue,
@@ -24,7 +24,7 @@ pub(in super::super::super) struct Claim<const N: usize, const M: usize> {
     /// The keys that the circuit receives. The notes are at addresses of `Self::new`'s.
     pub(in super::super::super) fvk: FullViewingKey,
     /// The one-time key that the circuit receives.
-    pub(in super::super::super) one_time: OneTimeKey,
+    pub(in super::super::super) one_time: Option<OneTimeKeyId>,
     pub(in super::super::super) notes: ([InputNote; N], [OutputNote; M]),
     pub(in super::super::super) anchor: RecoveryAnchor,
     /// The viewing key that each input says its address is under.
@@ -48,8 +48,8 @@ impl<const N: usize, const M: usize> Claim<N, M> {
                 fvk
             };
             let diversifier = Diversifier::from_bytes([index as u8; 11]);
-            let recipient = match (scope, &shape.one_time) {
-                (Scope::Internal, Some(suffix)) => one_time_viewing_key(owner, suffix)
+            let recipient = match (scope, shape.one_time) {
+                (Scope::Internal, Some(id)) => one_time_viewing_key(owner, id)
                     .expect("a one-time key")
                     .address(diversifier, Scope::External),
                 _ => owner.address(diversifier, scope),
@@ -150,8 +150,8 @@ impl<const N: usize, const M: usize> Claim<N, M> {
         });
         let mut one_time = shape.one_time;
         match edit {
-            Edit::SecondKey => one_time = one_time.is_none().then_some([0; _]),
-            Edit::OneTimeKey(byte) => one_time.get_or_insert_default()[byte] ^= 1,
+            Edit::SecondKey => one_time = one_time.is_none().then_some(OneTimeKeyId([0; _])),
+            Edit::OneTimeKey(byte) => one_time.get_or_insert(OneTimeKeyId([0; _])).0[byte] ^= 1,
             _ => {}
         }
         Self {

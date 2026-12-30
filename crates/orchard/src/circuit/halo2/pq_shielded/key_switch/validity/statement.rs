@@ -37,12 +37,11 @@ use crate::backend::pasta_curves::pallas::Base as Fp;
 
 use super::super::{
     super::ironwood_joinsplit::{
-        Config, FIELD_BYTES, InputNote, KeyWords, OneTimeKey, OutputNote, join_split, key_bytes,
-        viewing_keys,
+        Config, FIELD_BYTES, InputNote, KeyWords, OutputNote, join_split, key_bytes, viewing_keys,
     },
     hardware_wallet::{
         KEY_BYTES, KEY_COMMITMENT_EXTRA_BYTES, KEY_SWITCH_INPUTS, KEY_SWITCH_OUTPUTS,
-        KeyCommitmentExtra, KeyCommitmentTrapdoor,
+        KeyCommitmentExtra, KeyCommitmentTrapdoor, OneTimeKeyId,
     },
     statement::key_commitment,
 };
@@ -55,7 +54,7 @@ pub(super) struct KeySwitchValidity {
     pub(super) extra: Value<[u8; KEY_COMMITMENT_EXTRA_BYTES]>,
     pub(super) trapdoor: Value<[u8; KEY_BYTES]>,
     /// The one-time key in the place of the internal one, if any.
-    one_time: Value<OneTimeKey>,
+    one_time: Value<Option<OneTimeKeyId>>,
     pub(super) inputs: [InputNote; KEY_SWITCH_INPUTS],
     pub(super) outputs: [OutputNote; KEY_SWITCH_OUTPUTS],
 }
@@ -67,7 +66,7 @@ impl KeySwitchValidity {
         fvk: &FullViewingKey,
         extra: &KeyCommitmentExtra,
         trapdoor: &KeyCommitmentTrapdoor,
-        one_time: OneTimeKey,
+        one_time: Option<OneTimeKeyId>,
         (inputs, outputs): (
             [InputNote; KEY_SWITCH_INPUTS],
             [OutputNote; KEY_SWITCH_OUTPUTS],

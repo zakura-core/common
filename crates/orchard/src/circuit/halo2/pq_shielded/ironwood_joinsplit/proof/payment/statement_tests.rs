@@ -8,7 +8,7 @@ use proptest::prelude::*;
 
 use super::{
     super::super::{
-        OneTimeKey, SIGHASH_WORD_BYTES,
+        SIGHASH_WORD_BYTES,
         tests::{
             claims::Claim,
             mutations::follow_cells,
@@ -20,6 +20,7 @@ use super::{
 };
 use crate::{
     backend::{ff::PrimeField, halo2_gadgets::utilities::hinoki::blake2b::binary::CapturedHash},
+    hardware_wallet::OneTimeKeyId,
     keys::Scope,
     pq_shielded::testing::{
         Assignment, MutationAdapter, Statement, assert_agreement,
@@ -331,7 +332,7 @@ fn a_payment_cannot_spend_a_note_twice() {
 fn check_payment_mutations<const N: usize>(
     key: &BonsaiJoinSplitKey<N>,
     authority: &Authority,
-    one_time: OneTimeKey,
+    one_time: Option<OneTimeKeyId>,
     samples_per_site: usize,
 ) -> MutationReport {
     let cells = Cells::<N>::new();
