@@ -7,13 +7,13 @@ mod lookup_selection;
 use alloc::{vec, vec::Vec};
 
 use ff::Field;
-use pasta_curves::pallas::Base as Fp;
+use pasta_curves::{deferred::DeferredField, pallas::Base as Fp};
 
 use super::super::Batch;
 
 use super::{
     masked_pallas::{Affine, Exchange},
-    sumcheck::{arity, dot_round, eq_table, fold},
+    sumcheck::{arity, eq_table, fold},
 };
 use crate::circuit::relation::{BitProduct, ProductRun, Relation, SELECTION_LOG, scatter};
 #[cfg(feature = "multicore")]
@@ -459,15 +459,12 @@ fn factor_weights(
     factors
 }
 
+/// A sum of products that are reduced once, as their sum.
+type Sum = <Fp as DeferredField>::Accumulator;
+
 /// Add the coefficients of sum_i product_j (a_ji + (b_ji-a_ji) X).
 /// Each factor is zero padded on the same Boolean cube.
 fn add_coefficients(tables: &[Vec<Fp>], coefficients: &mut [Fp]) {
-    if let [a, b] = tables {
-        let [c0, c2] = dot_round(a, b);
-        coefficients[0] += c0;
-        coefficients[1] += c2;
-        return;
-    }
     let len = tables[0].len();
     #[cfg(feature = "multicore")]
     {
@@ -506,29 +503,72 @@ fn add_coefficients(tables: &[Vec<Fp>], coefficients: &mut [Fp]) {
 
 /// [`add_coefficients`] for the entries in `piece`, which starts at an even
 /// one.
+///
+/// A pair of entries gives each factor as `a + (b - a) X`. The factors
+/// before the last are multiplied out into `poly`. The last one's products
+/// go straight to the sums of the piece, which are reduced once each: the
+/// round sends no coefficient of a single pair. It does not send the linear
+/// coefficient at all, so the last factor leaves that one out.
 fn add_piece_coefficients(
     tables: &[Vec<Fp>],
     piece: core::ops::Range<usize>,
     coefficients: &mut [Fp],
 ) {
-    let mut poly = vec![Fp::ZERO; tables.len() + 1];
+    let pair = |table: &[Fp], i: usize| {
+        let a = table[i];
+        (a, table.get(i + 1).copied().unwrap_or(Fp::ZERO))
+    };
+    let Some((last, earlier)) = tables.split_last() else {
+        return;
+    };
+    let Some((first, middle)) = earlier.split_first() else {
+        // One factor has no product to add. Its constant terms are the sum.
+        for i in piece.step_by(2) {
+            coefficients[0] += last[i];
+        }
+        return;
+    };
+    let degree = tables.len();
+    let mut poly = vec![Fp::ZERO; degree];
+    // The constant coefficient, then those from the quadratic one up.
+    let mut sums = vec![Sum::default(); degree];
     for i in piece.step_by(2) {
-        let a = tables[0][i];
-        poly[0] = a;
-        poly[1] = tables[0].get(i + 1).copied().unwrap_or(Fp::ZERO) - a;
-        for (degree, table) in tables.iter().enumerate().skip(1) {
-            let a = table[i];
-            let delta = table.get(i + 1).copied().unwrap_or(Fp::ZERO) - a;
-            poly[degree + 1] = poly[degree] * delta;
-            for k in (1..=degree).rev() {
+        let (a0, b0) = pair(first, i);
+        poly[0] = a0;
+        poly[1] = b0 - a0;
+        for (factor, table) in middle.iter().enumerate() {
+            let (a, b) = pair(table, i);
+            let delta = b - a;
+            if factor == 0 {
+                // Two factors take three products: the value of the product
+                // at one is `b0 * b`, and the middle coefficient is what the
+                // outer two leave of it.
+                let constant = a0 * a;
+                let quadratic = poly[1] * delta;
+                poly[1] = b0 * b - constant - quadratic;
+                poly[0] = constant;
+                poly[2] = quadratic;
+                continue;
+            }
+            let top = factor + 1;
+            poly[top + 1] = poly[top] * delta;
+            for k in (1..=top).rev() {
                 poly[k] = poly[k] * a + poly[k - 1] * delta;
             }
             poly[0] *= a;
         }
-        coefficients[0] += poly[0];
-        for (sum, c) in coefficients[1..].iter_mut().zip(&poly[2..]) {
-            *sum += c;
+        let (a, b) = pair(last, i);
+        let delta = b - a;
+        let top = degree - 1;
+        Fp::mul_accumulate(&mut sums[top], &poly[top], &delta);
+        for k in (2..=top).rev() {
+            Fp::mul_accumulate(&mut sums[k - 1], &poly[k], &a);
+            Fp::mul_accumulate(&mut sums[k - 1], &poly[k - 1], &delta);
         }
+        Fp::mul_accumulate(&mut sums[0], &poly[0], &a);
+    }
+    for (coefficient, sum) in coefficients.iter_mut().zip(sums) {
+        *coefficient += Fp::reduce(sum);
     }
 }
 
@@ -572,6 +612,55 @@ mod tests {
             .map(|i| folded[0][i] * folded[1][i] * folded[2][i])
             .sum();
         assert_eq!(eval_round(claim, &coefficients, x), expected);
+    }
+
+    /// The coefficients of sum_i product_j (a_ji + (b_ji - a_ji) X), each
+    /// product multiplied out a factor at a time.
+    fn multiplied_out(tables: &[Vec<Fp>]) -> Vec<Fp> {
+        let mut sums = vec![Fp::ZERO; tables.len() + 1];
+        for i in (0..tables[0].len()).step_by(2) {
+            let mut poly = vec![Fp::ONE];
+            for table in tables {
+                let a = table[i];
+                let delta = table.get(i + 1).copied().unwrap_or(Fp::ZERO) - a;
+                let mut next = vec![Fp::ZERO; poly.len() + 1];
+                for (k, &c) in poly.iter().enumerate() {
+                    next[k] += c * a;
+                    next[k + 1] += c * delta;
+                }
+                poly = next;
+            }
+            for (sum, c) in sums.iter_mut().zip(poly) {
+                *sum += c;
+            }
+        }
+        sums
+    }
+
+    #[test]
+    fn round_coefficients_are_those_of_the_products_without_the_linear_one() {
+        // The longest tables are shared among the workers, and end in a pair
+        // with one entry.
+        for len in [1, 2, 3, 8, 4095, 5001] {
+            for degree in 1..=6 {
+                let tables: Vec<Vec<_>> = (0..degree)
+                    .map(|j| {
+                        (0..len)
+                            .map(|i| Fp::from((i * 131 + j * 17 + 3) as u64).square())
+                            .collect()
+                    })
+                    .collect();
+                let mut expected = multiplied_out(&tables);
+                expected.remove(1);
+                // The sums are added to what the coefficients hold.
+                let mut coefficients: Vec<_> =
+                    (0..degree).map(|k| Fp::from(k as u64 + 7)).collect();
+                add_coefficients(&tables, &mut coefficients);
+                for (k, (sum, expected)) in coefficients.iter().zip(expected).enumerate() {
+                    assert_eq!(*sum, expected + Fp::from(k as u64 + 7));
+                }
+            }
+        }
     }
 
     #[test]
