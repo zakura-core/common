@@ -35,12 +35,6 @@ pub(super) type Templates = HashMap<BlockKey, Arc<Template>, FormBuild>;
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct BlockKey(Vec<usize>);
 
-impl BlockKey {
-    pub(super) fn new(key: Vec<usize>) -> Self {
-        Self(key)
-    }
-}
-
 impl core::hash::Hash for BlockKey {
     fn hash<H: core::hash::Hasher>(&self, state: &mut H) {
         const LANES: usize = 4;
@@ -628,8 +622,8 @@ impl BinaryCircuitBuilder {
 
 /// The distinct wires of a block's inputs, in the order of their first use.
 #[derive(Default)]
-pub(super) struct Inputs {
-    pub(super) wires: Vec<Wire>,
+struct Inputs {
+    wires: Vec<Wire>,
 }
 
 impl Inputs {
@@ -897,7 +891,7 @@ impl BinaryCircuitBuilder {
     ///
     /// Returns the error of [`Self::validate`] for the first wire of
     /// `inputs` that has one.
-    pub(super) fn block_key(
+    fn block_key(
         &self,
         indices: &mut WireIndices,
         parameters: &[usize],
@@ -1063,7 +1057,16 @@ impl BinaryCircuitBuilder {
             outputs: output_ends,
             output_wires,
             // The builder checked that each derived index fits.
-            nonlinear: self.marks(start.derived..end.derived),
+            nonlinear: {
+                let mut marks = vec![0u64; (end.derived - start.derived).div_ceil(64)];
+                for index in start.derived..end.derived {
+                    if self.is_marked(index as u32) {
+                        let local = index - start.derived;
+                        marks[local / 64] |= 1 << (local % 64);
+                    }
+                }
+                marks
+            },
             nested,
             open_temporary: self.open_temporary,
             inputs: indices,

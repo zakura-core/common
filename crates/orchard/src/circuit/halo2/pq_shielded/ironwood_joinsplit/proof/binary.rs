@@ -43,21 +43,20 @@ const ROOT_LIMB_BITS: usize = ROOT_LIMB_BYTES * u8::BITS as usize;
 #[derive(Debug)]
 pub(crate) struct Recipe {
     input_count: usize,
-    /// The length of each hash, in the order of the circuit.
+    /// The length of each hash, in the order of the protocol.
     hash_bytes: Vec<usize>,
-    /// How many of the last hashes the circuit builds first.
-    grouped: usize,
 }
 
-/// The hashes of a statement in the order in which the binary circuit builds them:
-/// the last `grouped` first, then the others. `calls` has one entry for each hash, in
-/// the order of the protocol, and at least `grouped` of them.
-///
-/// [`compile`] and [`Recipe::witness_inputs`] both take their order from here, so the
-/// inputs of each hash are the bits of its own preimage.
-fn circuit_order<T>(calls: &[T], grouped: usize) -> impl Iterator<Item = &T> {
-    let (others, first) = calls.split_at(calls.len() - grouped);
-    first.iter().chain(others)
+/// How the binary circuit checks the additions of the delegated hashes.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Additions {
+    /// Up to this many additions of three operands as word additions, and the
+    /// rest with a gate for each carry ([`CapturedHash::bind`]).
+    Words(usize),
+    /// Every second carry as a temporary product, which takes no committed bit
+    /// ([`CapturedHash::bind_temporary`]). Only a payment takes these: a prover
+    /// of another statement may have no temporary products.
+    TemporaryCarries,
 }
 
 /// Bind every membership path to the field circuit, and add every delegated hash,
@@ -68,18 +67,15 @@ fn circuit_order<T>(calls: &[T], grouped: usize) -> impl Iterator<Item = &T> {
 /// computed root with the public anchor. All limbs of every computed root
 /// are bound even when that membership check is disabled.
 ///
-/// The last `grouped` hashes come first, with gates for every addition and their
-/// chaining values committed, so that equal ones among them share a projection
-/// ([`CapturedHash::bind_grouped`]). The others follow and spend `prf_budget`. Each
-/// hash binds the cells that it captured wherever it is built, so the order changes
-/// the key and not what the circuit checks.
+/// The hashes are built in the order of the protocol, with their additions checked
+/// as `additions` says. Each hash binds the cells that it captured, so `additions`
+/// changes the key and not what the circuit checks.
 pub(crate) fn compile<const N: usize>(
     circuit: BinaryCircuitBuilder,
     leaves: [[CellAddress; LEAF_FIELDS]; N],
     roots: [[CellAddress; ROOT_LIMBS]; N],
     hashes: &[CapturedHash],
-    grouped: usize,
-    prf_budget: usize,
+    additions: Additions,
     signature_cells: Option<&[CellAddress; bonsai_payment::CELLS]>,
 ) -> Result<(BinaryCircuit, Recipe), &'static str> {
     distinct_cells(&leaves, &roots)?;
@@ -90,8 +86,7 @@ pub(crate) fn compile<const N: usize>(
         leaves,
         roots,
         hashes,
-        grouped,
-        prf_budget,
+        additions,
         signature_cells,
     )
 }
@@ -155,16 +150,13 @@ pub(crate) struct Signature(BinaryCircuitBuilder);
 
 /// Build the [`Signature`] of a statement with `notes` inputs in `circuit`.
 ///
-/// `additions` says whether the circuit it is appended to will have word
-/// additions of three operands left when it comes to the check, as it has
-/// when it groups hashes. The check takes none either way, but it has to
-/// be offered what the circuit would offer it: see [`compile_after`].
+/// It is offered no word addition, as it is in a circuit whose hashes have
+/// temporary carries: see [`compile_after`].
 pub(crate) fn signature(
     circuit: BinaryCircuitBuilder,
-    additions: bool,
     notes: u16,
 ) -> Result<Signature, &'static str> {
-    let mut circuit = configured(circuit).with_word_additions(0, usize::from(additions));
+    let mut circuit = configured(circuit);
     // Cell `i` of the check, until [`compile_after`] names it.
     let cells: [CellAddress; bonsai_payment::CELLS] = array::from_fn(|i| (usize::MAX - 1, i));
     signature::add(&mut circuit, &cells, notes)?;
@@ -231,19 +223,17 @@ pub(crate) fn paths<const N: usize>(circuit: BinaryCircuitBuilder) -> Result<Pat
 /// the [`Signature`] if `signature` gives one. It is asked when the circuit
 /// has come to the signature, so that a caller who builds it on another
 /// thread is not waited for before then.
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn compile_after<const N: usize>(
     paths: Paths,
     signature: impl FnOnce() -> Option<Signature>,
     leaves: [[CellAddress; LEAF_FIELDS]; N],
     roots: [[CellAddress; ROOT_LIMBS]; N],
     hashes: &[CapturedHash],
-    grouped: usize,
-    prf_budget: usize,
+    additions: Additions,
     signature_cells: Option<&[CellAddress; bonsai_payment::CELLS]>,
 ) -> Result<(BinaryCircuit, Recipe), &'static str> {
-    if grouped > hashes.len() {
-        return Err("more grouped hashes than delegated hashes");
+    if additions == Additions::TemporaryCarries && signature_cells.is_none() {
+        return Err("only the hashes of a payment take temporary carries");
     }
     distinct_cells(&leaves, &roots)?;
     let Paths(mut builder) = paths;
@@ -252,21 +242,17 @@ pub(crate) fn compile_after<const N: usize>(
         .flat_map(|(leaf, roots)| leaf.iter().chain(roots).copied())
         .collect();
     builder.circuit.set_bound_cells(&cells)?;
-    // The grouped hashes need the same gates for every addition as the paths do.
-    // The first of them would otherwise share its block with the last gates of the
-    // paths, and differ from the others.
-    if grouped != 0 {
-        builder.circuit.projection_boundary();
-    }
     let mut hash_bytes = Vec::with_capacity(hashes.len());
-    for (index, hash) in circuit_order(hashes, grouped).enumerate() {
-        if index < grouped {
-            hash.bind_grouped(&mut builder.circuit)?;
-        } else {
-            if index == grouped {
-                builder.circuit = builder.circuit.with_word_additions(0, prf_budget);
+    for (index, hash) in hashes.iter().enumerate() {
+        match additions {
+            Additions::Words(budget) => {
+                // The paths took none. The hashes take theirs from here.
+                if index == 0 {
+                    builder.circuit = builder.circuit.with_word_additions(0, budget);
+                }
+                hash.bind(&mut builder.circuit)?;
             }
-            hash.bind(&mut builder.circuit)?;
+            Additions::TemporaryCarries => hash.bind_temporary(&mut builder.circuit)?,
         }
         hash_bytes.push(hash.message_bytes());
     }
@@ -302,7 +288,6 @@ pub(crate) fn compile_after<const N: usize>(
     let recipe = Recipe {
         input_count: circuit.input_count(),
         hash_bytes,
-        grouped,
     };
     Ok((circuit, recipe))
 }
@@ -326,8 +311,7 @@ pub(crate) fn bindings<const N: usize>(
 
 impl Recipe {
     /// Encode inputs without rebuilding, pruning, or otherwise changing gates.
-    /// `hash_preimages` are in the order of the protocol, whatever the order of the
-    /// circuit is.
+    /// `hash_preimages` are in the order of the protocol.
     /// `signature` is the witness of a payment's signature check, and empty otherwise.
     pub(crate) fn witness_inputs(
         &self,
@@ -336,7 +320,7 @@ impl Recipe {
         signature: &[bool],
     ) -> Result<Vec<bool>, &'static str> {
         if hash_preimages.len() != self.hash_bytes.len()
-            || circuit_order(hash_preimages, self.grouped)
+            || (hash_preimages.iter())
                 .zip(&self.hash_bytes)
                 .any(|(message, &bytes)| message.len() != bytes)
         {
@@ -367,7 +351,9 @@ impl Recipe {
             }
         }
         inputs.extend(
-            circuit_order(hash_preimages, self.grouped).flat_map(|message| message_bits(message)),
+            hash_preimages
+                .iter()
+                .flat_map(|message| message_bits(message)),
         );
         inputs.extend(signature);
         if inputs.len() != self.input_count {
@@ -427,7 +413,7 @@ impl Builder {
         }
         // Use the very same position bits for the leaf address, sibling
         // routing, and every parent address. Clear each routed bit in turn.
-        let position = self.input_word();
+        let mut position = self.input_word();
         // A leaf always hashes both 32-byte fields in the same layout as a full node.
         let (cmx, rho) = leaf.split_at(FIELD_BITS);
         let domain = |layer| TreeDomain {
@@ -441,52 +427,18 @@ impl Builder {
             [cmx, rho],
             &BinaryWire::constant(true),
         )?;
-        // The levels of a path are the same blocks in the path of every
-        // note, each reading the ones before it in the same places. So they
-        // are a run, which the first path builds and the others copy.
-        let mut root = alloc::vec![BinaryWire::default(); CV_WORDS * WORD_BITS];
-        let inputs = [digest.as_flattened(), &position[..]];
-        (self.circuit).repeated_run(&[], &inputs, &mut root, path_levels)?;
-        for (word, bits) in digest.iter_mut().zip(root.as_chunks_mut::<WORD_BITS>().0) {
-            word.swap_with_slice(bits);
+        for level in 0..DEPTH {
+            let direction = core::mem::take(&mut position[level]);
+            digest = hash_256s_path_level(
+                &mut self.circuit,
+                domain(level as u8),
+                &position,
+                &direction,
+                &digest,
+            )?;
         }
         Ok(digest)
     }
-}
-
-/// The levels of a membership path above its leaf, as a run for
-/// [`BinaryCircuitBuilder::repeated_run`]: the root, from the digest of the
-/// leaf and the position.
-fn path_levels(
-    circuit: &mut BinaryCircuitBuilder,
-    parameters: &[usize],
-    inputs: &[&[BinaryWire]],
-    outputs: &mut [BinaryWire],
-) -> Result<(), &'static str> {
-    let (&[], &[digest, position]) = (parameters, inputs) else {
-        return Err("the levels of a path take a digest and a position");
-    };
-    let (words, []) = digest.as_chunks::<WORD_BITS>() else {
-        return Err("a digest of a path has eight words, and a position one");
-    };
-    let (Ok(mut digest), Ok(mut position)) = (
-        <[Word; CV_WORDS]>::try_from(words.to_vec()),
-        <Word>::try_from(position.to_vec()),
-    ) else {
-        return Err("a digest of a path has eight words, and a position one");
-    };
-    for level in 0..DEPTH {
-        let direction = core::mem::take(&mut position[level]);
-        let domain = TreeDomain {
-            personalization: PERSONALIZATION,
-            layer: level as u8,
-        };
-        digest = hash_256s_path_level(circuit, domain, &position, &direction, &digest)?;
-    }
-    for (output, bit) in outputs.iter_mut().zip(digest.into_iter().flatten()) {
-        *output = bit;
-    }
-    Ok(())
 }
 
 fn byte_bits(byte: u8) -> impl Iterator<Item = bool> {
@@ -512,34 +464,39 @@ mod tests {
     const UNIFORM_FIELD_BYTES: usize = 2 * FIELD_BYTES;
 
     #[test]
-    fn the_circuit_order_takes_each_call_once() {
-        for calls in 0..=24 {
-            let protocol: Vec<_> = (0..calls).collect();
-            for grouped in 0..=calls {
-                let order: Vec<_> = circuit_order(&protocol, grouped).copied().collect();
-                // The grouped calls come first, and both parts keep their order.
-                assert!(order[..grouped].iter().copied().eq(calls - grouped..calls));
-                assert!(order[grouped..].iter().copied().eq(0..calls - grouped));
-            }
-        }
-    }
-
-    #[test]
-    fn the_inputs_of_the_hashes_follow_the_circuit_order() {
-        // The circuit builds the last hash, of two bytes, before the first, of one.
+    fn the_inputs_of_the_hashes_follow_the_protocol_order() {
         let recipe = Recipe {
             input_count: 3 * u8::BITS as usize,
-            hash_bytes: vec![2, 1],
-            grouped: 1,
+            hash_bytes: vec![1, 2],
         };
         let protocol = [vec![0x0f], vec![0x55, 0x33]];
         let inputs = recipe.witness_inputs(&[], &protocol, &[]).unwrap();
-        let expected: Vec<_> = [0x55, 0x33, 0x0f].into_iter().flat_map(byte_bits).collect();
+        let expected: Vec<_> = [0x0f, 0x55, 0x33].into_iter().flat_map(byte_bits).collect();
         assert_eq!(inputs, expected);
-        // The preimages come in the order of the protocol, and not of the circuit.
-        let circuit = [protocol[1].clone(), protocol[0].clone()];
-        assert!(recipe.witness_inputs(&[], &circuit, &[]).is_err());
+        let exchanged = [protocol[1].clone(), protocol[0].clone()];
+        assert!(recipe.witness_inputs(&[], &exchanged, &[]).is_err());
         assert!(recipe.witness_inputs(&[], &protocol[..1], &[]).is_err());
+    }
+
+    /// A statement without a signature check is one whose prover may have no
+    /// temporary products, such as a key switch's. Its hashes keep their layout.
+    #[test]
+    fn only_a_payment_takes_hashes_with_temporary_carries() {
+        let compile = |additions| {
+            compile::<NOTES>(
+                BinaryCircuitBuilder::new().with_constant_folding(),
+                array::from_fn(|note| array::from_fn(|i| (LEAF_COLUMN, note * LEAF_FIELDS + i))),
+                array::from_fn(|note| array::from_fn(|i| (ROOT_COLUMN, note * ROOT_LIMBS + i))),
+                &[],
+                additions,
+                None,
+            )
+        };
+        assert_eq!(
+            compile(Additions::TemporaryCarries).unwrap_err(),
+            "only the hashes of a payment take temporary carries"
+        );
+        assert!(compile(Additions::Words(0)).is_ok());
     }
 
     proptest! {
@@ -583,7 +540,7 @@ mod tests {
             let circuit = builder.circuit.build().unwrap();
             let layout = circuit.aligned_projection().unwrap();
             prop_assert!(layout.grouped_blocks >= NOTES * DEPTH);
-            let recipe = Recipe { input_count: circuit.input_count(), hash_bytes: Vec::new(), grouped: 0 };
+            let recipe = Recipe { input_count: circuit.input_count(), hash_bytes: Vec::new() };
             let first_flag = LEAF_FIELDS * CANONICAL_BITS + u32::BITS as usize;
             let path_bits = first_flag + DEPTH * (1 + DIGEST_BYTES * u8::BITS as usize);
             let expected_inputs = NOTES * path_bits;
@@ -637,7 +594,7 @@ mod tests {
                 prop_assert!(recipe.witness_inputs(&invalid, &[], &[]).is_err());
             }
             prop_assert!(recipe.witness_inputs(&paths, &[vec![]], &[]).is_err());
-            let expects_message = Recipe { input_count: recipe.input_count, hash_bytes: vec![1], grouped: 0 };
+            let expects_message = Recipe { input_count: recipe.input_count, hash_bytes: vec![1] };
             prop_assert!(expects_message.witness_inputs(&paths, &[vec![]], &[]).is_err());
             prop_assert!(expects_message.witness_inputs(&paths, &[vec![0; 2]], &[]).is_err());
         }

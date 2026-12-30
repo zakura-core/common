@@ -8,36 +8,57 @@ use super::{
     BLOCK_WORDS, COUNTER_WORD, CompressionLayout, DIGEST_WORDS, State, Word, compress,
     constant_word, hash_blocks, initial_state, initial_state_s,
 };
+use core::cell::RefCell;
 use hinoki::{BinaryCircuitBuilder, BinaryWire};
 
-/// The bytes of a terminal block where a literal zero bit may stay a
-/// constant: a bit for each byte of the block, from the lowest.
-type FixedZeroBytes = u64;
+/// The committed slots that hold the literal bits of the terminal blocks of one
+/// prefix: one slot for each place in the block or the counter and each value.
+///
+/// A literal is part of the circuit, so which blocks share a slot depends on the
+/// circuit alone. A wire that is not a literal never comes here, whatever value
+/// it takes in a witness.
+#[derive(Debug, Default)]
+pub(super) struct Literals(RefCell<Vec<Option<BinaryWire>>>);
 
-/// Whether `bit` of a terminal block is a literal that stays a constant.
-fn stays_constant(fixed_zero_bytes: FixedZeroBytes, bit: usize, literal: Option<bool>) -> bool {
-    literal == Some(false) && fixed_zero_bytes.checked_shr((bit / 8) as u32).unwrap_or(0) & 1 != 0
+impl Literals {
+    /// The slot of the literal `value` at `place`. The first call for a place and
+    /// a value commits the slot with a gate that fixes it to the value. Later
+    /// calls return the same slot.
+    fn slot(
+        &self,
+        circuit: &mut BinaryCircuitBuilder,
+        place: usize,
+        value: bool,
+    ) -> Result<BinaryWire, &'static str> {
+        let mut slots = self.0.borrow_mut();
+        let index = 2 * place + usize::from(value);
+        if slots.len() <= index {
+            slots.resize(index + 1, None);
+        }
+        // A slot of another builder is no slot of this one.
+        if let Some(slot) = &slots[index]
+            && circuit.wire_index(slot).is_ok()
+        {
+            return Ok(slot.clone());
+        }
+        let slot = circuit.assign(BinaryWire::constant(value), None)?;
+        slots[index] = Some(slot.clone());
+        Ok(slot)
+    }
 }
 
 #[derive(Clone, Copy)]
-pub(super) enum Block {
+pub(super) enum Block<'a> {
     Full,
     Terminal {
         minimum_words: usize,
         output_bits: usize,
-        fixed_zero_bytes: FixedZeroBytes,
-        /// The table of the builder's shared slots that holds the literal
-        /// bits of the terminal blocks of one prefix: a slot for each place
-        /// in the block or the counter and each value.
-        ///
-        /// A literal is part of the circuit, so which blocks share a slot
-        /// depends on the circuit alone. A wire that is not a literal never
-        /// goes there, whatever value it takes in a witness.
-        literals: usize,
+        fixed_zero_byte: fn(usize) -> bool,
+        literals: &'a Literals,
     },
 }
 
-impl Block {
+impl Block<'_> {
     pub(super) fn prepare<const W: usize>(
         self,
         circuit: &mut BinaryCircuitBuilder,
@@ -65,14 +86,15 @@ impl Block {
         for (i, bit) in block[..words].iter_mut().flatten().enumerate() {
             let literal = bit.constant_value();
             if let Self::Terminal {
-                fixed_zero_bytes, ..
+                fixed_zero_byte, ..
             } = self
-                && stays_constant(fixed_zero_bytes, i, literal)
+                && fixed_zero_byte(i / 8)
+                && literal == Some(false)
             {
                 continue;
             }
             if let (Some(literals), Some(value)) = (literals, literal) {
-                *bit = circuit.shared_slot(literals, i, value)?;
+                *bit = literals.slot(circuit, i, value)?;
             } else if circuit.wire_index(bit).is_err() {
                 *bit = circuit.assign(core::mem::take(bit), None)?;
             }
@@ -86,7 +108,7 @@ impl Block {
             for (place, bit) in state[DIGEST_WORDS + i][..word].iter_mut().enumerate() {
                 *bit = match (literals, bit.constant_value()) {
                     (Some(literals), Some(value)) if i == COUNTER_WORD => {
-                        circuit.shared_slot(literals, counter_places + place, value)?
+                        literals.slot(circuit, counter_places + place, value)?
                     }
                     _ => circuit.assign(core::mem::take(bit), None)?,
                 };
@@ -113,16 +135,7 @@ impl Block {
     }
 }
 
-const FULL: CompressionLayout<'static> = CompressionLayout::Temporary(Block::Full);
-
-/// The wires of a chaining value, a word after another.
-fn state_of<const W: usize>(wires: &[BinaryWire]) -> Option<State<W>> {
-    let (words, []) = wires.as_chunks::<W>() else {
-        return None;
-    };
-    let words: &State<W> = words.try_into().ok()?;
-    Some(words.clone())
-}
+pub(super) const FULL: CompressionLayout<'static> = CompressionLayout::Temporary(Block::Full);
 
 /// Hash a byte-aligned message with personalized BLAKE2b-512.
 /// Returns an error for partial bytes, foreign wires or a full builder.
@@ -156,7 +169,7 @@ pub fn hash_256s(
 
 /// Chaining state after one non-final, zero-padded block of ordinary message data.
 #[derive(Debug)]
-pub struct Prefix<const W: usize>(State<W>, usize);
+pub struct Prefix<const W: usize>(State<W>, Literals);
 
 impl<const W: usize> Prefix<W> {
     fn new(
@@ -172,7 +185,7 @@ impl<const W: usize> Prefix<W> {
         }
         // Count the zero padding as part of the message.
         compress(circuit, &mut h, data, BLOCK_WORDS * W / 8, false, FULL)?;
-        Ok(Self(h, BinaryCircuitBuilder::new_shared_slots()))
+        Ok(Self(h, Literals::default()))
     }
 }
 
@@ -199,80 +212,9 @@ impl Prefix<64> {
         if suffix.is_empty() {
             return Err("BLAKE2b requires data after a non-final prefix");
         }
-        let block_bits = BLOCK_WORDS * 64;
-        if suffix.len() <= 2 * block_bits || !suffix.len().is_multiple_of(8) {
-            let h = hash_blocks(circuit, self.0.clone(), super::BLOCK_BYTES, suffix, FULL)?;
-            return Ok(h.as_flattened().to_vec());
-        }
-        // Hashes of as many bytes that differ in their first bytes, as the
-        // nodes of a tree do in their addresses, have the same blocks after
-        // the first. Those are a run, which the first such hash builds and
-        // the others copy.
-        if circuit.folds_constants() {
-            for wire in suffix {
-                circuit.validate(wire)?;
-            }
-        }
-        let (first, rest) = suffix.split_at(block_bits);
-        let mut h = self.0.clone();
-        let hashed = 2 * super::BLOCK_BYTES;
-        compress(circuit, &mut h, first, hashed, false, FULL)?;
-        let mut digest = vec![BinaryWire::default(); DIGEST_WORDS * 64];
-        let inputs = [h.as_flattened(), rest];
-        circuit.repeated_run(&[hashed], &inputs, &mut digest, finish_blocks)?;
-        Ok(digest)
+        let h = hash_blocks(circuit, self.0.clone(), super::BLOCK_BYTES, suffix, FULL)?;
+        Ok(h.as_flattened().to_vec())
     }
-}
-
-/// The blocks of a BLAKE2b-512 hash after its first ones, as a run for
-/// [`BinaryCircuitBuilder::repeated_run`]: the digest, from the chaining
-/// value and the rest of the message. `parameters` holds the bytes hashed
-/// before.
-fn finish_blocks(
-    circuit: &mut BinaryCircuitBuilder,
-    parameters: &[usize],
-    inputs: &[&[BinaryWire]],
-    outputs: &mut [BinaryWire],
-) -> Result<(), &'static str> {
-    let (&[hashed], &[h, rest]) = (parameters, inputs) else {
-        return Err("the rest of a hash takes its chaining value and message");
-    };
-    let h = state_of::<64>(h).ok_or("a chaining value has eight words")?;
-    let h = hash_blocks(circuit, h, hashed, rest, FULL)?;
-    for (output, bit) in outputs.iter_mut().zip(h.into_iter().flatten()) {
-        *output = bit;
-    }
-    Ok(())
-}
-
-/// A terminal BLAKE2s block of a prefix, as a run for
-/// [`BinaryCircuitBuilder::repeated_run`]: the committed bits of the
-/// digest, from the chaining value of the prefix and the suffix.
-/// `parameters` holds the table of the prefix's literals, the bits to
-/// commit, the least words to mix and the bytes where a zero stays a
-/// constant.
-fn finish_terminal(
-    circuit: &mut BinaryCircuitBuilder,
-    parameters: &[usize],
-    inputs: &[&[BinaryWire]],
-    outputs: &mut [BinaryWire],
-) -> Result<(), &'static str> {
-    let (&[literals, output_bits, minimum_words, low, high], &[h, suffix]) = (parameters, inputs)
-    else {
-        return Err("a terminal block takes its chaining value and suffix");
-    };
-    let h = state_of::<32>(h).ok_or("a chaining value has eight words")?;
-    let layout = CompressionLayout::Temporary(Block::Terminal {
-        minimum_words,
-        output_bits,
-        fixed_zero_bytes: low as u64 | (high as u64) << 32,
-        literals,
-    });
-    let h = hash_blocks(circuit, h, BLOCK_WORDS * 4, suffix, layout)?;
-    for (output, bit) in outputs.iter_mut().zip(h.into_iter().flatten()) {
-        *output = bit;
-    }
-    Ok(())
 }
 
 impl Prefix<32> {
@@ -312,217 +254,16 @@ impl Prefix<32> {
         {
             return Err("invalid terminal BLAKE2s block or digest prefix length");
         }
-        let fixed_zero_bytes = fixed_zero_bytes(fixed_zero_byte);
-        self.finish_block(
-            circuit,
-            suffix,
-            output_bytes * 8,
-            minimum_words,
-            fixed_zero_bytes,
-        )
-    }
-
-    /// [`Self::finish`] for arguments that it has checked.
-    fn finish_block(
-        &self,
-        circuit: &mut BinaryCircuitBuilder,
-        suffix: &[BinaryWire],
-        output_bits: usize,
-        minimum_words: usize,
-        fixed_zero_bytes: FixedZeroBytes,
-    ) -> Result<Vec<BinaryWire>, &'static str> {
-        // The terminal blocks of a prefix differ in their literal bits, as
-        // the nodes of a tree do in their addresses. Each literal has a
-        // slot, which the block reads as it reads any other wire. So with
-        // the slots in place of the literals the blocks that have their
-        // other wires in the same places are one run, which the first of
-        // them builds and the others copy. A literal that has no slot yet
-        // gets it in the block, which is then built.
-        let slots = self.slots(circuit, suffix, fixed_zero_bytes);
-        let parameters = [
-            self.1,
-            output_bits,
-            minimum_words,
-            fixed_zero_bytes as u32 as usize,
-            (fixed_zero_bytes >> 32) as usize,
-        ];
-        let inputs = [self.0.as_flattened(), slots.as_deref().unwrap_or(suffix)];
-        let mut digest = vec![BinaryWire::default(); output_bits];
-        circuit.repeated_run(&parameters, &inputs, &mut digest, finish_terminal)?;
-        Ok(digest)
-    }
-
-    /// `suffix` with the slot of each literal bit in its place, if every
-    /// one of them has its slot already.
-    fn slots(
-        &self,
-        circuit: &BinaryCircuitBuilder,
-        suffix: &[BinaryWire],
-        fixed_zero_bytes: FixedZeroBytes,
-    ) -> Option<Vec<BinaryWire>> {
-        (suffix.iter().enumerate())
-            .map(|(i, bit)| match bit.constant_value() {
-                Some(value) if !stays_constant(fixed_zero_bytes, i, Some(value)) => {
-                    circuit.existing_shared_slot(self.1, i, value)
-                }
-                _ => Some(bit.clone()),
-            })
-            .collect()
-    }
-
-    /// Route an authentication path one level toward the root, and hash
-    /// the level: the digest of [`Self::finish`] for the suffix that is
-    /// `address`, then the left child, then the right child.
-    ///
-    /// The children are `node` and `sibling` in that order, or exchanged if
-    /// `direction` is set. They have as many bits as each other. The other
-    /// arguments are those of [`Self::finish`], and the gates are the gates
-    /// of [`order_children`] in a block of their own and then those of
-    /// [`Self::finish`].
-    ///
-    /// The levels of the paths under one prefix differ in their wires and
-    /// in the literal bits of their addresses, which each have a slot that
-    /// the blocks of the prefix share. So a level is built once and then
-    /// copied whole, whatever its literals are. A level with a literal that
-    /// has no slot yet is built, and makes the slot.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error for invalid lengths, foreign wires and builder
-    /// errors.
-    #[allow(clippy::too_many_arguments)]
-    pub fn finish_path_level(
-        &self,
-        circuit: &mut BinaryCircuitBuilder,
-        mut address: Vec<BinaryWire>,
-        node: &[BinaryWire],
-        sibling: &[BinaryWire],
-        direction: &BinaryWire,
-        output_bytes: usize,
-        minimum_words: usize,
-        fixed_zero_byte: fn(usize) -> bool,
-    ) -> Result<Vec<BinaryWire>, &'static str> {
-        if node.is_empty()
-            || node.len() != sibling.len()
-            || address.len() + 2 * node.len() > BLOCK_WORDS * 32
-            || minimum_words > BLOCK_WORDS
-            || !(1..=32).contains(&output_bytes)
-        {
-            return Err("invalid terminal BLAKE2s block or digest prefix length");
-        }
         let output_bits = output_bytes * 8;
-        let fixed_zero_bytes = fixed_zero_bytes(fixed_zero_byte);
-        // With the slot of each literal in its place the level has only
-        // wires, and the levels are one run. A literal with no slot yet
-        // stays, which makes the level another run, and that one is built.
-        for (i, bit) in address.iter_mut().enumerate() {
-            if let Some(value) = bit.constant_value()
-                && !stays_constant(fixed_zero_bytes, i, Some(value))
-                && let Some(slot) = circuit.existing_shared_slot(self.1, i, value)
-            {
-                *bit = slot;
-            }
-        }
-        let parameters = [
-            self.1,
-            output_bits,
+        let layout = CompressionLayout::Temporary(Block::Terminal {
             minimum_words,
-            fixed_zero_bytes as u32 as usize,
-            (fixed_zero_bytes >> 32) as usize,
-        ];
-        let inputs = [
-            node,
-            sibling,
-            core::slice::from_ref(direction),
-            &address,
-            self.0.as_flattened(),
-        ];
-        let mut digest = vec![BinaryWire::default(); output_bits];
-        circuit.repeated_run(&parameters, &inputs, &mut digest, path_level)?;
-        Ok(digest)
+            output_bits,
+            fixed_zero_byte,
+            literals: &self.1,
+        });
+        let h = hash_blocks(circuit, self.0.clone(), BLOCK_WORDS * 4, suffix, layout)?;
+        Ok(h.as_flattened()[..output_bits].to_vec())
     }
-}
-
-/// A level of [`Prefix::finish_path_level`], as a run for
-/// [`BinaryCircuitBuilder::repeated_run`]: the digest, from a node, its
-/// sibling, the direction bit, the address and the chaining value of the
-/// prefix. `parameters` are those of [`finish_terminal`].
-fn path_level(
-    circuit: &mut BinaryCircuitBuilder,
-    parameters: &[usize],
-    inputs: &[&[BinaryWire]],
-    outputs: &mut [BinaryWire],
-) -> Result<(), &'static str> {
-    let (
-        &[literals, output_bits, minimum_words, low, high],
-        &[node, sibling, direction, address, h],
-    ) = (parameters, inputs)
-    else {
-        return Err("a level takes a node, its sibling, a direction, an address and a prefix");
-    };
-    let mut suffix = Vec::with_capacity(address.len() + 2 * node.len());
-    suffix.extend_from_slice(address);
-    suffix.resize(address.len() + 2 * node.len(), BinaryWire::default());
-    let children = &mut suffix[address.len()..];
-    circuit.repeated_block(&[], &[node, sibling, direction], children, order_children)?;
-    let prefix = Prefix(
-        state_of::<32>(h).ok_or("a chaining value has eight words")?,
-        literals,
-    );
-    let fixed_zero_bytes = low as u64 | (high as u64) << 32;
-    let digest = prefix.finish_block(
-        circuit,
-        &suffix,
-        output_bits,
-        minimum_words,
-        fixed_zero_bytes,
-    )?;
-    for (output, bit) in outputs.iter_mut().zip(digest) {
-        *output = bit;
-    }
-    Ok(())
-}
-
-/// The gates that order two children by a direction bit, as a block for
-/// [`BinaryCircuitBuilder::repeated_block`]: from a node, its sibling of as
-/// many bits and the bit, the left child and then the right. They are the
-/// node and the sibling in that order, or exchanged if the bit is set.
-///
-/// [`Prefix::finish_path_level`] adds this block. It is public for a
-/// circuit that builds its blocks ahead, which names each by its function.
-///
-/// # Errors
-///
-/// Returns an error for inputs or outputs of other lengths, foreign wires
-/// and builder errors.
-pub fn order_children(
-    circuit: &mut BinaryCircuitBuilder,
-    _: &[usize],
-    inputs: &[&[BinaryWire]],
-    outputs: &mut [BinaryWire],
-) -> Result<(), &'static str> {
-    let &[node, sibling, [direction]] = inputs else {
-        return Err("ordering takes a node, its sibling and a direction");
-    };
-    if node.len() != sibling.len() || outputs.len() != 2 * node.len() {
-        return Err("ordering takes two nodes of one length and gives both");
-    }
-    let (lefts, rights) = outputs.split_at_mut(node.len());
-    for (((node, sibling), left), right) in node.iter().zip(sibling).zip(lefts).zip(rights) {
-        let delta = circuit.xor(node, sibling)?;
-        // The product toggles the left bit only when the children differ and
-        // direction selects the sibling. XOR with their difference gives the other bit.
-        *left = circuit.assign(node.clone(), Some([direction.clone(), delta.clone()]))?;
-        *right = circuit.assign(circuit.xor(left, &delta)?, None)?;
-    }
-    Ok(())
-}
-
-/// The bytes of a terminal BLAKE2s block that `fixed_zero_byte` marks.
-fn fixed_zero_bytes(fixed_zero_byte: fn(usize) -> bool) -> FixedZeroBytes {
-    (0..BLOCK_WORDS * 4)
-        .filter(|&byte| fixed_zero_byte(byte))
-        .fold(0u64, |bytes, byte| bytes | 1 << byte)
 }
 
 #[cfg(test)]
@@ -779,92 +520,6 @@ mod tests {
                     .eq(message_bits(native)),
                 "call {call}"
             );
-        }
-    }
-
-    /// A level that is routed and hashed at once is the level whose
-    /// children are ordered in a block and then hashed with their address:
-    /// the same slots, with the same values, whether it is built or copied.
-    #[test]
-    fn a_path_level_is_its_children_ordered_and_then_hashed() {
-        const NODE: usize = 18 * 8;
-        let build = |at_once: bool| {
-            let mut circuit = BinaryCircuitBuilder::new().with_constant_folding();
-            let seed: Vec<_> = (0..NODE).map(|_| circuit.input().unwrap()).collect();
-            let prefix = Prefix::blake2s(&mut circuit, &seed).unwrap();
-            let mut node: Vec<_> = (0..NODE).map(|_| circuit.input().unwrap()).collect();
-            let mut digests = Vec::new();
-            // The first two addresses each have a literal that no address
-            // before them has, and the others have none.
-            for level in [1u8, 2, 1, 3, 2, 3] {
-                let direction = circuit.input().unwrap();
-                let sibling: Vec<_> = (0..NODE).map(|_| circuit.input().unwrap()).collect();
-                let mut address = Vec::new();
-                for byte in self::address(Literal(0), Literal(3), level) {
-                    match byte {
-                        Literal(value) => {
-                            address.extend(message_bits(&[value]).map(BinaryWire::constant));
-                        }
-                        _ => address.extend((0..8).map(|_| circuit.input().unwrap())),
-                    }
-                }
-                node = if at_once {
-                    prefix
-                        .finish_path_level(
-                            &mut circuit,
-                            address,
-                            &node,
-                            &sibling,
-                            &direction,
-                            18,
-                            15,
-                            fixed_zero,
-                        )
-                        .unwrap()
-                } else {
-                    let mut children = vec![BinaryWire::default(); 2 * NODE];
-                    let inputs = [&node[..], &sibling, core::slice::from_ref(&direction)];
-                    circuit
-                        .repeated_block(&[], &inputs, &mut children, order_children)
-                        .unwrap();
-                    address.extend(children);
-                    prefix
-                        .finish(&mut circuit, &address, 18, 15, fixed_zero)
-                        .unwrap()
-                };
-                digests.extend(node.iter().map(|wire| circuit.wire_index(wire).unwrap()));
-            }
-            let circuit = circuit.build().unwrap();
-            let inputs: Vec<_> = (0..circuit.input_count()).map(|i| i % 3 == 0).collect();
-            let witness = circuit.evaluate(&inputs).unwrap();
-            (digests, circuit.bit_count(), witness)
-        };
-        assert_eq!(build(false), build(true));
-    }
-
-    /// The ordered children are the node and its sibling, or the sibling
-    /// and the node if the direction is set.
-    #[test]
-    fn ordering_keeps_both_children_in_either_direction() {
-        let mut circuit = BinaryCircuitBuilder::new().with_constant_folding();
-        let [direction, node, sibling] = core::array::from_fn(|_| circuit.input().unwrap());
-        let mut children = vec![BinaryWire::default(); 2];
-        let inputs = [
-            core::slice::from_ref(&node),
-            core::slice::from_ref(&sibling),
-            core::slice::from_ref(&direction),
-        ];
-        order_children(&mut circuit, &[], &inputs, &mut children).unwrap();
-        assert!(order_children(&mut circuit, &[], &inputs, &mut children[..1]).is_err());
-        let slots: Vec<_> = (children.iter())
-            .map(|bit| circuit.wire_index(bit).unwrap())
-            .collect();
-        let circuit = circuit.build().unwrap();
-        for i in 0..8 {
-            let [swap, a, b] = [1, 2, 4].map(|mask| i & mask != 0);
-            let witness = circuit.evaluate(&[swap, a, b]).unwrap();
-            let ordered = [witness[slots[0]], witness[slots[1]]];
-            assert_eq!(ordered, if swap { [b, a] } else { [a, b] });
         }
     }
 

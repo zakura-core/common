@@ -18,6 +18,7 @@ use pasta_curves::pallas::Base as Fp;
 
 /// An entry for each of `len` things, zero until it is written, in pages of
 /// `N` entries. The last page has the entries that are left.
+#[derive(Clone)]
 struct Sparse<T, const N: usize> {
     pages: Vec<Option<Box<[T]>>>,
     len: usize,
@@ -175,7 +176,28 @@ impl Numbered {
     }
 }
 
+/// How many times each cell was counted, none at first.
+pub(crate) struct Counts(Sparse<u64, 512>);
+
+impl Counts {
+    pub(crate) fn new(cells: usize) -> Self {
+        Self(Sparse::new(cells))
+    }
+
+    #[inline]
+    pub(crate) fn get(&self, cell: usize) -> u64 {
+        self.0.get(cell)
+    }
+
+    /// Count `cell` another `times`.
+    #[inline]
+    pub(crate) fn add(&mut self, cell: usize, times: u64) {
+        *self.0.entry(cell) += times;
+    }
+}
+
 /// A flag for each of a number of things, a bit each, all clear at first.
+#[derive(Clone)]
 pub(crate) struct Flags(Sparse<u64, 512>);
 
 impl Flags {
@@ -293,6 +315,26 @@ mod tests {
         assert_eq!(numbered.get(0), None);
         let all: Vec<_> = numbered.numbered().collect();
         assert_eq!(all, [(1, 0), (2_999, u32::MAX - 1)]);
+    }
+
+    #[test]
+    fn a_cell_is_counted_as_many_times_as_it_was_added() {
+        let mut counts = Counts::new(2_000);
+        counts.add(7, 2);
+        counts.add(1_999, 1);
+        counts.add(7, 3);
+        assert_eq!([counts.get(7), counts.get(1_999), counts.get(8)], [5, 1, 0]);
+    }
+
+    #[test]
+    fn a_copy_of_the_flags_is_set_apart_from_them() {
+        let mut flags = Flags::new(100_000);
+        flags.set(3);
+        let mut copy = flags.clone();
+        copy.set(70_000);
+        flags.set(4);
+        assert!(copy.get(3) && copy.get(70_000) && !copy.get(4));
+        assert!(flags.get(3) && flags.get(4) && !flags.get(70_000));
     }
 
     #[test]

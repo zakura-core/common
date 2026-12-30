@@ -19,7 +19,7 @@ sequenceDiagram
     P->>V: Witness Merkle root, masking seed, and binding evaluations
     P->>V: Masked Pallas gate and lookup checks
     P->>V: Masked bridge column sums and fp64 bit sumcheck
-    P->>V: Masked integer row folds and Pallas bridge quotient
+    P->>V: Masked integer column folds and Pallas bridge quotient
     Note over P,V: Sample three fingerprint primes
     P->>V: Masked fingerprint and fp64 congruence quotients, then GKR
     opt Circuit has a binary trace
@@ -314,17 +314,17 @@ $1+(g^{d_i}-1)b_i$ and root $g^s$. A zero bit contributes $1$ and a one bit cont
 $g^{d_i}$. The fold bound keeps $s$ below the multiplicative group order
 $2^{128}-1$.
 
-The prover announces the row fold sums XORed with their pads.
+The prover announces the column fold sums XORed with their pads.
 The bridge column sums from before the bit sumcheck also have to recompose
 the Pallas claim, including its mask corrections. The prover binds a masked
 quotient for the multiple of the Pallas modulus in the lifted integer
 equation. This fixes the integer residual before both sides derive three
 distinct 64-bit primes from the transcript. Each prime gives a fingerprint
 of the same equality. Two further congruences check the fp64 terminal claim by
-recombining the row folds with the column weights and mask corrections, one
+recombining the column folds with the column weights and mask corrections, one
 congruence per base-field coordinate.
 
-GKR batches the row-fold products and the auxiliary products for these
+GKR batches the column-fold products and the auxiliary products for these
 congruences. Its leaf factors are affine in the witness and pad bits.
 The verifier carries their weighted sum and the product and sacrifice
 checks on the committed masks into the shared opening.
@@ -341,7 +341,7 @@ from indexed lookups, absorb `compact opening work v1`. Always absorb
 
 - An element of $\mathbb{F}_{2^{128}}$ is 16 bytes, and every 16-byte string
   is valid. A challenge is 16 sampled bytes.
-- A masked row fold takes $\lceil (64 + r) / 8 \rceil$ bytes for $2^r$ rows.
+- A masked column fold takes $\lceil (64 + r) / 8 \rceil$ bytes for $2^r$ rows.
   The verifier rejects a value of $2^{64 + r}$ or more. Each masked quotient
   is 3 bytes. The transcript absorbs every message as it is read.
 - Each prime candidate is 8 sampled bytes with the top and bottom bits set.
@@ -386,7 +386,7 @@ The application specifies the gates and cell bindings
 at key generation. The prover supplies the private binary inputs. In a
 separated layout, the opening checks the bindings against canonical Pallas
 encodings. Binary-only columns share the commitment but skip the arithmetic
-row folds.
+column folds.
 
 The ordinary product layer reduces the gates to a claim on their operands.
 A circuit can also use intermediate products
@@ -565,7 +565,7 @@ missing siblings or trailing bytes.
 <summary>Zero-knowledge masking</summary>
 
 The Pallas and fp64 sumcheck messages use additive masks. Committed bit pads
-mask bridge sums, row folds, and quotients. Committed multiplication triples
+mask bridge sums, column folds, and quotients. Committed multiplication triples
 check masked Pallas products. Checks from GKR, the binary sumchecks, and trace
 packing enter the shared packed opening with their mask corrections.
 
