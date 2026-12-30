@@ -2,7 +2,7 @@
 use alloc::vec::Vec;
 use proptest::prelude::*;
 
-use crate::hardware_wallet::{ONE_TIME_SUFFIX_BYTES, OneTimeKeyId};
+use crate::hardware_wallet::{ONE_TIME_SUFFIX_BYTES, OneTimeKeyId, testing::arb_one_time_key_id};
 
 /// The most zatoshis that can exist.
 const MAX_MONEY: u64 = 21_000_000 * 100_000_000;
@@ -38,7 +38,7 @@ pub(in super::super::super) fn arb_shape(
         any::<u64>(),
         vec(arb_value(), inputs),
         vec(arb_value(), outputs),
-        proptest::option::of(any::<[u8; ONE_TIME_SUFFIX_BYTES]>().prop_map(OneTimeKeyId)),
+        proptest::option::of(arb_one_time_key_id()),
     )
         .prop_map(|(seed, inputs, outputs, one_time)| Shape {
             seed,

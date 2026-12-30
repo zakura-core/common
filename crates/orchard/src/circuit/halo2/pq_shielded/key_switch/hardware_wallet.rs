@@ -418,6 +418,26 @@ pub const BONSAI_V2: BonsaiProfile = BonsaiProfile {
     context: CONTEXT,
 };
 
+/// Generators for property testing.
+#[cfg(any(test, feature = "test-dependencies"))]
+#[cfg_attr(docsrs, doc(cfg(feature = "test-dependencies")))]
+pub mod testing {
+    use proptest::prelude::*;
+
+    use super::{ONE_TIME_SUFFIX_BYTES, OneTimeKeyId};
+
+    prop_compose! {
+        /// Any bytes, since the circuits also take a purpose that [`OneTimePurpose`] lacks.
+        ///
+        /// [`OneTimePurpose`]: super::OneTimePurpose
+        pub fn arb_one_time_key_id()(
+            bytes in any::<[u8; ONE_TIME_SUFFIX_BYTES]>()
+        ) -> OneTimeKeyId {
+            OneTimeKeyId(bytes)
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use rand::{SeedableRng, rngs::StdRng};
