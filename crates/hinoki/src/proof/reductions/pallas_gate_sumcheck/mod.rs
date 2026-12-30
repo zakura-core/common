@@ -105,10 +105,12 @@ impl ProverTables {
     }
 
     fn fold(&mut self, at: Fp) {
+        // The workers fold a long table into a new one. A short table is
+        // not worth scheduling, and one worker has nobody to share with:
+        // those are folded where they are, without a new vector for each.
+        let shared = crate::multicore::current_num_threads() > 1;
         for table in self.gates.iter_mut().flatten() {
-            // Avoid scheduling and allocating a new vector for each small
-            // table in the last rounds. Large tables still shrink on each fold.
-            if table.len() >= 4096 {
+            if shared && table.len() >= 4096 {
                 *table = fold(core::mem::take(table), at);
             } else {
                 lookup_selection::fold_in_place(table, at);
@@ -622,18 +624,28 @@ mod tests {
 
     #[test]
     fn gate_tables_match_separate_folds() {
-        for len in [0, 1, 2, 3, 4095, 4096, 4097] {
-            let mut expected: Vec<_> = (1..=len).map(Fp::from).collect();
-            let mut tables = ProverTables {
-                gates: vec![vec![expected.clone()]],
-                selections: vec![],
-            };
-            for round in 0..14 {
-                let at = Fp::from(round + 3);
-                expected = fold(expected, at);
-                tables.fold(at);
-                assert_eq!(tables.gates[0][0], expected);
+        let check = || {
+            for len in [0, 1, 2, 3, 4095, 4096, 4097] {
+                let mut expected: Vec<_> = (1..=len).map(Fp::from).collect();
+                let mut tables = ProverTables {
+                    gates: vec![vec![expected.clone()]],
+                    selections: vec![],
+                };
+                for round in 0..14 {
+                    let at = Fp::from(round + 3);
+                    expected = fold(expected, at);
+                    tables.fold(at);
+                    assert_eq!(tables.gates[0][0], expected);
+                }
             }
-        }
+        };
+        check();
+        // One worker folds the long tables in place too.
+        #[cfg(feature = "multicore")]
+        maybe_rayon::ThreadPoolBuilder::new()
+            .num_threads(1)
+            .build()
+            .unwrap()
+            .install(check);
     }
 }
