@@ -2,14 +2,35 @@
 //!
 //! This follows sections 4.1 and 4.3 of draft-irtf-cfrg-kemeleon-02. The draft gives no byte
 //! order for the integers of section 4.1, so this takes the big-endian order of its section 5.1.
-//! It is test code that takes variable time, and not for use in a wallet.
-use alloc::{vec, vec::Vec};
+//! Both formats take variable time and are for interoperability experiments only.
+//! Delivery uses standard. Compact (section 5.1) requires a distinct payload length
+//! and a fresh encapsulation on rejection. Never infer the format from the bytes.
+//!
+//! Use fresh randomness for each encoding. Keep the randomness and its seed secret
+//! (Kemeleon draft 02 §6.2). The doctest uses a fixed seed only for reproducibility.
+//!
+//! ```
+//! use zcash_keys::hybrid::delivery::kemeleon::{
+//!     RAW_LEN, decode_compact, decode_standard, encode_compact, encode_standard,
+//! };
+//! # use rand::SeedableRng;
+//! # let mut rng = rand_chacha::ChaCha12Rng::seed_from_u64(42);
+//! # let ciphertext = [42; RAW_LEN];
+//! let standard = encode_standard(&ciphertext, &mut rng);
+//! assert_eq!(decode_standard(&standard), ciphertext);
+//! if let Some(compact) = encode_compact(&ciphertext, &mut rng) {
+//!     assert_eq!(decode_compact(&compact), ciphertext);
+//! } else {
+//!     // Discard this encapsulation and its shared secret before retrying.
+//! }
+//! ```
+use alloc::vec::Vec;
 use rand::{CryptoRng, RngExt};
 
 /// The length of an ML-KEM-1024 ciphertext.
-pub(super) const RAW_LEN: usize = 1568;
-/// The length of its encoding.
-pub(super) const ENCODED_LEN: usize = BLOCKS * BLOCK_LEN;
+pub const RAW_LEN: usize = 1568;
+/// The length of the standard encoding, before the delivery tag.
+pub const ENCODED_LEN: usize = BLOCKS * BLOCK_LEN;
 
 /// The ML-KEM modulus, and the number of coefficients of a polynomial.
 const Q: u32 = 3329;
@@ -62,82 +83,63 @@ fn unpack(d: u32, bytes: &[u8]) -> Vec<u32> {
         .collect()
 }
 
-fn pack(d: u32, coefficients: &[u32]) -> Vec<u8> {
-    let d = d as usize;
-    let mut bytes = vec![0; N * d / 8];
-    for (n, coefficient) in coefficients.iter().enumerate() {
-        for i in 0..d {
-            let at = n * d + i;
-            bytes[at / 8] |= ((coefficient >> i & 1) as u8) << (at % 8);
-        }
-    }
-    bytes
-}
+mod radix;
+pub use radix::{decode_compact, decode_standard};
 
-/// A random integer below 2^3072 whose remainder modulo `Q^N` has these digits in base `Q`.
-fn encode_block(residues: &[u32], rng: &mut impl CryptoRng) -> [u8; BLOCK_LEN] {
-    // 2^3072 / Q^N is less than 2^77. Trying again when the integer is too large leaves each
-    // possible multiple of Q^N equally likely.
-    loop {
-        let multiple = rng.random::<u128>() >> (128 - 77);
-        let mut block = [0; BLOCK_LEN];
-        block[BLOCK_LEN - 16..].copy_from_slice(&multiple.to_be_bytes());
-        let fits = residues.iter().rev().all(|residue| {
-            let mut carry = *residue;
-            for byte in block.iter_mut().rev() {
-                carry += u32::from(*byte) * Q;
-                *byte = carry as u8;
-                carry >>= 8;
-            }
-            carry == 0
-        });
-        if fits {
-            return block;
-        }
-    }
-}
+// Compact encodes the first four polynomials together and copies the last unchanged.
+const VECTOR_POLYS: usize = BLOCKS - 1;
+const RAW_VECTOR_LEN: usize = VECTOR_POLYS * N * DU as usize / 8;
+const COMPACT_VECTOR_LEN: usize = 1498;
+/// Length in bytes of a compact ciphertext, before any delivery tag.
+pub const COMPACT_LEN: usize = COMPACT_VECTOR_LEN + RAW_LEN - RAW_VECTOR_LEN;
 
-fn decode_block(block: &[u8]) -> Vec<u32> {
-    let mut block = block.to_vec();
-    (0..N)
-        .map(|_| {
-            block.iter_mut().fold(0, |remainder, byte| {
-                let dividend = remainder << 8 | u32::from(*byte);
-                *byte = (dividend / Q) as u8;
-                dividend % Q
-            })
-        })
+fn sample_polynomial(ct: &[u8; RAW_LEN], i: usize, rng: &mut impl CryptoRng) -> Vec<u32> {
+    let d = bits(i);
+    unpack(d, &ct[i * N * DU as usize / 8..])
+        .into_iter()
+        .map(|y| sample_preimage(d, y, rng))
         .collect()
 }
 
-pub(super) fn encode(ciphertext: &[u8; RAW_LEN], rng: &mut impl CryptoRng) -> Vec<u8> {
-    let mut rest = &ciphertext[..];
-    let mut encoded = Vec::with_capacity(ENCODED_LEN);
-    for d in (0..BLOCKS).map(bits) {
-        let (polynomial, others) = rest.split_at(N * d as usize / 8);
-        rest = others;
-        let residues: Vec<_> = unpack(d, polynomial)
-            .into_iter()
-            .map(|y| sample_preimage(d, y, rng))
-            .collect();
-        encoded.extend(encode_block(&residues, rng));
+/// Encode a ciphertext for standard delivery. The result always has [ENCODED_LEN] bytes.
+/// Each polynomial retries its random multiple independently until the block fits.
+pub fn encode_standard(ct: &[u8; RAW_LEN], rng: &mut impl CryptoRng) -> [u8; ENCODED_LEN] {
+    let mut result = [0; ENCODED_LEN];
+    for (i, block) in result.as_chunks_mut::<BLOCK_LEN>().0.iter_mut().enumerate() {
+        let residues = sample_polynomial(ct, i, rng);
+        loop {
+            // 2^3072 / Q^N is less than 2^77.
+            let multiple = rng.random::<u128>() >> (128 - 77);
+            if radix::encode(&residues, block, multiple).is_some() {
+                break;
+            }
+        }
     }
-    assert!(rest.is_empty());
-    encoded
+    result
 }
 
-/// Every string of this length decodes to a ciphertext, as random filler must.
-pub fn decode(encoded: &[u8; ENCODED_LEN]) -> [u8; RAW_LEN] {
-    let polynomials = encoded.chunks(BLOCK_LEN).enumerate();
-    let ciphertext: Vec<_> = polynomials
-        .flat_map(|(block, bytes)| {
-            let d = bits(block);
-            let residues = decode_block(bytes);
-            let compressed: Vec<_> = residues.into_iter().map(|x| compress(d, x)).collect();
-            pack(d, &compressed)
-        })
+/// Attempt one compact encoding without padding, returning [COMPACT_LEN] bytes on success.
+///
+/// On `None`, discard both the ciphertext and its shared secret. Encapsulate again
+/// with fresh randomness before retrying.
+pub fn encode_compact(ct: &[u8; RAW_LEN], rng: &mut impl CryptoRng) -> Option<[u8; COMPACT_LEN]> {
+    let residues: Vec<_> = (0..VECTOR_POLYS)
+        .flat_map(|i| sample_polynomial(ct, i, rng))
         .collect();
-    ciphertext.try_into().unwrap()
+    let mut b = [0; COMPACT_LEN];
+    radix::encode(&residues, &mut b[..COMPACT_VECTOR_LEN], 0)?;
+    // Keep 11,981 bits, then randomize the three unused bits.
+    if b[0] >= 32 {
+        return None;
+    }
+    b[0] |= rng.random::<u8>() & 224;
+    for y in unpack(DV, &ct[RAW_VECTOR_LEN..]) {
+        if y == 0 && rng.random_range(0..Q.div_ceil(1 << DV)) == 0 {
+            return None;
+        }
+    }
+    b[COMPACT_VECTOR_LEN..].copy_from_slice(&ct[RAW_VECTOR_LEN..]);
+    Some(b)
 }
 
 #[test]
@@ -159,11 +161,14 @@ fn kemeleon_round_trips() {
     let kem = mlkem1024::generate_key_pair([9; 64]);
     for _ in 0..16 {
         let (ciphertext, _) = mlkem1024::encapsulate(kem.public_key(), rng.random());
-        let [one, two] = [(); 2].map(|()| encode(ciphertext.as_slice(), &mut rng));
+        let [one, two] = [(); 2].map(|()| encode_standard(ciphertext.as_slice(), &mut rng));
         assert_ne!(one, two);
         for encoded in [one, two] {
-            let decoded = decode(&encoded.try_into().unwrap());
+            let decoded = decode_standard(&encoded);
             assert_eq!(&decoded, ciphertext.as_slice());
         }
     }
 }
+
+#[cfg(all(test, feature = "std"))]
+mod benchmark;

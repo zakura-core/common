@@ -43,6 +43,7 @@ zcash_protocol.workspace = true
 zip32 = { version = "0.2", default-features = false, optional = true }
 
 [dev-dependencies]
+num-bigint = "0.4.6"
 assert_matches = "1.5"
 group = "0.14"
 hex = { version = "0.4", features = ["alloc"], default-features = false }
