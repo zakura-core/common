@@ -169,6 +169,10 @@ impl HinokiKey {
     /// Pin the domain, compiled relation, witness grid, BEEP opening policy
     /// with its occupied message words and security constants, and the
     /// sumcheck proof-of-work threshold.
+    ///
+    /// The digest does not cover how witness masking places and selects its
+    /// pads. Two builds that differ only there share a digest and reject
+    /// each other's proofs.
     pub fn key_digest(&self) -> [u8; 32] {
         let mut h = crate::suite::domain("zcash/halo2-hinoki/key/v2");
         h.update(&(self.domain.len() as u64).to_le_bytes());

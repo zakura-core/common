@@ -100,6 +100,11 @@ impl Policy {
     /// The first tree's leaves carry no salt, so its multiproof also publishes
     /// unsalted hashes of rows that stay closed. The spare row keeps the
     /// disclosed values from accounting for every pad. See [`salted`].
+    ///
+    /// What the verifier can compute of the message after the first level's
+    /// folds has a smaller budget. The reserved pads reach those values only
+    /// through the folded words that hold the reserve. See
+    /// [`Self::folded_view_count`] and [`compact_mask::pads_after_folds`].
     pub(crate) fn new(
         packed_log: usize,
         inverse_rate_logs: [usize; 2],
@@ -150,6 +155,8 @@ impl Policy {
         let layout = policy.mask_layout();
         if data_words.div_ceil(layout.final_lanes) > layout.selectable_pads_per_lane()
             || policy.view_count() + policy.closed_row_reserve() > compact_mask::PAD_WORDS
+            || policy.folded_view_count()
+                > compact_mask::pads_after_folds(policy.levels[0].lanes_log)
         {
             return None;
         }
@@ -175,26 +182,47 @@ impl Policy {
         })
     }
 
-    fn view_count(&self) -> usize {
+    /// The disclosed values of each level. Those of the first are linear in
+    /// the committed message or in a partial fold of it. Those of the second
+    /// are linear in the message after every fold of the first level: the
+    /// second tree's binding samples and rows, its folds and the final
+    /// message.
+    fn views_by_level(&self) -> [usize; 2] {
         let mut log = self.packed_log;
-        let mut views = BINDING_SAMPLES;
+        let mut views = [BINDING_SAMPLES, 0];
         for (level, geometry) in self.levels.iter().enumerate() {
             let params = self.params(level, log);
             let security = self.security(&params, level);
             for _ in 0..geometry.lanes_log {
                 log -= 1;
-                views += 2 * security.fold_samples(log) + 2;
+                views[level] += 2 * security.fold_samples(log) + 2;
             }
             let final_level = level + 1 == self.levels.len();
-            views += security.queries * (params.lanes() - usize::from(final_level));
-            views += if final_level {
-                self.final_message_words()
+            views[level] += security.queries * (params.lanes() - usize::from(final_level));
+            if final_level {
+                views[level] += self.final_message_words();
             } else {
-                self.security(&self.params(level + 1, log), level + 1)
-                    .binding_samples(log)
-            };
+                // The next tree binds the folded message.
+                views[level + 1] += self
+                    .security(&self.params(level + 1, log), level + 1)
+                    .binding_samples(log);
+            }
         }
         views
+    }
+
+    fn view_count(&self) -> usize {
+        self.views_by_level().iter().sum()
+    }
+
+    /// The values the verifier can compute of the message after the first
+    /// level's folds. It reads the second level's values. It also folds each
+    /// row of the first tree, and interpolates each sample of the first
+    /// level's last fold at that fold's challenge.
+    fn folded_view_count(&self) -> usize {
+        let folds = self.levels[0].lanes_log;
+        let security = self.security(&self.initial_params(), 0);
+        self.views_by_level()[1] + security.queries + security.fold_samples(self.packed_log - folds)
     }
 
     pub(crate) fn accepts_proof_len(&self, len: usize) -> bool {
@@ -1943,11 +1971,11 @@ mod tests {
             );
         }
         for (min_log, words, views, min, max) in [
-            (16, 60_599, 1367, 23_824, 47_984),
-            (17, 98_975, 1472, 25_568, 50_592),
+            (16, 60_599, [648, 719], 23_824, 47_984),
+            (17, 98_975, [618, 854], 25_568, 50_592),
         ] {
             let policy = payment(min_log, words);
-            assert_eq!(policy.view_count(), views);
+            assert_eq!(policy.views_by_level(), views);
             assert!(policy.accepts_proof_len(min));
             assert!(policy.accepts_proof_len(max));
             assert!(!policy.accepts_proof_len(min - size_of::<Hash>()));
@@ -1976,57 +2004,185 @@ mod tests {
         );
     }
 
+    /// What the verifier can compute of the message after each number of
+    /// folds from one on, beside the pads that reach that message. It holds
+    /// every value read from then on, each row of an earlier tree folded that
+    /// far, and one interpolation per sample of the fold just made. The count
+    /// keeps dependent values, up to the folded message's occupied length.
+    fn folded_views(policy: &Policy) -> Vec<(usize, usize)> {
+        let end = policy.mask_layout().message_end();
+        let folds: usize = policy.levels.iter().map(|level| level.lanes_log).sum();
+        let mut read = vec![0; folds + 1];
+        let mut samples = vec![0; folds];
+        let mut trees = Vec::new();
+        let (mut log, mut depth) = (policy.packed_log, 0);
+        read[0] = BINDING_SAMPLES;
+        for (level, geometry) in policy.levels.iter().enumerate() {
+            let params = policy.params(level, log);
+            let security = policy.security(&params, level);
+            let final_level = level + 1 == policy.levels.len();
+            read[depth] += security.queries * (params.lanes() - usize::from(final_level));
+            trees.push((depth, geometry.lanes_log, security.queries));
+            for _ in 0..geometry.lanes_log {
+                log -= 1;
+                samples[depth] = security.fold_samples(log);
+                read[depth] += 2 * samples[depth] + 2;
+                depth += 1;
+            }
+            read[depth] += if final_level {
+                policy.final_message_words()
+            } else {
+                let next = policy.security(&policy.params(level + 1, log), level + 1);
+                next.binding_samples(log)
+            };
+        }
+        assert_eq!(read.iter().sum::<usize>(), policy.view_count());
+        (1..=folds)
+            .map(|fold| {
+                let later: usize = read[fold..].iter().sum();
+                let rows: usize = trees
+                    .iter()
+                    .filter(|&&(start, lanes_log, _)| start < fold && fold <= start + lanes_log)
+                    .map(|&(start, lanes_log, queries)| queries << (start + lanes_log - fold))
+                    .sum();
+                let known = (later + rows + samples[fold - 1]).min(end >> fold);
+                (known, compact_mask::pads_after_folds(fold))
+            })
+            .collect()
+    }
+
     #[test]
-    fn mask_budget_excludes_the_private_reserve_from_each_lane() {
-        let limit = 1778 * 128;
-        let narrow = |words| Policy::new(18, [7, 8], 24, 3, words, Some([14, 10]));
-        let wide = |words| Policy::new(18, [7, 8], 24, 4, words, Some([14, 10]));
-        assert_eq!(
-            narrow(limit)
-                .unwrap()
-                .mask_layout()
-                .selectable_pads_per_lane(),
-            1778
-        );
-        assert!(narrow(limit + 1).is_none());
+    fn mask_budget_bounds_the_values_of_the_folded_message() {
+        // The reserve reaches the message after the first level's folds
+        // through the 80 folded words that hold it. The other 1,792 pads
+        // reach it through the data words that borrow them.
+        let budget = compact_mask::pads_after_folds(FIRST_FOLD_LOG);
+        assert_eq!(budget, 1792 + 80);
+
+        // Each final-fold block adds a word to the final message. On a domain
+        // of 2^18 words the Recovery profile fills the budget at 1,576
+        // blocks: 1,831 values of the second level, the folds of 35
+        // first-tree rows and the interpolations of 6 samples.
+        let narrow = |words| Policy::new(18, [6, 8], 18, 3, words, Some([14, 10]));
+        let full = narrow(1576 * 128).unwrap();
+        assert_eq!(full.views_by_level(), [618, 1831]);
+        assert_eq!(full.query_counts()[0], 35);
+        assert_eq!(full.folded_view_count(), budget);
+        assert_eq!(folded_views(&full)[FIRST_FOLD_LOG - 1], (budget, budget));
+        assert!(narrow(1576 * 128 + 1).is_none());
+        // A lane has pads for 1,778 blocks. The budget stops short of them.
+        assert_eq!(full.mask_layout().selectable_pads_per_lane(), 1778);
+        assert!(narrow(1778 * 128).is_none());
+
+        // Blocks of 256 words fill the domain within both limits.
+        let wide = |words| Policy::new(18, [6, 8], 18, 4, words, Some([14, 10]));
         let wide = wide((1 << 18) - compact_mask::PAD_WORDS).unwrap();
         assert_eq!(wide.mask_layout().selectable_pads_per_lane(), 1785);
+        assert_eq!(wide.folded_view_count(), 1542);
+    }
+
+    #[test]
+    fn folded_message_budget_covers_every_fold() {
+        // `Policy::new` bounds what the verifier computes of the message
+        // after the first level's folds. The same count after any other fold
+        // then fits the pads that reach that folded message. With 66
+        // first-tree rows the fold before ties with it.
+        for second_fold_log in 3..=MAX_SECOND_FOLD_LOG {
+            let lanes = 1 << (FIRST_FOLD_LOG + second_fold_log);
+            let most = ((1 << 18) - compact_mask::PAD_WORDS) / lanes;
+            for (rates, work, slack) in [
+                ([4, 5], 0, None),
+                ([4, 7], 13, Some([12, 10])),
+                ([6, 8], 18, Some([14, 10])),
+                ([7, 8], 24, Some([14, 14])),
+            ] {
+                let mut accepted = 0;
+                for blocks in 1..=most {
+                    let words = blocks * lanes;
+                    let Some(policy) = Policy::new(18, rates, work, second_fold_log, words, slack)
+                    else {
+                        continue;
+                    };
+                    accepted += 1;
+                    for (fold, (known, pads)) in folded_views(&policy).into_iter().enumerate() {
+                        assert!(known <= pads, "{blocks} blocks, {} folds", fold + 1);
+                    }
+                }
+                assert_ne!(accepted, 0);
+            }
+        }
     }
 
     #[test]
     fn mask_budget_bounds_the_disclosed_values() {
         // Each final-fold block adds a word to the final message. The first
-        // schedule leaves one row of pads to spare. The second would disclose
-        // one value more than the mask has pads.
+        // schedule fills the pads that reach the folded message. The second
+        // would let the verifier compute one value more of it than those pads.
         let schedule = |data_words| Policy::new(18, [4, 5], 0, 3, data_words, None);
-        let spare = compact_mask::PAD_WORDS - schedule(193_152).unwrap().view_count();
-        assert_eq!(spare, 1 << FIRST_FOLD_LOG);
-        assert!(schedule(195_201).is_none());
+        let accepted = schedule(174_976).unwrap();
+        assert_eq!(
+            accepted.folded_view_count(),
+            compact_mask::pads_after_folds(FIRST_FOLD_LOG)
+        );
+        assert!(schedule(174_977).is_none());
     }
 
     #[test]
     fn mask_budget_holds_a_row_in_reserve() {
-        let headroom = |policy: Policy| compact_mask::PAD_WORDS - policy.view_count();
-        let schedule = |data_words| Policy::new(18, [4, 5], 0, 3, data_words, None);
-        let accepted = schedule(193_152).unwrap();
-        assert_eq!(accepted.closed_row_reserve(), 16);
-        assert_eq!(headroom(accepted), 16);
-        // One more final-fold block leaves fewer pads than a row has words.
-        let disclosing = Policy {
-            data_words: 193_280,
-            ..accepted
+        // The pads that every disclosed value leaves, and those that the
+        // values of the folded message leave of the pads reaching it.
+        let headroom = |policy: Policy| {
+            (
+                compact_mask::PAD_WORDS - policy.view_count(),
+                compact_mask::pads_after_folds(FIRST_FOLD_LOG) - policy.folded_view_count(),
+            )
         };
-        assert_eq!(headroom(disclosing), 15);
-        assert!(schedule(193_280).is_none());
+        // This schedule opens 66 rows of the first tree. With the folded
+        // message's budget full, its total still spares more than a row.
+        let schedule = |data_words| Policy::new(18, [4, 5], 0, 3, data_words, None);
+        let accepted = schedule(174_976).unwrap();
+        assert_eq!(accepted.query_counts()[0], 66);
+        assert_eq!(accepted.closed_row_reserve(), 16);
+        assert_eq!(headroom(accepted), (158, 0));
 
         // The Recovery profile is tightest on a full domain of 2^17 words.
         // The key switch's Orchard key occupies 125,201 of them, and no other
         // key discloses more.
         let recovery = |data_words| Policy::new(17, [6, 8], 18, 3, data_words, Some([14, 10]));
-        assert_eq!(headroom(recovery(128_000).unwrap()), 1146);
-        assert_eq!(headroom(recovery(125_201).unwrap()), 1183);
+        assert_eq!(headroom(recovery(128_000).unwrap()), (1146, 568));
+        assert_eq!(headroom(recovery(125_201).unwrap()), (1183, 590));
         let authorization = Policy::new(13, [4, 7], 13, 3, 3_700, Some([12, 10])).unwrap();
-        assert_eq!(headroom(authorization), 1843);
+        assert_eq!(headroom(authorization), (1843, 1498));
+    }
+
+    #[test]
+    fn reserve_covers_the_first_level_points_of_the_pinned_profiles() {
+        // A lane of the first tree holds 80 reserved pads. They cover the
+        // lane's first-level values while the opening reads at most 80 points
+        // of the lane: its queried rows, the binding samples and the samples
+        // of the first level's folds.
+        let lane = compact_mask::RESERVED_PAD_WORDS >> FIRST_FOLD_LOG;
+        assert_eq!(lane, 80);
+        let points = |policy: Policy| {
+            let security = policy.security(&policy.initial_params(), 0);
+            let samples: usize = (policy.packed_log - FIRST_FOLD_LOG..policy.packed_log)
+                .map(|log| security.fold_samples(log))
+                .sum();
+            security.queries + BINDING_SAMPLES + samples
+        };
+        let recovery = |words| Policy::new(17, [6, 8], 18, 3, words, Some([14, 10])).unwrap();
+        let payment = |log, words| Policy::new(log, [6, 8], 18, 4, words, Some([14, 10])).unwrap();
+        let authorization = Policy::new(13, [4, 7], 13, 3, 3_700, Some([12, 10])).unwrap();
+        for (policy, expected) in [
+            (authorization, 76),
+            (recovery(128_000), 64),
+            (recovery(125_201), 63),
+            (payment(16, 60_599), 62),
+            (payment(17, 98_975), 61),
+        ] {
+            assert_eq!(points(policy), expected);
+            assert!(expected <= lane);
+        }
     }
 
     #[test]

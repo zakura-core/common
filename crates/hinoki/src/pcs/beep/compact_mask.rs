@@ -12,6 +12,11 @@
 //! pad, so the words below the first data word in its block are masked too.
 //! The first 1,280 pads occupy independent coordinates and are never lent to
 //! data words.
+//!
+//! A reserved pad masks only the word that holds it. A linear function of
+//! the folded message reaches the reserve only through the folded words that
+//! hold it. It reaches every other pad through the data words that borrow it.
+//! [`pads_after_folds`] counts the pads such a value can rest on.
 
 use super::{F, Seed, random_fields};
 use alloc::{vec, vec::Vec};
@@ -19,7 +24,14 @@ use alloc::{vec, vec::Vec};
 use std::io::{BufReader, Read};
 
 pub(super) const PAD_WORDS: usize = 3072;
-const RESERVED_PAD_WORDS: usize = 1280;
+/// The pads at the front of the message that no data word borrows. Each of
+/// the first tree's 16 lanes holds 80 of them as coefficients of its own, so
+/// they cover a lane's first-level values while a profile reads at most 80
+/// points of the lane.
+pub(super) const RESERVED_PAD_WORDS: usize = 1280;
+/// Labels the stream that selects pads and scales. The transcript frame and
+/// the key digest do not name the selection rule, so this label alone keeps
+/// proofs made under different rules apart. Change it with the rule.
 const STREAM_DOMAIN: &str = "Halo2 BEEP compact mixer v2";
 
 // The pads fill whole final-fold blocks at the widest second fold. A pad's
@@ -110,11 +122,20 @@ pub(super) struct Layout {
     pub(super) final_lanes: usize,
 }
 
+/// The pads that can hide a linear function of the message after `folds`
+/// folds. The reserve reaches such a value only through the folded words
+/// that hold it. Every other pad reaches it through the data words that
+/// borrow it.
+pub(super) const fn pads_after_folds(folds: usize) -> usize {
+    (PAD_WORDS - RESERVED_PAD_WORDS) + (RESERVED_PAD_WORDS >> folds)
+}
+
 impl Layout {
     /// Eligible pads in one lane after excluding the reserve and its own pads.
+    /// The count is rounded down, so no lane has fewer.
     pub(super) fn selectable_pads_per_lane(&self) -> usize {
         let candidates = PAD_WORDS - RESERVED_PAD_WORDS;
-        candidates - candidates / self.final_lanes
+        candidates - candidates.div_ceil(self.final_lanes)
     }
 
     /// The mask anchors and occupied final-fold blocks form the message prefix.
@@ -274,6 +295,25 @@ impl Layout {
 mod tests {
     use super::*;
     use crate::binary_field::dot;
+
+    #[test]
+    fn a_lane_refuses_more_words_than_it_has_eligible_pads() {
+        for (final_lanes, eligible) in [(128, 1778), (256, 1785)] {
+            let visits = |blocks: usize| {
+                let layout = Layout {
+                    active: blocks * final_lanes,
+                    words: 1 << 19,
+                    final_lanes,
+                };
+                assert_eq!(layout.selectable_pads_per_lane(), eligible);
+                let mut count = 0;
+                layout.visit(&[9; 32], |_, _, _| count += 1).map(|()| count)
+            };
+            // The last word of a full lane takes the one pad left.
+            assert_eq!(visits(eligible), Some(eligible * final_lanes));
+            assert_eq!(visits(eligible + 1), None);
+        }
+    }
 
     #[test]
     fn buffered_masking_matches_the_unbuffered_stream() {

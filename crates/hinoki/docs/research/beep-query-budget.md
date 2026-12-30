@@ -148,6 +148,12 @@ model gives 524,288 expected query nonce trials per proof in either
 schedule. Inside a band, the joint budget removes a first-level row from
 the prover's opening and the verifier's authentication work.
 
+Of those disclosed values, 719 and 854 are read after the first fold. With
+one fold per first-level row and one interpolation per DEEP point of the
+first level's last fold, the verifier computes 761 and 895 values of the
+folded message. They fit the 1,872 pads that reach it, as the mask's second
+budget requires.
+
 A change to the circuit moves a query count when it carries the occupied
 words across a step. The Orchard test of the pinned payment keys also
 pins both query counts of each payment, so such a change fails there.

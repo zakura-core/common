@@ -593,13 +593,31 @@ with unkeyed BLAKE2Xs. Use one continuous stream across all lanes.
    this scale to the word. The verifier adds the matching scaled weight
    at the pad's position to preserve the inner product.
 
-Pads can recur across lanes. Key generation allows up to 1,778 eligible
-pads per lane at $L=128$ and 1,785 at $L=256$. It also requires the disclosure
-count plus 16 to fit within 3,072 words.
-The 16-word allowance is for one closed row of the unsalted first tree.
-The count includes binding and DEEP evaluations, fold coefficients, the
-transmitted row values and the final prefix. A joint hiding argument also
-has to account for closed rows whose hashes appear in the multiproofs.
+Pads can recur across lanes. A lane holds at most as many words as it has
+eligible pads, 1,778 at $L=128$ and 1,785 at $L=256$. Key generation also
+bounds two disclosure counts.
+
+- Every disclosed value plus 16 must fit within the 3,072 pads. The 16-word
+  allowance is for one closed row of the unsalted first tree.
+- What the verifier can compute of the message after the first 16× fold must
+  fit within 1,872 pads. A reserved pad masks only its own word, so these
+  values reach the reserve only through the 80 folded words that hold it.
+  They reach the other 1,792 pads through the data words that borrow them.
+
+The first count includes binding and DEEP evaluations, fold coefficients,
+the transmitted row values and the final prefix. The second takes every
+value read after the first 16× fold. It adds one value per first-tree row,
+the fold of that row, and one per DEEP point of the first level's last fold,
+the interpolation of its two evaluations at the fold challenge. With
+128-word blocks it refuses a layout before a lane runs out of pads.
+
+Each first-tree lane holds 80 reserved pads. They cover the lane's
+first-level values while the opening reads at most 80 points of it. The
+pinned profiles read at most 76, counting queried rows, binding evaluations
+and first-level DEEP points.
+
+These counts are necessary conditions. A joint hiding argument also has to
+account for closed rows whose hashes appear in the multiproofs.
 
 ### Error budget
 
