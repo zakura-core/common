@@ -331,6 +331,23 @@ impl UnifiedAddress {
         self.hybrid.as_deref()
     }
 
+    /// Distinguish a missing receiver from a preserved but unsupported scheme.
+    #[cfg(feature = "hybrid-kem")]
+    pub fn hybrid_receiver(&self) -> crate::hybrid::HybridReceiver<'_> {
+        use crate::hybrid::HybridReceiver;
+        match self.pq_hybrid_ironwood() {
+            Some(receiver) => HybridReceiver::Supported(receiver),
+            None if self
+                .unknown
+                .iter()
+                .any(|(tc, _)| *tc == unified::hybrid::TYPECODE) =>
+            {
+                HybridReceiver::Unsupported
+            }
+            None => HybridReceiver::Absent,
+        }
+    }
+
     fn has_pq_hybrid_ironwood(&self) -> bool {
         #[cfg(feature = "hybrid-kem")]
         {

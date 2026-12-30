@@ -1,4 +1,7 @@
 //! Experimental hybrid Ironwood receiver and account key derivation.
+#[cfg(feature = "hybrid-delivery")]
+pub mod delivery;
+
 use crate::keys::UnifiedIncomingViewingKey;
 use blake2b_simd::Params;
 use core::fmt;
@@ -6,6 +9,7 @@ use libcrux_ml_kem::mlkem1024::{self, MlKem1024KeyPair};
 use orchard::keys::{FullViewingKey, IncomingViewingKey, PreparedIncomingViewingKey, Scope};
 use secrecy::{ExposeSecret, Secret};
 use zcash_address::unified::hybrid::{self, RECEIVER_LEN as ADDRESS_LEN};
+use zcash_protocol::consensus::NetworkType;
 const EK_LEN: usize = ADDRESS_LEN - hybrid::DATA_OFFSET;
 
 fn blake2b<const L: usize>(personal: &[u8; 16], parts: &[&[u8]]) -> [u8; L] {
@@ -33,7 +37,28 @@ impl fmt::Debug for PQHybridIronwood {
     }
 }
 
+/// How a Unified Address can be used for hybrid delivery.
+#[derive(Debug, PartialEq, Eq)]
+pub enum HybridReceiver<'a> {
+    /// The validated inline receiver.
+    Supported(&'a PQHybridIronwood),
+    /// A preserved receiver whose scheme this wallet cannot pay.
+    Unsupported,
+    /// No hybrid receiver is present.
+    Absent,
+}
+
 impl PQHybridIronwood {
+    /// Encode this receiver as a shielded-only Revision 2 Unified Address.
+    pub fn encode(&self, network: NetworkType) -> alloc::string::String {
+        hybrid::encode(network, &self.to_bytes()).expect("validated inline receiver")
+    }
+
+    /// Parse a payable receiver on the expected network.
+    pub fn parse(network: NetworkType, text: &str) -> Option<Self> {
+        Self::from_bytes(hybrid::decode(network, text)?.inline_bytes()?)
+    }
+
     /// The ML-KEM-1024 public key for delivery.
     pub fn encapsulation_key(&self) -> &[u8; EK_LEN] {
         &self.ek
@@ -140,6 +165,11 @@ impl HybridViewingKey {
     /// The account's viewing key for ordinary payments after a key switch, which this extends.
     pub fn payment_viewing_key(&self) -> &FullViewingKey {
         &self.payment
+    }
+
+    /// Prepare a scoped key for note discovery.
+    pub fn prepare(&self, scope: Scope) -> PreparedIncomingViewingKey {
+        PreparedIncomingViewingKey::new(&self.payment.to_ivk(scope))
     }
 
     /// Delegate only the external branch. The parent and change keys stay private.
@@ -285,6 +315,13 @@ mod tests {
         assert_eq!(UnifiedAddress::decode(&MAIN_NETWORK, &text).unwrap(), ua);
         assert!(ua.orchard().is_none());
         assert_eq!(ua.pq_hybrid_ironwood(), Some(&r));
+        assert_eq!(ua.hybrid_receiver(), HybridReceiver::Supported(&r));
+        assert_eq!(r.encode(NetworkType::Main), text);
+        assert_eq!(
+            PQHybridIronwood::parse(NetworkType::Main, &text).as_ref(),
+            Some(&r)
+        );
+        assert!(PQHybridIronwood::parse(NetworkType::Test, &text).is_none());
         assert_eq!(ua.receiver_types(), [Typecode::PQ_HYBRID_IRONWOOD]);
         assert!(ua.encode_revision(&MAIN_NETWORK, Revision::R0).is_err());
         assert!(ua.prune_retaining(&[Typecode::ORCHARD]).unwrap().is_none());
@@ -304,6 +341,8 @@ mod tests {
             assert_eq!(parsed.encode(&MAIN_NETWORK), text);
             assert_eq!(parsed.unknown(), &[(hybrid::TYPECODE, raw.to_vec())]);
             assert!(parsed.pq_hybrid_ironwood().is_none());
+            assert_eq!(parsed.hybrid_receiver(), HybridReceiver::Unsupported);
+            assert!(PQHybridIronwood::parse(NetworkType::Main, &text).is_none());
             assert!(parsed.orchard().is_none());
             assert!(parsed.as_understood_receivers().is_empty());
             assert_eq!(
