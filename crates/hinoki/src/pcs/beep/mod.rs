@@ -18,8 +18,6 @@ use crate::{
     transcript::Blake2sTranscript,
 };
 
-mod compact_mask;
-#[cfg(test)]
 mod fixed_mask;
 
 const FIELD_BITS: usize = 128;
@@ -34,16 +32,16 @@ const MAX_SECOND_FOLD_LOG: usize = 4;
 const COMPACT_MASK_FLAGS: u8 = 0b1110_0000;
 const BINDING_SAMPLES: usize = 2;
 const BINDING_BYTES: usize = BINDING_SAMPLES * size_of::<F>();
-const OPENING_DOMAIN: &str = "Halo2 BEEP opening v1";
+// Version 2 of these two domains is the opening with the fixed pad
+// placement. Version 1 also absorbed the seed that selected each word's pad.
+const BINDING_DOMAIN: &str = "Halo2 BEEP witness binding v2";
+const OPENING_DOMAIN: &str = "Halo2 BEEP opening v2";
 pub(crate) struct Binding {
-    /// Public seed for the pad indices and multipliers used to mask the witness.
-    pub(crate) masking_seed: Seed,
     pub(crate) values: [u8; BINDING_BYTES],
 }
 
 impl Binding {
     pub(crate) fn absorb(&self, transcript: &mut Blake2sTranscript) {
-        transcript.absorb_slice(&self.masking_seed);
         transcript.absorb_slice(&self.values);
     }
 }
@@ -96,8 +94,9 @@ fn ceil_log2(x: usize) -> usize {
 }
 
 impl Policy {
-    /// Build the compact masking policy and check that its mask budget
-    /// covers the number of disclosed linear functions with a row to spare.
+    /// Build the compact masking policy. Check that every copied pad has a
+    /// home, and that the pads cover the number of disclosed linear
+    /// functions with a row to spare.
     ///
     /// The first tree's leaves carry no salt, so its multiproof also publishes
     /// unsalted hashes of rows that stay closed. The spare row keeps the
@@ -110,8 +109,7 @@ impl Policy {
         data_words: usize,
         slack_logs: Option<[u8; 2]>,
     ) -> Option<Self> {
-        let packed_log =
-            packed_log.max(ceil_log2(data_words.checked_add(compact_mask::PAD_WORDS)?));
+        let packed_log = packed_log.max(ceil_log2(data_words.checked_add(fixed_mask::PAD_WORDS)?));
         let [first, second] = inverse_rate_logs;
         if !(10..=18).contains(&packed_log)
             || !(4..=7).contains(&first)
@@ -149,12 +147,10 @@ impl Policy {
         {
             return None;
         }
+        // Every copied pad needs a home, and the placement leaves the homes
+        // without copies at zero, so the budget counts the pads it places.
         let layout = policy.mask_layout();
-        let hidden_pads_per_lane =
-            compact_mask::PAD_WORDS - compact_mask::PAD_WORDS.div_ceil(layout.final_lanes);
-        if data_words.div_ceil(layout.final_lanes) > hidden_pads_per_lane
-            || policy.view_count() + policy.closed_row_reserve() > compact_mask::PAD_WORDS
-        {
+        if !layout.fits() || policy.view_count() + policy.closed_row_reserve() > layout.pads() {
             return None;
         }
         Some(policy)
@@ -237,8 +233,8 @@ impl Policy {
         (min..=max).contains(&(hashes / size_of::<Hash>()))
     }
 
-    fn mask_layout(&self) -> compact_mask::Layout {
-        compact_mask::Layout {
+    fn mask_layout(&self) -> fixed_mask::Layout {
+        fixed_mask::Layout {
             words: 1 << self.packed_log,
             active: self.data_words,
             final_lanes: 1 << (self.packed_log - self.final_log()),
@@ -270,9 +266,8 @@ impl Policy {
                 .sum::<usize>()
     }
 
-    pub(super) fn prepare_message(&self, words: &[F]) -> Option<(Vec<F>, Seed)> {
-        let masking_seed = random_seed()?;
-        Some((self.mask_layout().mask(words, &masking_seed)?, masking_seed))
+    pub(super) fn prepare_message(&self, words: &[F]) -> Option<Vec<F>> {
+        self.mask_layout().mask(words)
     }
 
     pub(crate) fn frame(&self) -> [u8; 6] {
@@ -306,21 +301,21 @@ impl Policy {
         digest.update(&self.slack_logs.unwrap_or([JOHNSON_SLACK_LOG as u8; 2]));
     }
 
-    fn bind_policy(&self, challenger: &mut Blake2sTranscript, root: Hash, seed: &Seed) {
+    /// The frame and the occupied words fix the pad placement.
+    fn bind_policy(&self, challenger: &mut Blake2sTranscript, root: Hash) {
         challenger.absorb_slice(&root);
         challenger.absorb_slice(&self.frame());
         challenger.absorb_slice(&(self.data_words as u64).to_le_bytes());
-        challenger.absorb_slice(seed);
     }
 
-    fn binding_points(&self, root: Hash, seed: &Seed) -> Vec<F> {
-        let mut challenger = Blake2sTranscript::with_domain("Halo2 BEEP witness binding v1");
-        self.bind_policy(&mut challenger, root, seed);
+    fn binding_points(&self, root: Hash) -> Vec<F> {
+        let mut challenger = Blake2sTranscript::with_domain(BINDING_DOMAIN);
+        self.bind_policy(&mut challenger, root);
         challenger.fields(BINDING_SAMPLES)
     }
 
-    fn binding_weights(&self, root: Hash, basis: &NovelBasis, seed: &Seed) -> Vec<Vec<F>> {
-        self.binding_points(root, seed)
+    fn binding_weights(&self, root: Hash, basis: &NovelBasis) -> Vec<Vec<F>> {
+        self.binding_points(root)
             .into_iter()
             .map(|z| {
                 interleaved_evaluation_weights(basis, self.packed_log, self.levels[0].lanes_log, z)
@@ -330,12 +325,12 @@ impl Policy {
 
     /// Openings must authenticate these samples. Absorb them before the
     /// first circuit challenge so that the circuit uses one list candidate.
-    pub(super) fn bind(&self, root: Hash, message: &[F], masking_seed: Seed) -> Binding {
+    pub(super) fn bind(&self, root: Hash, message: &[F]) -> Binding {
         if crate::binary_field::opt_f_enabled() {
             let basis = NovelBasis::new(self.packed_log);
             let lanes_log = self.levels[0].lanes_log;
             let lanes = 1 << lanes_log;
-            let points = self.binding_points(root, &masking_seed);
+            let points = self.binding_points(root);
             let evaluate = |&z: &F| {
                 let mut lane_sums = vec![F::ZERO; lanes];
                 let (outer, powers) =
@@ -351,20 +346,14 @@ impl Policy {
             };
             let mut values = [0; BINDING_BYTES];
             values.as_chunks_mut().0.copy_from_slice(&samples);
-            return Binding {
-                masking_seed,
-                values,
-            };
+            return Binding { values };
         }
-        let weights = self.binding_weights(root, &NovelBasis::new(self.packed_log), &masking_seed);
+        let weights = self.binding_weights(root, &NovelBasis::new(self.packed_log));
         let mut values = [0; BINDING_BYTES];
         for (dst, row) in values.as_chunks_mut().0.iter_mut().zip(weights) {
             *dst = dot(message, &row).to_bytes();
         }
-        Binding {
-            masking_seed,
-            values,
-        }
+        Binding { values }
     }
 
     fn params(&self, level: usize, log: usize) -> Code {
@@ -1052,13 +1041,11 @@ fn prove_or_verify(
     let mut log = policy.packed_log;
     let mut params = policy.params(0, log);
     let initial = policy.security(&params, 0);
-    policy.bind_policy(&mut transcript.challenger, root, &binding.masking_seed);
+    policy.bind_policy(&mut transcript.challenger, root);
     transcript.challenger.absorb_slice(&binding.values);
     transcript.challenger.absorb_slice(&context);
     weights.absorb(&mut transcript.challenger);
-    let weights = policy
-        .mask_layout()
-        .extend_weights(&weights.into_dense(), &binding.masking_seed)?;
+    let weights = policy.mask_layout().extend_weights(&weights.into_dense())?;
     if weights.len() != 1 << policy.packed_log {
         return None;
     }
@@ -1075,7 +1062,7 @@ fn prove_or_verify(
         let reference = dense_reference().then(|| weights.clone());
         (reference, Some(DeferredWeights::new(weights)))
     };
-    let pins = policy.binding_points(root, &binding.masking_seed);
+    let pins = policy.binding_points(root);
     let (encoded_pins, _) = binding.values.as_chunks();
     let pin_claims: Vec<_> = encoded_pins.iter().copied().map(F::from_bytes).collect();
     transcript.work(initial.batch_work, Work::Batch)?;
@@ -1691,13 +1678,13 @@ mod tests {
         fn new(policy: Policy, stream: &mut Stream) -> Self {
             let words: Vec<_> = (0..policy.data_words).map(|_| stream.random()).collect();
             let weights = PackedWeights::for_test(policy.data_words, || stream.random());
-            let (message, masking_seed) = policy.prepare_message(&words).unwrap();
+            let message = policy.prepare_message(&words).unwrap();
             let oracle = policy.initial_params().commit(&message, None);
             let root = oracle.root();
-            let binding = policy.bind(root, &message, masking_seed);
+            let binding = policy.bind(root, &message);
             let extended = policy
                 .mask_layout()
-                .extend_weights(&weights.clone().into_dense(), &masking_seed)
+                .extend_weights(&weights.clone().into_dense())
                 .unwrap();
             let target = dot(&extended, &message);
             let mut opening = Self {
@@ -1807,7 +1794,6 @@ mod tests {
     fn verify_rejects_malformed_claims_and_proofs_without_panicking() {
         let policy = Policy::new(16, [6, 7], 18, 4, 33_427, None).unwrap();
         let binding = Binding {
-            masking_seed: [1; 32],
             values: [2; BINDING_BYTES],
         };
         let claim = |words| PackedClaim {
@@ -1982,38 +1968,46 @@ mod tests {
 
     #[test]
     fn mask_budget_bounds_the_disclosed_values() {
-        // Each final-fold block adds a word to the final message. The first
-        // schedule leaves one row of pads to spare. The second would disclose
-        // one value more than the mask has pads.
-        let schedule = |data_words| Policy::new(18, [4, 5], 0, 3, data_words, None);
-        let spare = compact_mask::PAD_WORDS - schedule(193_152).unwrap().view_count();
-        assert_eq!(spare, 1 << FIRST_FOLD_LOG);
-        assert!(schedule(195_201).is_none());
+        // Before block 88 each final-fold block of an 8-lane second fold adds
+        // eight pads and one word of the final message. The first schedule
+        // leaves more than a row of pads to spare. One block fewer leaves
+        // less than a row.
+        let headroom = |policy: Policy| policy.mask_layout().pads() - policy.view_count();
+        let schedule = |data_words| Policy::new(13, [4, 5], 0, 3, data_words, None);
+        let accepted = schedule(3_072).unwrap();
+        assert_eq!(accepted.closed_row_reserve(), 16);
+        assert_eq!(headroom(accepted), 21);
+        let disclosing = Policy {
+            data_words: 2_944,
+            ..accepted
+        };
+        assert_eq!(headroom(disclosing), 14);
+        assert!(schedule(2_944).is_none());
+
+        // The pinned keys are far from the bound. The Recovery profile is
+        // tightest on a full domain of 2^17 words. The key switch's Orchard
+        // key occupies 125,201 of them, and no other key discloses more.
+        let recovery = |data_words| Policy::new(17, [6, 8], 18, 3, data_words, Some([14, 10]));
+        assert_eq!(headroom(recovery(128_000).unwrap()), 914);
+        assert_eq!(headroom(recovery(125_201).unwrap()), 930);
+        let authorization = Policy::new(13, [4, 7], 13, 3, 3_700, Some([12, 10])).unwrap();
+        assert_eq!(headroom(authorization), 395);
+        let payment = |log, words| Policy::new(log, [6, 8], 18, 4, words, Some([14, 10])).unwrap();
+        assert_eq!(headroom(payment(16, 61_776)), 1402);
+        assert_eq!(headroom(payment(17, 100_352)), 1431);
     }
 
     #[test]
-    fn mask_budget_holds_a_row_in_reserve() {
-        let headroom = |policy: Policy| compact_mask::PAD_WORDS - policy.view_count();
-        let schedule = |data_words| Policy::new(18, [4, 5], 0, 3, data_words, None);
-        let accepted = schedule(193_152).unwrap();
-        assert_eq!(accepted.closed_row_reserve(), 16);
-        assert_eq!(headroom(accepted), 16);
-        // One more final-fold block leaves fewer pads than a row has words.
-        let disclosing = Policy {
-            data_words: 193_280,
-            ..accepted
-        };
-        assert_eq!(headroom(disclosing), 15);
-        assert!(schedule(193_280).is_none());
-
-        // The Recovery profile is tightest on a full domain of 2^17 words.
-        // The key switch's Orchard key occupies 125,201 of them, and no other
-        // key discloses more.
-        let recovery = |data_words| Policy::new(17, [6, 8], 18, 3, data_words, Some([14, 10]));
-        assert_eq!(headroom(recovery(128_000).unwrap()), 1146);
-        assert_eq!(headroom(recovery(125_201).unwrap()), 1183);
-        let authorization = Policy::new(13, [4, 7], 13, 3, 3_700, Some([12, 10])).unwrap();
-        assert_eq!(headroom(authorization), 1843);
+    fn mask_budget_refuses_more_copied_pads_than_homes() {
+        // From block 88 on each final-fold block takes one home. The homes
+        // run out on a domain of 2^18 words, where every pad word is in use.
+        for (second_fold_log, data_words) in [(3, 157_696), (4, 138_240)] {
+            let schedule =
+                |words| Policy::new(18, [6, 8], 18, second_fold_log, words, Some([14, 10]));
+            let full = schedule(data_words).unwrap();
+            assert_eq!(full.mask_layout().pads(), fixed_mask::PAD_WORDS);
+            assert!(schedule(data_words + 1).is_none());
+        }
     }
 
     #[test]

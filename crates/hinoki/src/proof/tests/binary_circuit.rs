@@ -658,9 +658,8 @@ fn device_proof_draws_randomness_only_from_the_device() {
     assert!(keys.verify(&[&public], &proof.to_bytes()));
 }
 
-// A generator stuck on one output still gives a proof, but the proof doesn't
-// publish that output, which would give away every mask, and another witness
-// gets other seeds.
+// A generator stuck on one output still gives a proof, and the proof carries
+// that output nowhere, which would give away every mask.
 #[cfg(all(feature = "device-key", feature = "device-prover"))]
 #[test]
 fn a_stuck_generator_does_not_expose_the_masks() {
@@ -674,18 +673,19 @@ fn a_stuck_generator_does_not_expose_the_masks() {
     };
     let keys = DeviceKeys::new(separated_word_key);
     FRAMES.with(|frames| frames.replace(keys.frames.clone()));
-    let masking_seeds = [(0xb5, 0x6e), (0xb4, 0x6e)].map(|(x, y)| {
+    let proofs = [(0xb5, 0x6e), (0xb4, 0x6e)].map(|(x, y)| {
         let (words, public, inputs) = words_witness_of(x, y);
         let advice = keys.split.synthesize(&words, &[&public]).unwrap();
         let proof = keys
             .split
             .prove_with_device(advice, &[&public], &inputs, device)
             .unwrap();
-        assert!(keys.verify(&[&public], &proof.to_bytes()));
-        proof.binding.masking_seed
+        let bytes = proof.to_bytes();
+        assert!(keys.verify(&[&public], &bytes));
+        assert!(!bytes.windows(32).any(|window| window == [STUCK; 32]));
+        bytes
     });
-    assert!(!masking_seeds.contains(&[STUCK; 32]));
-    assert_ne!(masking_seeds[0], masking_seeds[1]);
+    assert_ne!(proofs[0], proofs[1]);
 }
 
 // `DeviceKey::from_bytes` reads only bytes of its own format version, for
@@ -1697,9 +1697,9 @@ fn fixed_randomness_proof_matches_reference_build() {
         .expect("fixed-randomness proof");
     assert!(keys.verify(&[&public], &bytes));
     // Every build produces these bytes with FIXED_RANDOMNESS_KEY.
-    assert_eq!(bytes.len(), 55_914);
+    assert_eq!(bytes.len(), 56_010);
     assert_eq!(
         blake3::hash(&bytes).to_hex().as_str(),
-        "1e806638b3f9c33c2784799a2caf6e0ef83e924e82bc8547c9061ed87ddc423d"
+        "51c954477695cd0b99085f9ace499dcba40fcd5522e08713677a46cd6fd680cf"
     );
 }
