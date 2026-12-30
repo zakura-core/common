@@ -15,6 +15,7 @@ use bech32::{Bech32m, Checksum, Hrp, primitives::decode::CheckedHrpstring};
 use zcash_protocol::consensus::NetworkType;
 
 mod f4jumble;
+pub mod hybrid;
 
 pub(crate) mod address;
 pub(crate) mod fvk;
