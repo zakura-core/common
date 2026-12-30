@@ -783,6 +783,11 @@ impl BinaryCircuitBuilder {
         }
         if let Some(template) = template {
             if self.copy_block(&template, &used.wires, outputs)? {
+                // The block around a copy is not copied either: its log
+                // does not have the operands that the copy committed.
+                if let Some(enclosing) = &mut self.operand_log {
+                    enclosing.earlier = true;
+                }
                 return Ok(());
             }
             // This copy would not be the block built again. Build it.
@@ -2156,6 +2161,49 @@ mod tests {
             });
             assert_eq!(copied, built);
         }
+    }
+
+    /// A block that is an [`operand`] block and nothing else.
+    fn around_operand(
+        circuit: &mut BinaryCircuitBuilder,
+        _: &[usize],
+        inputs: &[&[BinaryWire]],
+        outputs: &mut [BinaryWire],
+    ) -> Result<(), &'static str> {
+        circuit.repeated_block(&[], inputs, outputs, operand)
+    }
+
+    #[test]
+    fn a_block_around_a_copied_block_is_built_every_time() {
+        let [built, copied] = [false, true].map(|copy| {
+            let mut g = BinaryCircuitBuilder::new();
+            let inputs: [[_; 3]; 3] =
+                core::array::from_fn(|_| core::array::from_fn(|_| g.input().unwrap()));
+            g.projection_boundary();
+            let mut all = Vec::new();
+            // The second block copies the first inside it.
+            for (inputs, body) in
+                (inputs.iter()).zip([operand as BlockBody, around_operand, around_operand])
+            {
+                let mut outputs = [BinaryWire::default()];
+                if copy {
+                    g.repeated_block(&[], &[inputs], &mut outputs, body)
+                        .unwrap();
+                } else {
+                    operand(&mut g, &[], &[inputs], &mut outputs).unwrap();
+                    g.projection_boundary();
+                }
+                all.extend(outputs);
+            }
+            // The last block committed this operand, so it has a slot.
+            let [x, y, _] = &inputs[2];
+            all.push(g.commit_word_operand(g.xor(x, y).unwrap()).unwrap());
+            for wire in all {
+                g.assign(wire, None).unwrap();
+            }
+            digest(&g.build().unwrap())
+        });
+        assert_eq!(copied, built);
     }
 
     #[test]
