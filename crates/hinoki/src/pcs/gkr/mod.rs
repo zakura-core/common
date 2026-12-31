@@ -923,9 +923,67 @@ pub(super) enum WitnessProducts {
 }
 
 struct ExtraLanes<'a> {
-    coordinate: F,
+    coordinate: Option<F>,
     trees: Option<Vec<AuxiliaryTree<'a>>>,
     witness_products: WitnessProducts,
+}
+
+/// Single-branch GKR reduction when all auxiliary trees fit inside the upper
+/// half (`width/2..width`) of the `columns * FOLD_LANES` witness lanes.
+///
+/// The root layer pairs lower-half lane `i` directly with upper-half lane
+/// `width/2 + i`, joining them at depth 0 (`arity = columns_log + FOLD_LOG - 1`)
+/// and eliminating the extra branch coordinate from every subsequent layer.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn reduce_witness_root_join(
+    exchange: &mut Exchange<'_>,
+    shape: Shape,
+    active_columns: usize,
+    images: Images<'_>,
+    prover: Option<(&Packed, Vec<AuxiliaryTree<'_>>)>,
+    mut point: Vec<F>,
+    mut claim: Affine,
+    masks: &mut MaskState<'_>,
+    witness_products: WitnessProducts,
+) -> Option<(Vec<F>, Affine)> {
+    let (forest, trees) = prover.map_or((None, None), |(witness, trees)| {
+        (
+            Some(Forest::new(
+                shape,
+                images,
+                witness,
+                active_columns,
+                witness_products,
+            )),
+            Some(trees),
+        )
+    });
+    let width = shape.columns() * FOLD_LANES;
+    let mut roots = forest
+        .as_ref()
+        .zip(trees.as_deref())
+        .map(|(forest, trees)| {
+            let mut roots = vec![F::ONE; width];
+            let children = forest.internal.last().unwrap();
+            let (left, right) = children.split_at(children.len() / 2);
+            for (i, (&left, &right)) in left.iter().zip(right).enumerate() {
+                roots[forest.lanes.index(i)] = left * right;
+            }
+            for tree in trees {
+                tree.root(&mut roots);
+            }
+            roots
+        });
+    let mut layer = FoldedLayer::new(roots.as_deref_mut());
+    layer.reduce(exchange, masks, &mut claim, &mut point)?;
+    let (joined, next) = finish_layer(exchange, masks, 0, layer.finish(), &claim)?;
+    point.push(next);
+    let mut extra = ExtraLanes {
+        coordinate: None,
+        trees,
+        witness_products,
+    };
+    reduce_forest(exchange, shape, forest, point, joined, masks, &mut extra)
 }
 
 /// The first product joins two blocks of lanes. Subsequent layers put that
@@ -977,12 +1035,12 @@ pub(super) fn reduce_witness_with_auxiliary(
     layer.reduce(exchange, masks, &mut claim, &mut point)?;
     let (joined, coordinate) = finish_layer(exchange, masks, 0, layer.finish(), &claim)?;
     let mut extra = ExtraLanes {
-        coordinate,
+        coordinate: Some(coordinate),
         trees,
         witness_products,
     };
     let (point, claim) = reduce_forest(exchange, shape, forest, point, joined, masks, &mut extra)?;
-    Some((point, extra.coordinate, claim))
+    Some((point, extra.coordinate.unwrap(), claim))
 }
 
 fn reduce_forest(
@@ -1008,7 +1066,9 @@ fn reduce_forest(
         let branch = extra.coordinate;
         let mut auxiliary = extra.trees.as_deref_mut().map(|trees| {
             let mut lanes = point[..column_and_fold].to_vec();
-            lanes.push(branch);
+            if let Some(branch) = branch {
+                lanes.push(branch);
+            }
             auxiliary::Layer::new(trees, depth, depth + 1 == shape.rows_log, &lanes)
         });
         let mut row_round = |point: &mut [F], i: usize, coefficients: Option<[F; 2]>| {
@@ -1018,11 +1078,19 @@ fn reduce_forest(
                     .as_ref()
                     .unwrap()
                     .correction(&point[column_and_fold..i], y == F::ZERO);
-                let weight = F::ONE + branch;
-                [
-                    coefficients[0] * weight + branch + correction[0],
-                    coefficients[1] * weight + correction[1],
-                ]
+                match branch {
+                    Some(branch) => {
+                        let weight = F::ONE + branch;
+                        [
+                            coefficients[0] * weight + branch + correction[0],
+                            coefficients[1] * weight + correction[1],
+                        ]
+                    }
+                    None => [
+                        coefficients[0] + correction[0],
+                        coefficients[1] + correction[1],
+                    ],
+                }
             });
             let at = reduce_round(exchange, masks, &mut claim, y, coefficients)?;
             if let Some(auxiliary) = &mut auxiliary {
@@ -1167,18 +1235,27 @@ fn reduce_forest(
         if let Some(auxiliary) = auxiliary {
             let witness_lanes = padded.as_mut().unwrap();
             let width = shape.columns() * FOLD_LANES;
-            let mut lanes = vec![F::ONE; 4 * width];
-            let (left, right) = lanes.split_at_mut(2 * width);
-            left[..width].copy_from_slice(&witness_lanes[..width]);
-            right[..width].copy_from_slice(&witness_lanes[width..]);
-            auxiliary.add_to_children(left, right);
-            padded = Some(lanes);
+            if branch.is_some() {
+                let mut lanes = vec![F::ONE; 4 * width];
+                let (left, right) = lanes.split_at_mut(2 * width);
+                left[..width].copy_from_slice(&witness_lanes[..width]);
+                right[..width].copy_from_slice(&witness_lanes[width..]);
+                auxiliary.add_to_children(left, right);
+                padded = Some(lanes);
+            } else {
+                let (left, right) = witness_lanes.split_at_mut(width);
+                auxiliary.add_to_children(left, right);
+            }
         }
         let mut layer = FoldedLayer::new(padded.as_deref_mut());
         let mut lane_point = point[..column_and_fold].to_vec();
-        lane_point.push(extra.coordinate);
+        if let Some(branch) = extra.coordinate {
+            lane_point.push(branch);
+        }
         layer.reduce(exchange, masks, &mut claim, &mut lane_point)?;
-        extra.coordinate = lane_point[column_and_fold];
+        if extra.coordinate.is_some() {
+            extra.coordinate = Some(lane_point[column_and_fold]);
+        }
         point[..column_and_fold].copy_from_slice(&lane_point[..column_and_fold]);
         // The layer that joined the two blocks of lanes had depth zero.
         let (joined, next) = finish_layer(exchange, masks, 1 + depth, layer.finish(), &claim)?;
@@ -1720,6 +1797,159 @@ mod tests {
             joined_products_with_column_prefix(4, mode);
             joined_products_with_column_prefix(3, mode);
         }
+    }
+
+    #[test]
+    fn root_join_products_match_the_dense_terminal_evaluation() {
+        for mode in [WitnessProducts::Stream, WitnessProducts::Reuse] {
+            root_join_products_with_column_prefix(3, mode);
+            root_join_products_with_column_prefix(2, mode);
+        }
+    }
+
+    fn root_join_products_with_column_prefix(active_columns: usize, mode: WitnessProducts) {
+        let shape = Shape::new(7, 3).unwrap();
+        let width = shape.columns() * FOLD_LANES;
+        let half = width / 2;
+        let active = shape.columns() * ARITHMETIC_FOLDS;
+        let mut witness = Packed::new(1 << shape.log_bits());
+        for (i, word) in witness.words.iter_mut().enumerate() {
+            *word = (17 + i as u64).wrapping_mul(0xa2b6_0434_7e5a_a946);
+        }
+        let images: [_; ARITHMETIC_FOLDS] = core::array::from_fn(|fold| {
+            (0..shape.rows())
+                .map(|row| F::from_bits((1 + row + fold * 73) as u128 * 0x1_5566_ee88_ac75))
+                .collect::<Vec<_>>()
+        });
+        let mut dense = vec![vec![F::ONE; shape.rows()]; width];
+        for (lane, column) in dense[..active].iter_mut().enumerate() {
+            let (fold, col) = (lane / shape.columns(), lane % shape.columns());
+            for (row, value) in column.iter_mut().enumerate() {
+                if col < active_columns && witness.bit(col * shape.rows() + row) {
+                    *value = images[fold][row];
+                }
+            }
+        }
+        let positions = [
+            (half, 13),
+            (half + shape.columns() + 1, 29),
+            (half + active_columns, 128),
+        ];
+        for (lane, len) in positions {
+            for (i, v) in dense[lane][..len].iter_mut().enumerate() {
+                *v = F::from_bits((i as u128 + 3) * 0x1253_fe11_6071);
+            }
+        }
+        let trees =
+            positions.map(|(lane, len)| AuxiliaryTree::new(lane, dense[lane][..len].to_vec()));
+        let mut exchange = Exchange {
+            transcript: super::super::Blake2sTranscript::with_domain("root-join GKR test"),
+            wire: super::super::Wire::new(),
+            compact_work: true,
+        };
+        let root_arity = shape.columns_log + FOLD_LOG - 1;
+        let challenge = exchange.challenge(root_arity).unwrap();
+        let root = equality_table(&challenge)
+            .into_iter()
+            .zip(dense[..half].iter().zip(&dense[half..]))
+            .fold(F::ZERO, |sum, (w, (left, right))| {
+                sum + w * left
+                    .iter()
+                    .chain(right)
+                    .fold(F::ONE, |product, &v| product * v)
+            });
+        let layout = MaskLayout::new(shape).with_tree(root_arity, 1);
+        let mut pads: Vec<_> = (0..layout.words())
+            .map(|i| F::from_bits((i as u128 + 5) * 0x2f17_93a1_44d5))
+            .collect();
+        layout.prepare(&mut pads);
+        let mut masks = MaskState::new(layout, Some(&pads));
+        let (point, reduced) = reduce_witness_root_join(
+            &mut exchange,
+            shape,
+            active_columns,
+            Images::Stored(&images),
+            Some((&witness, trees.into())),
+            challenge,
+            Affine::public(root),
+            &mut masks,
+            mode,
+        )
+        .unwrap();
+        let lane_log = shape.columns_log + FOLD_LOG;
+        let row_weights = equality_table(&point[lane_log..]);
+        let expected = equality_table(&point[..lane_log])
+            .into_iter()
+            .zip(&dense)
+            .fold(F::ZERO, |sum, (weight, lane)| {
+                sum + weight * super::super::dot(lane, &row_weights)
+            });
+        let (announced, weights) = masks.finish(&mut exchange, reduced).unwrap();
+        assert_eq!(announced + super::super::dot(&pads, &weights), expected);
+
+        // Replay the proof bytes with the verifier (`prover = None`) and confirm
+        // exact agreement on the reduced point, announced value, and mask weights.
+        let bytes = exchange.into_bytes();
+        let mut verifier = Exchange {
+            transcript: super::super::Blake2sTranscript::with_domain("root-join GKR test"),
+            wire: super::super::Wire::Verify(&bytes),
+            compact_work: true,
+        };
+        let v_challenge = verifier.challenge(root_arity).unwrap();
+        let mut v_masks = MaskState::new(layout, None);
+        let (v_point, v_reduced) = reduce_witness_root_join(
+            &mut verifier,
+            shape,
+            active_columns,
+            Images::Stored(&images),
+            None,
+            v_challenge,
+            Affine::public(root),
+            &mut v_masks,
+            mode,
+        )
+        .unwrap();
+        let (v_announced, v_weights) = v_masks.finish(&mut verifier, v_reduced).unwrap();
+        assert!(verifier.remaining().is_empty());
+        assert_eq!(v_point, point);
+        assert_eq!(v_announced, announced);
+        assert_eq!(v_weights, weights);
+
+        // Also exercise `AuxiliaryTree::lazy` (lowmem path) and verify identical proof bytes.
+        let dense_ref = &dense;
+        let lazy_sources: Vec<_> = positions
+            .iter()
+            .map(|&(lane, _)| move |i: usize| dense_ref[lane][i])
+            .collect();
+        let lazy_trees: Vec<_> = positions
+            .iter()
+            .enumerate()
+            .map(|(idx, &(lane, len))| AuxiliaryTree::lazy(lane, len, &lazy_sources[idx]))
+            .collect();
+        let mut lazy_exchange = Exchange {
+            transcript: super::super::Blake2sTranscript::with_domain("root-join GKR test"),
+            wire: super::super::Wire::new(),
+            compact_work: true,
+        };
+        let lazy_challenge = lazy_exchange.challenge(root_arity).unwrap();
+        let mut lazy_masks = MaskState::new(layout, Some(&pads));
+        let (l_point, l_reduced) = reduce_witness_root_join(
+            &mut lazy_exchange,
+            shape,
+            active_columns,
+            Images::Stored(&images),
+            Some((&witness, lazy_trees)),
+            lazy_challenge,
+            Affine::public(root),
+            &mut lazy_masks,
+            mode,
+        )
+        .unwrap();
+        let (l_announced, l_weights) = lazy_masks.finish(&mut lazy_exchange, l_reduced).unwrap();
+        assert_eq!(lazy_exchange.into_bytes(), bytes);
+        assert_eq!(l_point, point);
+        assert_eq!(l_announced, announced);
+        assert_eq!(l_weights, weights);
     }
 
     fn joined_products_with_column_prefix(active_columns: usize, mode: WitnessProducts) {

@@ -100,7 +100,7 @@ fn binary_circuit_answers_are_pinned() {
     check_digests(
         &key,
         "eb97f6af71ed52ad039995612b2f964ad810ae0fca8ebf869fb642436bd91de8",
-        "31446d9046ef871e49a094179a2b49b53d881bfe9d2c7fc6ead2ac0d8b8056bc",
+        "8a9497f59faf023d3fbb89d8e421906504142ffe60d788dad8e378004d06ed3b",
     );
     check_stored_proof(&key, "binary_circuit_proof.bin", &[&public], || {
         key.prove_circuit_with_binary(&cells, &[&public], &inputs)

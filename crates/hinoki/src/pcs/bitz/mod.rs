@@ -85,11 +85,7 @@ impl Layout {
             }
             shape = Shape::new(shape.log_rows(), shape.columns_log + 1)?;
         };
-        let pallas_terms = COLUMNS * column_bits + pallas.words() * 256 + QUOTIENT_BITS;
-        let fp64_terms = layout.folds() * layout.fold_bits()
-            + layout.shape.log_bits() * 2 * WORD_BITS
-            + COLUMNS * column_bits;
-        let max_leaves = pallas_terms.max(fp64_terms) + QUOTIENT_BITS + 1;
+        let max_leaves = layout.max_leaves();
         (layout.active_columns <= shape.columns()
             && column_bits > 0
             && column_bits <= 63
@@ -100,12 +96,6 @@ impl Layout {
 
     fn folds(self) -> usize {
         self.active_columns * COORDINATES
-    }
-
-    fn lane(self, index: usize) -> usize {
-        let fold = index / self.active_columns;
-        let column = index % self.active_columns;
-        fold * self.shape.columns() + column
     }
 
     fn announcement_index(self, lane: usize) -> Option<usize> {
@@ -149,9 +139,72 @@ impl Layout {
         (self.quotient_start() + (CONGRUENCES + 1) * 64).div_ceil(WORD_BITS)
     }
 
+    fn max_leaves(self) -> usize {
+        let pallas_terms = COLUMNS * self.column_bits + self.pallas.words() * 256 + QUOTIENT_BITS;
+        let fp64_terms = self.folds() * self.fold_bits()
+            + self.shape.log_bits() * 2 * WORD_BITS
+            + COLUMNS * self.column_bits;
+        pallas_terms.max(fp64_terms) + QUOTIENT_BITS + 1
+    }
+
+    fn root_join_fits(shape: Shape, active_columns: usize, max_leaves: usize) -> bool {
+        active_columns + CONGRUENCES <= shape.columns() && max_leaves <= shape.rows()
+    }
+
+    fn lane_for(shape: Shape, active_columns: usize, index: usize) -> usize {
+        let fold = index / active_columns;
+        let column = index % active_columns;
+        fold * shape.columns() + column
+    }
+
+    fn fold_pad_lane_for(
+        shape: Shape,
+        active_columns: usize,
+        root_join: bool,
+        index: usize,
+    ) -> usize {
+        if root_join {
+            COORDINATES * shape.columns() + Self::lane_for(shape, active_columns, index)
+        } else {
+            shape.columns() * FOLD_LANES + Self::lane_for(shape, active_columns, index)
+        }
+    }
+
+    fn congruence_lane_for(
+        shape: Shape,
+        active_columns: usize,
+        root_join: bool,
+        index: usize,
+    ) -> usize {
+        if root_join {
+            COORDINATES * shape.columns() + active_columns + index
+        } else {
+            COORDINATES * shape.columns() + index
+        }
+    }
+
+    /// True when all congruences fit in a single depth-`rows_log` tree and the
+    /// unused upper fold lanes (`fold = 2, 3`) have room for both the fold pad
+    /// trees and the five congruences, eliminating the extra GKR branch bit.
+    pub(crate) fn root_join(self) -> bool {
+        Self::root_join_fits(self.shape, self.active_columns, self.max_leaves())
+    }
+
+    fn fold_pad_lane(self, index: usize) -> usize {
+        Self::fold_pad_lane_for(self.shape, self.active_columns, self.root_join(), index)
+    }
+
+    fn congruence_lane(self, index: usize) -> usize {
+        Self::congruence_lane_for(self.shape, self.active_columns, self.root_join(), index)
+    }
+
     pub(super) fn gkr_layout(self) -> gkr::MaskLayout {
-        let arity = self.shape.columns_log + FOLD_LOG + self.shape.log_rows();
-        gkr::MaskLayout::new(self.shape).with_tree(arity, 1)
+        if self.root_join() {
+            gkr::MaskLayout::new(self.shape).with_tree(self.shape.columns_log + FOLD_LOG - 1, 1)
+        } else {
+            let arity = self.shape.columns_log + FOLD_LOG + self.shape.log_rows();
+            gkr::MaskLayout::new(self.shape).with_tree(arity, 1)
+        }
     }
 
     pub(crate) fn pad(self, data: &Packed) -> Option<Padding> {
@@ -587,7 +640,7 @@ pub(super) fn reduce(
             })
             .collect();
         trees.push(Tree {
-            lane: width + layout.lane(i),
+            lane: layout.fold_pad_lane(i),
             factors,
         });
     }
@@ -619,21 +672,30 @@ pub(super) fn reduce(
             exchange, powers, prepared?, target, MODULUS, start,
         )?);
     }
-    // The third data lane has unit images. Use five of its columns for
-    // the congruences, with both branches available for long checks.
+    let root_join = layout.root_join();
     for (i, mut factors) in checks.into_iter().enumerate() {
-        if factors.len() > 2 * shape.rows() {
-            return None;
-        }
-        let lane = COORDINATES * columns + i;
-        if factors.len() > shape.rows() {
-            let tail = factors.split_off(shape.rows());
+        if root_join {
+            if factors.len() > shape.rows() {
+                return None;
+            }
             trees.push(Tree {
-                lane: width + lane,
-                factors: tail,
+                lane: layout.congruence_lane(i),
+                factors,
             });
+        } else {
+            if factors.len() > 2 * shape.rows() {
+                return None;
+            }
+            let lane = layout.congruence_lane(i);
+            if factors.len() > shape.rows() {
+                let tail = factors.split_off(shape.rows());
+                trees.push(Tree {
+                    lane: width + lane,
+                    factors: tail,
+                });
+            }
+            trees.push(Tree { lane, factors });
         }
-        trees.push(Tree { lane, factors });
     }
     #[cfg(feature = "std")]
     let prepared = now();
@@ -650,7 +712,11 @@ pub(super) fn reduce(
             gkr::Images::Stored(&stored)
         }
     };
-    let point = exchange.challenge(shape.columns_log + FOLD_LOG)?;
+    if root_join {
+        exchange.transcript.absorb_slice(b"root-join GKR v1");
+    }
+    let root_arity = shape.columns_log + FOLD_LOG - usize::from(root_join);
+    let point = exchange.challenge(root_arity)?;
     let root = equality_table(&point)
         .into_iter()
         .enumerate()
@@ -691,21 +757,40 @@ pub(super) fn reduce(
     });
     let mut masks =
         gkr::transcript_masks::State::new(layout.gkr_layout(), prover.as_ref().map(|p| p.masks));
-    let (data_point, branch, terminal) = gkr::reduce_witness_with_auxiliary(
-        exchange,
-        shape,
-        active_columns,
-        images,
-        aux,
-        point,
-        gkr::transcript_masks::Affine::public(root),
-        &mut masks,
-        if lowmem {
-            gkr::WitnessProducts::Stream
-        } else {
-            gkr::WitnessProducts::Reuse
-        },
-    )?;
+    let (data_point, branch, terminal) = if root_join {
+        let (data_point, terminal) = gkr::reduce_witness_root_join(
+            exchange,
+            shape,
+            active_columns,
+            images,
+            aux,
+            point,
+            gkr::transcript_masks::Affine::public(root),
+            &mut masks,
+            if lowmem {
+                gkr::WitnessProducts::Stream
+            } else {
+                gkr::WitnessProducts::Reuse
+            },
+        )?;
+        (data_point, F::ZERO, terminal)
+    } else {
+        gkr::reduce_witness_with_auxiliary(
+            exchange,
+            shape,
+            active_columns,
+            images,
+            aux,
+            point,
+            gkr::transcript_masks::Affine::public(root),
+            &mut masks,
+            if lowmem {
+                gkr::WitnessProducts::Stream
+            } else {
+                gkr::WitnessProducts::Reuse
+            },
+        )?
+    };
     let (mut target, mask_weights) = masks.finish(exchange, terminal)?;
     drop(sources);
     let (lane_point, row_point) = data_point.split_at(shape.columns_log + FOLD_LOG);
@@ -877,5 +962,44 @@ mod tests {
         witness.words[1] ^= 1;
         witness.words[0] ^= 1;
         assert_ne!(product(&witness), F::ONE);
+    }
+
+    #[test]
+    fn root_join_boundary_and_lane_disjointness() {
+        // When `active_columns + CONGRUENCES <= columns` and `max_leaves <= rows`,
+        // `root_join()` activates and every fold-pad and congruence lane stays
+        // disjoint from the active data lanes and from each other inside `width`.
+        let shape = Shape::new(13, 3).unwrap();
+        let active_columns = shape.columns() - CONGRUENCES;
+        assert!(Layout::root_join_fits(shape, active_columns, shape.rows()));
+        assert!(!Layout::root_join_fits(
+            shape,
+            active_columns + 1,
+            shape.rows()
+        ));
+        assert!(!Layout::root_join_fits(
+            shape,
+            active_columns,
+            shape.rows() + 1
+        ));
+
+        let width = shape.columns() * FOLD_LANES;
+        let mut used = vec![false; width];
+        for i in 0..(active_columns * COORDINATES) {
+            let data = Layout::lane_for(shape, active_columns, i);
+            let pad = Layout::fold_pad_lane_for(shape, active_columns, true, i);
+            assert!(data < COORDINATES * shape.columns());
+            assert!(pad >= COORDINATES * shape.columns() && pad < width);
+            assert!(!used[data], "duplicate data lane {data}");
+            assert!(!used[pad], "duplicate fold pad lane {pad}");
+            used[data] = true;
+            used[pad] = true;
+        }
+        for c in 0..CONGRUENCES {
+            let lane = Layout::congruence_lane_for(shape, active_columns, true, c);
+            assert!(lane >= COORDINATES * shape.columns() && lane < width);
+            assert!(!used[lane], "congruence lane {lane} collides");
+            used[lane] = true;
+        }
     }
 }
