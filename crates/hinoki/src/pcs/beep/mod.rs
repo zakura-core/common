@@ -21,7 +21,6 @@ use crate::{
 mod fixed_mask;
 #[cfg(test)]
 mod model;
-mod public_check;
 
 const FIELD_BITS: usize = 128;
 const TARGET: usize = 128;
@@ -1117,7 +1116,6 @@ fn prove_or_verify(
     statement: PackedClaim<'_>,
     transcript: &mut Transcript<'_>,
     mut witness: Option<Witness<'_>>,
-    mut public: Option<&mut public_check::OpeningCheck>,
 ) -> Option<()> {
     let PackedClaim {
         mut root,
@@ -1161,9 +1159,6 @@ fn prove_or_verify(
     let pin_claims: Vec<_> = encoded_pins.iter().copied().map(F::from_bytes).collect();
     transcript.work(initial.batch_work, Work::Batch)?;
     let gamma = transcript.points(pins.len() + 1);
-    if let Some(check) = &mut public {
-        check.bind(&basis, &pins, &gamma);
-    }
     #[cfg(test)]
     model::step(|| model::Step::Weights(gamma.clone()));
     let mut claim = gamma[0] * target + dot(&gamma[1..], &pin_claims);
@@ -1309,14 +1304,8 @@ fn prove_or_verify(
             // stricter, and an honest prover draws zero with probability
             // 2^-128 at each fold.
             if level == 0 && x == F::ZERO {
-                if let Some(check) = &mut public {
-                    check.reject_zero();
-                }
                 return None;
             }
-            let public_weights = public
-                .as_ref()
-                .map(|check| check.weights_prefix(level, dense.as_deref().unwrap()));
             fold_point.push(x);
             // The constant term and quadratic coefficient determine the
             // linear term through h(0) + h(1) = claim.
@@ -1345,19 +1334,6 @@ fn prove_or_verify(
             } else {
                 0
             };
-            if let Some(check) = &mut public {
-                check.record_fold(
-                    &basis,
-                    level,
-                    public_check::FoldCoins {
-                        challenge: x,
-                        points: &points,
-                        interleaved_log: deep_lanes_log,
-                        batch: &gamma,
-                    },
-                    public_weights.unwrap(),
-                );
-            }
             if let Some(weights) = &mut dense {
                 if factored {
                     batch_interleaved(weights, &gamma, &points, &basis, log, deep_lanes_log);
@@ -1469,9 +1445,6 @@ fn prove_or_verify(
 
         transcript.work(policy.query_work, Work::Query)?;
         let indices = transcript.positions(security.queries, security.positions);
-        if let Some(check) = &mut public {
-            check.record_queries(&basis, level, &indices);
-        }
         #[cfg(test)]
         model::step(|| model::Step::Rows(indices.clone()));
         let width = params.lanes();
@@ -1553,9 +1526,6 @@ fn prove_or_verify(
         });
         transcript.work(new_security.batch_work, Work::Batch)?;
         let gamma = transcript.points(1 + pin_claims.len() + indices.len());
-        if let Some(check) = &mut public {
-            check.record_switch(&basis, &pin_points, &gamma);
-        }
         #[cfg(test)]
         model::step(|| model::Step::Weights(gamma.clone()));
         let (pin_coefficients, query_coefficients) = gamma[1..].split_at(pin_claims.len());
@@ -1644,28 +1614,11 @@ fn prove_or_verify(
     None
 }
 
-/// A rejected public check is returned separately from a failed opening.
 pub(super) fn prove(
     policy: &Policy,
     claim: PackedClaim<'_>,
     message: Vec<F>,
     oracle: &Oracle,
-) -> Result<Option<Vec<u8>>, &'static str> {
-    let mut check = public_check::OpeningCheck::new(&policy.mask_layout());
-    let proof = build_opening(policy, claim, message, oracle, Some(&mut check));
-    if check.rejected_zero() {
-        return Ok(None);
-    }
-    let proof = proof.ok_or("BEEP opening failed")?;
-    Ok(check.accepts().then_some(proof))
-}
-
-fn build_opening(
-    policy: &Policy,
-    claim: PackedClaim<'_>,
-    message: Vec<F>,
-    oracle: &Oracle,
-    public: Option<&mut public_check::OpeningCheck>,
 ) -> Option<Vec<u8>> {
     #[cfg(feature = "std")]
     let start = std::env::var_os("HALO2_BITZ_OPENING_TIMINGS")
@@ -1684,7 +1637,7 @@ fn build_opening(
             .challenger
             .track_nonce_search(std::env::var_os("HALO2_FULL_BITZ_TRACE").is_some());
     }
-    prove_or_verify(policy, claim, &mut transcript, Some(witness), public)?;
+    prove_or_verify(policy, claim, &mut transcript, Some(witness))?;
     #[cfg(feature = "std")]
     transcript.challenger.report_nonce_search("beep");
     #[cfg(feature = "std")]
@@ -1705,7 +1658,7 @@ fn build_opening(
 
 pub(super) fn verify(policy: &Policy, claim: PackedClaim<'_>, proof: &[u8]) -> bool {
     let mut transcript = Transcript::new(Wire::Verify(proof));
-    prove_or_verify(policy, claim, &mut transcript, None, None).is_some()
+    prove_or_verify(policy, claim, &mut transcript, None).is_some()
         && matches!(transcript.wire, Wire::Verify([]))
 }
 
@@ -1957,8 +1910,7 @@ mod tests {
                 target,
                 proof: Vec::new(),
             };
-            opening.proof =
-                build_opening(&policy, opening.claim(), message, &oracle, None).unwrap();
+            opening.proof = prove(&policy, opening.claim(), message, &oracle).unwrap();
             opening
         }
 

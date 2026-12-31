@@ -6,25 +6,17 @@ pub(crate) struct CheckedProver;
 
 impl CheckedProver {
     /// Compare every real proof in the test build with the direct check.
-    pub(crate) fn prove_attempt(
+    pub(crate) fn prove_witness(
         key: &HinokiKey,
         instance: &[&[Fp]],
         witness: Witness,
-    ) -> Result<Option<HinokiProof>, String> {
+    ) -> Result<HinokiProof, String> {
         let checked = key.relation.check_witness(&witness, instance);
         // A device can also fail for want of memory or randomness.
         let device = crate::lowmem::active();
-        let proved = key.prove_attempt(instance, witness);
-        let agree = match &proved {
-            Ok(Some(_)) => checked.is_ok(),
-            Ok(None) => true,
-            Err(_) => checked.is_err() || device,
-        };
-        assert!(
-            agree,
-            "check: {checked:?}, proof: {:?}",
-            proved.as_ref().map(Option::is_some)
-        );
+        let proved = key.prove_witness(instance, witness);
+        let agree = checked.is_ok() == proved.is_ok() || (device && proved.is_err());
+        assert!(agree, "check: {checked:?}, proof: {:?}", proved.map(|_| ()));
         proved
     }
 }

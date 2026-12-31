@@ -610,14 +610,10 @@ groups. It also requires the disclosure count plus 16 to fit within the
 pads that the placement holds, which number 1,392 plus one per group.
 The 16-word allowance is for one closed row of the unsalted first tree.
 The count includes binding and DEEP evaluations, fold coefficients, the
-transmitted row values and the final prefix.
-
-Before returning an opening, the prover checks coverage of the joint
-disclosures using the public challenges, query positions and weights.
-The check uses the first-stage rank conditions alone when the pads reach
-the entire second-stage message. On rejection, the prover rebuilds the proof
-with fresh randomness, up to 16 attempts. The check-free joint Fiat–Shamir
-guarantee remains open.
+transmitted row values and the final prefix. Joint hiding of the placement
+in both opening stages, with the closed rows whose hashes appear in the
+multiproofs, remains part of the
+[formalization work](https://github.com/zakura-core/common/issues/1283).
 
 ### Error budget
 

@@ -351,7 +351,7 @@ impl Opening<'_> {
         witness: &Packed,
         padded: &Packed,
         committed: CommittedWitness,
-    ) -> Result<Option<PairedProof>, &'static str> {
+    ) -> Result<PairedProof, &'static str> {
         #[cfg(feature = "std")]
         let trace = std::env::var_os("HALO2_FULL_BITZ_TRACE").is_some();
         let mut reduction = self.exchange(FP64_REDUCTION_DOMAIN, Wire::new());
@@ -402,13 +402,11 @@ impl Opening<'_> {
             weights,
             target,
         };
-        let Some(proof) = beep::prove(self.policy, claim, committed.message, &committed.oracle)?
-        else {
-            return Ok(None);
-        };
+        let proof = beep::prove(self.policy, claim, committed.message, &committed.oracle)
+            .ok_or("BEEP opening failed")?;
         let mut opening = opening.into_bytes();
         opening.extend_from_slice(&proof);
-        Ok(Some(PairedProof { reduction, opening }))
+        Ok(PairedProof { reduction, opening })
     }
 
     pub(super) fn verify_reduction(

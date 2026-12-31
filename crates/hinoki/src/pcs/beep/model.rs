@@ -150,9 +150,7 @@
 use alloc::{vec, vec::Vec};
 use core::cell::{Cell, RefCell};
 
-use super::{
-    F, Hash, PackedClaim, PackedWeights, Policy, Seed, build_opening, commitment, equality_table,
-};
+use super::{F, Hash, PackedClaim, PackedWeights, Policy, Seed, commitment, equality_table, prove};
 
 /// The message, the weights and the claim that the prover holds.
 pub(super) struct State {
@@ -557,12 +555,11 @@ impl Opening {
 
     fn prove(&self) -> Vec<u8> {
         // Keep the fixture available for repeated proofs of the same claim.
-        build_opening(
+        prove(
             &self.policy,
             self.claim(),
             self.message.clone(),
             &self.oracle,
-            None,
         )
         .unwrap()
     }

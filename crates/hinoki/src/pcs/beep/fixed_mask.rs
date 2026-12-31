@@ -20,7 +20,7 @@ use super::{F, FIRST_FOLD_LOG, random_fields};
 
 pub(super) const PAD_WORDS: usize = 3072;
 /// The leading pads, which are never copied.
-pub(super) const RESERVED_PAD_WORDS: usize = 1280;
+const RESERVED_PAD_WORDS: usize = 1280;
 /// The words of one row of the first code. Before block 88 they share a pad.
 const GROUP_WORDS: usize = 1 << FIRST_FOLD_LOG;
 /// The homes of a group. Its last word holds an independent pad.
@@ -54,7 +54,7 @@ impl Layout {
     }
 
     /// The end of the masked words that share a pad with 15 others.
-    pub(super) fn lane_end(&self) -> usize {
+    fn lane_end(&self) -> usize {
         self.message_end()
             .min(FIRST_BLOCK_PAD * self.final_lanes)
             .max(PAD_WORDS)

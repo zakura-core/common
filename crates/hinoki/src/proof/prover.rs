@@ -61,10 +61,8 @@ impl HinokiKey {
                 && crate::multicore::current_num_threads() > 1
                 && self.accepts_instance(instance)
             {
-                return retry_beep(|| {
-                    let witness = self.witness_beside_synthesis(instance, inputs, &synthesize)?;
-                    Prover::prove_attempt(self, instance, witness)
-                });
+                let witness = self.witness_beside_synthesis(instance, inputs, synthesize)?;
+                return Prover::prove_witness(self, instance, witness);
             }
         }
         self.prove_with_advice(instance, inputs, synthesize()?)
@@ -119,8 +117,8 @@ impl HinokiKey {
         Ok(finish(binary)?)
     }
 
-    /// Prove from synthesized advice, rebuilding the witness if a public
-    /// BEEP check rejects the attempt.
+    /// Prove from the circuit's synthesized advice: `advice` returns the
+    /// value of an advice cell. It is dropped once the witness is built.
     pub(crate) fn prove_with_advice(
         &self,
         instance: &[&[Fp]],
@@ -129,19 +127,17 @@ impl HinokiKey {
     ) -> Result<HinokiProof, String> {
         #[cfg(debug_assertions)]
         self.relation.check_copy_advice(instance, &advice)?;
-        retry_beep(|| {
-            let witness = self
-                .relation
-                .witness_from_advice(instance, inputs, &advice)?;
-            Prover::prove_attempt(self, instance, witness)
-        })
+        let witness = self
+            .relation
+            .witness_from_advice(instance, inputs, advice)?;
+        Prover::prove_witness(self, instance, witness)
     }
 
-    pub(crate) fn prove_attempt(
+    pub(crate) fn prove_witness(
         &self,
         instance: &[&[Fp]],
         (mut witness, values, operands): Witness,
-    ) -> Result<Option<HinokiProof>, String> {
+    ) -> Result<HinokiProof, String> {
         stage("fp64 witness");
         witness.words.resize((1 << self.shape.log_bits()) / 64, 0);
         let padding = self
@@ -206,21 +202,18 @@ impl HinokiKey {
         claim.row_factors = row_factors
             .as_ref()
             .map(|(low, high)| (low.as_slice(), high.as_slice()));
-        let Some(opening) = self
+        let opening = self
             .opening(root, &binding, context, Some(&operands))
-            .prove(self.opening, &claim, &witness, &padding.witness, commitment)?
-        else {
-            return Ok(None);
-        };
+            .prove(self.opening, &claim, &witness, &padding.witness, commitment)?;
         stage("fp64 opening");
-        Ok(Some(HinokiProof {
+        Ok(HinokiProof {
             root,
             binding,
             nonce,
             pallas,
             bits,
             opening,
-        }))
+        })
     }
 
     /// The values of the advice cells in `selection`, synthesized from
@@ -240,21 +233,6 @@ impl HinokiKey {
     }
 }
 
-const MAX_BEEP_ATTEMPTS: usize = 16;
-
-/// A retry rebuilds the commitment, masks, salted tree and transcript by
-/// starting the proof again. Other prover failures are returned immediately.
-fn retry_beep<T>(mut attempt: impl FnMut() -> Result<Option<T>, String>) -> Result<T, String> {
-    for _ in 0..MAX_BEEP_ATTEMPTS {
-        if let Some(proof) = attempt()? {
-            return Ok(proof);
-        }
-    }
-    Err(alloc::format!(
-        "BEEP public rank check exhausted {MAX_BEEP_ATTEMPTS} proof attempts"
-    ))
-}
-
 fn stage(name: &str) {
     #[cfg(feature = "std")]
     if std::env::var_os("HALO2_FULL_BITZ_TRACE").is_some() {
@@ -263,43 +241,5 @@ fn stage(name: &str) {
             .expect("benchmark clock")
             .as_nanos();
         eprintln!("full_bitz completed {name} ns={ns}");
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn public_check_rejection_retries_until_success() {
-        let mut attempts = 0;
-        let result = retry_beep(|| {
-            attempts += 1;
-            Ok((attempts == 2).then_some(7))
-        });
-        assert_eq!(result, Ok(7));
-        assert_eq!(attempts, 2);
-    }
-
-    #[test]
-    fn public_check_retries_are_bounded() {
-        let mut attempts = 0;
-        let result = retry_beep::<()>(|| {
-            attempts += 1;
-            Ok(None)
-        });
-        assert!(result.is_err());
-        assert_eq!(attempts, MAX_BEEP_ATTEMPTS);
-    }
-
-    #[test]
-    fn other_prover_errors_end_the_attempt_loop() {
-        let mut attempts = 0;
-        let result = retry_beep::<()>(|| {
-            attempts += 1;
-            Err("could not allocate the proof buffers".into())
-        });
-        assert_eq!(result, Err("could not allocate the proof buffers".into()));
-        assert_eq!(attempts, 1);
     }
 }
