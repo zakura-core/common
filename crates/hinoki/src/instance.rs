@@ -64,6 +64,24 @@ impl InstanceShape {
     }
 
     pub(super) fn bind(&self, h: &mut blake2s_simd::State) {
+        #[cfg(feature = "hinoki-trace")]
+        {
+            use crate::trace::{numbers, record};
+            numbers("key/shape", &[self.columns.len()]);
+            for c in &self.columns {
+                numbers("key/shape", &[c.len()]);
+                for cell in c {
+                    record(
+                        "key/shape",
+                        &match cell {
+                            InstanceValue::Field => [0, 0],
+                            InstanceValue::Unsigned(n) => [1, *n],
+                            InstanceValue::Signed(n) => [2, *n],
+                        },
+                    );
+                }
+            }
+        }
         h.update(b"BitZ instance shape v1");
         h.update(&(self.columns.len() as u64).to_le_bytes());
         for column in &self.columns {
