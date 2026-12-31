@@ -20,8 +20,12 @@ pub const INLINE_ML_KEM_1024: u8 = 0x00;
 pub const IVK_LEN: usize = 1 + 64 + 32;
 /// Offset of the scheme byte after the raw Ironwood address.
 pub const SCHEME_OFFSET: usize = 43;
+/// Discovery preferences follow the scheme identifier.
+pub const FLAGS_OFFSET: usize = SCHEME_OFFSET + 1;
+/// Request a payment discovery tag. All remaining bits are reserved.
+pub const PIR_DISCOVERY: u8 = 1;
 /// Offset of the scheme-specific data.
-pub const DATA_OFFSET: usize = SCHEME_OFFSET + 1;
+pub const DATA_OFFSET: usize = FLAGS_OFFSET + 1;
 /// Receiver length for the inline scheme.
 pub const RECEIVER_LEN: usize = DATA_OFFSET + 1568;
 
@@ -57,12 +61,12 @@ impl HybridScheme {
 pub struct PQHybridIronwood(Box<[u8]>);
 
 impl PQHybridIronwood {
-    /// Require the shared Ironwood address and scheme byte. Only known
+    /// Require the shared Ironwood address, scheme and flags. Only known
     /// schemes impose a length on the remaining data.
     pub fn from_bytes(raw: &[u8]) -> Result<Self, super::ParseError> {
-        match raw.get(SCHEME_OFFSET).copied() {
+        match raw.get(..DATA_OFFSET).map(|header| header[SCHEME_OFFSET]) {
             None => Err(super::ParseError::InvalidEncoding(
-                "Missing PQHybridIronwood scheme".into(),
+                "Missing PQHybridIronwood scheme or flags".into(),
             )),
             Some(INLINE_ML_KEM_1024) if raw.len() != RECEIVER_LEN => {
                 Err(super::ParseError::InvalidEncoding(
@@ -86,6 +90,9 @@ impl PQHybridIronwood {
     /// Expose inline bytes only for the supported scheme, even if another
     /// scheme happens to have the same length.
     pub fn inline_bytes(&self) -> Option<&[u8; RECEIVER_LEN]> {
+        if self.0[FLAGS_OFFSET] & !PIR_DISCOVERY != 0 {
+            return None;
+        }
         match self.scheme() {
             HybridScheme::InlineMlKem1024 => self.as_bytes().try_into().ok(),
             HybridScheme::Unknown(_) => None,
@@ -138,8 +145,8 @@ mod tests {
     #[test]
     fn all_networks_round_trip_without_a_fallback() {
         let raw = inline(&[7; 43], &[9; 1568]);
-        assert_eq!(raw.len(), 1612);
-        assert_eq!(&raw[42..45], &[7, 0, 9]);
+        assert_eq!(raw.len(), 1613);
+        assert_eq!(&raw[42..46], &[7, 0, 0, 9]);
         for (network, prefix) in [(Main, "zu1"), (Test, "zutest1"), (Regtest, "zuregtest1")] {
             let text = encode(network, &raw).unwrap();
             assert!(text.starts_with(prefix));

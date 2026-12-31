@@ -149,7 +149,7 @@ impl core::fmt::Display for EncryptionError {
 
 impl core::error::Error for EncryptionError {}
 
-/// Encrypts `note` to the holder of both keys of `to`, with `tag` at the end of the payload.
+/// Encrypts `note` to the holder of both keys of `to`, using `tag` only for PIR opt-in.
 /// Rejects any note other than a V3 note for this receiver before encapsulation.
 pub fn encrypt(
     note: &orchard::Note,
@@ -176,7 +176,11 @@ pub fn encrypt(
             kemeleon::encode_compact(ct.as_slice(), rng).map(|encoded| (encoded.to_vec(), ss))
         })
         .ok_or(EncryptionError::EncodingExhausted)?;
-    payload.extend(tag);
+    payload.extend(if to.pir_discovery() {
+        tag
+    } else {
+        rng.random::<Tag>()
+    });
     let payload =
         OpaquePayload::from_bytes(payload).map_err(|_| EncryptionError::InvalidPayload)?;
 

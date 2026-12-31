@@ -33,6 +33,7 @@ pub type AddressIndex = (Scope, DiversifierIndex);
 #[derive(Clone, PartialEq, Eq)]
 pub struct PQHybridIronwood {
     ironwood: orchard::Address,
+    pir_discovery: bool,
     ek: [u8; EK_LEN],
 }
 
@@ -75,9 +76,23 @@ impl PQHybridIronwood {
         &self.ironwood
     }
 
+    /// Request PIR discovery tags without changing either public key.
+    #[must_use]
+    pub fn with_pir_discovery(mut self, enabled: bool) -> Self {
+        self.pir_discovery = enabled;
+        self
+    }
+
+    /// Whether the sender must include a discovery tag.
+    pub fn pir_discovery(&self) -> bool {
+        self.pir_discovery
+    }
+
     /// Its bytes, without the network.
     pub fn to_bytes(&self) -> [u8; ADDRESS_LEN] {
-        hybrid::inline(&self.ironwood.to_raw_address_bytes(), &self.ek)
+        let mut raw = hybrid::inline(&self.ironwood.to_raw_address_bytes(), &self.ek);
+        raw[hybrid::FLAGS_OFFSET] = u8::from(self.pir_discovery);
+        raw
     }
 
     /// Reads what [`Self::to_bytes`] makes, or returns `None` if it is not an address that can be
@@ -85,12 +100,17 @@ impl PQHybridIronwood {
     pub fn from_bytes(raw: &[u8; ADDRESS_LEN]) -> Option<Self> {
         let (ironwood, ek) = raw.split_first_chunk()?;
         let (&scheme, ek) = ek.split_first()?;
-        if scheme != hybrid::INLINE_ML_KEM_1024 {
+        let (&flags, ek) = ek.split_first()?;
+        if scheme != hybrid::INLINE_ML_KEM_1024 || flags & !hybrid::PIR_DISCOVERY != 0 {
             return None;
         }
         let ek: [u8; EK_LEN] = ek.try_into().ok()?;
         let ironwood = orchard::Address::from_raw_address_bytes(ironwood).into_option()?;
-        mlkem1024::validate_public_key(&ek.into()).then_some(Self { ironwood, ek })
+        mlkem1024::validate_public_key(&ek.into()).then_some(Self {
+            ironwood,
+            ek,
+            pir_discovery: flags != 0,
+        })
     }
 }
 
@@ -143,6 +163,7 @@ impl HybridIncomingViewingKey {
         let index = index.into();
         let pair = mlkem1024::generate_key_pair(external_seed(self.root.expose_secret(), index));
         let receiver = PQHybridIronwood {
+            pir_discovery: false,
             ironwood: self.external.address_at(index),
             ek: *pair.pk(),
         };
@@ -157,7 +178,11 @@ impl HybridIncomingViewingKey {
     /// Recover an external index only when both halves of the receiver belong to this key.
     pub fn diversifier_index(&self, receiver: &PQHybridIronwood) -> Option<DiversifierIndex> {
         let index = self.external.diversifier_index(receiver.ironwood())?;
-        (self.receiver_at(index) == *receiver).then_some(index)
+        (self
+            .receiver_at(index)
+            .with_pir_discovery(receiver.pir_discovery())
+            == *receiver)
+            .then_some(index)
     }
 }
 
@@ -210,6 +235,7 @@ impl HybridViewingKey {
     pub fn derive(&self, at: AddressIndex) -> (PQHybridIronwood, MlKem1024KeyPair) {
         let pair = self.kem(at);
         let receiver = PQHybridIronwood {
+            pir_discovery: false,
             ironwood: self.payment.address_at(at.1, at.0),
             ek: *pair.pk(),
         };
@@ -234,7 +260,11 @@ impl HybridViewingKey {
                     .payment
                     .to_ivk(scope)
                     .diversifier_index(receiver.ironwood())?;
-                (self.receiver_at(index, scope) == *receiver).then_some((scope, index))
+                (self
+                    .receiver_at(index, scope)
+                    .with_pir_discovery(receiver.pir_discovery())
+                    == *receiver)
+                    .then_some((scope, index))
             })
     }
 
@@ -560,10 +590,28 @@ mod tests {
         assert!(
             ua.as_understood_receivers()[0].corresponds(&ua.to_zcash_address(NetworkType::Main))
         );
+        assert!(!r.pir_discovery());
+        let tagged = r.clone().with_pir_discovery(true);
+        assert_eq!(tagged.to_bytes()[44], 1);
+        assert_eq!(
+            key.diversifier_index(&tagged),
+            Some((Scope::External, 1u32.into()))
+        );
+        assert_eq!(
+            key.to_incoming_viewing_key().diversifier_index(&tagged),
+            Some(1u32.into())
+        );
+        assert_eq!(
+            PQHybridIronwood::parse(NetworkType::Main, &tagged.encode(NetworkType::Main)),
+            Some(tagged)
+        );
+        let mut reserved = r.to_bytes();
+        reserved[hybrid::FLAGS_OFFSET] = 3;
+        assert!(PQHybridIronwood::from_bytes(&reserved).is_none());
         let mut unknown = r.to_bytes();
         unknown[43] = 1;
         assert!(PQHybridIronwood::from_bytes(&unknown).is_none());
-        for raw in [&unknown[..], &unknown[..76]] {
+        for raw in [&unknown[..], &unknown[..76], &reserved[..]] {
             let text = hybrid::encode(NetworkType::Main, raw).unwrap();
             let parsed = UnifiedAddress::decode(&MAIN_NETWORK, &text).unwrap();
             assert_eq!(parsed.encode(&MAIN_NETWORK), text);
@@ -602,7 +650,7 @@ mod tests {
                 text
             );
         }
-        for range in [0..43, 44..ADDRESS_LEN] {
+        for range in [0..43, hybrid::DATA_OFFSET..ADDRESS_LEN] {
             let mut bytes = r.to_bytes();
             bytes[range].fill(255);
             assert!(

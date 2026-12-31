@@ -329,7 +329,9 @@ mod tests {
         let sender = key(8);
         let ovk = sender.payment_viewing_key().to_ovk(Scope::External);
         let index = 1u64 << 40;
-        let to = recipient.receiver_at(index, Scope::External);
+        let to = recipient
+            .receiver_at(index, Scope::External)
+            .with_pir_discovery(true);
         let rho = Rho::from_bytes(&[1; 32]).unwrap();
         let seed = RandomSeed::from_bytes([2; 32], &rho).unwrap();
         let note = Note::from_parts(
@@ -394,6 +396,7 @@ mod tests {
             Note::from_parts(*change.ironwood(), note.value(), rho, seed, NoteVersion::V3).unwrap();
         let (out, data, _) =
             encrypt(&note_change, &memo, &change, &ovk, [9; 32], &mut rng).unwrap();
+        assert_ne!(tags::tag(&data), [9; 32]);
         let ivk = recipient.prepare(Scope::Internal);
         let mut ciphertext = *out.enc_ciphertext();
         ciphertext[100] ^= 1;
