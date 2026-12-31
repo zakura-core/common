@@ -6,7 +6,7 @@ use alloc::{vec, vec::Vec};
 use ff::{Field, PrimeField};
 use pasta_curves::{deferred::DeferredField, pallas::Base as Fp};
 
-use super::super::{Batch, proof_encoding::take};
+use super::super::{Batch, PALLAS_REDUCTION_TAG, proof_encoding::take};
 
 use super::{
     pallas_gate_sumcheck,
@@ -175,7 +175,7 @@ impl<'a> Exchange<'a> {
         wire: Wire<'a>,
         pads: Option<&'a [Fp]>,
     ) -> Self {
-        transcript.absorb_slice(b"masked Pallas circuit reduction v2-upper-limb");
+        transcript.absorb_slice(PALLAS_REDUCTION_TAG);
         Self {
             transcript,
             wire,
@@ -233,12 +233,13 @@ impl<'a> Exchange<'a> {
         Some(self.challenge())
     }
 
-    /// Grinds the round work nonce (`WORK_BITS = 10`) and samples a uniform
-    /// 126-bit upper-limb Montgomery challenge `[0, 0, lo, hi & (2^62 - 1)]`
-    /// (Dao, Biswas, Eagen, Milson, Papini, Thaler, ePrint 2026/762, Section 5).
+    /// Processes the round work nonce, then samples a 126-bit upper-limb
+    /// Montgomery challenge (ePrint 2026/762, Section 5).
     ///
-    /// With `WORK_BITS = 10`, any sumcheck round of individual degree `d <= 256`
-    /// has round-by-round soundness error at most `2^-10 * d / 2^126 <= 2^-128`.
+    /// For uniform sampling, a fixed nonzero degree-`d` polynomial is zero on
+    /// at most a fraction `d / 2^126` of the challenge set. A bound for the
+    /// composed Fiat–Shamir protocol must also account for the rounds, the
+    /// nonce work, and the rest of the proof.
     pub(super) fn grind_upper_limb(&mut self) -> Option<Fp> {
         match &mut self.wire {
             Wire::Prove(bytes) => {

@@ -574,6 +574,18 @@ fn key_digest_binds_the_domain_and_opening_parameters() {
         pinned.key_digest(),
         key(b"test circuit", profile).key_digest()
     );
+
+    // A verifier pinned before the Pallas transcript change must distinguish
+    // this key even when the circuit and opening parameters match.
+    let mut previous = crate::suite::domain("zcash/halo2-hinoki/key/v2");
+    previous.update(&(pinned.domain.len() as u64).to_le_bytes());
+    previous.update(pinned.domain);
+    previous.update(&pinned.circuit_digest());
+    previous.update(&[pinned.shape.log_rows() as u8, pinned.shape.log_bits() as u8]);
+    pinned.beep.update_key_digest(&mut previous);
+    previous.update(&WORK_BITS.to_le_bytes());
+    assert_ne!(&pinned.key_digest(), previous.finalize().as_array());
+
     // Each change keeps the relation and its digest.
     let others = [
         key(b"other test circuit", profile),
