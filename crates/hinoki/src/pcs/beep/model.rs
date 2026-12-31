@@ -527,17 +527,18 @@ impl Opening {
         let mut stream = Stream(seed);
         let words: Vec<_> = (0..policy.data_words).map(|_| stream.random()).collect();
         let weights = PackedWeights::for_test(policy.data_words, || stream.random());
-        let (message, masking_seed) = policy.prepare_message(&words).unwrap();
-        let oracle = policy.initial_params().commit(&message, None);
+        let masked = policy.prepare_message(&words).unwrap();
+        let oracle = policy.initial_params().commit(&masked.words, None);
         let root: Hash = oracle.root();
-        let binding = policy.bind(root, &message, masking_seed);
+        let binding = policy.bind(root, &masked);
+        let masking_seed = binding.masking_seed;
         let extended = policy
             .mask_layout()
-            .extend_weights(&weights.clone().into_dense(), &masking_seed)
+            .extend_weights(&weights.clone().into_dense(), &masking_seed, None)
             .unwrap();
         Self {
             policy,
-            message,
+            message: masked.words,
             masking_seed,
             oracle,
             root,
@@ -558,7 +559,13 @@ impl Opening {
     }
 
     fn prove(&self) -> Vec<u8> {
-        prove(&self.policy, self.claim(), &self.message, &self.oracle).unwrap()
+        // Keep the fixture available for repeated proofs of the same claim.
+        let masked = super::MaskedMessage {
+            words: self.message.clone(),
+            masking_seed: self.masking_seed,
+            mask_plan: None,
+        };
+        prove(&self.policy, self.claim(), masked, &self.oracle).unwrap()
     }
 }
 
