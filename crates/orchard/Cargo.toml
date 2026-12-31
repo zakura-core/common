@@ -72,6 +72,7 @@ libc = "0.2"
 pprof = { version = "0.15", features = ["criterion", "flamegraph"] }
 
 [features]
+hinoki-trace = ["pq-shielded-proofs", "circuit", "zip32-addresses", "rand/std_rng", "hinoki/hinoki-trace"]
 backend-halo2 = ["dep:orchard-legacy"]
 # Wallet key derivation and spending transaction construction, enabled by default.
 wallet = ["dep:zip32"]
