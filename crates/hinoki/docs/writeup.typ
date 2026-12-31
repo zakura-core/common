@@ -2,7 +2,7 @@
 //
 // Sections 1 to 4 describe the basic protocol, with the variations of the
 // implementation as Remarks. Sections 5 and 6 and the bibliography keep the
-// content of crates/hinoki/docs/whitepaper.pdf.
+// content of the earlier Hinoki whitepaper.
 
 #import "@preview/cetz:0.3.4"
 #import "@preview/fletcher:0.5.8" as fletcher: diagram, node, edge
