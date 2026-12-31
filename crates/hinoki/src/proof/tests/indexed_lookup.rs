@@ -283,9 +283,9 @@ fn temporary_products_round_trip_with_compact_opening_work() {
     assert!(verifier.decode_proof(&bytes[..bytes.len() - 1]).is_none());
 }
 
-// A compact opening keeps each work nonce in sixteen bits. The challenge that
-// batches the product checks grows by four coordinates with every nested
-// level, so key generation stops before its nonce would often need more.
+// A compact opening keeps each work nonce in sixteen bits. With BBCGI19 triple
+// batching, the largest work degree grows as `2 * (levels + 1)` with every
+// nested level, so key generation stops before its nonce would often need more.
 #[test]
 fn compact_opening_work_bounds_nested_temporaries() {
     let circuit = MixedLookups::valid();
@@ -300,14 +300,14 @@ fn compact_opening_work_bounds_nested_temporaries() {
         builder.assign(carry, None).unwrap();
         try_mixed_lookups_key(&circuit.without_witnesses(), builder.build().unwrap())
     };
-    let key = chain(169).unwrap();
+    let key = chain(340).unwrap();
     assert!(key.relation.compact_opening_work());
     let proof = key
         .prove_circuit_with_binary(&circuit, &[], &[true, false])
         .unwrap();
     assert!(key.verify(&[], &proof));
     assert_eq!(
-        chain(170).unwrap_err(),
+        chain(341).unwrap_err(),
         "temporary products nest too deeply for compact opening work"
     );
 }

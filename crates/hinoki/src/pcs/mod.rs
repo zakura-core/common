@@ -175,11 +175,11 @@ impl BinaryMasks {
     }
 
     /// Whether the binary circuit's largest challenge keeps its work nonce
-    /// within a compact opening's sixteen bits. Only nested temporary
-    /// products grow that challenge, which batches four checks per layer.
+    /// within a compact opening's sixteen bits. Only deeply nested temporary
+    /// products grow that challenge (`max(layers + 3, 2 * layers)`).
     pub(super) fn fits_compact_work(self) -> bool {
         self.circuit
-            .is_none_or(|circuit| work_bits(circuit.checks()) <= COMPACT_WORK_BITS)
+            .is_none_or(|circuit| work_bits(circuit.max_work_degree()) <= COMPACT_WORK_BITS)
     }
 
     pub(super) fn new(layout: bitz::Layout, binary_arity: Option<usize>) -> Self {
@@ -336,7 +336,7 @@ impl Opening<'_> {
             transcript.absorb_slice(b"compact opening work v1");
         }
         transcript.absorb_slice(b"masked binary reduction v1");
-        transcript.absorb_slice(b"masked GKR products v1");
+        transcript.absorb_slice(b"masked GKR products v2");
         Exchange {
             transcript,
             wire,
@@ -553,11 +553,22 @@ impl Exchange<'_> {
     }
 
     pub(super) fn challenge(&mut self, coordinates: usize) -> Option<Vec<F>> {
+        self.challenge_with_work(coordinates, coordinates)
+    }
+
+    /// Sample `coordinates` field challenges after grinding `work_bits(degree)`
+    /// bits of proof of work.
+    pub(super) fn challenge_with_work(
+        &mut self,
+        coordinates: usize,
+        degree: usize,
+    ) -> Option<Vec<F>> {
         // An empty block samples nothing and needs no work.
         if coordinates == 0 {
             return Some(Vec::new());
         }
-        let bits = work_bits(coordinates);
+        debug_assert!(degree > 0);
+        let bits = work_bits(degree);
         match &mut self.wire {
             Wire::Prove(bytes) => {
                 let nonce = self.transcript.grind(bits);
@@ -587,6 +598,10 @@ impl Exchange<'_> {
 
     pub(super) fn scalar(&mut self) -> Option<F> {
         Some(self.challenge(1)?[0])
+    }
+
+    pub(super) fn scalar_with_work(&mut self, degree: usize) -> Option<F> {
+        Some(self.challenge_with_work(1, degree)?[0])
     }
 
     fn into_bytes(self) -> Vec<u8> {

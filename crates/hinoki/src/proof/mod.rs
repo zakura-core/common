@@ -53,7 +53,7 @@ const TRANSCRIPT_TAG: &[u8] = b"Halo2 BitZ masked BEEP bridge v1";
 
 // A change to the masked Pallas transcript must also change the verifier key
 // identity, including for keys loaded by the device prover.
-const PALLAS_REDUCTION_TAG: &[u8] = b"masked Pallas circuit reduction v2-upper-limb";
+const PALLAS_REDUCTION_TAG: &[u8] = b"masked Pallas circuit reduction v3-upper-limb-bbcgi19";
 
 /// Parameters for the witness commitment and its opening.
 #[derive(Clone, Copy, Debug)]
