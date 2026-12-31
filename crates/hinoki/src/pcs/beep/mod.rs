@@ -73,14 +73,18 @@ pub(crate) struct Policy {
     query_work: usize,
     slack_logs: Option<[u8; 2]>,
     data_words: usize,
-    /// The rows by which each fold of the first level raises the agreement
-    /// it asks of its output. Zero keeps one threshold for the level.
+    /// The least rows by which each fold of the first level raises the
+    /// agreement it asks of its output. With explicit slacks every level
+    /// already takes the largest raise that costs no query, so a value up to
+    /// that one changes the key digest and the transcript and nothing else,
+    /// and a larger one is refused.
     ///
     /// A stored device key has no place for it, and none is made with one.
     #[cfg_attr(any(feature = "device-key", feature = "device-prover"), serde(skip))]
     fold_raise: usize,
 }
 
+#[derive(Clone, Copy)]
 struct Security {
     positions: usize,
     #[cfg(test)]
@@ -113,7 +117,8 @@ fn ceil_log2_u128(x: u128) -> usize {
 
 /// Quantitative Johnson-regime RS line-MCA exceptional count in every
 /// characteristic (Dao, Kominers, Thaler, ePrint 2026/2056, Theorem 4.4 and
-/// Corollary 6.6).
+/// Corollary 6.6). The authors' build of 15 September 2026 numbers the same
+/// statements Theorem 5.12 and Corollary 7.7.
 ///
 /// For `D = dimension - 1` with `1 <= D <= n - 2` and agreement
 /// `A > ceil(sqrt(D n))` (conservatively strengthening `A > sqrt(D n)`),
@@ -212,8 +217,12 @@ impl Policy {
             data_words,
             fold_raise: 0,
         };
-        let initial = policy.security(&policy.initial_params(), 0);
-        let next = policy.security(&policy.params(1, packed_log - FIRST_FOLD_LOG), 1);
+        // A level outside the range of the DKT26 count has no schedule.
+        let schedule = [
+            policy.try_security(&policy.initial_params(), 0)?,
+            policy.try_security(&policy.params(1, packed_log - FIRST_FOLD_LOG), 1)?,
+        ];
+        let [initial, next] = &schedule;
         if initial.binding_samples(packed_log) > BINDING_SAMPLES
             || initial.queries > initial.positions
             || next.queries > next.positions
@@ -223,21 +232,25 @@ impl Policy {
         // Every copied pad needs a home, and the placement leaves the homes
         // without copies at zero, so the budget counts the pads it places.
         let layout = policy.mask_layout();
-        if !layout.fits() || policy.view_count() + policy.closed_row_reserve() > layout.pads() {
+        if !layout.fits() || policy.views(&schedule) + policy.closed_row_reserve() > layout.pads() {
             return None;
         }
         Some(policy)
     }
 
-    /// Have each fold of the first level ask `rows` more agreeing rows of
-    /// its output than of its input.
+    /// Have each fold of the first level ask at least `rows` more agreeing
+    /// rows of its output than of its input.
     ///
     /// A fold whose input is far from the code then succeeds for few
     /// challenges: a challenge that succeeds needs `rows + 1` rows of its
     /// own to agree, so `successes * (rows + 1)` is at most the rows outside
-    /// the agreement, plus one. The fold's work covers that count in place
-    /// of every row outside the agreement. The queries are counted at the
-    /// agreement after the last fold, which is the level's largest.
+    /// the agreement, plus one. The queries are counted at the agreement
+    /// after the last fold, which is the level's largest.
+    ///
+    /// With explicit slacks [`Self::security`] already gives every level the
+    /// largest raise that keeps its query count, so `rows` up to that raise
+    /// leaves the schedule as it is and only enters the key digest and the
+    /// transcript.
     ///
     /// A raise is refused where the policy has no finite list bound to
     /// start from, and where it would take more queries than one threshold
@@ -271,14 +284,19 @@ impl Policy {
         self.fold_raise
     }
 
-    /// Proof-of-work bits of a fold at each level, in opening order.
-    pub(crate) fn fold_work(&self) -> [usize; 2] {
+    /// The schedule of each level, in opening order.
+    fn schedule(&self) -> [Security; 2] {
         let mut log = self.packed_log;
         core::array::from_fn(|level| {
             let params = self.params(level, log);
             log -= params.lanes_log;
-            self.security(&params, level).fold_work
+            self.security(&params, level)
         })
+    }
+
+    /// Proof-of-work bits of a fold at each level, in opening order.
+    pub(crate) fn fold_work(&self) -> [usize; 2] {
+        self.schedule().map(|level| level.fold_work)
     }
 
     /// The pads held back from the disclosed linear functions: as many as a
@@ -292,31 +310,30 @@ impl Policy {
     }
 
     pub(crate) fn query_counts(&self) -> [usize; 2] {
-        let mut log = self.packed_log;
-        core::array::from_fn(|level| {
-            let params = self.params(level, log);
-            log -= params.lanes_log;
-            self.security(&params, level).queries
-        })
+        self.schedule().map(|level| level.queries)
     }
 
+    #[cfg(test)]
     fn view_count(&self) -> usize {
+        self.views(&self.schedule())
+    }
+
+    /// The linear functions of the message that an opening with this
+    /// schedule discloses.
+    fn views(&self, schedule: &[Security; 2]) -> usize {
         let mut log = self.packed_log;
         let mut views = BINDING_SAMPLES;
-        for (level, geometry) in self.levels.iter().enumerate() {
-            let params = self.params(level, log);
-            let security = self.security(&params, level);
+        for (level, (geometry, security)) in self.levels.iter().zip(schedule).enumerate() {
             for _ in 0..geometry.lanes_log {
                 log -= 1;
                 views += 2 * security.fold_samples(log) + 2;
             }
             let final_level = level + 1 == self.levels.len();
-            views += security.queries * (params.lanes() - usize::from(final_level));
+            views += security.queries * ((1 << geometry.lanes_log) - usize::from(final_level));
             views += if final_level {
                 self.final_message_words()
             } else {
-                self.security(&self.params(level + 1, log), level + 1)
-                    .binding_samples(log)
+                schedule[level + 1].binding_samples(log)
             };
         }
         views
@@ -324,33 +341,28 @@ impl Policy {
 
     pub(crate) fn accepts_proof_len(&self, len: usize) -> bool {
         // The binding samples are in the proof header. Each fold sends a
-        // fold nonce (and a batch nonce when `batch_work > 0`), each level
-        // sends a query nonce (and a batch nonce when `batch_work > 0`).
+        // fold and a batch nonce, each level a batch and a query nonce.
         // Each transition to a new level sends its root.
-        let fields = self.view_count() - BINDING_SAMPLES;
+        let schedule = self.schedule();
+        let fields = self.views(&schedule) - BINDING_SAMPLES;
         let levels = self.levels.len();
-        let mut nonces = 0usize;
-        let mut fixed = fields * size_of::<F>() + (levels - 1) * size_of::<Hash>();
+        let folds = self.packed_log - self.final_log();
+        let mut fixed = fields * size_of::<F>()
+            + 2 * (folds + levels) * size_of::<u64>()
+            + (levels - 1) * size_of::<Hash>();
         // Each queried row of a salted tree carries its salt. Only the
         // multiproof sibling count depends on the transcript and is checked
         // exactly in verify.
         let mut min = 0;
         let mut max = 0;
-        let mut log = self.packed_log;
-        for (level, geometry) in self.levels.iter().enumerate() {
-            let security = self.security(&self.params(level, log), level);
-            let has_batch = usize::from(security.batch_work > 0);
-            // Initial/code-switch batch + per-fold (fold + optional batch) + query.
-            nonces += has_batch + geometry.lanes_log * (1 + has_batch) + 1;
+        for (level, security) in schedule.iter().enumerate() {
             let (lo, hi) = commitment::sibling_bounds(security.queries, security.positions);
             if salted(level) {
                 fixed += security.queries * size_of::<Seed>();
             }
             min += lo;
             max += hi;
-            log -= geometry.lanes_log;
         }
-        fixed += nonces * size_of::<u64>();
         let Some(hashes) = len.checked_sub(fixed) else {
             return false;
         };
@@ -507,7 +519,16 @@ impl Policy {
         }
     }
 
+    /// The schedule of a level of a policy that [`Self::new`] made.
     fn security(&self, params: &Code, level: usize) -> Security {
+        self.try_security(params, level)
+            .expect("Policy::new checks that both levels are in the DKT26 range")
+    }
+
+    /// The schedule of a level. Explicit slacks size the DEEP samples from
+    /// the DKT26 count of exceptional fold challenges, so a level outside
+    /// that theorem's range has no schedule.
+    fn try_security(&self, params: &Code, level: usize) -> Option<Security> {
         let positions = params.positions();
         let work = self.query_work;
         if let Some(logs) = self.slack_logs {
@@ -556,57 +577,40 @@ impl Policy {
             // with `N = max(2, 1 + ceil((n - A) / (d + 1)))` and `t >= N + 1`.
             // Fold challenge grinding `fw` satisfies `t - 1 + 2 L <= 2^fw`.
             let n_line = (1 + bad_positions.div_ceil(best_d + 1)).max(2);
-            if let Some(prod) = dkt26_johnson_mca_exceptional_count(positions, dim, agreement)
-                .and_then(|mca| mca.checked_mul(list as u128))
-            {
-                let min_fw = ceil_log2(n_line + 2 * list);
-                let bits_for_fw = |fw: usize| -> usize {
-                    let t = (1usize << fw) - 2 * list + 1;
-                    let denom = (t as u128) * ((t - 1) as u128) * ((t - n_line) as u128);
-                    (TARGET + 3 * ceil_log2_u128(prod)).saturating_sub(denom.ilog2() as usize)
-                };
-                let mut best_fw = min_fw;
-                let mut best_bits = bits_for_fw(min_fw);
-                // Allow +1 bit of fold work (up to 14 bits) only when it
-                // strictly reduces total OOD samples across the level.
-                if min_fw < 14 {
-                    let alt_fw = min_fw + 1;
-                    let alt_bits = bits_for_fw(alt_fw);
-                    if sample_count(alt_bits) < sample_count(best_bits) {
-                        best_fw = alt_fw;
-                        best_bits = alt_bits;
-                    }
+            let prod = dkt26_johnson_mca_exceptional_count(positions, dim, agreement)?
+                .checked_mul(list as u128)?;
+            let min_fw = ceil_log2(n_line + 2 * list);
+            let bits_for_fw = |fw: usize| -> usize {
+                let t = (1usize << fw) - 2 * list + 1;
+                let denom = (t as u128) * ((t - 1) as u128) * ((t - n_line) as u128);
+                (TARGET + 3 * ceil_log2_u128(prod)).saturating_sub(denom.ilog2() as usize)
+            };
+            let mut best_fw = min_fw;
+            let mut best_bits = bits_for_fw(min_fw);
+            // Allow +1 bit of fold work (up to 14 bits) only when it
+            // strictly reduces total OOD samples across the level.
+            if min_fw < 14 {
+                let alt_fw = min_fw + 1;
+                let alt_bits = bits_for_fw(alt_fw);
+                if sample_count(alt_bits) < sample_count(best_bits) {
+                    best_fw = alt_fw;
+                    best_bits = alt_bits;
                 }
-                return Security {
-                    positions,
-                    #[cfg(test)]
-                    agreement,
-                    final_agreement,
-                    list,
-                    queries,
-                    fold_work: best_fw,
-                    // OOD claims are folded into the single running claim via gamma
-                    // rather than checked separately at the end, so batching still
-                    // union-bounds over the list of size `list`.
-                    batch_work: ceil_log2(list),
-                    fold_sample_bits: best_bits,
-                };
             }
-
-            // Fallback to general-linear-code Lemma E.5 if DKT26 is out of range.
-            let m = 1 + bad_positions / (best_d + 1);
-            let bits = Security::lemma_e5_fold_sample_bits(m.max(2), list);
-            return Security {
+            return Some(Security {
                 positions,
                 #[cfg(test)]
                 agreement,
                 final_agreement,
                 list,
                 queries,
-                fold_work: ceil_log2(m.max(2) + 2 * (list + 1)),
+                fold_work: best_fw,
+                // OOD claims are folded into the single running claim via gamma
+                // rather than checked separately at the end, so batching still
+                // union-bounds over the list of size `list`.
                 batch_work: ceil_log2(list),
-                fold_sample_bits: bits,
-            };
+                fold_sample_bits: best_bits,
+            });
         }
         let (default_bad_positions, default_list) = default_johnson(positions, params.log_inv_rate);
         let default_sample_bits = TARGET
@@ -614,7 +618,7 @@ impl Policy {
             + 2 * ceil_log2(default_bad_positions + 1);
         let queries =
             independent_queries(positions, positions - default_bad_positions, TARGET - work) + 1;
-        Security {
+        Some(Security {
             positions,
             #[cfg(test)]
             agreement: positions - default_bad_positions,
@@ -624,7 +628,7 @@ impl Policy {
             fold_work: ceil_log2(default_bad_positions + 1 + 2 * default_list),
             batch_work: ceil_log2(default_list),
             fold_sample_bits: default_sample_bits,
-        }
+        })
     }
 }
 
@@ -885,16 +889,6 @@ fn batch_interleaved(
 }
 
 impl Security {
-    fn lemma_e5_fold_sample_bits(m_bound: usize, list: usize) -> usize {
-        // Lemma E.2 interleaved list bound: L* <= list + 1 for n - A << |F|.
-        // Lemma E.5 one-batch OOD bound:
-        //   (binom(L*, 2) + binom(|F|, 3) * (L*)^3 / binom(M, 2)) * (deg/|F|)^u
-        //   < (|F| * L*)^3 / (M - 1)^2 * (deg/|F|)^u.
-        // Round numerator logarithms up and denominator logarithm down.
-        let l_star = list + 1;
-        TARGET + 3 * (FIELD_BITS + ceil_log2(l_star)) - 2 * (m_bound - 1).ilog2() as usize
-    }
-
     fn fold_samples(&self, half_log: usize) -> usize {
         self.fold_sample_bits.div_ceil(FIELD_BITS - half_log)
     }
@@ -1265,7 +1259,7 @@ fn prove_or_verify(
     let basis = NovelBasis::new(policy.packed_log);
     let mut log = policy.packed_log;
     let mut params = policy.params(0, log);
-    let initial = policy.security(&params, 0);
+    let mut security = policy.security(&params, 0);
     policy.bind_policy(&mut transcript.challenger, root);
     transcript.challenger.absorb_slice(&binding.values);
     transcript.challenger.absorb_slice(&context);
@@ -1295,9 +1289,7 @@ fn prove_or_verify(
     model::step(|| model::Step::Binding(pins.clone()));
     let (encoded_pins, _) = binding.values.as_chunks();
     let pin_claims: Vec<_> = encoded_pins.iter().copied().map(F::from_bytes).collect();
-    if initial.batch_work > 0 {
-        transcript.work(initial.batch_work, Work::Batch)?;
-    }
+    transcript.work(security.batch_work, Work::Batch)?;
     let gamma = transcript.points(pins.len() + 1);
     #[cfg(test)]
     model::step(|| model::Step::Weights(gamma.clone()));
@@ -1333,7 +1325,6 @@ fn prove_or_verify(
     }
 
     for (level, geometry) in policy.levels.iter().enumerate() {
-        let security = policy.security(&params, level);
         let mut fold_point = Vec::with_capacity(geometry.lanes_log);
         for fold in 0..geometry.lanes_log {
             // What a test of the model reads of the prover before a fold.
@@ -1460,9 +1451,7 @@ fn prove_or_verify(
                 bind_low(&mut state.message, x);
             }
 
-            if security.batch_work > 0 {
-                transcript.work(security.batch_work, Work::Batch)?;
-            }
+            transcript.work(security.batch_work, Work::Batch)?;
             let gamma = transcript.points(points.len() + 1);
             #[cfg(test)]
             model::step(|| model::Step::Weights(gamma.clone()));
@@ -1676,9 +1665,7 @@ fn prove_or_verify(
             weights: dense.clone().unwrap(),
             claim,
         });
-        if new_security.batch_work > 0 {
-            transcript.work(new_security.batch_work, Work::Batch)?;
-        }
+        transcript.work(new_security.batch_work, Work::Batch)?;
         let gamma = transcript.points(1 + pin_claims.len() + indices.len());
         #[cfg(test)]
         model::step(|| model::Step::Weights(gamma.clone()));
@@ -1760,6 +1747,7 @@ fn prove_or_verify(
             }));
         }
         params = new_params;
+        security = new_security;
         root = new_root;
         if let Some(state) = &mut witness {
             state.switched = Some(new_oracle?);
@@ -2585,6 +2573,231 @@ mod tests {
                 log -= params.lanes_log;
             }
         }
+    }
+
+    /// The product of `factors` as little-endian 64-bit limbs, for the
+    /// integers of the bounds below that outgrow `u128`.
+    fn product(factors: impl IntoIterator<Item = u128>) -> Vec<u64> {
+        let mut product = vec![1u64];
+        for factor in factors {
+            let mut next = vec![0u64; product.len() + 2];
+            for (i, &limb) in product.iter().enumerate() {
+                let mut carry = 0u128;
+                for (j, part) in [factor as u64, (factor >> 64) as u64]
+                    .into_iter()
+                    .enumerate()
+                {
+                    let sum = u128::from(next[i + j]) + u128::from(limb) * u128::from(part) + carry;
+                    next[i + j] = sum as u64;
+                    carry = sum >> 64;
+                }
+                next[i + 2] = carry as u64;
+            }
+            product = next;
+        }
+        product
+    }
+
+    /// Whether `a * 2^a_shift <= b * 2^b_shift`.
+    fn at_most(a: &[u64], a_shift: usize, b: &[u64], b_shift: usize) -> bool {
+        let shifted = |limbs: &[u64], shift: usize| {
+            let mut out = vec![0u64; shift / 64 + limbs.len() + 1];
+            for (i, &limb) in limbs.iter().enumerate() {
+                let wide = u128::from(limb) << (shift % 64);
+                out[shift / 64 + i] |= wide as u64;
+                out[shift / 64 + i + 1] |= (wide >> 64) as u64;
+            }
+            out
+        };
+        let (a, b) = (shifted(a, a_shift), shifted(b, b_shift));
+        let limb = |limbs: &[u64], i: usize| limbs.get(i).copied().unwrap_or(0);
+        for i in (0..a.len().max(b.len())).rev() {
+            if limb(&a, i) != limb(&b, i) {
+                return limb(&a, i) < limb(&b, i);
+            }
+        }
+        true
+    }
+
+    /// Check a level's schedule against the statements it is sized from,
+    /// without the rounded logarithms of [`Policy::security`]: the Johnson
+    /// list bound, the DKT26 count as its theorem gives it, the BEEP bound on
+    /// each fold's DEEP samples and the bound on the queries.
+    fn check_level_exactly(policy: &Policy, level: usize, log: usize) {
+        let params = policy.params(level, log);
+        let sec = policy.security(&params, level);
+        let (n, agreement, list) = (
+            sec.positions as u128,
+            sec.agreement as u128,
+            sec.list as u128,
+        );
+        // Lanes have degree at most D.
+        let degree = policy.code_dimension(&params) as u128 - 1;
+        let folds = params.lanes_log;
+        let raise = ((sec.final_agreement - sec.agreement) / folds) as u128;
+        assert_eq!(sec.final_agreement, sec.agreement + folds * raise as usize);
+        assert!(sec.final_agreement < sec.positions);
+
+        // Two codewords of the interleaved code agree on at most D rows, so
+        // at most n (A - D) / (A^2 - n D) of them agree with a word on A rows.
+        assert!(degree < agreement && agreement * agreement > n * degree);
+        assert!(list >= n * (agreement - degree) / (agreement * agreement - n * degree));
+
+        // The parameters of the DKT26 statement: the least m >= 3 with
+        // 2 m A >= (2 m + 1) sqrt(D n), and with t = m + 1/2 the degrees
+        // B = ceil(t sqrt(n / D)) - 1 and H = ceil(t^2 n / (3 D)) - 1.
+        let m = (3u128..)
+            .find(|m| (2 * m * agreement).pow(2) >= (2 * m + 1).pow(2) * degree * n)
+            .unwrap();
+        let scaled = (2 * m + 1).pow(2) * n;
+        let mut above = (scaled / (4 * degree)).isqrt();
+        while 4 * degree * above * above < scaled {
+            above += 1;
+        }
+        let (b, h) = (above - 1, scaled.div_ceil(12 * degree) - 1);
+        // Its count for a line, before the closed form that the schedule
+        // uses: at most E = (2 B - 1) H + (n - D) (B + H psi) / (A - D)
+        // + (n - D - 1) B challenges are exceptional, and E is below that form.
+        let psi = 1 + (2 * degree - 1) * (2 * b - 1) + 2 * b.saturating_sub(2 * degree + 1);
+        let scaled_count = ((2 * b - 1) * h + (n - degree - 1) * b) * (agreement - degree)
+            + (n - degree) * (b + h * psi);
+        let count =
+            dkt26_johnson_mca_exceptional_count(sec.positions, degree as usize + 1, sec.agreement)
+                .unwrap();
+        assert!(scaled_count < count * (agreement - degree));
+
+        // BEEP Theorem 3.4, second part, at fold j, whose output is asked
+        // A + j s agreeing rows with the agreement loss s. A line holds at
+        // most N = max(2, 1 + (n - A - j s) / (s + 1)) of the challenges, and
+        // for t >= N + 1 more than t - 1 + 2 L challenges are bad for at most
+        // (count L)^3 eps / (t (t - 1) (t - N)) of the samples.
+        let t = (1u128 << sec.fold_work) - 2 * list + 1;
+        assert!(t - 1 + 2 * list <= 1 << sec.fold_work);
+        for fold in 1..=folds {
+            let half_log = log - fold;
+            let samples = sec.fold_samples(half_log);
+            assert!(samples >= 1);
+            let far = n - agreement - fold as u128 * raise;
+            // (s + 1) (t - N), which is above s when t >= N + 1.
+            let gap = ((t - 2) * (raise + 1)).min(((t - 1) * (raise + 1)).saturating_sub(far));
+            assert!(t >= 3 && gap > raise, "level {level} fold {fold}");
+            // The samples are zero on a nonzero message for at most
+            // ((2^half_log - 1) / 2^128)^samples of the points.
+            let evader = core::iter::repeat_n((1u128 << half_log) - 1, samples);
+            let error = product(
+                [count * list; 3]
+                    .into_iter()
+                    .chain(evader)
+                    .chain([raise + 1]),
+            );
+            assert!(
+                at_most(
+                    &error,
+                    TARGET,
+                    &product([t, t - 1, gap]),
+                    FIELD_BITS * samples
+                ),
+                "level {level} fold {fold}",
+            );
+        }
+
+        // A codeword outside the folded word's list agrees with that word on
+        // fewer rows than the last fold asks, A', so distinct rows all agree
+        // with probability at most the product of (A' - 1 - i) / (n - i). The
+        // raise is the largest that keeps the count of the queries.
+        let bits = TARGET + 1 - policy.query_work;
+        let most = sec.final_agreement as u128 - 1;
+        let rows = 0..sec.queries as u128;
+        assert!(at_most(
+            &product(rows.clone().map(|i| most.saturating_sub(i))),
+            bits,
+            &product(rows.map(|i| n - i)),
+            0,
+        ));
+        assert_eq!(
+            distinct_queries(sec.positions, sec.agreement, bits),
+            sec.queries
+        );
+        let next = sec.final_agreement + folds;
+        assert!(next >= sec.positions || distinct_queries(sec.positions, next, bits) > sec.queries);
+    }
+
+    #[test]
+    fn explicit_slack_schedules_meet_both_theorems_in_exact_arithmetic() {
+        // The two helpers, on values that are checked by hand.
+        assert!(at_most(&product([3, 5]), 2, &product([15]), 2));
+        assert!(!at_most(
+            &product([u128::MAX, 4]),
+            0,
+            &product([u128::MAX]),
+            1
+        ));
+        assert!(at_most(&product([u128::MAX; 3]), 0, &product([1]), 384));
+
+        let check = |policy: Policy| {
+            check_level_exactly(&policy, 0, policy.packed_log);
+            check_level_exactly(&policy, 1, policy.packed_log - FIRST_FOLD_LOG);
+        };
+        // The key switch authorization, the payments of 2 and of 5 notes and
+        // the Recovery keys at the sizes of the tests above.
+        for (packed_log, rates, work, second_fold, words, slacks) in [
+            (13, [4, 7], 13, 3, 3_700, [12, 10]),
+            (15, [6, 8], 18, 3, 29_076, [14, 10]),
+            (16, [6, 8], 18, 4, 60_599, [14, 10]),
+            (17, [6, 8], 18, 4, 97_792, [14, 10]),
+            (17, [6, 8], 18, 4, 98_975, [14, 10]),
+            (17, [6, 8], 18, 3, 125_201, [14, 10]),
+            (17, [6, 8], 18, 3, 128_000, [14, 10]),
+        ] {
+            check(Policy::new(packed_log, rates, work, second_fold, words, Some(slacks)).unwrap());
+        }
+        // The corners of the ranges that `Policy::new` takes.
+        let mut checked = 0;
+        for packed_log in [12, 15, 18] {
+            for rates in [[4, 5], [4, 8], [7, 5], [7, 8]] {
+                for second_fold in [3, MAX_SECOND_FOLD_LOG] {
+                    for slacks in [[8, 8], [14, 10], [14, 14]] {
+                        for words in [1, 1 << (packed_log - 2), 1 << (packed_log - 1)] {
+                            let policy = Policy::new(
+                                packed_log,
+                                rates,
+                                18,
+                                second_fold,
+                                words,
+                                Some(slacks),
+                            );
+                            if let Some(policy) = policy {
+                                check(policy);
+                                checked += 1;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(checked >= 100, "{checked} policies");
+    }
+
+    #[test]
+    fn a_level_outside_the_dkt26_range_has_no_schedule() {
+        let made = Policy::new(13, [4, 7], 13, 3, 1, Some([12, 10])).unwrap();
+        let log = made.packed_log - FIRST_FOLD_LOG;
+        assert!(made.try_security(&made.params(1, log), 1).is_some());
+        // `Policy::new` keeps at least 12 coefficients in a lane. A second
+        // fold wider than it takes leaves one, and the count needs two.
+        let wide = Policy {
+            levels: [
+                made.levels[0],
+                Level {
+                    lanes_log: 8,
+                    ..made.levels[1]
+                },
+            ],
+            ..made
+        };
+        let params = wide.params(1, log);
+        assert_eq!(wide.code_dimension(&params), 1);
+        assert!(wide.try_security(&params, 1).is_none());
     }
 
     #[test]
