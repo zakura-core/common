@@ -180,7 +180,8 @@ pub struct OpeningCapture {
 pub struct ExpansionCapture {
     /// The 32-byte seed.
     pub seed: [u8; 32],
-    /// The bytes that the verifier read, from the start of the stream.
+    /// The bytes that the verifier read when it evaluated the weights, from the start of the
+    /// stream. Empty for a run that stopped before that evaluation.
     pub output: Vec<u8>,
 }
 
@@ -336,8 +337,20 @@ pub(crate) fn fixture_point(coordinates: usize) -> Vec<F128> {
 impl HinokiKey {
     /// Runs [`Self::verify`] on this proof and records what the verifier did.
     ///
-    /// Panics if another capture is recording on the same thread.
+    /// The run has a thread pool of its own, as large as the caller's. The thread that
+    /// records then has only this run's tasks to take while it waits, so a capture made on a
+    /// worker of a pool records neither the pool's other verifications nor a capture beside
+    /// it. Without `multicore`, or where no pool can be started, the run is on the calling
+    /// thread, which then must not be recording another capture.
     pub fn capture_verifier(&self, instance: &[&[Fp]], proof: &HinokiProof) -> VerifierCapture {
-        capture::record(|| self.verify(instance, proof))
+        let record = || capture::record(|| self.verify(instance, proof));
+        #[cfg(feature = "multicore")]
+        if let Ok(pool) = maybe_rayon::ThreadPoolBuilder::new()
+            .num_threads(maybe_rayon::current_num_threads())
+            .build()
+        {
+            return pool.install(record);
+        }
+        record()
     }
 }

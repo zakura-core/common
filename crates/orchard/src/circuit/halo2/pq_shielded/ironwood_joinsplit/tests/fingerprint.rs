@@ -9,6 +9,11 @@
 //!   cargo test --locked --release -p zakura-orchard --lib --features recovery-fingerprint \
 //!   recovery_fingerprint_capture
 //! ```
+//!
+//! A capture is a run of the Hinoki verifier alone. Recovery checks its public inputs before
+//! that verifier runs, and its rule that the nullifiers differ is no part of a capture: the
+//! stored inputs pass it when they are loaded, and the rejected instance fails Hinoki's own
+//! check of a limb's width.
 
 use alloc::{string::String, vec::Vec};
 use std::fs;
@@ -313,6 +318,38 @@ fn recovery_fingerprint_capture_rejected_opening() {
     write_if_requested(
         "ORCHARD_LEAN_RECOVERY_REJECTED_OPENING_FIXTURE_OUT",
         case.rejected("RejectedOpening", &bytes),
+    );
+}
+
+/// Leave a digest in the proof that no check reads. The opening is the proof's last stream,
+/// behind its length, and the decoder allows it the longest Merkle paths, so it has room for
+/// one digest more than the paths of this run. Every check then passes and the verifier
+/// rejects the proof for the bytes left over: the run is the accepted one but for its verdict.
+#[test]
+fn recovery_fingerprint_capture_rejected_trailing() {
+    let case = StoredCase::load();
+    let honest = case.capture(case.bytes);
+    assert!(honest.accepted);
+    let opening = case.offset(Stage::RingSwitch);
+    let prefix = opening - size_of::<u32>();
+    let length = u32::from_le_bytes(case.bytes[prefix..opening].try_into().unwrap());
+    assert_eq!(opening + length as usize, case.bytes.len());
+    let digest = honest.openings[0].root;
+    let mut bytes = case.bytes.to_vec();
+    bytes[prefix..opening].copy_from_slice(&(length + digest.len() as u32).to_le_bytes());
+    bytes.extend_from_slice(&digest);
+    let capture = case.capture(&bytes);
+    assert_eq!(capture.rejected_in(), Some(Stage::Opening));
+    assert_no_failed_hash_check(&capture);
+    assert!(
+        VerifierCapture {
+            accepted: true,
+            ..capture
+        } == honest
+    );
+    write_if_requested(
+        "ORCHARD_LEAN_RECOVERY_REJECTED_TRAILING_FIXTURE_OUT",
+        case.rejected("RejectedTrailing", &bytes),
     );
 }
 

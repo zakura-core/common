@@ -299,6 +299,65 @@ fn capture_of_a_run_rejected_by_an_equation() {
     assert!(capture.claims.levels.len() + 1 == honest.claims.levels.len());
 }
 
+/// A proof can also hold more than the verifier reads. The decoder allows an opening the
+/// longest Merkle paths, and only the run knows the paths that its queries take. So an opening
+/// with one more digest decodes, and the verifier rejects it for the bytes left over, after
+/// every check has passed. The capture is then the accepted one but for its verdict.
+#[test]
+fn capture_of_a_run_rejected_for_bytes_left_over() {
+    let (key, proof) = proved();
+    let instance: &[&[Fp]] = &[&COLUMN];
+    let honest = key.capture_verifier(instance, &proof);
+    assert!(honest.accepted);
+    let mut padded = proof;
+    padded.opening.opening.extend_from_slice(&[0; 32]);
+    let padded = HinokiProof::from_bytes(&key, &padded.to_bytes())
+        .expect("the decoder allows one more digest");
+    assert!(!key.verify(instance, &padded));
+    let capture = key.capture_verifier(instance, &padded);
+    capture.assert_recomputes();
+    assert_eq!(capture.rejected_in(), Some(Stage::Opening));
+    assert!(capture.openings.iter().all(|opening| opening.accepted));
+    assert!(
+        VerifierCapture {
+            accepted: true,
+            ..capture
+        } == honest
+    );
+}
+
+/// A capture records its own run alone, also on a worker of a thread pool, which takes the
+/// pool's other tasks while it waits for its own. Here those are other captures and plain
+/// verifications of the same proof.
+#[cfg(feature = "multicore")]
+#[test]
+fn captures_on_a_thread_pool_record_their_own_run() {
+    use maybe_rayon::prelude::*;
+
+    let (key, proof) = proved();
+    let instance: &[&[Fp]] = &[&COLUMN];
+    let alone = key.capture_verifier(instance, &proof);
+    let pool = maybe_rayon::ThreadPoolBuilder::new()
+        .num_threads(4)
+        .build()
+        .unwrap();
+    let captures: Vec<_> = pool.install(|| {
+        (0..48)
+            .into_par_iter()
+            .map(|task| {
+                if task % 2 == 0 {
+                    Some(key.capture_verifier(instance, &proof))
+                } else {
+                    assert!(key.verify(instance, &proof));
+                    None
+                }
+            })
+            .collect()
+    });
+    assert_eq!(captures.iter().flatten().count(), 24);
+    assert!(captures.iter().flatten().all(|capture| *capture == alone));
+}
+
 /// Replay checks the recorded hash inputs, outputs, and decisions.
 #[test]
 fn recomputation_notices_a_changed_capture() {

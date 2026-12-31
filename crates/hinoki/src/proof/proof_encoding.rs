@@ -26,8 +26,11 @@ impl HinokiProof {
         bytes
     }
 
-    /// Byte offset of the first message read by `stage` in [`Self::to_bytes`].
-    /// The public-input check reads no proof bytes.
+    /// Byte offset in [`Self::to_bytes`] at which `stage` starts to read its own part of the
+    /// proof, so that a change there leaves the stages before it as they were. The
+    /// public-input check reads no proof bytes. The proof starts with the root and the
+    /// binding values, which the transcripts absorb, and the part of
+    /// [`Stage::CircuitWork`] is the nonce after them.
     #[cfg(feature = "verifier-fingerprint")]
     pub fn stage_offset(&self, key: &HinokiKey, stage: Stage) -> Option<usize> {
         let stream_length = size_of::<u32>();

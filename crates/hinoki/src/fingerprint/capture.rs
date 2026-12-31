@@ -7,6 +7,11 @@
 //! work for a capture even with the feature enabled. The verifier drives its transcripts and
 //! Merkle checks on the calling thread, so a thread-local sees all of them.
 //!
+//! It must also see nothing else. A worker of a thread pool takes other tasks of the pool
+//! while it waits for its own, and a task that verifies on the recording thread would be
+//! recorded with the run. So [`HinokiKey::capture_verifier`] gives a run a pool of its own,
+//! whose workers have no other tasks to take.
+//!
 //! [`HinokiKey::capture_verifier`]: crate::HinokiKey::capture_verifier
 
 use std::cell::RefCell;
@@ -23,8 +28,8 @@ struct Session {
     quiet: usize,
     /// The node hashes of the Merkle check in progress.
     nodes: Option<Vec<NodeHash>>,
-    /// Whether the binding weights have been read once, so that a later expansion of the same
-    /// stream is not recorded again.
+    /// Whether an evaluation of the binding weights has read their stream, so that a later
+    /// one is not recorded again.
     weights_read: bool,
 }
 
@@ -219,9 +224,12 @@ pub(crate) fn binding_seed(seed: &[u8; 32]) {
     });
 }
 
-/// The bytes read from the keyed binding-weight stream. The verifier expands the
-/// stream for the target of the binary claim and again when it evaluates the weights, and only
-/// the first expansion is recorded: [`binding_weights_end`] closes it.
+/// The bytes that an evaluation of the binding weights reads from their keyed stream, from its
+/// start. The verifier reads the stream twice. For the target of the binary claim it reads the
+/// weights of the constant bindings alone, each at its offset, and that pass is not recorded.
+/// Where the ring switch's sumcheck ends it reads every weight in order, and that pass is the
+/// one recorded: [`binding_weights_end`] closes it. A run that stops between the two has the
+/// seed and no bytes.
 pub(crate) fn binding_weight(bytes: &[u8]) {
     with(|session| {
         if session.weights_read {

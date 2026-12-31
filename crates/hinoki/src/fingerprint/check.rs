@@ -69,9 +69,12 @@ fn sample<'a>(hasher: &mut State, rest: &mut &'a [u8], len: usize) -> &'a [u8] {
     sampled
 }
 
-fn absorb(hasher: &mut State, rest: &mut &[u8], len: usize) {
+/// Absorb a message of `len` bytes, and return it.
+fn absorb<'a>(hasher: &mut State, rest: &mut &'a [u8], len: usize) -> &'a [u8] {
     frame(hasher, rest, 0, len);
-    hasher.update(take(rest, len));
+    let message = take(rest, len);
+    hasher.update(message);
+    message
 }
 
 impl TranscriptCapture {
@@ -82,7 +85,7 @@ impl TranscriptCapture {
         let mut rest = &self.stream[..];
         let mut events = self.events.iter().peekable();
         while let Some(event) = events.next() {
-            let accepted = match event {
+            let (accepted, nonce) = match event {
                 &TranscriptEvent::Absorb { len } => {
                     absorb(&mut hasher, &mut rest, len);
                     continue;
@@ -99,12 +102,8 @@ impl TranscriptCapture {
                     accepted,
                 } => {
                     let digest = hasher.finalize();
-                    let expected = [
-                        &digest.as_bytes()[..],
-                        &bits.to_le_bytes(),
-                        &nonce.to_le_bytes(),
-                    ]
-                    .concat();
+                    let expected =
+                        [digest.as_bytes(), &bits.to_le_bytes(), &nonce.to_le_bytes()].concat();
                     assert_eq!(input, &expected, "the input of a proof of work");
                     let work = domain("Halo2 BitZ opening proof of work v1")
                         .update(input)
@@ -112,7 +111,7 @@ impl TranscriptCapture {
                     assert_eq!(hash, work.as_array(), "the hash of a proof of work");
                     let zeros = u64::from_le_bytes(hash[..8].try_into().unwrap()).leading_zeros();
                     assert_eq!(*accepted, zeros >= *bits, "the decision of a proof of work");
-                    *accepted
+                    (*accepted, *nonce)
                 }
                 TranscriptEvent::CircuitWork {
                     nonce,
@@ -129,12 +128,17 @@ impl TranscriptCapture {
                     assert_eq!(hash, work.as_array(), "the hash of a proof of work");
                     let zeros = u32::from_le_bytes(hash[..4].try_into().unwrap()).leading_zeros();
                     assert_eq!(*accepted, zeros >= 10, "the decision of a proof of work");
-                    *accepted
+                    (*accepted, *nonce)
                 }
             };
             if accepted {
-                // An accepted check absorbs its nonce.
-                absorb(&mut hasher, &mut rest, 8);
+                // An accepted check absorbs its nonce. Nothing after it in the transcript need
+                // depend on those bytes, so they are compared here.
+                assert_eq!(
+                    absorb(&mut hasher, &mut rest, 8),
+                    nonce.to_le_bytes(),
+                    "the nonce that a proof of work absorbs"
+                );
             } else {
                 assert!(
                     events.peek().is_none(),
@@ -411,5 +415,39 @@ impl VerifierCapture {
         } else {
             assert!(claims.levels.is_empty() && self.openings.is_empty());
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A transcript can end with an accepted proof of work. Then no later sample depends on
+    /// the nonce that it absorbed, and only the comparison with the event's nonce checks it.
+    #[test]
+    fn an_accepted_proof_of_work_absorbs_its_own_nonce() {
+        let nonce = 7u64;
+        // No bits of work are asked for, so every nonce is accepted.
+        let digest = domain("test").finalize();
+        let input = [digest.as_bytes(), &0u32.to_le_bytes(), &nonce.to_le_bytes()].concat();
+        let hash = *domain("Halo2 BitZ opening proof of work v1")
+            .update(&input)
+            .finalize()
+            .as_array();
+        let absorbing = |absorbed: u64| TranscriptCapture {
+            domain: "test".into(),
+            stream: [&[0][..], &8u64.to_le_bytes(), &absorbed.to_le_bytes()].concat(),
+            events: vec![TranscriptEvent::Work {
+                bits: 0,
+                nonce,
+                input: input.clone(),
+                hash,
+                accepted: true,
+            }],
+        };
+        absorbing(nonce).assert_recomputes();
+        let other = absorbing(nonce + 1);
+        let refused = std::panic::catch_unwind(|| other.assert_recomputes());
+        assert!(refused.is_err());
     }
 }

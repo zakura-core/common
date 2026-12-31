@@ -2,9 +2,16 @@
 //!
 //! After [`KEY_FILE_MAGIC`], the file carries five sections, each prefixed by its length
 //! as a little-endian `u64`. The first two sections are the inputs of the key and circuit
-//! digests, after their BLAKE2s domain prefixes. The remaining three are the compiled Pallas
-//! relation, the binary circuit and its separated placement, in the same encoding used to
-//! compute the chunk digests in the circuit input. Absent sections have length zero.
+//! digests, after their BLAKE2s domain prefixes. The remaining three are what the circuit
+//! input holds the chunk digests of: the encodings of the compiled Pallas relation, of the
+//! binary circuit and of its separated placement. Absent sections have length zero.
+//!
+//! The last two sections are not the whole of what they name. The binary circuit hashes its
+//! block shapes in chunks of its own, or its temporary products, derived wires and gates if
+//! it has no shapes, and the placement does so with its address blocks. A section holds the
+//! digests of those chunks where the bytes would be. So the file fixes the gates and the
+//! addresses and does not carry them, and a model cannot derive the weights of the binary
+//! circuit from it.
 
 use super::check::domain;
 use crate::{
