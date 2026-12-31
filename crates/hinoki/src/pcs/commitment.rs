@@ -1014,7 +1014,7 @@ fn hash_parents_into(children: &[Hash], parents: &mut [Hash], parallel: bool) {
             .zip(parents.into_par_iter())
             .for_each(|(pair, parent)| *parent = hash_node(&pair[0], &pair[1]));
     } else {
-        for (pair, parent) in children.chunks_exact(2).zip(parents) {
+        for (pair, parent) in children.as_chunks::<2>().0.iter().zip(parents) {
             *parent = hash_node(&pair[0], &pair[1]);
         }
     }

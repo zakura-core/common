@@ -535,7 +535,7 @@ fn fp64_equation(layout: Layout, claim: &Claim<'_>, announced: &[u128]) -> Fp64E
 /// Advancing the transcript depends only on the layout and proof bytes, so
 /// the verifier can compute `completed_verifier_digest()` up front and run
 /// the heavy arithmetic projections concurrently with the binary claim.
-pub(super) struct ReplayedReduction {
+pub(crate) struct ReplayedReduction {
     announced: Vec<u128>,
     pallas_quotient: u64,
     primes: [prime_fingerprints::Prime; prime_fingerprints::COUNT],
@@ -683,7 +683,8 @@ pub(super) fn finish_verify(
         let targets = equation.target.coordinates().map(|t| t as u64);
         let mut checks = Vec::with_capacity(COORDINATES);
         for i in 0..COORDINATES {
-            let prepared = prepare_congruence(powers, &equation.terms[i], targets[i], MODULUS, None)?;
+            let prepared =
+                prepare_congruence(powers, &equation.terms[i], targets[i], MODULUS, None)?;
             checks.push(finish_congruence(
                 powers,
                 prepared.factors,
@@ -746,7 +747,12 @@ pub(super) fn finish_verify(
     for tree in trees {
         let scale = branches[tree.lane / width] * lanes[tree.lane % width];
         for (i, factor) in tree.factors.into_iter().enumerate().take(row_weights.len()) {
-            target += project_factor(factor, scale * row_weights[i], layout.first_bit, &mut padding);
+            target += project_factor(
+                factor,
+                scale * row_weights[i],
+                layout.first_bit,
+                &mut padding,
+            );
         }
     }
     drop(row_weights);
