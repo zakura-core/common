@@ -67,10 +67,9 @@
 //!   `Policy::binding_weights`, and a binding value of `Policy::bind` is its
 //!   inner product with the message. The Lean takes any thirteen nonzero
 //!   constants for `bind`. The Rust's are the basis's own normalizers.
-//! - **The binding points** are `Policy::binding_points(root, seed)`: two
-//!   field elements of a transcript that has absorbed the root, the
-//!   policy's frame, the occupied words and the masking seed, and nothing
-//!   of the statement.
+//! - **The binding points** are `Policy::binding_points(root)`: two field
+//!   elements of a transcript that has absorbed the root, the policy's
+//!   frame, the occupied words and the fold raise if it is enabled.
 //! - **The first batch, `combine es gs` of three equations.** The opening
 //!   draws `gamma` of three weights and replaces the statement's weights by
 //!   `gamma[0]` times them plus `gamma[1 + i]` times binding row `i`, and
@@ -188,7 +187,6 @@ pub(super) struct Queries {
 /// the binding points and values, and what the prover held after it.
 pub(super) struct Initial {
     pub(super) root: Hash,
-    pub(super) seed: Seed,
     pub(super) points: Vec<F>,
     pub(super) values: Vec<F>,
     pub(super) gamma: Vec<F>,
@@ -248,7 +246,7 @@ pub(super) fn record(event: Event) {
 /// transcript. The prover and the verifier both pass each of them.
 #[derive(Clone, PartialEq)]
 pub(super) enum Step {
-    /// The binding points, read from the root and the masking seed.
+    /// The binding points, read from the root and policy.
     Binding(Vec<F>),
     /// A nonce check of this many bits. The draw after it is gated by it.
     Work(usize),
@@ -513,7 +511,6 @@ pub(super) fn sample(positions: usize, count: usize) -> Vec<usize> {
 struct Opening {
     policy: Policy,
     message: Vec<F>,
-    masking_seed: Seed,
     oracle: commitment::Oracle,
     root: Hash,
     binding: super::Binding,
@@ -527,19 +524,17 @@ impl Opening {
         let mut stream = Stream(seed);
         let words: Vec<_> = (0..policy.data_words).map(|_| stream.random()).collect();
         let weights = PackedWeights::for_test(policy.data_words, || stream.random());
-        let masked = policy.prepare_message(&words).unwrap();
-        let oracle = policy.initial_params().commit(&masked.words, None);
+        let message = policy.prepare_message(&words).unwrap();
+        let oracle = policy.initial_params().commit(&message, None);
         let root: Hash = oracle.root();
-        let binding = policy.bind(root, &masked);
-        let masking_seed = binding.masking_seed;
+        let binding = policy.bind(root, &message);
         let extended = policy
             .mask_layout()
-            .extend_weights(&weights.clone().into_dense(), &masking_seed, None)
+            .extend_weights(&weights.clone().into_dense())
             .unwrap();
         Self {
             policy,
-            message: masked.words,
-            masking_seed,
+            message,
             oracle,
             root,
             binding,
@@ -560,12 +555,13 @@ impl Opening {
 
     fn prove(&self) -> Vec<u8> {
         // Keep the fixture available for repeated proofs of the same claim.
-        let masked = super::MaskedMessage {
-            words: self.message.clone(),
-            masking_seed: self.masking_seed,
-            mask_plan: None,
-        };
-        prove(&self.policy, self.claim(), masked, &self.oracle).unwrap()
+        prove(
+            &self.policy,
+            self.claim(),
+            self.message.clone(),
+            &self.oracle,
+        )
+        .unwrap()
     }
 }
 
@@ -589,25 +585,20 @@ fn check<const ROWS: usize>(policy: Policy, seed: u64) -> Counts {
     let opening = Opening::new(policy, seed);
     let Opening {
         message,
-        masking_seed,
         oracle,
         root,
         binding,
         extended,
         ..
     } = &opening;
-    let (root, masking_seed) = (*root, *masking_seed);
+    let root = *root;
     let params = policy.initial_params();
-    // The binding points are read from the root and the masking seed
-    // before there is a statement, and another root or seed gives others.
-    let binding_points = policy.binding_points(root, &masking_seed);
+    // The binding points are read before there is a statement.
+    let binding_points = policy.binding_points(root);
     assert_eq!(binding_points.len(), super::BINDING_SAMPLES);
     let mut other = root;
     other[0] ^= 1;
-    assert!(policy.binding_points(other, &masking_seed) != binding_points);
-    let mut other = masking_seed;
-    other[31] ^= 1;
-    assert!(policy.binding_points(root, &other) != binding_points);
+    assert!(policy.binding_points(other) != binding_points);
     let ((proof, events), proved) = stepped(|| traced(|| opening.prove()));
     // The verifier draws what the prover drew, in the same order, checks
     // the same work, and rebuilds the rows of the last check. It also
@@ -669,7 +660,7 @@ fn check<const ROWS: usize>(policy: Policy, seed: u64) -> Counts {
         match event {
             Event::Initial(initial) => {
                 assert_eq!(step, 0);
-                assert!(initial.root == root && initial.seed == masking_seed);
+                assert_eq!(initial.root, root);
                 assert!(initial.points == binding_points);
                 assert!(initial.weights == *extended);
                 assert!(initial.after.message == *message);

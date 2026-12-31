@@ -728,7 +728,7 @@ fn decoding_and_verification_check_framed_stream_lengths() {
 }
 
 #[test]
-fn compact_beep_round_trips_and_binds_the_masking_seed() {
+fn compact_beep_round_trips_and_binds_the_root_and_binding_values() {
     let circuit = StaticCircuit;
     let column = [Fp::ZERO, Fp::ZERO, Fp::from(3)];
     let instance: &[&[Fp]] = &[&column];
@@ -758,9 +758,9 @@ fn compact_beep_round_trips_and_binds_the_masking_seed() {
     let proof = HinokiProof::from_bytes(&key, &bytes).unwrap();
     assert_eq!(proof.to_bytes(), bytes);
     assert!(key.verify(instance, &proof));
-    // Change the last root byte and the first masking seed byte independently.
-    let seed_start = proof.root.0.len();
-    for position in [seed_start - 1, seed_start] {
+    // Change the last root byte and the first binding value byte independently.
+    let values_start = proof.root.0.len();
+    for position in [values_start - 1, values_start] {
         let mut tampered = bytes.clone();
         tampered[position] ^= 1;
         let changed = HinokiProof::from_bytes(&key, &tampered).unwrap();

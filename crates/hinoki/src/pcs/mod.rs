@@ -240,7 +240,7 @@ impl BinaryMasks {
 }
 
 pub(super) struct CommittedWitness {
-    message: beep::MaskedMessage,
+    message: Vec<F>,
     oracle: Oracle,
     binary_masks: Vec<F>,
 }
@@ -263,7 +263,7 @@ impl CommittedWitness {
         message.truncate(mask_layout.witness_words);
         message.extend_from_slice(&binary_masks);
         let message = policy.prepare_message(&message)?;
-        let oracle = policy.initial_params().commit(&message.words, None);
+        let oracle = policy.initial_params().commit(&message, None);
         Some(Self {
             message,
             oracle,

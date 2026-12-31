@@ -1,0 +1,300 @@
+//! Witness masking for the compact BEEP profile, with a fixed pad placement.
+//!
+//! The message starts with 3,072 pad words. The first 1,280 hold independent
+//! pads. The rest form 16-word groups: the last word of a group holds another
+//! independent pad, and the other fifteen are homes. The pad at a home is
+//! also added to every word of one group of masked words, which is 16
+//! consecutive words before block 88 and a whole final-fold block from there
+//! on. The weight at a home is the sum of the weights of the pad's copies,
+//! which preserves the opening. A home without copies holds zero.
+//!
+//! Masking covers whole final-fold blocks. The data sit at the end of those
+//! blocks, so a word below the first data word holds its group's pad alone.
+//! The key's geometry fixes the placement, and a proof carries no seed for it.
+//! Joint hiding for the full Fiat–Shamir transcript remains an open argument.
+
+use alloc::{vec, vec::Vec};
+use core::ops::Range;
+
+use super::{F, FIRST_FOLD_LOG, random_fields};
+
+pub(super) const PAD_WORDS: usize = 3072;
+/// The leading pads, which are never copied.
+const RESERVED_PAD_WORDS: usize = 1280;
+/// The words of one row of the first code. Before block 88 they share a pad.
+const GROUP_WORDS: usize = 1 << FIRST_FOLD_LOG;
+/// The homes of a group. Its last word holds an independent pad.
+const HOME_SLOTS: usize = GROUP_WORDS - 1;
+const HOME_GROUPS: usize = (PAD_WORDS - RESERVED_PAD_WORDS) / GROUP_WORDS;
+/// The first final-fold block, counted from the start of the message, whose
+/// words all share one pad. Each earlier masked block has a pad for every 16
+/// words, so each lane of the second code begins with 88 words that carry
+/// pads of their own.
+const FIRST_BLOCK_PAD: usize = 88;
+
+// The pads and the reserve fill whole final-fold blocks at the widest second
+// fold. Each level's code dimension then divides the occupied prefix, and
+// the homes start on a group.
+const _: () = {
+    let widest_block = 1 << (FIRST_FOLD_LOG + super::MAX_SECOND_FOLD_LOG);
+    assert!(PAD_WORDS.is_multiple_of(widest_block));
+    assert!(RESERVED_PAD_WORDS.is_multiple_of(widest_block) && RESERVED_PAD_WORDS < PAD_WORDS);
+};
+
+pub(super) struct Layout {
+    pub(super) active: usize,
+    pub(super) words: usize,
+    pub(super) final_lanes: usize,
+}
+
+impl Layout {
+    /// The pads and the occupied final-fold blocks form the message prefix.
+    pub(super) fn message_end(&self) -> usize {
+        PAD_WORDS + self.active.next_multiple_of(self.final_lanes)
+    }
+
+    /// The end of the masked words that share a pad with 15 others.
+    fn lane_end(&self) -> usize {
+        self.message_end()
+            .min(FIRST_BLOCK_PAD * self.final_lanes)
+            .max(PAD_WORDS)
+    }
+
+    /// The pads that are added to masked words. Each needs a home.
+    fn copied_pads(&self) -> usize {
+        let (end, lane_end) = (self.message_end(), self.lane_end());
+        (lane_end - PAD_WORDS) / GROUP_WORDS + (end - lane_end) / self.final_lanes
+    }
+
+    /// The secret pads of a message: the reserve, the independent pad of each
+    /// home group and the copied pads.
+    pub(super) fn pads(&self) -> usize {
+        RESERVED_PAD_WORDS + HOME_GROUPS + self.copied_pads()
+    }
+
+    /// Whether the message fits its domain and every copied pad has a home.
+    pub(super) fn fits(&self) -> bool {
+        self.final_lanes.is_multiple_of(GROUP_WORDS)
+            && PAD_WORDS.is_multiple_of(self.final_lanes)
+            && self.message_end() <= self.words
+            && self.copied_pads() <= HOME_GROUPS * HOME_SLOTS
+    }
+
+    /// The home of each copied pad and the words it is added to, which
+    /// together cover the masked blocks in order.
+    fn groups(&self) -> impl Iterator<Item = (usize, Range<usize>)> + use<> {
+        let (end, lane_end, block) = (self.message_end(), self.lane_end(), self.final_lanes);
+        let lane_pads = (PAD_WORDS..lane_end)
+            .step_by(GROUP_WORDS)
+            .map(|start| start..start + GROUP_WORDS);
+        let block_pads = (lane_end..end)
+            .step_by(block)
+            .map(move |start| start..start + block);
+        lane_pads.chain(block_pads).enumerate().map(|(i, group)| {
+            let home = RESERVED_PAD_WORDS + (i / HOME_SLOTS) * GROUP_WORDS + i % HOME_SLOTS;
+            (home, group)
+        })
+    }
+
+    pub(super) fn mask(&self, words: &[F]) -> Option<Vec<F>> {
+        let (data, unused) = words.split_at_checked(self.active)?;
+        if !self.fits() || unused.iter().any(|&word| word != F::ZERO) {
+            return None;
+        }
+        let copied = self.copied_pads();
+        let mut message = random_fields(PAD_WORDS)?;
+        let (home_groups, _) = message[RESERVED_PAD_WORDS..].as_chunks_mut::<GROUP_WORDS>();
+        for (i, group) in home_groups.iter_mut().enumerate() {
+            let used = copied.saturating_sub(i * HOME_SLOTS).min(HOME_SLOTS);
+            group[used..HOME_SLOTS].fill(F::ZERO);
+        }
+        message.resize(self.words, F::ZERO);
+        let end = self.message_end();
+        message[end - self.active..end].copy_from_slice(data);
+        for (home, group) in self.groups() {
+            let pad = message[home];
+            for word in &mut message[group] {
+                *word += pad;
+            }
+        }
+        Some(message)
+    }
+
+    pub(super) fn extend_weights(&self, weights: &[F]) -> Option<Vec<F>> {
+        let (weights, unused) = weights.split_at_checked(self.active)?;
+        if !self.fits() || unused.iter().any(|&weight| weight != F::ZERO) {
+            return None;
+        }
+        let end = self.message_end();
+        let mut physical = vec![F::ZERO; self.words];
+        physical[end - self.active..end].copy_from_slice(weights);
+        for (home, group) in self.groups() {
+            physical[home] = physical[group]
+                .iter()
+                .fold(F::ZERO, |sum, &weight| sum + weight);
+        }
+        Some(physical)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::binary_field::dot;
+
+    const HOMES: usize = HOME_GROUPS * HOME_SLOTS;
+
+    fn layout(active: usize, final_lanes: usize) -> Layout {
+        Layout {
+            active,
+            words: (PAD_WORDS + active.next_multiple_of(final_lanes)).next_power_of_two(),
+            final_lanes,
+        }
+    }
+
+    /// The most data words whose copied pads all have homes.
+    fn capacity(final_lanes: usize) -> usize {
+        let lane_blocks = FIRST_BLOCK_PAD - PAD_WORDS / final_lanes;
+        let lane_pads = lane_blocks * final_lanes / GROUP_WORDS;
+        (lane_blocks + HOMES - lane_pads) * final_lanes
+    }
+
+    fn values(count: usize, scale: u128, offset: u128) -> Vec<F> {
+        (0..count as u128)
+            .map(|i| F::from_bits(offset + scale * i))
+            .collect()
+    }
+
+    /// Mask `layout` and check every word of the message and of the
+    /// extended weights against the placement.
+    fn check(layout: &Layout) {
+        let active = layout.active;
+        assert!(layout.fits(), "{active} words");
+        let end = layout.message_end();
+        let start = end - active;
+        let data = values(active, 17, 71);
+        let weights = values(active, 31, 91);
+        let masked = layout.mask(&data).unwrap();
+        let physical = layout.extend_weights(&weights).unwrap();
+        assert_eq!(masked.len(), layout.words);
+        assert_eq!(dot(&physical, &masked), dot(&weights, &data));
+
+        let mut next = PAD_WORDS;
+        let mut homes = vec![false; PAD_WORDS];
+        for (home, group) in layout.groups() {
+            assert!((RESERVED_PAD_WORDS..PAD_WORDS).contains(&home));
+            assert_ne!(home % GROUP_WORDS, HOME_SLOTS);
+            assert!(!core::mem::replace(&mut homes[home], true));
+            assert_eq!(group.start, next);
+            let block = group.start / layout.final_lanes;
+            let shared = if block < FIRST_BLOCK_PAD {
+                GROUP_WORDS
+            } else {
+                layout.final_lanes
+            };
+            assert_eq!(group.len(), shared);
+            next = group.end;
+
+            // Every word of the group carries the secret pad at its home.
+            let pad = masked[home];
+            assert_ne!(pad, F::ZERO, "home {home} of {active} words");
+            let mut weight = F::ZERO;
+            for word in group {
+                let plain = word.checked_sub(start).map_or(F::ZERO, |i| data[i]);
+                assert_eq!(masked[word], plain + pad, "word {word} of {active}");
+                weight += word.checked_sub(start).map_or(F::ZERO, |i| weights[i]);
+                // A word below the first data word carries no opening weight.
+                assert_eq!(physical[word] == F::ZERO, word < start);
+            }
+            assert_eq!(physical[home], weight);
+        }
+        assert_eq!(next, end);
+        assert_eq!(
+            layout.copied_pads(),
+            homes.iter().filter(|&&used| used).count()
+        );
+        assert_eq!(
+            layout.pads(),
+            RESERVED_PAD_WORDS + HOME_GROUPS + layout.copied_pads()
+        );
+
+        // The pads outside the homes are random and carry no weight. A home
+        // without copies holds zero.
+        for (word, used) in homes.into_iter().enumerate() {
+            let free = word < RESERVED_PAD_WORDS || word % GROUP_WORDS == HOME_SLOTS;
+            assert_eq!(masked[word] == F::ZERO, !free && !used, "pad word {word}");
+            assert!(used || physical[word] == F::ZERO);
+        }
+        assert!(masked[end..].iter().all(|&word| word == F::ZERO));
+        assert!(physical[end..].iter().all(|&weight| weight == F::ZERO));
+    }
+
+    #[test]
+    fn pinned_keys_place_every_pad_and_preserve_the_opening() {
+        // The occupied words of the 2×2 and 5×5 Bonsai payments, which fold
+        // 16 lanes twice, and of the key switch authorization and a Recovery
+        // key on a nearly full domain, which fold 8 lanes the second time.
+        for (active, final_lanes, copied_pads) in [
+            (61_776, 256, 1382),
+            (100_352, 256, 1532),
+            (3_700, 128, 232),
+            (125_201, 128, 1427),
+        ] {
+            let layout = layout(active, final_lanes);
+            assert_eq!(layout.copied_pads(), copied_pads);
+            check(&layout);
+        }
+    }
+
+    #[test]
+    fn masks_every_word_at_unaligned_sizes_and_both_ends_of_the_capacity() {
+        for final_lanes in [128, 256] {
+            // The last block with a pad for every 16 words.
+            let boundary = FIRST_BLOCK_PAD * final_lanes - PAD_WORDS;
+            let limit = capacity(final_lanes);
+            let mut sizes = vec![0, 1, 15, 16, 17, 127, 128, 129, 255, 256, 257, 4_476, 4_737];
+            sizes.extend([
+                boundary - 1,
+                boundary,
+                boundary + 1,
+                boundary + final_lanes + 1,
+            ]);
+            sizes.extend([limit - final_lanes - 1, limit - 1, limit]);
+            sizes.extend((1..12).map(|i| 1 + 9_973 * i));
+            for active in sizes {
+                check(&layout(active, final_lanes));
+            }
+        }
+    }
+
+    #[test]
+    fn refuses_exhausted_homes_short_domains_and_words_beyond_the_data() {
+        // With 8 lanes at the second fold the homes run out on a domain of
+        // 2^18 words, and with 16 lanes they do so later on the same domain.
+        assert_eq!([capacity(128), capacity(256)], [157_696, 138_240]);
+        for final_lanes in [128, 256] {
+            let limit = capacity(final_lanes);
+            let mut full = layout(limit, final_lanes);
+            assert_eq!(full.copied_pads(), HOMES);
+            assert!(full.fits());
+            full.active += 1;
+            assert_eq!(full.copied_pads(), HOMES + 1);
+            assert!(full.message_end() <= full.words);
+            assert!(!full.fits());
+            assert!(full.mask(&vec![F::ZERO; full.active]).is_none());
+            assert!(full.extend_weights(&vec![F::ZERO; full.active]).is_none());
+
+            let mut short = layout(4_476, final_lanes);
+            short.words = short.message_end() - 1;
+            assert!(!short.fits());
+        }
+        let layout = layout(4_476, 128);
+        let mut words = values(layout.active + 1, 3, 5);
+        assert!(layout.mask(&words).is_none());
+        assert!(layout.extend_weights(&words).is_none());
+        words[layout.active] = F::ZERO;
+        assert!(layout.mask(&words).is_some());
+        assert!(layout.extend_weights(&words).is_some());
+        assert!(layout.mask(&words[..layout.active - 1]).is_none());
+    }
+}
