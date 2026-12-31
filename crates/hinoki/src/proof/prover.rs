@@ -204,13 +204,7 @@ impl HinokiKey {
             .map(|(low, high)| (low.as_slice(), high.as_slice()));
         let opening = self
             .opening(root, &binding, context, Some(&operands))
-            .prove(
-                self.opening,
-                &claim,
-                &witness,
-                &padding.witness,
-                &commitment,
-            )?;
+            .prove(self.opening, &claim, &witness, &padding.witness, commitment)?;
         stage("fp64 opening");
         Ok(HinokiProof {
             root,
