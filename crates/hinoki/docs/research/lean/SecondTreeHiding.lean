@@ -1,5 +1,7 @@
 import Mathlib.Algebra.BigOperators.Group.Finset.Basic
+import Mathlib.Data.ZMod.Basic
 import Mathlib.Algebra.Polynomial.Degree.Lemmas
+import Mathlib.FieldTheory.Finite.GaloisField
 import Mathlib.FieldTheory.Finiteness
 import Mathlib.LinearAlgebra.FiniteDimensional.Lemmas
 import Mathlib.LinearAlgebra.Finsupp.LinearCombination
@@ -73,10 +75,64 @@ theorem subspaceZero (x : ℕ → K) (binary : ∀ a : K, a + a = 0) (i : ℕ) (
     simp only [subspacePoly, eval_mul, eval_add, eval_C, mul_eq_zero, binarySpan]
     rw [← subspaceAdd x binary, ih t, ih (t + x i)]
 
+private theorem binarySpanSubset [Module (ZMod 2) K]
+    (x : ℕ → K) (binary : ∀ a : K, a + a = 0) (n : ℕ) {t : K}
+    (member : binarySpan x n t) : t ∈ Submodule.span (ZMod 2) (x '' Set.Iio n) := by
+  induction n generalizing t with
+  | zero =>
+    change t = 0 at member
+    rw [member]
+    exact Submodule.zero_mem _
+  | succ n ih =>
+    have inclusion : Submodule.span (ZMod 2) (x '' Set.Iio n) ≤
+        Submodule.span (ZMod 2) (x '' Set.Iio (n + 1)) :=
+      Submodule.span_mono (Set.image_mono (Set.Iio_subset_Iio (Nat.le_succ n)))
+    rcases member with lower | upper
+    · exact inclusion (ih lower)
+    · have h := Submodule.add_mem _ (inclusion (ih upper))
+        (Submodule.subset_span ⟨n, Nat.lt_succ_self n, rfl⟩)
+      simpa only [add_assoc, binary, add_zero] using h
+
+/-- Only the finite prefix used by the code must be independent over GF(2). -/
+theorem binaryPrefixIndependent [Module (ZMod 2) K]
+    (x : ℕ → K) (binary : ∀ a : K, a + a = 0) (width : ℕ)
+    (basis : LinearIndepOn (ZMod 2) x (Set.Iio width)) :
+    ∀ i < width, ¬ binarySpan x i (x i) := by
+  intro i hi member
+  apply basis.notMem_span hi
+  apply Submodule.span_mono _ (binarySpanSubset x binary i member)
+  apply Set.image_mono
+  intro j hj
+  exact ⟨Nat.lt_trans hj hi, Nat.ne_of_lt hj⟩
+
+/-- The basis premise is satisfiable in the field of size 2^128. This is
+a model existence result, independent of the Rust field representation. -/
+theorem binaryBasis128 :
+    letI : Fact (Nat.Prime 2) := ⟨Nat.prime_two⟩
+    ∃ x : ℕ → GaloisField 2 128,
+      (∀ a : GaloisField 2 128, a + a = 0) ∧ ∀ i < 128, ¬ binarySpan x i (x i) := by
+  letI : Fact (Nat.Prime 2) := ⟨Nat.prime_two⟩
+  let basis := Module.finBasisOfFinrankEq (ZMod 2) (GaloisField 2 128)
+    (GaloisField.finrank (p := 2) (n := 128) (by decide))
+  let x (i : ℕ) : GaloisField 2 128 := if h : i < 128 then basis ⟨i, h⟩ else 0
+  have binary (a : GaloisField 2 128) : a + a = 0 := by
+    rw [← two_smul (ZMod 2), show (2 : ZMod 2) = 0 by decide, zero_smul]
+  have independent : LinearIndepOn (ZMod 2) x (Set.Iio 128) := by
+    let coords (i : Set.Iio (128 : ℕ)) : Fin 128 := ⟨i.val, i.property⟩
+    have injective : Function.Injective coords := fun _ _ eq => Subtype.ext (congrArg Fin.val eq)
+    change LinearIndependent (ZMod 2) (fun i : Set.Iio (128 : ℕ) => x i.val)
+    have agrees : (fun i : Set.Iio (128 : ℕ) => x i.val) = basis ∘ coords := by
+      funext i
+      have inRange : i.val < 128 := i.property
+      simp only [x, dif_pos inRange, Function.comp_apply, coords]
+    rw [agrees]
+    exact basis.linearIndependent.comp coords injective
+  exact ⟨x, binary, binaryPrefixIndependent x binary 128 independent⟩
+
 /-- Points outside the previous binary span give nonzero normalizers. -/
 theorem normalizerNonzero (x : ℕ → K) (binary : ∀ a : K, a + a = 0)
-    (independent : ∀ i, ¬ binarySpan x i (x i)) (i : ℕ) : normalizer x i ≠ 0 :=
-  fun zero => independent i ((subspaceZero x binary i (x i)).mp zero)
+    (i : ℕ) (independent : ¬ binarySpan x i (x i)) : normalizer x i ≠ 0 :=
+  fun zero => independent ((subspaceZero x binary i (x i)).mp zero)
 
 /-- The basis entries in the same lower-half/upper-half order as `NovelBasis::at`. -/
 noncomputable def novel (x : ℕ → K) : ℕ → ℕ → Polynomial K
@@ -86,22 +142,277 @@ noncomputable def novel (x : ℕ → K) : ℕ → ℕ → Polynomial K
     else novel x i (j - 2 ^ i) * (C (normalizer x i)⁻¹ * subspacePoly x i)
 
 /-- Entry `j` has degree `j` for every in-range entry. -/
-theorem novelDegree (x : ℕ → K) (nonzero : ∀ i, normalizer x i ≠ 0)
-    (i j : ℕ) (hj : j < 2 ^ i) : (novel x i j).degree = (j : WithBot ℕ) := by
+theorem novelDegree (x : ℕ → K) (i : ℕ) (nonzero : ∀ k < i, normalizer x k ≠ 0)
+    (j : ℕ) (hj : j < 2 ^ i) : (novel x i j).degree = (j : WithBot ℕ) := by
   induction i generalizing j with
   | zero =>
     have : j = 0 := by simpa using hj
     simp [novel, this]
   | succ i ih =>
+    have smaller : ∀ k < i, normalizer x k ≠ 0 := fun k hk => nonzero k (by omega)
     rw [novel]
     split_ifs with h
-    · exact ih j h
+    · exact ih smaller j h
     · have low : j - 2 ^ i < 2 ^ i := by
         rw [pow_succ] at hj
         omega
-      rw [degree_mul, ih _ low, degree_C_mul (inv_ne_zero (nonzero i)), subspaceDegree]
+      rw [degree_mul, ih smaller _ low,
+        degree_C_mul (inv_ne_zero (nonzero i (Nat.lt_succ_self i))), subspaceDegree]
       norm_cast
       omega
+
+section CosetEncoding
+
+/-- The normalized stage factor, called `subspace` by the Rust encoder. -/
+noncomputable def stageFactor (x : ℕ → K) (stage : ℕ) (point : K) : K :=
+  (subspacePoly x stage).eval point * (normalizer x stage)⁻¹
+
+theorem stageFactorAdd (x : ℕ → K) (binary : ∀ a : K, a + a = 0)
+    (stage : ℕ) (u v : K) :
+    stageFactor x stage (u + v) = stageFactor x stage u + stageFactor x stage v := by
+  simp only [stageFactor, subspaceAdd x binary, add_mul]
+
+/-- Row bits, from least to most significant, select the successive basis points. -/
+def rowOffset (x : ℕ → K) : ℕ → ℕ → K
+  | 0, _ => 0
+  | stage + 1, row =>
+    if row < 2 ^ stage then rowOffset x stage row
+    else rowOffset x stage (row - 2 ^ stage) + x stage
+
+theorem rowOffsetInSpan (x : ℕ → K) (binary : ∀ a : K, a + a = 0) (log row : ℕ) :
+    binarySpan x log (rowOffset x log row) := by
+  induction log generalizing row with
+  | zero => rfl
+  | succ stage ih =>
+    rw [rowOffset, binarySpan]
+    split_ifs
+    · exact Or.inl (ih row)
+    · exact Or.inr (by rw [add_assoc, binary, add_zero]; exact ih _)
+
+/-- The domain has one point per in-range row when the basis is independent. -/
+theorem rowOffsetInjective (x : ℕ → K) (binary : ∀ a : K, a + a = 0)
+    (log : ℕ) (independent : ∀ i < log, ¬ binarySpan x i (x i)) :
+    Set.InjOn (rowOffset x log) (Set.Iio (2 ^ log)) := by
+  induction log with
+  | zero =>
+    intro i hi j hj _
+    have hi0 : i < 1 := by simpa using hi
+    have hj0 : j < 1 := by simpa using hj
+    omega
+  | succ stage ih =>
+    intro i hi j hj eq
+    change i < 2 ^ (stage + 1) at hi
+    change j < 2 ^ (stage + 1) at hj
+    rw [pow_succ] at hi hj
+    have zero (r : ℕ) : stageFactor x stage (rowOffset x stage r) = 0 := by
+      simp only [stageFactor, (subspaceZero x binary stage _).mpr
+        (rowOffsetInSpan x binary stage r), zero_mul]
+    have one : stageFactor x stage (x stage) = 1 :=
+      mul_inv_cancel₀ (normalizerNonzero x binary stage (independent stage (Nat.lt_succ_self _)))
+    have below := ih (fun i h => independent i (Nat.lt_succ_of_lt h))
+    rw [rowOffset, rowOffset] at eq
+    split_ifs at eq with hI hJ hJ
+    · exact below hI hJ eq
+    · have h := congrArg (stageFactor x stage) eq
+      simp only [stageFactorAdd x binary, zero, one, zero_add] at h
+      exact (zero_ne_one h).elim
+    · have h := congrArg (stageFactor x stage) eq
+      simp only [stageFactorAdd x binary, zero, one, zero_add] at h
+      exact (one_ne_zero h).elim
+    · have left : i - 2 ^ stage < 2 ^ stage := by omega
+      have right : j - 2 ^ stage < 2 ^ stage := by omega
+      have lower := below left right (add_right_cancel eq)
+      omega
+
+/-- The polynomial carried by one lane of the interleaved message. -/
+noncomputable def lanePolynomial (x : ℕ → K) (log : ℕ) (coefficients : ℕ → K) :
+    Polynomial K :=
+  ∑ j ∈ Finset.range (2 ^ log), C (coefficients j) * novel x log j
+
+/-- Contract the upper half of the coefficients at a fixed value of the top factor. -/
+def contractStage (stage : ℕ) (coefficients : ℕ → K) (twiddle : K) (j : ℕ) : K :=
+  coefficients j + coefficients (2 ^ stage + j) * twiddle
+
+/-- This is the contraction used for opened rows in `Code::evaluate_rows`. -/
+theorem evalContractStage (x : ℕ → K) (stage : ℕ) (coefficients : ℕ → K) (point : K) :
+    (lanePolynomial x (stage + 1) coefficients).eval point =
+      (lanePolynomial x stage (contractStage stage coefficients
+        (stageFactor x stage point))).eval point := by
+  simp only [lanePolynomial, eval_finsetSum, eval_mul, eval_C]
+  rw [pow_succ, Nat.mul_two, Finset.sum_range_add, ← Finset.sum_add_distrib]
+  apply Finset.sum_congr rfl
+  intro j hj
+  have lower : j < 2 ^ stage := Finset.mem_range.mp hj
+  have upper : ¬ 2 ^ stage + j < 2 ^ stage := by omega
+  simp only [novel, if_pos lower, if_neg upper, Nat.add_sub_cancel_left, eval_mul, eval_C,
+    contractStage, stageFactor]
+  ring
+
+/-- The low or high result of one coefficient butterfly, for each lane. -/
+def butterflyStage (stage : ℕ) (coefficients : ℕ → K) (twiddle : K) (upper : Bool)
+    (j : ℕ) : K :=
+  let lower := contractStage stage coefficients twiddle j
+  if upper then lower + coefficients (2 ^ stage + j) else lower
+
+theorem butterflyStageEq (stage : ℕ) (coefficients : ℕ → K) (twiddle : K)
+    (upper : Bool) :
+    butterflyStage stage coefficients twiddle upper =
+      contractStage stage coefficients (if upper then twiddle + 1 else twiddle) := by
+  funext j
+  cases upper <;> simp [butterflyStage, contractStage, mul_add, add_assoc]
+
+/-- The encoder follows the selected half at each stage. The recursive base
+is the coset base plus the row's already selected higher bits. -/
+noncomputable def cosetButterflies (x : ℕ → K) : ℕ → K → (ℕ → K) → ℕ → K
+  | 0, _, coefficients, _ => coefficients 0
+  | stage + 1, base, coefficients, row =>
+    let twiddle := stageFactor x stage base
+    if row < 2 ^ stage then
+      cosetButterflies x stage base (butterflyStage stage coefficients twiddle false) row
+    else
+      cosetButterflies x stage (base + x stage)
+        (butterflyStage stage coefficients twiddle true) (row - 2 ^ stage)
+
+/-- Each butterfly row agrees with direct novel-basis evaluation. Additivity
+of the factor gives the sum of the offset shift and the higher-bit twiddle. -/
+theorem cosetButterfliesEval (x : ℕ → K) (binary : ∀ a : K, a + a = 0)
+    (log : ℕ) (nonzero : ∀ i < log, normalizer x i ≠ 0) (base : K)
+    (coefficients : ℕ → K) (row : ℕ) :
+    cosetButterflies x log base coefficients row =
+      (lanePolynomial x log coefficients).eval (base + rowOffset x log row) := by
+  induction log generalizing base coefficients row with
+  | zero => simp [cosetButterflies, lanePolynomial, novel]
+  | succ stage ih =>
+    have zero (r : ℕ) : stageFactor x stage (rowOffset x stage r) = 0 := by
+      simp only [stageFactor, (subspaceZero x binary stage _).mpr
+        (rowOffsetInSpan x binary stage r), zero_mul]
+    have one : stageFactor x stage (x stage) = 1 :=
+      mul_inv_cancel₀ (nonzero stage (Nat.lt_succ_self _))
+    have below := ih (fun i h => nonzero i (Nat.lt_succ_of_lt h))
+    rw [cosetButterflies, rowOffset]
+    split_ifs
+    · rw [below, evalContractStage, stageFactorAdd x binary, zero, add_zero]
+      simp only [butterflyStageEq, Bool.false_eq_true, if_false]
+    · have reorder : base + (rowOffset x stage (row - 2 ^ stage) + x stage) =
+          base + x stage + rowOffset x stage (row - 2 ^ stage) := by ac_rfl
+      rw [below, reorder, evalContractStage, stageFactorAdd x binary _ (base + x stage),
+        zero, add_zero, stageFactorAdd x binary _ base, one]
+      simp only [butterflyStageEq, if_true]
+
+/-- Quotient and remainder by the coset width split the position's basis bits. -/
+theorem rowOffsetSplit (x : ℕ → K) (log rate coset row : ℕ)
+    (inCoset : coset < 2 ^ rate) (inRow : row < 2 ^ log) :
+    rowOffset x (log + rate) (coset * 2 ^ log + row) =
+      rowOffset (fun i => x (log + i)) rate coset + rowOffset x log row := by
+  induction rate generalizing coset with
+  | zero =>
+    have : coset = 0 := by simpa using inCoset
+    simp [this, rowOffset]
+  | succ rate ih =>
+    rw [Nat.add_succ, rowOffset, rowOffset, pow_add, Nat.mul_comm (2 ^ log)]
+    by_cases h : coset < 2 ^ rate
+    · have h' : coset * 2 ^ log + row < 2 ^ rate * 2 ^ log := calc
+        _ < (coset + 1) * 2 ^ log := by rw [Nat.add_mul, one_mul]; omega
+        _ ≤ _ := Nat.mul_le_mul_right _ (by omega)
+      rw [if_pos h, if_pos h', ih coset h]
+    · have mulLe : 2 ^ rate * 2 ^ log ≤ coset * 2 ^ log :=
+        Nat.mul_le_mul_right _ (by omega)
+      have h' : ¬ coset * 2 ^ log + row < 2 ^ rate * 2 ^ log := by omega
+      have split :
+          coset * 2 ^ log + row - 2 ^ rate * 2 ^ log = (coset - 2 ^ rate) * 2 ^ log + row := by
+        rw [Nat.sub_mul]
+        omega
+      have upper : coset - 2 ^ rate < 2 ^ rate := by rw [pow_succ] at inCoset; omega
+      rw [if_neg h, if_neg h', split, ih _ upper]
+      ac_rfl
+
+/-- A physical row uses adjacent lanes of a coefficient-major message.
+The coset and row within it are the high and low bits of the position. -/
+noncomputable def interleavedRow (x : ℕ → K) (log rate : ℕ) {lanes : ℕ}
+    (message : ℕ → K) (position : ℕ) (lane : Fin lanes) : K :=
+  cosetButterflies x log (rowOffset (fun i => x (log + i)) rate (position / 2 ^ log))
+    (fun j => message (j * lanes + lane.val)) (position % 2 ^ log)
+
+/-- The physical layout evaluates each lane's polynomial at the leaf position. -/
+theorem interleavedRowEval (x : ℕ → K) (binary : ∀ a : K, a + a = 0)
+    (log rate : ℕ) (nonzero : ∀ i < log, normalizer x i ≠ 0) {lanes : ℕ}
+    (message : ℕ → K) (position : ℕ) (inDomain : position < 2 ^ (log + rate))
+    (lane : Fin lanes) :
+    interleavedRow x log rate message position lane =
+      (lanePolynomial x log (fun j => message (j * lanes + lane.val))).eval
+        (rowOffset x (log + rate) position) := by
+  have positive : 0 < (2 : ℕ) ^ log := pow_pos (by decide) _
+  have inCoset : position / 2 ^ log < 2 ^ rate := by
+    apply (Nat.div_lt_iff_lt_mul positive).mpr
+    rwa [mul_comm, ← pow_add]
+  have inRow := Nat.mod_lt position positive
+  have split := rowOffsetSplit x log rate _ _ inCoset inRow
+  have joined : position / 2 ^ log * 2 ^ log + position % 2 ^ log = position := by
+    rw [Nat.mul_comm, Nat.div_add_mod]
+  rw [joined] at split
+  rw [interleavedRow, cosetButterfliesEval x binary log nonzero, split]
+
+/-- Widening the message preserves the order and meaning of each low entry. -/
+theorem novelWiden (x : ℕ → K) (log wide j : ℕ) (widen : log ≤ wide)
+    (lower : j < 2 ^ log) : novel x wide j = novel x log j := by
+  induction wide with
+  | zero => rw [Nat.eq_zero_of_le_zero widen]
+  | succ wide ih =>
+    rcases eq_or_lt_of_le widen with rfl | lt
+    · rfl
+    · have le : log ≤ wide := by omega
+      have h := lower.trans_le (Nat.pow_le_pow_right (by decide : 0 < 2) le)
+      rw [novel, if_pos h, ih le]
+
+private theorem novelPrefixZero (x : ℕ → K) (log : ℕ)
+    (nonzero : ∀ i < log, normalizer x i ≠ 0) (coefficients : ℕ → K) (n : ℕ)
+    (size : n ≤ 2 ^ log)
+    (zero : (∑ j ∈ Finset.range n, C (coefficients j) * novel x log j) = 0) :
+    ∀ j < n, coefficients j = 0 := by
+  induction n with
+  | zero => omega
+  | succ n ih =>
+    rw [Finset.sum_range_succ] at zero
+    have lowDegree :
+        (∑ j ∈ Finset.range n, C (coefficients j) * novel x log j).coeff n = 0 := by
+      rw [finsetSum_coeff]
+      apply Finset.sum_eq_zero
+      intro j hj
+      have lower := Finset.mem_range.mp hj
+      have degree := novelDegree x log nonzero j (by omega)
+      have small : (novel x log j).degree < (n : WithBot ℕ) := by
+        rw [degree]
+        exact WithBot.coe_lt_coe.mpr lower
+      rw [coeff_C_mul, coeff_eq_zero_of_degree_lt small, mul_zero]
+    have hn : coefficients n = 0 := by
+      have last := congrArg (fun p : Polynomial K => p.coeff n) zero
+      change (_ + _ : Polynomial K).coeff n = (0 : Polynomial K).coeff n at last
+      rw [coeff_add, lowDegree, zero_add, coeff_C_mul, coeff_zero] at last
+      exact (mul_eq_zero.mp last).resolve_right
+        (coeff_ne_zero_of_eq_degree (novelDegree x log nonzero n (by omega)))
+    simp only [hn, C_0, zero_mul, add_zero] at zero
+    intro j hj
+    rcases eq_or_lt_of_le (Nat.le_of_lt_succ hj) with rfl | lower
+    · exact hn
+    · exact ih (by omega) zero j lower
+
+/-- Equality to zero as a polynomial fixes every serialized coefficient. -/
+theorem lanePolynomialZero (x : ℕ → K) (log : ℕ)
+    (nonzero : ∀ i < log, normalizer x i ≠ 0) (coefficients : ℕ → K)
+    (zero : lanePolynomial x log coefficients = 0) :
+    ∀ j < 2 ^ log, coefficients j = 0 :=
+  novelPrefixZero x log nonzero coefficients (2 ^ log) le_rfl zero
+
+/-- At each stage the Rust shift and the twiddle for the selected block
+add up to the factor at that block's base point. -/
+theorem stageTwiddleEval (x : ℕ → K) (binary : ∀ a : K, a + a = 0)
+    (log rate coset row stage : ℕ) (inCoset : coset < 2 ^ rate) (inRow : row < 2 ^ log) :
+    stageFactor x stage (rowOffset x (log + rate) (coset * 2 ^ log + row)) =
+      stageFactor x stage (rowOffset (fun i => x (log + i)) rate coset) +
+        stageFactor x stage (rowOffset x log row) := by
+  rw [rowOffsetSplit x log rate coset row inCoset inRow, stageFactorAdd x binary]
+
+end CosetEncoding
 
 /-- A degree-triangular family spans all polynomials below its prefix length. -/
 theorem degreePrefixSpan {b : ℕ → Polynomial K} (m : ℕ)
@@ -161,7 +472,7 @@ theorem degreePrefixSpan {b : ℕ → Polynomial K} (m : ℕ)
 For the 88-word prefix every required polynomial lies in the actual order
 of novel-basis entries defined above. -/
 theorem closedRowInterpolation (x : ℕ → K) (binary : ∀ a : K, a + a = 0)
-    (independent : ∀ i, ¬ binarySpan x i (x i))
+    (independent : ∀ i < 7, ¬ binarySpan x i (x i))
     (queries : Finset K) (room : queries.card < 88)
     (closed : K) (unopened : closed ∉ queries) (value : K) :
     ∃ p : Polynomial K, p ∈ Submodule.span K (novel x 7 '' Set.Iio 88) ∧
@@ -173,7 +484,8 @@ theorem closedRowInterpolation (x : ℕ → K) (binary : ∀ a : K, a + a = 0)
   refine ⟨p, ?_, ?_, ?_⟩
   · apply degreePrefixSpan
     · intro j hj
-      exact novelDegree x (normalizerNonzero x binary independent) 7 j (by omega)
+      exact novelDegree x 7 (fun i hi => normalizerNonzero x binary i (independent i hi))
+        j (by omega)
     · change (C (value / nodal.eval closed) * nodal).degree < _
       rw [degree_mul]
       have h : (C (value / nodal.eval closed)).degree + nodal.degree ≤ nodal.degree :=
@@ -191,7 +503,7 @@ theorem closedRowInterpolation (x : ℕ → K) (binary : ∀ a : K, a + a = 0)
 closed second-tree row while holding every opened second-tree row and the
 whole folded polynomial fixed. This is a statement in coefficient space. -/
 theorem fixedFinalFold (x : ℕ → K) (binary : ∀ a : K, a + a = 0)
-    (independent : ∀ i, ¬ binarySpan x i (x i))
+    (independent : ∀ i < 7, ¬ binarySpan x i (x i))
     (queries : Finset K) (room : queries.card < 88)
     (closed : K) (unopened : closed ∉ queries)
     (foldWeight direction : Fin 16 → K) (zeroFold : ∑ i, foldWeight i * direction i = 0) :
@@ -219,7 +531,7 @@ per direction of the final fold's kernel. Both columns vanish at the
 opened rows, and their evaluations at any closed row differ by its
 coordinate multiplier. -/
 theorem pairedPrefix (x : ℕ → K) (binary : ∀ a : K, a + a = 0)
-    (independent : ∀ i, ¬ binarySpan x i (x i)) (queries : Finset K)
+    (independent : ∀ i < 7, ¬ binarySpan x i (x i)) (queries : Finset K)
     (budget : queries.card ≤ 28) (j : Fin 59) :
     let lo := Lagrange.nodal queries _root_.id * X ^ j.val
     let hi := X * lo
@@ -229,7 +541,7 @@ theorem pairedPrefix (x : ℕ → K) (binary : ∀ a : K, a + a = 0)
     ∀ t, hi.eval t = t * lo.eval t := by
   dsimp only
   have degrees := fun i (h : i < 88) =>
-    novelDegree x (normalizerNonzero x binary independent) 7 i (by omega)
+    novelDegree x 7 (fun i hi => normalizerNonzero x binary i (independent i hi)) i (by omega)
   refine ⟨degreePrefixSpan 88 degrees _ ?_, degreePrefixSpan 88 degrees _ ?_, ?_, ?_⟩
   · rw [degree_mul, Lagrange.degree_nodal, degree_X_pow]
     norm_cast
@@ -344,7 +656,7 @@ theorem prefixCoefficients (x : ℕ → K) (p : Polynomial K)
 model. Every direction preserving the final fold can be realized by a pad
 variation that also fixes the opened second-tree rows and the suffix. -/
 theorem closedRowPadLift (x : ℕ → K) (binary : ∀ a : K, a + a = 0)
-    (independent : ∀ i, ¬ binarySpan x i (x i))
+    (independent : ∀ i < 7, ¬ binarySpan x i (x i))
     (queries : Finset K) (room : queries.card < 88)
     (closed : K) (unopened : closed ∉ queries)
     (firstWeight foldWeight direction : Fin 16 → K)
@@ -375,6 +687,102 @@ theorem closedRowPadLift (x : ℕ → K) (binary : ∀ a : K, a + a = 0)
   refine ⟨openedZero, evaluates, foldedZero, ?_⟩
   intro b suffix i
   rw [padLiftPrefix firstWeight sumOne pivot target b i.val i.isLt, if_neg (not_lt.mpr suffix)]
+
+private theorem padLiftLanePolynomial (x : ℕ → K) (log : ℕ) (wide : 7 ≤ log)
+    (firstWeight : Fin 16 → K) (sumOne : ∑ j, firstWeight j = 1) (pivot : firstWeight 15 ≠ 0)
+    (target : ℕ → ℕ → K) (lane : Fin 16) :
+    lanePolynomial x log (fun b => padLift firstWeight target b lane.val) =
+      ∑ b : Fin 88, C (padLift firstWeight target b.val lane.val) * novel x 7 b.val := by
+  have room : 88 ≤ 2 ^ log :=
+    (by decide : 88 ≤ 2 ^ (7 : ℕ)).trans (Nat.pow_le_pow_right (by decide) wide)
+  rw [lanePolynomial, Finset.sum_fin_eq_sum_range]
+  calc
+    _ = ∑ b ∈ Finset.range 88, C (padLift firstWeight target b lane.val) * novel x log b := by
+      symm
+      apply Finset.sum_subset (Finset.range_mono room)
+      intro b _ outside
+      rw [padLiftPrefix firstWeight sumOne pivot target b lane.val lane.isLt,
+        if_neg (by simpa only [Finset.mem_range] using outside), C_0, zero_mul]
+    _ = _ := by
+      apply Finset.sum_congr rfl
+      intro b hb
+      have lower := Finset.mem_range.mp hb
+      rw [novelWiden x 7 log b wide (lower.trans_le (by decide)), dif_pos lower]
+
+/-- Linear combination of lane polynomials equals expansion after folding
+the interleaved coefficients. -/
+theorem lanePolynomialFold {lanes : ℕ} (x : ℕ → K) (log : ℕ)
+    (weights : Fin lanes → K) (message : ℕ → K) :
+    lanePolynomial x log (fun b => ∑ i, weights i * message (b * lanes + i.val)) =
+      ∑ i, C (weights i) * lanePolynomial x log (fun b => message (b * lanes + i.val)) := by
+  simp only [lanePolynomial, map_sum, map_mul, Finset.sum_mul, Finset.mul_sum, mul_assoc]
+  rw [Finset.sum_comm]
+
+/-- The fixed pad lift applies to integer leaf positions and the interleaved
+encoder, including wider codes and an unchanged suffix of the final fold. -/
+theorem closedRowEncoderLift (x : ℕ → K) (binary : ∀ a : K, a + a = 0)
+    (log rate : ℕ) (independent : ∀ i < log + rate, ¬ binarySpan x i (x i)) (wide : 7 ≤ log)
+    (queries : Finset ℕ) (room : queries.card < 88)
+    (inDomain : ∀ q ∈ queries, q < 2 ^ (log + rate))
+    (closed : ℕ) (inDomainClosed : closed < 2 ^ (log + rate)) (unopened : closed ∉ queries)
+    (firstWeight foldWeight direction : Fin 16 → K)
+    (sumOne : ∑ j, firstWeight j = 1) (pivot : firstWeight 15 ≠ 0)
+    (zeroFold : ∑ i, foldWeight i * direction i = 0) :
+    ∃ target : ℕ → ℕ → K,
+      let message := fun word => padLift firstWeight target (word / 16) (word % 16)
+      (∀ q ∈ queries, ∀ i : Fin 16, interleavedRow x log rate message q i = 0) ∧
+      (∀ i : Fin 16, interleavedRow x log rate message closed i = direction i) ∧
+      (∀ b < 2 ^ log, ∑ i, foldWeight i * message (b * 16 + i.val) = 0) ∧
+      ∀ b ≥ 88, ∀ i : Fin 16, message (b * 16 + i.val) = 0 := by
+  classical
+  let point := rowOffset x (log + rate)
+  have misses : point closed ∉ queries.image point := by
+    intro hit
+    obtain ⟨q, hq, eq⟩ := Finset.mem_image.mp hit
+    have same := rowOffsetInjective x binary (log + rate) independent
+      (inDomain q hq) inDomainClosed eq
+    exact unopened (same ▸ hq)
+  have prefixIndependent : ∀ i < 7, ¬ binarySpan x i (x i) :=
+    fun i hi => independent i (by omega)
+  have nonzero : ∀ i < log, normalizer x i ≠ 0 := fun i hi =>
+    normalizerNonzero x binary i (independent i (by omega))
+  obtain ⟨target, openedZero, closedValue, finalZero, suffix⟩ :=
+    closedRowPadLift x binary prefixIndependent (queries.image point)
+      (Finset.card_image_le.trans_lt room) (point closed) misses firstWeight foldWeight direction
+      sumOne pivot zeroFold
+  let message := fun word => padLift firstWeight target (word / 16) (word % 16)
+  have wordAt (b : ℕ) (i : Fin 16) :
+      message (b * 16 + i.val) = padLift firstWeight target b i := by
+    have inLane := i.isLt
+    have block : (b * 16 + i.val) / 16 = b := by omega
+    have lane : (b * 16 + i.val) % 16 = i.val := by omega
+    simp only [message, block, lane]
+  have laneAt (i : Fin 16) :
+      lanePolynomial x log (fun b => message (b * 16 + i.val)) =
+        ∑ b : Fin 88, C (padLift firstWeight target b.val i.val) * novel x 7 b.val := by
+    simp only [wordAt]
+    exact padLiftLanePolynomial x log wide firstWeight sumOne pivot target i
+  have rowAt (q : ℕ) (valid : q < 2 ^ (log + rate)) (i : Fin 16) :
+      interleavedRow x log rate message q i =
+        (∑ b : Fin 88, C (padLift firstWeight target b.val i.val) * novel x 7 b.val).eval
+          (point q) := by
+    rw [interleavedRowEval x binary log rate nonzero message q valid i, laneAt]
+  refine ⟨target, ?_, ?_, ?_, ?_⟩
+  · intro q hq i
+    rw [rowAt q (inDomain q hq) i]
+    exact openedZero (point q) (Finset.mem_image_of_mem point hq) i
+  · intro i
+    rw [rowAt closed inDomainClosed i]
+    exact closedValue i
+  · change ∀ b < 2 ^ log, ∑ i, foldWeight i * message (b * 16 + i.val) = 0
+    apply lanePolynomialZero x log nonzero
+    rw [lanePolynomialFold x log foldWeight message]
+    simp only [laneAt]
+    exact finalZero
+  · intro b later i
+    change message (b * 16 + i.val) = 0
+    rw [wordAt]
+    exact suffix b later i
 
 end PadLift
 
@@ -571,8 +979,16 @@ theorem queryListBound [Fintype K] [Fintype P] [DecidableEq P] [DecidableEq V] [
 
 end FixedTape
 
+#print axioms binaryPrefixIndependent
+#print axioms binaryBasis128
 #print axioms normalizerNonzero
 #print axioms novelDegree
+#print axioms rowOffsetInjective
+#print axioms evalContractStage
+#print axioms cosetButterfliesEval
+#print axioms interleavedRowEval
+#print axioms stageTwiddleEval
+#print axioms lanePolynomialZero
 #print axioms degreePrefixSpan
 #print axioms closedRowInterpolation
 #print axioms fixedFinalFold
@@ -581,6 +997,7 @@ end FixedTape
 #print axioms homeAddress
 #print axioms padLiftPrefix
 #print axioms closedRowPadLift
+#print axioms closedRowEncoderLift
 #print axioms closedFibreBound
 #print axioms equalClearFibre
 #print axioms pairedCertificate

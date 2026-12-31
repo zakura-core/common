@@ -2,15 +2,18 @@
 
 This checkpoint covers the fixed 16 × 16 placement from [#1386] and the
 [fixed-pad implementation candidate]. It proves an exact coefficient-space
-lift and a conditional hiding bound on a fixed clear transcript. The protocol
-change requires an end-to-end transcript argument for the second tree.
+lift in the interleaved second-code model and a conditional hiding bound on
+a fixed clear transcript. An end-to-end result for the unsalted second tree
+still requires the full transcript argument.
 
 ## Checked results
 
 - `normalizerNonzero`, `novelDegree`, and `degreePrefixSpan` model the
   recurrence in [`NovelBasis`] and prove that its first 88 entries span all
-  polynomials of degree below 88. The normalizer proof assumes the binary
-  basis points are independent.
+  polynomials of degree below 88. The independence premise ranges over
+  the finite prefix used by the code. `binaryPrefixIndependent` discharges
+  it from a linearly independent set of coordinates over GF(2), and
+  `binaryBasis128` checks that such a prefix exists in GF(2¹²⁸).
 - `homeAddress`, `padLiftPrefix`, and `closedRowPadLift` use the 16 × 16
   placement with a 1,280-word reserve, 12 pad blocks, lane copies through
   block 87, and block copies after that. They lift all 15 directions of a
@@ -19,6 +22,20 @@ change requires an end-to-end transcript argument for the second tree.
   folded polynomial. It assumes normalized fold weights and a nonzero
   last-word pivot in the first fold. This instantiates the 15-dimensional
   coefficient-space premise from the fixed-tape work in [#1386].
+- `evalContractStage`, `cosetButterfliesEval`, and `interleavedRowEval`
+  check the scalar algebra of the [commitment encoder and row evaluator].
+  The highest basis factor is constant in each half of a coset and differs
+  by one across the halves. The butterfly output for a physical row and
+  lane is the same evaluation as the opened-row dot product.
+  `rowOffsetInjective` checks distinct positions in the encoded domain, and
+  `stageTwiddleEval` checks the split between an offset shift and twiddles.
+- `closedRowEncoderLift` transports the 16 × 16 pad lift to the model's
+  integer Merkle leaf indices and coefficient-major lane layout. It covers
+  second-code coefficient counts of 128 or more, preserving the first 88
+  basis entries as the code widens. The lift fixes every coefficient of
+  the final fold, so any serialized prefix and its omitted suffix also
+  stay fixed. The same layout, weight and pivot hypotheses apply, with
+  fewer than 88 opened positions in this lift.
 - `pairedPrefix` constructs the unshifted and shifted columns within that
   prefix for up to 28 distinct opened second-tree positions. Both leave
   opened rows fixed. Their relation at the closed row is an evaluation
@@ -44,10 +61,14 @@ fixed-layout notes, connected here to the finite-fibre bound.
 
 ## Conditions for end-to-end zero knowledge
 
-1. **Rust correspondence.** Identify the second-code row evaluations with
-   the coefficient model, including interleaving, coset order, final
-   truncation, and the opened rows. Identify the complete clear-view map
-   in the actual order of binding, folding, DEEP, and query messages.
+1. **Rust correspondence.** The scalar field model now covers the
+   second-code evaluation algebra, interleaving, coset order and fixed
+   final coefficients. Transfer that result to the Rust paths, including
+   the field representation, batched and fused kernels, row reconstruction
+   and serialization. Identify the complete clear-view map in the actual
+   order of binding, folding, DEEP and query messages. The
+   [trace refinement PR] relates accepted captures to its specification
+   and can help align those stages.
 2. **Certificate coverage.** Prove that the clear-view image and paired
    rank conditions hold for each released tape. A checked-prover design
    also needs a verified correspondence between its public check and these
@@ -77,9 +98,17 @@ LEAN_PATH="$(printf '%s:' "$deps"/*/.lake/build/lib/lean)" \
   crates/hinoki/docs/research/lean/SecondTreeHiding.lean
 ```
 
-The file prints the axioms of its proof endpoints.
+The file prints the axioms of its proof endpoints. The existing Rust
+commitment tests exercise direct vs. butterfly evaluation, row order and
+Merkle openings:
+
+```sh
+cargo test --locked -p zakura-hinoki --lib pcs::commitment::tests
+```
 
 [#1386]: https://github.com/zakura-core/common/issues/1386
 [fixed-pad implementation candidate]: https://github.com/zakura-core/common/blob/c30370ef207b6ea90dc28b92373c050d792b5705/crates/hinoki/src/pcs/beep/fixed_mask.rs#L21-L119
 [`NovelBasis`]: https://github.com/zakura-core/common/blob/82058d4921a8e7af0db31355d62325f1cbe6a8a0/crates/hinoki/src/pcs/commitment.rs#L301-L366
 [existing S′ zero-knowledge formalization]: https://github.com/zcash/pqzcash/pull/100
+[commitment encoder and row evaluator]: https://github.com/zakura-core/common/blob/82058d4921a8e7af0db31355d62325f1cbe6a8a0/crates/hinoki/src/pcs/commitment.rs#L199-L475
+[trace refinement PR]: https://github.com/zcash/pqzcash/pull/140
