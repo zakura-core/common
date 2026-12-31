@@ -105,6 +105,18 @@ impl Fq2 {
         self + self
     }
 
+    /// Add `value * 2^shift` to a sum that [`Self::from_coordinates`] reduces.
+    /// The shift is below 64. Each term adds less than 2^70 to a coordinate.
+    #[inline]
+    pub(crate) fn add_shifted(sum: &mut [u128; 2], value: Self, shift: u32) {
+        debug_assert!(shift < u64::BITS);
+        for (sum, coordinate) in sum.iter_mut().zip(value.0) {
+            let shifted = u128::from(coordinate.0) << shift;
+            // 2^64 is 59 modulo q.
+            *sum += u128::from(shifted as u64) + u128::from(RADIX_RESIDUE) * (shifted >> 64);
+        }
+    }
+
     pub(crate) fn to_bytes(self) -> [u8; 16] {
         let mut bytes = [0; 16];
         let (a, b) = bytes.split_at_mut(8);
@@ -171,9 +183,98 @@ impl Mul for Fq2 {
     }
 }
 
+/// A sum of products of [`Fq2`] elements that is reduced once.
+///
+/// Each coordinate keeps the low and the high halves of its products apart,
+/// so a sum holds 2^60 products.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Fq2Products([[u128; 2]; 2]);
+
+impl Fq2Products {
+    #[inline]
+    pub(crate) fn add(&mut self, a: Fq2, b: Fq2) {
+        let [a, b] = [a, b].map(|value| value.0.map(|coordinate| u128::from(coordinate.0)));
+        let [real, imaginary] = &mut self.0;
+        // u² = 2, so the product of the second coordinates counts twice.
+        for (product, times) in [(a[0] * b[0], 1), (a[1] * b[1], 2)] {
+            real[0] += u128::from(product as u64) * times;
+            real[1] += (product >> 64) * times;
+        }
+        for product in [a[0] * b[1], a[1] * b[0]] {
+            imaginary[0] += u128::from(product as u64);
+            imaginary[1] += product >> 64;
+        }
+    }
+
+    /// Add `a` times the integer `by`.
+    #[inline]
+    pub(crate) fn add_scaled(&mut self, a: Fq2, by: u64) {
+        for (sum, coordinate) in self.0.iter_mut().zip(a.0) {
+            let product = u128::from(coordinate.0) * u128::from(by);
+            sum[0] += u128::from(product as u64);
+            sum[1] += product >> 64;
+        }
+    }
+
+    #[inline]
+    pub(crate) fn sum(self) -> Fq2 {
+        Fq2(self.0.map(|[low, high]| {
+            // The halves are below 2^124, and 2^64 is 59 modulo q.
+            let high = Fq::from_integer(high);
+            Fq::from_integer(low + u128::from(RADIX_RESIDUE) * u128::from(high.0))
+        }))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn deferred_sums_match_reduced_arithmetic() {
+        let edge = [0, 1, MODULUS / 2, MODULUS - 1];
+        let mut values = Vec::new();
+        for a in edge {
+            for b in edge {
+                values.push(Fq2([Fq(a), Fq(b)]));
+            }
+        }
+        let mut products = Fq2Products::default();
+        let mut expected = Fq2::ZERO;
+        // Many of the largest products, so the halves grow past 64 bits.
+        for round in 0..300 {
+            for (i, &a) in values.iter().enumerate() {
+                let b = values[(i * 7 + round) % values.len()];
+                products.add(a, b);
+                expected = expected + a * b;
+            }
+        }
+        assert_eq!(products.sum(), expected);
+        assert_eq!(Fq2Products::default().sum(), Fq2::ZERO);
+
+        let mut scaled = Fq2Products::default();
+        let mut expected = Fq2::ZERO;
+        for round in 0..300u64 {
+            for &a in &values {
+                let by = [0, 1, round, u64::MAX][(round % 4) as usize];
+                scaled.add_scaled(a, by);
+                expected = expected + a.scale(u128::from(by));
+            }
+        }
+        assert_eq!(scaled.sum(), expected);
+
+        for shift in [0, 1, 31, 32, 63] {
+            let mut sum = [0u128; 2];
+            let mut expected = Fq2::ZERO;
+            for _ in 0..40 {
+                for &value in &values {
+                    Fq2::add_shifted(&mut sum, value, shift);
+                    expected = expected + value.scale(1 << shift);
+                }
+            }
+            assert_eq!(Fq2::from_coordinates(sum), expected, "shift {shift}");
+        }
+    }
 
     #[test]
     fn base_field_matches_integer_modular_arithmetic() {

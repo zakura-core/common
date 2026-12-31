@@ -644,6 +644,7 @@ mod tests {
         query_grinding: 18,
         row_log: Some(16),
         final_log: 0,
+        fold_raise: 0,
     };
     const BOUND_REGION: &str = "bound value";
     /// What Hinoki's prover answers for a cell that does not fit its column.

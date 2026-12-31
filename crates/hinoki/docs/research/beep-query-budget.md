@@ -137,11 +137,10 @@ subtree has no query while its parent has one. Under uniform sampling, a
 subtree with $s$ leaves is empty with probability
 $\binom{N-s}{q}/\binom{N}{q}$.
 
-The compact mask counts 1,367 and 1,472 disclosed field values for the
-current schedules, including the binding evaluations in the proof
-header. Each first-level query accounts for 16 of them. Both payment
-sizes fit the pad count. The
-length model includes the intermediate root and every nonce. It leaves
+These schedules disclose 1,367 and 1,472 field values, including the
+binding evaluations in the proof header. Each first-level query accounts
+for 16 of them. Both payment sizes fit the pad count. The length model
+includes the intermediate root and every nonce. It leaves
 out the initial binding evaluations because the proof header carries
 them outside the BEEP opening. At 18 bits per query nonce, the trial
 model gives 524,288 expected query nonce trials per proof in either

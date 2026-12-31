@@ -485,6 +485,103 @@ impl Fp {
         ))
     }
 
+    /// Constructs a canonical Pallas field element whose Montgomery representation
+    /// has zero lower two limbs: `[0, 0, lo, hi & ((1 << 62) - 1)]`.
+    ///
+    /// Because `MODULUS = [p0, p1, 0, 2^62]`, every 126-bit pair `(lo, hi & (2^62 - 1))`
+    /// is strictly less than `p`, defining an injective uniform challenge subset of size
+    /// `2^126` (Dao, Biswas, Eagen, Milson, Papini, Thaler, ePrint 2026/762, Section 5).
+    #[inline(always)]
+    pub const fn from_upper_limbs(lo: u64, hi: u64) -> Self {
+        Self([0, 0, lo, hi & ((1u64 << 62) - 1)])
+    }
+
+    /// Returns the upper two Montgomery limbs `[self.0[2], self.0[3]]` when the
+    /// two lower Montgomery limbs are zero, otherwise `None`.
+    #[inline(always)]
+    pub const fn upper_limbs(&self) -> Option<[u64; 2]> {
+        if self.0[0] == 0 && self.0[1] == 0 {
+            Some([self.0[2], self.0[3]])
+        } else {
+            None
+        }
+    }
+
+    /// Portable two-round CIOS Montgomery multiplication by `[0, 0, upper[0], upper[1]]`.
+    #[cfg_attr(
+        all(
+            feature = "aarch64-asm",
+            target_arch = "aarch64",
+            any(target_family = "unix", target_os = "none"),
+            target_pointer_width = "64",
+            target_endian = "little"
+        ),
+        allow(dead_code)
+    )]
+    #[inline]
+    pub(crate) const fn mul_upper_limbs_portable(&self, upper: [u64; 2]) -> Self {
+        let (r0, carry) = mac(0, self.0[0], upper[0], 0);
+        let (r1, carry) = mac(0, self.0[1], upper[0], carry);
+        let (r2, carry) = mac(0, self.0[2], upper[0], carry);
+        let (r3, r4) = mac(0, self.0[3], upper[0], carry);
+
+        let q0 = r0.wrapping_mul(INV);
+        let (_, carry) = mac(r0, q0, MODULUS.0[0], 0);
+        let (r0, carry) = mac(r1, q0, MODULUS.0[1], carry);
+        let (r1, carry) = adc(r2, 0, carry);
+        let (r2, carry) = mac(r3, q0, MODULUS.0[3], carry);
+        let (r3, r4) = adc(r4, 0, carry);
+
+        let (r0, carry) = mac(r0, self.0[0], upper[1], 0);
+        let (r1, carry) = mac(r1, self.0[1], upper[1], carry);
+        let (r2, carry) = mac(r2, self.0[2], upper[1], carry);
+        let (r3, carry) = mac(r3, self.0[3], upper[1], carry);
+        let (r4, _) = adc(r4, 0, carry);
+
+        let q1 = r0.wrapping_mul(INV);
+        let (_, carry) = mac(r0, q1, MODULUS.0[0], 0);
+        let (r0, carry) = mac(r1, q1, MODULUS.0[1], carry);
+        let (r1, carry) = adc(r2, 0, carry);
+        let (r2, carry) = mac(r3, q1, MODULUS.0[3], carry);
+        let (r3, _) = adc(r4, 0, carry);
+
+        (&Fp([r0, r1, r2, r3])).sub(&MODULUS)
+    }
+
+    /// Multiplies `self` by the canonical upper-limb Montgomery element
+    /// `Fp([0, 0, upper[0], upper[1]])`, skipping the two zero lower-limb CIOS
+    /// rounds (`[0, 0, upper[0], upper[1]]` must be `< MODULUS`).
+    #[inline(always)]
+    pub fn mul_upper_limbs(&self, upper: [u64; 2]) -> Self {
+        debug_assert!(
+            upper[1] < MODULUS.0[3] || (upper[1] == MODULUS.0[3] && upper[0] == 0),
+            "mul_upper_limbs requires a canonical upper-limb element (< p)"
+        );
+        #[cfg(all(
+            feature = "aarch64-asm",
+            target_arch = "aarch64",
+            any(target_family = "unix", target_os = "none"),
+            target_pointer_width = "64",
+            target_endian = "little"
+        ))]
+        {
+            Fp(super::aarch64_asm::mul_upper_limbs(
+                &self.0, &upper, &MODULUS.0, INV,
+            ))
+        }
+
+        #[cfg(not(all(
+            feature = "aarch64-asm",
+            target_arch = "aarch64",
+            any(target_family = "unix", target_os = "none"),
+            target_pointer_width = "64",
+            target_endian = "little"
+        )))]
+        {
+            self.mul_upper_limbs_portable(upper)
+        }
+    }
+
     #[inline]
     fn mul_runtime(&self, rhs: &Self) -> Self {
         #[cfg(all(
@@ -2375,5 +2472,93 @@ pub(crate) unsafe fn fp_fold_reduce(lanes: &crate::arithmetic::avx2_fold::Lanes,
             { MODULUS.0[2] },
             { MODULUS.0[3] },
         >(lanes, out)
+    }
+}
+
+#[cfg(test)]
+mod upper_limb_tests {
+    use super::*;
+
+    #[test]
+    fn mul_upper_limbs_matches_full_mul_across_edge_and_random_cases() {
+        let mut seed = 0x1234_5678_9abc_def0u64;
+        let mut next_u64 = || {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            seed
+        };
+
+        let edge_lhs = [
+            Fp::zero(),
+            Fp::one(),
+            -Fp::one(),
+            Fp([MODULUS.0[0] - 1, MODULUS.0[1], MODULUS.0[2], MODULUS.0[3]]),
+            Fp([u64::MAX, u64::MAX, u64::MAX, MODULUS.0[3] - 1]),
+            R2,
+            R3,
+        ];
+        let edge_upper = [
+            (0u64, 0u64),
+            (1, 0),
+            (0, 1),
+            (u64::MAX, 0),
+            (0, (1u64 << 62) - 1),
+            (u64::MAX, (1u64 << 62) - 1),
+            (u64::MAX, u64::MAX), // high 2 bits masked off by from_upper_limbs
+        ];
+
+        for &a in &edge_lhs {
+            for &(lo, hi) in &edge_upper {
+                let b = Fp::from_upper_limbs(lo, hi);
+                let upper = b
+                    .upper_limbs()
+                    .expect("from_upper_limbs sets low limbs to 0");
+                assert!(upper[1] < MODULUS.0[3]);
+                let expected = a * b;
+                let fast = a.mul_upper_limbs(upper);
+                let portable = a.mul_upper_limbs_portable(upper);
+                assert_eq!(fast, expected);
+                assert_eq!(portable, expected);
+                // Verify canonical output (< MODULUS).
+                assert_eq!(fast.0, expected.0);
+                assert_eq!(portable.0, expected.0);
+            }
+        }
+
+        // Non-zero low limb returns None from upper_limbs.
+        assert!(Fp::one().upper_limbs().is_none());
+
+        // `1/4` has canonical Montgomery representation `[0, 0, 0, 2^62] < p`.
+        let inv4 = Fp::from(4u64).invert().unwrap();
+        let inv4_upper = inv4
+            .upper_limbs()
+            .expect("1/4 has zero lower Montgomery limbs");
+        assert_eq!(inv4_upper, [0, MODULUS.0[3]]);
+        for &a in &edge_lhs {
+            let expected = a * inv4;
+            assert_eq!(a.mul_upper_limbs(inv4_upper).0, expected.0);
+            assert_eq!(a.mul_upper_limbs_portable(inv4_upper).0, expected.0);
+        }
+
+        for _ in 0..10_000 {
+            let a = Fp::from_u512([
+                next_u64(),
+                next_u64(),
+                next_u64(),
+                next_u64(),
+                next_u64(),
+                next_u64(),
+                next_u64(),
+                next_u64(),
+            ]);
+            let b = Fp::from_upper_limbs(next_u64(), next_u64());
+            let upper = b.upper_limbs().unwrap();
+            let expected = a * b;
+            let fast = a.mul_upper_limbs(upper);
+            let portable = a.mul_upper_limbs_portable(upper);
+            assert_eq!(fast.0, expected.0);
+            assert_eq!(portable.0, expected.0);
+        }
     }
 }

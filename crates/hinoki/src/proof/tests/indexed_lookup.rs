@@ -190,6 +190,7 @@ fn try_mixed_lookups_key(
         recursive_k: 3,
         query_grinding: 0,
         final_log: 0,
+        fold_raise: 0,
     };
     let mut cs = ConstraintSystem::default();
     let config = MixedLookups::configure(&mut cs);
@@ -370,6 +371,7 @@ fn inlining_preserves_binary_bindings_and_indexed_lookup_membership() {
         recursive_k: 3,
         query_grinding: 0,
         final_log: 0,
+        fold_raise: 0,
     };
     let compile = |options: crate::KeygenOptions| {
         let mut builder = BinaryCircuit::builder();

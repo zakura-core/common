@@ -63,15 +63,22 @@ fn indicator_round<F: Field>([a, b]: [F; 2], bit: F) -> [F; 2] {
     ]
 }
 
-fn fold_indicator<F: Field>(
-    factors: &mut [F],
-    addresses: &[[F; 2 * SIDE_BITS]],
-    round: usize,
-    at: F,
-) {
-    let low = F::ONE - at;
-    for (factor, address) in factors.iter_mut().zip(addresses) {
-        *factor *= F::conditional_select(&low, &at, !address[round].is_zero());
+#[inline(always)]
+fn ct_select_if_nonzero<F: Field>(if_zero: F, if_nonzero: F, bit: F) -> F {
+    F::conditional_select(&if_zero, &if_nonzero, !bit.is_zero())
+}
+
+fn fold_indicator_fp(factors: &mut [Fp], addresses: &[[Fp; 2 * SIDE_BITS]], round: usize, at: Fp) {
+    if let Some(upper) = at.upper_limbs() {
+        for (factor, address) in factors.iter_mut().zip(addresses) {
+            let f_at = factor.mul_upper_limbs(upper);
+            *factor = ct_select_if_nonzero(*factor - f_at, f_at, address[round]);
+        }
+    } else {
+        let low = Fp::ONE - at;
+        for (factor, address) in factors.iter_mut().zip(addresses) {
+            *factor *= ct_select_if_nonzero(low, at, address[round]);
+        }
     }
 }
 
@@ -179,12 +186,21 @@ impl Prover {
 
     pub(super) fn fold(&mut self, at: Fp) {
         let [low, middle, high] = &mut self.factors;
+        // The high values start as one for each query and row of the table,
+        // which is long enough for the workers to share.
+        let fold_high = |high: &mut Vec<Fp>| {
+            if high.len() >= super::LONG_TABLE && crate::multicore::current_num_threads() > 1 {
+                *high = super::fold(core::mem::take(high), at);
+            } else {
+                fold_in_place(high, at);
+            }
+        };
         if self.round < SIDE_BITS {
-            fold_indicator(low, &self.addresses, self.round, at);
-            fold_in_place(high, at);
+            fold_indicator_fp(low, &self.addresses, self.round, at);
+            fold_high(high);
         } else if self.round < 2 * SIDE_BITS {
-            fold_indicator(middle, &self.addresses, self.round, at);
-            fold_in_place(high, at);
+            fold_indicator_fp(middle, &self.addresses, self.round, at);
+            fold_high(high);
             if self.round + 1 == SELECTION_LOG {
                 for (coef, &weight) in high.iter_mut().zip(&self.weights) {
                     *coef *= weight;
@@ -206,10 +222,18 @@ impl Prover {
 /// Gives the values of `sumcheck::fold` and keeps the allocation.
 pub(super) fn fold_in_place(values: &mut Vec<Fp>, at: Fp) {
     let keep = values.len().div_ceil(2);
-    for i in 0..keep {
-        let a = values[2 * i];
-        let b = values.get(2 * i + 1).copied().unwrap_or(Fp::ZERO);
-        values[i] = a + at * (b - a);
+    if let Some(upper) = at.upper_limbs() {
+        for i in 0..keep {
+            let a = values[2 * i];
+            let b = values.get(2 * i + 1).copied().unwrap_or(Fp::ZERO);
+            values[i] = a + (b - a).mul_upper_limbs(upper);
+        }
+    } else {
+        for i in 0..keep {
+            let a = values[2 * i];
+            let b = values.get(2 * i + 1).copied().unwrap_or(Fp::ZERO);
+            values[i] = a + at * (b - a);
+        }
     }
     values.truncate(keep);
 }

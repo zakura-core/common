@@ -677,6 +677,28 @@ impl<'r, 'a, F: Field, CS: Assignment<F> + 'a> RegionLayouter<F>
             .assign_advice_batch(annotation, column, offset, len, to)
     }
 
+    fn assign_advice_bits<'v>(
+        &'v mut self,
+        annotation: &'v (dyn Fn(usize) -> String + 'v),
+        columns: &'v [Column<Advice>],
+        offset: usize,
+        bits: Value<u64>,
+    ) -> Result<Cell, Error> {
+        let first = *columns.first().ok_or(Error::BoundsFailure)?;
+        let row = self.layouter.regions[*self.region_index]
+            .checked_add(offset)
+            .ok_or(Error::BoundsFailure)?;
+        self.layouter
+            .cs
+            .assign_advice_bits(annotation, columns, row, bits)?;
+
+        Ok(Cell {
+            region_index: self.region_index,
+            row_offset: offset,
+            column: first.into(),
+        })
+    }
+
     fn assign_advice_batch_with_previous_denominator<'v>(
         &'v mut self,
         annotation: &'v (dyn Fn(usize) -> String + 'v),
@@ -1029,6 +1051,8 @@ mod tests {
                     region.assign_fixed(|| "", columns.fixed, 2, || Value::known(Fp::from(7)))?;
                     region.assign_advice_from_constant(|| "", columns.b, 1, Fp::from(3))?;
                     region.assign_advice_batch(|_| "", columns.a, 3, 2, |_| one())?;
+                    let row = [columns.b, columns.a];
+                    region.assign_advice_bits(|_| "", &row, 2, Value::known(0b10))?;
                     Ok(first)
                 },
             )?;
@@ -1141,5 +1165,82 @@ mod tests {
             asked(false, Some(placed[..1].to_vec())),
             Err(Error::Synthesis)
         ));
+    }
+
+    /// One row of bits, asked for whole or one cell after another.
+    struct BitRow {
+        whole: bool,
+    }
+
+    impl Circuit<Fp> for BitRow {
+        type Config = Columns;
+        type FloorPlanner = SimpleFloorPlanner;
+
+        fn without_witnesses(&self) -> Self {
+            Self { whole: self.whole }
+        }
+
+        fn configure(meta: &mut ConstraintSystem<Fp>) -> Columns {
+            Everything::configure(meta)
+        }
+
+        fn synthesize(
+            &self,
+            columns: Columns,
+            mut layouter: impl crate::circuit::Layouter<Fp>,
+        ) -> Result<(), Error> {
+            layouter.assign_region(
+                || "bits",
+                |mut region| {
+                    columns.selector.enable(&mut region, 0)?;
+                    let row = [columns.b, columns.a];
+                    let bits = [Fp::ONE, Fp::ZERO];
+                    let cells = if self.whole {
+                        region.assign_advice_bits(|_| "", &row, 1, Value::known(0b01))?
+                    } else {
+                        let bit = |index: usize| move || Value::known(bits[index]);
+                        [
+                            region.assign_advice(|| "", row[0], 1, bit(0))?,
+                            region.assign_advice(|| "", row[1], 1, bit(1))?,
+                        ]
+                    };
+                    // A cell is pinned to its bit where the region says it is.
+                    for (cell, bit) in cells.iter().zip(bits) {
+                        cell.value().assert_if_known(|value| **value == bit);
+                        region.constrain_constant(cell.cell(), bit)?;
+                    }
+                    Ok(())
+                },
+            )
+        }
+    }
+
+    /// A row of bits asks an assignment for its cells one after another, in
+    /// the order of its columns, and returns those cells with their bits.
+    #[test]
+    fn a_row_of_bits_asks_for_its_cells_one_by_one() {
+        let asked = |whole: bool, once: bool| {
+            let mut cs = ConstraintSystem::default();
+            let columns = BitRow::configure(&mut cs);
+            let mut seen = Seen {
+                once,
+                asked: vec![],
+                remembers: false,
+                placed: vec![],
+            };
+            let constants = vec![columns.constants];
+            SimpleFloorPlanner::synthesize(&mut seen, &BitRow { whole }, columns, constants)
+                .unwrap();
+            seen.asked
+        };
+        for once in [false, true] {
+            let apart = asked(false, once);
+            assert_eq!(asked(true, once), apart);
+            let advice = apart.iter().filter(|asked| asked.starts_with("advice"));
+            assert_eq!(advice.collect::<Vec<_>>(), ["advice 1 1", "advice 0 1"]);
+        }
+        MockProver::run(4, &BitRow { whole: true }, vec![vec![]])
+            .unwrap()
+            .assert_satisfied();
     }
 }

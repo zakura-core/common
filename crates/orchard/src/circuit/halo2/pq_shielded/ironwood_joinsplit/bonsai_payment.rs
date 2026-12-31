@@ -34,11 +34,14 @@ use crate::backend::halo2_proofs::{
 
 use super::{
     Config, FIELD_BYTES, FIELD_WORDS, Fp, InputNote, KEY_BYTES, KeyWords, OutputNote,
-    SIGHASH_WORDS, join_split, key_bytes,
-    keys::{legacy_key_limbs, rivk_limbs, spend_validating_key_x},
+    SIGHASH_WORDS, Scalar, join_split, key_bytes,
+    keys::{legacy_key_limbs, rivk_digest, spend_validating_key_x},
     viewing_keys,
 };
-use crate::{hardware_wallet::QK_RIVK_DOMAIN, keys::FullViewingKey};
+use crate::{
+    hardware_wallet::{OneTimeKeyId, QK_RIVK_DOMAIN},
+    keys::FullViewingKey,
+};
 
 /// Region of the cells that the binary circuit binds: the words of `qk`, the public words
 /// of `SigHash`, the public position of the first input, whether `sk` authorizes the payment,
@@ -58,6 +61,8 @@ pub(super) struct BonsaiPayment<const N: usize> {
     pub(super) ak: Value<[u8; FIELD_BYTES]>,
     nk: Value<[u8; FIELD_BYTES]>,
     pub(super) qk: Value<[u8; KEY_BYTES]>,
+    /// The one-time key in the place of the internal one, if any.
+    one_time: Value<Option<OneTimeKeyId>>,
     pub(super) inputs: [InputNote; N],
     outputs: [OutputNote; N],
 }
@@ -70,6 +75,7 @@ impl<const N: usize> BonsaiPayment<N> {
         by_sk: bool,
         sk: [u8; KEY_BYTES],
         qk: [u8; KEY_BYTES],
+        one_time: Option<OneTimeKeyId>,
         (inputs, outputs): ([InputNote; N], [OutputNote; N]),
     ) -> Self {
         let [ak, nk, _] = key_bytes(fvk);
@@ -79,6 +85,7 @@ impl<const N: usize> BonsaiPayment<N> {
             ak: Value::known(ak),
             nk: Value::known(nk),
             qk: Value::known(qk),
+            one_time: Value::known(one_time),
             inputs,
             outputs,
         }
@@ -92,6 +99,7 @@ impl<const N: usize> BonsaiPayment<N> {
             ak: Value::unknown(),
             nk: Value::unknown(),
             qk: Value::unknown(),
+            one_time: Value::unknown(),
             inputs: core::array::from_fn(|_| InputNote::unknown()),
             outputs: core::array::from_fn(|_| OutputNote::unknown()),
         }
@@ -160,15 +168,17 @@ impl<const N: usize> Circuit<Fp> for BonsaiPayment<N> {
             layouter.namespace(|| "keys from sk"),
             self.sk,
         )?;
-        let from_qk = rivk_limbs(
+        let from_qk = rivk_digest(
             hash,
-            reduction,
             layouter.namespace(|| "rivk_ext from qk"),
             QK_RIVK_DOMAIN,
             &qk,
             &ak,
             &nk,
+            &[],
         )?;
+        let from_qk = reduction
+            .reduce::<Scalar>(layouter.namespace(|| "rivk_ext from qk mod Fq"), &from_qk)?;
         let rivk = CanonicalWords::select(
             &config.payment.mux_chip(),
             layouter.namespace(|| "select rivk_ext"),
@@ -183,7 +193,12 @@ impl<const N: usize> Circuit<Fp> for BonsaiPayment<N> {
 
         let keys = KeyWords { ak, nk, rivk };
         let ak = reduction.base_from_words(layouter.namespace(|| "ak"), &keys.ak)?;
-        let (nk, ivks) = viewing_keys(&config, layouter.namespace(|| "viewing keys"), &keys)?;
+        let (nk, ivks) = viewing_keys(
+            &config,
+            layouter.namespace(|| "viewing keys"),
+            &keys,
+            Some(self.one_time),
+        )?;
         for (key, from_sk) in [(&ak, &ak_from_sk), (&nk, &nk_from_sk)] {
             let expected =
                 (config.payment).mux(layouter.namespace(|| "key from sk"), &by_sk, key, from_sk)?;

@@ -1,6 +1,6 @@
 //! Private BitZ opening for the bit sumcheck over the fp64 extension.
 //!
-//! The data lanes check two integer row folds. Spare lanes check the
+//! The data lanes check two integer column folds. Spare lanes check the
 //! Pallas bridge under three fresh prime projections and the recomposition
 //! of the two extension coordinates. All auxiliary leaves are affine in bits of
 //! pads committed alongside the witness.
@@ -20,7 +20,7 @@ use ff::{Field, FromUniformBytes, PrimeField};
 use pasta_curves::pallas::Base as Fp;
 
 use self::{
-    integer_folds::{POWERS, Powers, integer_folds_prefix, row_claim, row_images},
+    integer_folds::{POWERS, Powers, fold_claim, integer_folds_prefix, row_images},
     prime_fingerprints::Canonical,
 };
 use super::{
@@ -564,13 +564,23 @@ pub(super) fn reduce(
     let padded = prover.as_ref().map(|p| p.padded);
     let mut announced = Vec::with_capacity(layout.folds());
     let mut trees = Vec::with_capacity(layout.folds() + 2 * CONGRUENCES);
-    for i in 0..layout.folds() {
+    let bits = layout.fold_bits();
+    let width_bytes = bits.div_ceil(8);
+    let masked_folds = exchange.fixed_width_group(width_bytes, layout.folds(), |i, dst| {
         let start = layout.first_bit + WORD_BITS * i;
-        let bits = layout.fold_bits();
-        let masked = exchange.integer(bits.div_ceil(8), || {
-            folds.as_ref().unwrap()[i % active_columns][i / active_columns]
-                ^ word(padded.unwrap(), start, bits)
-        })?;
+        let masked = folds.as_ref().unwrap()[i % active_columns][i / active_columns]
+            ^ word(padded.unwrap(), start, bits);
+        if masked > low_bits(bits) {
+            return None;
+        }
+        dst.copy_from_slice(&masked.to_le_bytes()[..width_bytes]);
+        Some(())
+    })?;
+    for (i, bytes) in masked_folds.enumerate() {
+        let start = layout.first_bit + WORD_BITS * i;
+        let mut encoded = [0; size_of::<u128>()];
+        encoded[..width_bytes].copy_from_slice(bytes);
+        let masked = u128::from_le_bytes(encoded);
         if masked > low_bits(bits) {
             return None;
         }
@@ -742,7 +752,7 @@ pub(super) fn reduce(
         }
     }
     drop(row_low);
-    let mut result = row_claim(shape, images, &data_point, target)?;
+    let mut result = fold_claim(shape, images, &data_point, target)?;
     let [(rows, columns)] = result.terms.as_mut_slice() else {
         unreachable!()
     };

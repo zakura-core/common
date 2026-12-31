@@ -179,6 +179,16 @@ struct Scratch {
     key: Vec<u8>,
     /// The cells of the gate in order, each above its number.
     order: Vec<u64>,
+    /// What the table of compiled shapes answered when this scratch asked
+    /// it, by what it was asked with. The table is behind a lock that all
+    /// workers take, and a worker that waits for it sleeps: with more
+    /// workers than processors that are free, asking for every gate took
+    /// longer than compiling the shapes. A scratch is used with one table.
+    asked: HashMap<
+        Vec<u8>,
+        Option<alloc::sync::Arc<CompiledShape>>,
+        crate::circuit::binary_circuit::FormBuild,
+    >,
 }
 
 /// What the compiler does with a gate, worked out ahead of the compiler's
@@ -647,6 +657,97 @@ impl Piece<'_> {
     }
 }
 
+/// Words of slots that sums are added to.
+pub(crate) trait Words {
+    /// Adds `value` to the word of `slot`. It is not asked for if these
+    /// words do not hold the slot.
+    fn add(&mut self, slot: Var, value: impl FnOnce() -> Fp);
+
+    /// Subtracts `value` from the word of `slot`.
+    fn sub(&mut self, slot: Var, value: Fp);
+}
+
+impl Words for Piece<'_> {
+    #[inline]
+    fn add(&mut self, slot: Var, value: impl FnOnce() -> Fp) {
+        if let Some(word) = self.word(slot) {
+            *word += value();
+        }
+    }
+
+    #[inline]
+    fn sub(&mut self, slot: Var, value: Fp) {
+        if let Some(word) = self.word(slot) {
+            *word -= value;
+        }
+    }
+}
+
+/// What a job of [`scatter_jobs`] adds to the words of slots, kept apart
+/// for each piece of the words.
+#[cfg(feature = "multicore")]
+pub(crate) struct Sorted {
+    pieces: Vec<Vec<(Var, Fp)>>,
+    /// A piece has two to this power of slots.
+    shift: u32,
+}
+
+#[cfg(feature = "multicore")]
+impl Words for Sorted {
+    #[inline]
+    fn add(&mut self, slot: Var, value: impl FnOnce() -> Fp) {
+        self.pieces[(slot >> self.shift) as usize].push((slot, value()));
+    }
+
+    #[inline]
+    fn sub(&mut self, slot: Var, value: Fp) {
+        self.add(slot, || -value);
+    }
+}
+
+/// Adds to `words` what `fill` adds for each of the `jobs`.
+///
+/// [`scatter`] has every worker go through all that is added, which suits
+/// sums that cost little to read. Here a worker runs each job once: what the
+/// job adds is kept by the piece of the words it falls in, and the pieces
+/// are then added up, one to a worker. That suits sums whose values take
+/// work, such as the weights of the factors of a product.
+#[cfg(feature = "multicore")]
+pub(crate) fn scatter_jobs(
+    words: &mut [Fp],
+    jobs: usize,
+    fill: impl Fn(usize, &mut Sorted) + Sync,
+) {
+    use crate::multicore::{current_num_threads, prelude::*};
+    // Fewer slots than this are not worth a piece of their own.
+    const MIN_SLOTS: usize = 1 << 12;
+    let len = (words.len().div_ceil(current_num_threads()))
+        .max(MIN_SLOTS)
+        .next_power_of_two();
+    let pieces = words.len().div_ceil(len);
+    let sorted: Vec<_> = (0..jobs)
+        .into_par_iter()
+        .map(|job| {
+            let mut sorted = Sorted {
+                pieces: vec![Vec::new(); pieces],
+                shift: len.ilog2(),
+            };
+            fill(job, &mut sorted);
+            sorted.pieces
+        })
+        .collect();
+    words
+        .par_chunks_mut(len)
+        .enumerate()
+        .for_each(|(piece, words)| {
+            for job in &sorted {
+                for &(slot, value) in &job[piece] {
+                    words[slot as usize - piece * len] += value;
+                }
+            }
+        });
+}
+
 /// Adds to `words` what `fill` adds to a piece of them, for pieces that
 /// together are `words`, one to a worker.
 ///
@@ -959,30 +1060,55 @@ impl Relation {
         binary.check_alignment()?;
         // Check physical addresses before copy aliases can merge them. Layout
         // compilation checks the other direction, including any missing cells.
-        let mut bound = BTreeSet::new();
-        for binding in &binary.bindings {
-            let first = bound.insert(binding.cell);
-            let context = data
-                .binary_binding_context(binding.cell.0)
-                .unwrap_or_default();
-            if binding.context.as_ref() != context {
-                return Err("binary binding context differs from the configured advice column");
-            }
-            if let Some(width) = data.binary_binding_exact_width(binding.cell.0) {
-                if binding.bits != width {
-                    return Err("binary binding width differs from the configured advice column");
+        //
+        // The check reads the circuit and the bindings and nothing of the
+        // field side, so it runs beside the binding. Its error is still the
+        // first to be reported.
+        let check = || {
+            let mut bound = BTreeSet::new();
+            for binding in &binary.bindings {
+                let first = bound.insert(binding.cell);
+                let context = data
+                    .binary_binding_context(binding.cell.0)
+                    .unwrap_or_default();
+                if binding.context.as_ref() != context {
+                    return Err("binary binding context differs from the configured advice column");
                 }
-                if !first
-                    || data
-                        .binary_bound_cells
-                        .binary_search(&binding.cell)
-                        .is_err()
-                {
-                    return Err("unexpected binary binding for an advice column");
+                if let Some(width) = data.binary_binding_exact_width(binding.cell.0) {
+                    if binding.bits != width {
+                        return Err(
+                            "binary binding width differs from the configured advice column",
+                        );
+                    }
+                    if !first
+                        || data
+                            .binary_bound_cells
+                            .binary_search(&binding.cell)
+                            .is_err()
+                    {
+                        return Err("unexpected binary binding for an advice column");
+                    }
                 }
             }
-        }
-        drop(bound);
+            Ok(())
+        };
+        let bind = || Self::bind_checked(data, instance_shape, binary, options, separate_at, early);
+        let (checked, bound) = crate::multicore::join(check, bind);
+        checked?;
+        Self::finish_compile(bound?)
+    }
+
+    /// What [`Self::compile_bound`] does once the bindings are checked,
+    /// short of finishing the relation.
+    #[cfg(feature = "std")]
+    fn bind_checked(
+        data: &Assembled<Fp>,
+        instance_shape: InstanceShape,
+        binary: &BinaryCircuit,
+        options: Option<crate::KeygenOptions>,
+        separate_at: Option<usize>,
+        early: Option<FieldSide>,
+    ) -> Result<Compiler, &'static str> {
         let widths: Vec<_> = binary.bindings.iter().map(|b| (b.cell, b.bits)).collect();
         let field = match early {
             Some(field) if field.is_for(&widths) => field,
@@ -1021,7 +1147,7 @@ impl Relation {
                 c.materialized.len(),
             );
         }
-        Self::finish_compile(c)
+        Ok(c)
     }
 }
 
@@ -1125,23 +1251,6 @@ impl FieldSide {
         instance_shape: InstanceShape,
         widths: &[(CellAddress, usize)],
         options: Option<crate::KeygenOptions>,
-    ) -> Result<Self, &'static str> {
-        Self::compile_beside(data, instance_shape, widths, options, &|| true)
-    }
-
-    /// [`Self::compile`], beside something else that the workers are
-    /// given, while `workers_are_free` says that they are not.
-    ///
-    /// The workers do what was left for them once the gates are written.
-    /// That shortens this, and takes them from whatever else they have. A
-    /// caller that waits for something else longer than for this says so,
-    /// and this thread then does it alone.
-    pub(crate) fn compile_beside(
-        data: &Assembled<Fp>,
-        instance_shape: InstanceShape,
-        widths: &[(CellAddress, usize)],
-        options: Option<crate::KeygenOptions>,
-        workers_are_free: &dyn Fn() -> bool,
     ) -> Result<Self, &'static str> {
         let bound = widths.iter().map(|&(cell, _)| cell).collect();
         let (mut layout, aliases) = Layout::compile(data, &instance_shape, &bound)?;
@@ -1293,8 +1402,17 @@ impl FieldSide {
         let worked_out = if ahead {
             use crate::multicore::prelude::*;
             let c = &c;
-            let worked_out = (gates.into_par_iter())
-                .map_init(Scratch::default, |scratch, gate| sized(c, scratch, gate));
+            // A worker takes many pieces of the gates, and keeps one scratch
+            // for all of them, with what it has asked the table already.
+            let scratches: Vec<_> = (0..crate::multicore::current_num_threads())
+                .map(|_| std::sync::Mutex::new(Scratch::default()))
+                .collect();
+            let scratch = || scratches.iter().find_map(|scratch| scratch.try_lock().ok());
+            let worked_out =
+                (gates.into_par_iter()).map_init(scratch, |scratch, gate| match scratch {
+                    Some(scratch) => sized(c, scratch, gate),
+                    None => sized(c, &mut Scratch::default(), gate),
+                });
             worked_out.collect()
         } else {
             in_order(&c, gates)
@@ -1356,7 +1474,7 @@ impl FieldSide {
                 Sized::Nothing => {}
             }
         }
-        c.write_later(workers_are_free());
+        c.write_later();
         for (lookup, table) in layout.lookups.into_iter().zip(tables) {
             c.lookup(lookup, table)?;
         }
@@ -1484,17 +1602,14 @@ impl Relation {
         }
     }
 
-    /// [`Self::add_scaled_terms`] for the slots that `piece` holds.
-    pub(crate) fn add_scaled_terms_in(&self, piece: &mut Piece<'_>, range: &Span, weight: Fp) {
+    /// [`Self::add_scaled_terms`] for the slots that `words` holds.
+    pub(crate) fn add_scaled_terms_in(&self, words: &mut impl Words, range: &Span, weight: Fp) {
         for &(slot, coefficient) in &self.terms[span(range)] {
-            let Some(word) = piece.word(slot) else {
-                continue;
-            };
             match coefficient {
                 Coefficient::ZERO => (),
-                Coefficient::ONE => *word += weight,
-                Coefficient::NEG_ONE => *word -= weight,
-                _ => *word += weight * self.coefficient(coefficient),
+                Coefficient::ONE => words.add(slot, || weight),
+                Coefficient::NEG_ONE => words.sub(slot, weight),
+                _ => words.add(slot, || weight * self.coefficient(coefficient)),
             }
         }
     }
@@ -1538,16 +1653,21 @@ impl Relation {
     pub(crate) fn check_copy_advice(
         &self,
         instance: &[&[Fp]],
-        advice: impl Fn(usize) -> Fp,
+        advice: impl Fn(usize) -> Option<Fp>,
     ) -> Result<(), String> {
+        // Advice from a reloaded device key includes only witness-program reads.
+        // Copy diagnostics can compare the values available from synthesis.
         for &(cell, head) in &self.copy_checks {
-            let expected = match head {
-                Atom::Const(value) => value,
-                Atom::Cell(head) if (head as usize) < self.advice_len => advice(head as usize),
-                Atom::Cell(head) => self.public_cell(instance, head),
-            };
             let cell = cell as usize;
-            if advice(cell) != expected {
+            let Some(actual) = advice(cell) else {
+                continue;
+            };
+            let expected = match head {
+                Atom::Const(value) => Some(value),
+                Atom::Cell(head) if (head as usize) < self.advice_len => advice(head as usize),
+                Atom::Cell(head) => Some(self.public_cell(instance, head)),
+            };
+            if expected.is_some_and(|expected| actual != expected) {
                 return Err(format!(
                     "inconsistent copy-constrained advice at column {}, row {}",
                     cell / self.rows,
@@ -1574,7 +1694,7 @@ impl Relation {
             return Err("wrong advice columns");
         }
         self.witness_from_advice(instance, inputs, |index| {
-            advice[index / self.rows][index % self.rows]
+            Some(advice[index / self.rows][index % self.rows])
         })
     }
 
@@ -1617,7 +1737,7 @@ impl Relation {
         &self,
         instance: &[&[Fp]],
         inputs: &[bool],
-        advice: impl Fn(usize) -> Fp,
+        advice: impl Fn(usize) -> Option<Fp>,
     ) -> Result<Witness, &'static str> {
         if !self.accepts_instance(instance) {
             return Err("wrong instance columns");
@@ -1633,7 +1753,7 @@ impl Relation {
     pub(crate) fn prepare_arithmetic_witness<'a>(
         &'a self,
         instance: &'a [&'a [Fp]],
-        advice: impl Fn(usize) -> Fp + 'a,
+        advice: impl Fn(usize) -> Option<Fp> + 'a,
     ) -> impl FnOnce((Bits, Operands)) -> Result<Witness, &'static str> + 'a {
         let mut progress = WitnessProgress::new(self);
         let prepared = self.fill_witness::<true>(instance, &advice, &mut progress);
@@ -1647,7 +1767,7 @@ impl Relation {
         &self,
         instance: &[&[Fp]],
         (binary_bits, binary_operands): (Bits, Operands),
-        advice: impl Fn(usize) -> Fp,
+        advice: impl Fn(usize) -> Option<Fp>,
         mut progress: WitnessProgress,
     ) -> Result<Witness, &'static str> {
         let packed = &mut progress.packed;
@@ -1673,7 +1793,7 @@ impl Relation {
     fn fill_witness<const STOP_AT_BINARY: bool>(
         &self,
         instance: &[&[Fp]],
-        advice: &impl Fn(usize) -> Fp,
+        advice: &impl Fn(usize) -> Option<Fp>,
         progress: &mut WitnessProgress,
     ) -> Result<(), &'static str> {
         let packed = &mut progress.packed;
@@ -1681,9 +1801,9 @@ impl Relation {
         let cell_value = |cell: Cell| {
             let index = cell as usize;
             if index < self.advice_len {
-                advice(index)
+                advice(index).ok_or("missing advice cell required by the witness")
             } else {
-                self.public_cell(instance, cell)
+                Ok(self.public_cell(instance, cell))
             }
         };
         // The slot the next step sets.
@@ -1701,7 +1821,7 @@ impl Relation {
                 }
             }
             let value = match step {
-                Step::Read(cell) => cell_value(cell),
+                Step::Read(cell) => cell_value(cell)?,
                 Step::Evaluate(poly) => {
                     self.solve(&self.witness_polys[poly as usize], var as Var, values)
                 }
@@ -2094,7 +2214,7 @@ impl Compiler {
         shapes: &CompiledShapes,
         scratch: &mut Scratch,
     ) -> Option<(Option<alloc::sync::Arc<CompiledShape>>, Box<[Cell]>)> {
-        let Scratch { key, order } = scratch;
+        let Scratch { key, order, asked } = scratch;
         key.clear();
         let mut own = Vec::new();
         let (shape, cells) = match gate.shaped() {
@@ -2122,6 +2242,9 @@ impl Compiler {
         for (&cell, &place) in cells.iter().zip(order.iter()) {
             key.push(u8::from(self.has_slot(cell)));
             key.extend_from_slice(&(place as u16).to_le_bytes());
+        }
+        if let Some(compiled) = asked.get(&key[..]) {
+            return Some((compiled.clone(), own.into_boxed_slice()));
         }
         let known = shapes
             .read()
@@ -2157,6 +2280,7 @@ impl Compiler {
             let mut shapes = shapes.write().expect("no panic with the lock");
             shapes.entry(key.clone()).or_insert(compiled).clone()
         });
+        asked.insert(key.clone(), compiled.clone());
         Some((compiled, own.into_boxed_slice()))
     }
 
@@ -2327,15 +2451,15 @@ impl Compiler {
         Ok(())
     }
 
-    /// Write the terms that gates left for later: on all workers, or on
-    /// this thread alone.
-    fn write_later(&mut self, on_all_workers: bool) {
+    /// Write the terms that gates left for later, on this thread and the
+    /// workers that are free.
+    fn write_later(&mut self) {
         if self.later.is_empty() {
             return;
         }
         let later = core::mem::take(&mut self.later);
         let terms = &mut self.relation.terms;
-        *terms = later.write(terms, &self.sources, terms.capacity(), on_all_workers);
+        *terms = later.write(terms, &self.sources, terms.capacity());
     }
 
     /// [`Self::accumulate`] with cells for slots, as [`Self::gate`] says.
@@ -2789,6 +2913,39 @@ impl Compiler {
 mod tests {
     use super::*;
 
+    /// Jobs add to slots anywhere, and the same slot from several jobs.
+    #[cfg(feature = "multicore")]
+    #[test]
+    fn jobs_add_what_they_would_add_one_after_another() {
+        // More slots than a piece holds, and a last piece that is short.
+        for slots in [1usize, 5000, (1 << 14) + 3] {
+            let value = |job: usize, i: usize| Fp::from((job * 1000 + i) as u64 + 1).square();
+            let slot = |job: usize, i: usize| ((job * 7919 + i * 104_729) % slots) as Var;
+            let jobs = 9;
+            let mut expected: Vec<_> = (0..slots as u64).map(Fp::from).collect();
+            let mut words = expected.clone();
+            for job in 0..jobs {
+                for i in 0..2000 + job {
+                    if i % 3 == 0 {
+                        expected[slot(job, i) as usize] -= value(job, i);
+                    } else {
+                        expected[slot(job, i) as usize] += value(job, i);
+                    }
+                }
+            }
+            scatter_jobs(&mut words, jobs, |job, words| {
+                for i in 0..2000 + job {
+                    if i % 3 == 0 {
+                        words.sub(slot(job, i), value(job, i));
+                    } else {
+                        words.add(slot(job, i), || value(job, i));
+                    }
+                }
+            });
+            assert_eq!(words, expected);
+        }
+    }
+
     #[test]
     fn slot_write_checks_the_width_before_packing() {
         let start = 5;
@@ -3048,7 +3205,7 @@ mod tests {
             [4, 3, 2, 1],
             [1, 6, 11, 15],
         ];
-        let written = |later: bool, on_all_workers: bool| {
+        let written = |later: bool| {
             let relation =
                 Relation::compile(&binary_data(false), InstanceShape::unbounded([])).unwrap();
             let mut c = test_compiler(relation, 8);
@@ -3070,7 +3227,7 @@ mod tests {
                     .unwrap();
             }
             assert_eq!(c.later.is_empty(), left == 0);
-            c.write_later(on_all_workers);
+            c.write_later();
             assert!(c.later.is_empty());
             let relation = c.relation;
             let equations = relation.equations.iter();
@@ -3094,11 +3251,9 @@ mod tests {
                 ),
             )
         };
-        let (none, in_turn) = written(false, false);
-        let (left, later) = written(true, true);
+        let (none, in_turn) = written(false);
+        let (left, later) = written(true);
         assert_eq!((none, left), (0, 6));
-        // Written by this thread alone, they are the same.
-        assert_eq!(written(true, false).1, later);
         // The terms of the gates, and one for each polynomial in between.
         assert!(in_turn.0.len() >= 8 * 5 + 8, "{}", in_turn.0.len());
         assert_eq!(in_turn, later);
@@ -3231,7 +3386,7 @@ mod tests {
                     let column = [Fp::from(2), Fp::from(y)];
                     let instance = [&column[..]];
                     let (packed, _, _) = relation
-                        .witness_from_advice(&instance, &[], |_| Fp::from(a))
+                        .witness_from_advice(&instance, &[], |_| Some(Fp::from(a)))
                         .unwrap();
                     packed_satisfied(&relation, &packed, &instance)
                 };
@@ -3469,7 +3624,7 @@ mod tests {
             let relation = &compiler.relation;
             let accepts = |row: [Fp; 4]| {
                 relation
-                    .witness_from_advice(&[], &[], |cell| row[cell / data.rows])
+                    .witness_from_advice(&[], &[], |cell| Some(row[cell / data.rows]))
                     .is_ok_and(|(_, values, _)| satisfied(relation, &values, &[]))
             };
             let index = usize::from(matches!(kind, LookupKind::Tagged));
@@ -3614,7 +3769,7 @@ mod tests {
             )
             .unwrap();
             let (mut packed, values, _) = relation
-                .witness_from_advice(&[], &bits, |_| Fp::ZERO)
+                .witness_from_advice(&[], &bits, |_| Some(Fp::ZERO))
                 .unwrap();
 
             let carry = if let Some(placement) = &relation.separated_binary {
@@ -3663,7 +3818,7 @@ mod tests {
         .unwrap();
         let mut inputs = vec![false; wires.len()];
         inputs[0] = true;
-        let advice = |_| Fp::ONE;
+        let advice = |_| Some(Fp::ONE);
         let (expected, expected_values, expected_operands) =
             relation.witness_from_advice(&[], &inputs, advice).unwrap();
 
@@ -3703,7 +3858,7 @@ mod tests {
             let column = [value];
             let instance = [&column[..]];
             let accepts = relation
-                .witness_from_advice(&instance, &[], |_| Fp::ZERO)
+                .witness_from_advice(&instance, &[], |_| Some(Fp::ZERO))
                 .is_ok_and(|(_, values, _)| satisfied(&relation, &values, &instance));
             assert_eq!(accepts, value == Fp::ZERO);
         }
@@ -3821,7 +3976,7 @@ mod tests {
         let valid = [Fp::ZERO, Fp::ZERO];
         let invalid = [Fp::ONE, Fp::ZERO];
         let (_, values, _) = relation
-            .witness_from_advice(&[&valid], &[], |_| Fp::ZERO)
+            .witness_from_advice(&[&valid], &[], |_| Some(Fp::ZERO))
             .unwrap();
         assert!(satisfied(&relation, &values, &[&valid]));
         assert!(relation.accepts_instance(&[&invalid]));
@@ -3877,13 +4032,9 @@ mod tests {
         assert!(relation.product_runs().all(|run| run.degree <= 8));
         let witness = |value, index| {
             relation
-                .witness_from_advice(
-                    &[],
-                    &[],
-                    |cell| {
-                        if cell < data.rows { value } else { index }
-                    },
-                )
+                .witness_from_advice(&[], &[], |cell| {
+                    Some(if cell < data.rows { value } else { index })
+                })
                 .unwrap()
                 .1
         };
@@ -4310,7 +4461,7 @@ mod tests {
             let instance = [Fp::from(value)];
             assert!(relation.accepts_instance(&[&instance]));
             relation
-                .witness_from_advice(&[&instance], &[], |_| Fp::ZERO)
+                .witness_from_advice(&[&instance], &[], |_| Some(Fp::ZERO))
                 .is_ok_and(|(_, values, _)| satisfied(&relation, &values, &[&instance]))
         };
         assert!(accepts(15));

@@ -458,7 +458,7 @@ impl Circuit<Fp> for OrchardRecovery {
         shared.curve.load(&mut layouter)?;
         let sk = self.sk.as_ref().map(|sk| *sk.to_bytes());
         let keys = derive_keys(shared, layouter.namespace(|| "shared keys"), sk)?;
-        let (nk, ivks) = viewing_keys(shared, layouter.namespace(|| "viewing keys"), &keys)?;
+        let (nk, ivks) = viewing_keys(shared, layouter.namespace(|| "viewing keys"), &keys, None)?;
 
         config.spend(layouter, &self.inputs, &nk, &ivks)
     }

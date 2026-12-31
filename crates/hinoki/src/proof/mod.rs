@@ -44,11 +44,16 @@ use halo2_proofs::plonk::backend::AdviceSelection;
 
 use self::reductions::{
     fp64_bit_sumcheck, masked_pallas,
-    sumcheck::{WORK_BITS, arity, eq_table, sample_eq},
+    pallas_gate_sumcheck::product_weights,
+    sumcheck::{WORK_BITS, arity, eq_table, sample},
 };
 
-// This tag is part of the transcript of existing fp64 proofs.
-const TRANSCRIPT_TAG: &[u8] = b"Halo2 BitZ masked Akita bridge v1";
+// Bind the opening transcript version to the verifier key identity.
+const TRANSCRIPT_TAG: &[u8] = b"Halo2 BitZ masked BEEP bridge v2";
+
+// A change to the masked Pallas transcript must also change the verifier key
+// identity, including for keys loaded by the device prover.
+const PALLAS_REDUCTION_TAG: &[u8] = b"masked Pallas circuit reduction v2-upper-limb";
 
 /// Parameters for the witness commitment and its opening.
 #[derive(Clone, Copy, Debug)]
@@ -67,6 +72,15 @@ pub struct OpeningProfile<'a> {
     pub query_grinding: usize,
     /// Base-two logarithm of the final table length, or zero for automatic BEEP sizing.
     pub final_log: usize,
+    /// Rows by which each fold of BEEP's first level raises the agreement it
+    /// asks of its output over that of its input, or zero for one agreement
+    /// threshold for the level.
+    ///
+    /// With a raise a fold does less proof of work, and the first-level
+    /// queries are counted at the agreement after the last fold. A key is
+    /// not made if the ladder has no Johnson slacks, or if the raise would
+    /// take more queries than one threshold does.
+    pub fold_raise: usize,
 }
 
 /// Key for masked fp64 proofs with prime fingerprints.
@@ -166,11 +180,15 @@ impl HinokiKey {
         self.digest
     }
 
-    /// Pin the domain, compiled relation, witness grid, BEEP opening policy
-    /// with its occupied message words and security constants, and the
-    /// sumcheck proof-of-work threshold.
+    /// Pin the outer and Pallas transcript tags, domain, compiled relation,
+    /// witness grid, BEEP opening policy with its occupied message words and
+    /// security constants, and the sumcheck proof-of-work threshold.
     pub fn key_digest(&self) -> [u8; 32] {
-        let mut h = crate::suite::domain("zcash/halo2-hinoki/key/v2");
+        let mut h = crate::suite::domain("zcash/halo2-hinoki/key/v3");
+        h.update(&(TRANSCRIPT_TAG.len() as u64).to_le_bytes());
+        h.update(TRANSCRIPT_TAG);
+        h.update(&(PALLAS_REDUCTION_TAG.len() as u64).to_le_bytes());
+        h.update(PALLAS_REDUCTION_TAG);
         h.update(&(self.domain.len() as u64).to_le_bytes());
         h.update(self.domain);
         h.update(&self.digest);
@@ -189,6 +207,11 @@ impl HinokiKey {
     /// Number of packed words in the masked BEEP commitment domain.
     pub fn packed_words(&self) -> usize {
         self.beep.packed_words()
+    }
+
+    /// Proof-of-work bits of a BEEP fold at each level, in opening order.
+    pub fn beep_fold_work(&self) -> [usize; 2] {
+        self.beep.fold_work()
     }
 
     /// Number of BEEP queries at each level, in opening order.
@@ -240,7 +263,13 @@ impl HinokiKey {
 
     fn batch(&self, instance: &[&[Fp]], transcript: &mut Blake2sTranscript) -> Batch {
         let relation = &self.relation;
-        let (equations, coordinate_mix) = sample_eq(transcript, arity(relation.equations.len()));
+        // The weight of each equation: the leading entries of the table that
+        // the sampled point gives.
+        let point: Vec<_> = (0..arity(relation.equations.len()))
+            .map(|_| sample(transcript))
+            .collect();
+        let equations = product_weights(&point, relation.equations.len());
+        let coordinate_mix = point.first().copied().unwrap_or(Fp::ZERO);
         let mut words = vec![Fp::ZERO; relation.slots.len()];
         let mut constant = Fp::ZERO;
         for (equation, &weight) in relation.equations.iter().zip(&equations) {
