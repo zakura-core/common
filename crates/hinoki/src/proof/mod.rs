@@ -51,6 +51,10 @@ use self::reductions::{
 // This tag is part of the transcript of existing fp64 proofs.
 const TRANSCRIPT_TAG: &[u8] = b"Halo2 BitZ masked Akita bridge v1";
 
+// A change to the masked Pallas transcript must also change the verifier key
+// identity, including for keys loaded by the device prover.
+const PALLAS_REDUCTION_TAG: &[u8] = b"masked Pallas circuit reduction v2-upper-limb";
+
 /// Parameters for the witness commitment and its opening.
 #[derive(Clone, Copy, Debug)]
 pub struct OpeningProfile<'a> {
@@ -176,11 +180,15 @@ impl HinokiKey {
         self.digest
     }
 
-    /// Pin the domain, compiled relation, witness grid, BEEP opening policy
-    /// with its occupied message words and security constants, and the
-    /// sumcheck proof-of-work threshold.
+    /// Pin the outer and Pallas transcript tags, domain, compiled relation,
+    /// witness grid, BEEP opening policy with its occupied message words and
+    /// security constants, and the sumcheck proof-of-work threshold.
     pub fn key_digest(&self) -> [u8; 32] {
-        let mut h = crate::suite::domain("zcash/halo2-hinoki/key/v2");
+        let mut h = crate::suite::domain("zcash/halo2-hinoki/key/v3");
+        h.update(&(TRANSCRIPT_TAG.len() as u64).to_le_bytes());
+        h.update(TRANSCRIPT_TAG);
+        h.update(&(PALLAS_REDUCTION_TAG.len() as u64).to_le_bytes());
+        h.update(PALLAS_REDUCTION_TAG);
         h.update(&(self.domain.len() as u64).to_le_bytes());
         h.update(self.domain);
         h.update(&self.digest);

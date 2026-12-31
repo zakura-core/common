@@ -126,6 +126,16 @@ pub(in crate::proof) trait SumcheckField:
         scalar_fold_dot_round(left, right, at)
     }
 
+    fn fold_slice(values: Vec<Self>, at: Self) -> Vec<Self> {
+        #[cfg(feature = "multicore")]
+        let pairs = values.par_chunks(2);
+        #[cfg(not(feature = "multicore"))]
+        let pairs = values.chunks(2);
+        pairs
+            .map(|pair| pair[0] + at * (pair.get(1).copied().unwrap_or(Self::SC_ZERO) - pair[0]))
+            .collect()
+    }
+
     /// The two coefficients of a round over one worker's share of the tables.
     fn dot_sums(left: &[Self], right: &[Self]) -> [Self; 2] {
         let mut sums = [Self::SC_ZERO; 2];
@@ -154,6 +164,29 @@ impl SumcheckField for Fp {
 
     fn challenge(transcript: &mut Blake2sTranscript) -> Self {
         sample(transcript)
+    }
+
+    fn fold_slice(values: Vec<Self>, at: Self) -> Vec<Self> {
+        if let Some(upper) = at.upper_limbs() {
+            #[cfg(feature = "multicore")]
+            let pairs = values.par_chunks(2);
+            #[cfg(not(feature = "multicore"))]
+            let pairs = values.chunks(2);
+            return pairs
+                .map(|pair| {
+                    pair[0]
+                        + (pair.get(1).copied().unwrap_or(Self::ZERO) - pair[0])
+                            .mul_upper_limbs(upper)
+                })
+                .collect();
+        }
+        #[cfg(feature = "multicore")]
+        let pairs = values.par_chunks(2);
+        #[cfg(not(feature = "multicore"))]
+        let pairs = values.chunks(2);
+        pairs
+            .map(|pair| pair[0] + at * (pair.get(1).copied().unwrap_or(Self::ZERO) - pair[0]))
+            .collect()
     }
 }
 
@@ -234,13 +267,7 @@ pub(in crate::proof) fn prove_round<S: SumcheckField>(
 }
 
 pub(in crate::proof) fn fold<S: SumcheckField>(values: Vec<S>, at: S) -> Vec<S> {
-    #[cfg(feature = "multicore")]
-    let pairs = values.par_chunks(2);
-    #[cfg(not(feature = "multicore"))]
-    let pairs = values.chunks(2);
-    pairs
-        .map(|pair| pair[0] + at * (pair.get(1).copied().unwrap_or(S::SC_ZERO) - pair[0]))
-        .collect()
+    S::fold_slice(values, at)
 }
 
 pub(in crate::proof) type Sumcheck<S = Fp> = (Vec<Round<S>>, Vec<S>, [S; 2]);
