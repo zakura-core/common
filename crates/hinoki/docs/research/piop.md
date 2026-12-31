@@ -198,7 +198,7 @@ messages in order.
 6. the six-byte opening frame,
 7. the tag `masked binary reduction v1`,
 8. the masking seed, then the two binding evaluations as one message,
-9. the tag `Halo2 BitZ masked Akita bridge v1`.
+9. the tag `Halo2 BitZ masked BEEP bridge v1`.
 
 The proof's nonce must then pass the 10-bit work check of the next section,
 before the first circuit challenge.
@@ -332,7 +332,7 @@ checks on the committed masks into the shared opening.
 ### BitZ reduction stream
 
 The reduction stream has its own transcript, with the domain
-`Halo2 BitZ Akita reduction v1`. It absorbs the 32-byte context, the Merkle
+`Halo2 BitZ reduction v1`. It absorbs the 32-byte context, the Merkle
 root, the masking seed, the binding evaluations, the two-byte grid frame, and
 the six-byte opening frame. The grid frame holds the base-two logarithms of
 the row and column counts. If the relation has shared point selections

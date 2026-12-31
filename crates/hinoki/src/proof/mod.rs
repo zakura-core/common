@@ -49,7 +49,7 @@ use self::reductions::{
 };
 
 // This tag is part of the transcript of existing fp64 proofs.
-const TRANSCRIPT_TAG: &[u8] = b"Halo2 BitZ masked Akita bridge v1";
+const TRANSCRIPT_TAG: &[u8] = b"Halo2 BitZ masked BEEP bridge v1";
 
 // A change to the masked Pallas transcript must also change the verifier key
 // identity, including for keys loaded by the device prover.

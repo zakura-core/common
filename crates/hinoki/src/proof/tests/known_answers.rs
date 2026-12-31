@@ -71,7 +71,7 @@ fn product_gate_digests_are_pinned() {
     check_digests(
         &key,
         "5ae305c5f66c46631c1c9e349a6a8b79886c9c08ed94496a63c3a15796580dc3",
-        "5b7e0e5ca50bdbde8125b6816237a8310b3fac952bd309830e82c47a13852552",
+        "a8b3fab19623ea53975ba06498c60bc28c4f6ac859b00891d2ddcc7bd4d31378",
     );
 }
 
@@ -84,7 +84,7 @@ fn indexed_lookup_answers_are_pinned() {
     check_digests(
         &key,
         "8eef69d152943001823139b11b04f4c469222ef8d972d27426794443737c7527",
-        "7c630cdba022ad4eb100c21fa31f4a6c65bbd75e2f7c3c193a5901e2dc729fe1",
+        "20b91180577592301241910a02d18b65685718ce74889e149c41269705ea938c",
     );
     check_stored_proof(&key, "indexed_lookup_proof.bin", &[], || {
         key.prove_circuit_with_binary(&circuit, &[], &[])
@@ -100,7 +100,7 @@ fn binary_circuit_answers_are_pinned() {
     check_digests(
         &key,
         "eb97f6af71ed52ad039995612b2f964ad810ae0fca8ebf869fb642436bd91de8",
-        "c4da1a05b6e376412276b80e329559796f5a0dcfba03d95d559aeaaf5a0638cd",
+        "31446d9046ef871e49a094179a2b49b53d881bfe9d2c7fc6ead2ac0d8b8056bc",
     );
     check_stored_proof(&key, "binary_circuit_proof.bin", &[&public], || {
         key.prove_circuit_with_binary(&cells, &[&public], &inputs)
