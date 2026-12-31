@@ -131,6 +131,41 @@ zero-knowledge formalization] gives a checked-prover proof under its
 stated hypotheses and keeps the second-tree salts in its games. The
 paired inequality is an additional obligation for this argument.
 
+### Rank growth at a fresh field point
+
+[`SecondTreeRankGrowth.lean`] checks one step toward the stacked rank
+threshold. It derives the exact leading-coefficient ratio for paired
+columns related by multiplication by X and read with a low-bit offset.
+It also shows that a linear combination inherits the ratio of its
+highest-degree column. Each lane of the 59-column family has at least
+29 leading indices of each parity when at most 28 rows are opened.
+
+[`SecondTreeBinaryRatios.lean`] checks the 11 normalizers and the 24
+nonempty carry comparisons in the low-bit-first 128-bit word model.
+The computation reduces in the Lean kernel. The transfer to field
+operations uses the explicit word-model premise. The [existing binary
+field formalization] provides a reference for that correspondence.
+For offset widths one through four, the even indices have a common
+leading ratio and every odd ratio differs from it. The odd ratios
+may differ from one another.
+
+Once earlier field observations are fixed, a nonzero direction in each
+class yields a paired determinant on their kernel. Under the leading
+term and dimension hypotheses, `binaryPairedFieldGrowth` proves that
+the two evaluations add two ranks except at at most 2,814 field points.
+This uses degree at most 1,407 for each evaluation polynomial and
+allows the exception set to depend on the earlier observations. For
+one fresh uniform field element in the ideal experiment this bounds
+the local failure probability by 2,814 / 2¹²⁸. `idealBadTapesCard`
+sums the conditional bounds over a uniform ideal tape even when the
+exception set at each step is chosen from the earlier draws.
+
+To use the result for the full tape, the grouped discrete query rows must
+supply the required starting ranks. The polynomial rows in each phase
+must be matched to the dense projection and the remaining sumcheck ranks.
+The distribution and adaptive order of Fiat–Shamir draws still need
+their own argument.
+
 ## Conditions for end-to-end zero knowledge
 
 1. **Rust correspondence.** The scalar field model now covers the
@@ -172,7 +207,11 @@ lean +leanprover/lean4:v4.30.0 -DwarningAsError=true --root="$proof_dir" \
   lean +leanprover/lean4:v4.30.0 -DwarningAsError=true --root="$proof_dir" \
     -o "$proof_build/SecondTreeCertificate.olean" "$proof_dir/SecondTreeCertificate.lean" &&
   lean +leanprover/lean4:v4.30.0 -DwarningAsError=true --root="$proof_dir" \
-    "$proof_dir/SecondTreeClearTape.lean"
+    "$proof_dir/SecondTreeClearTape.lean" &&
+  lean +leanprover/lean4:v4.30.0 -DwarningAsError=true --root="$proof_dir" \
+    -o "$proof_build/SecondTreeRankGrowth.olean" "$proof_dir/SecondTreeRankGrowth.lean" &&
+  lean +leanprover/lean4:v4.30.0 -DwarningAsError=true --root="$proof_dir" \
+    "$proof_dir/SecondTreeBinaryRatios.lean"
 ```
 
 The Lean files print the axioms of their proof endpoints. The existing Rust
@@ -202,3 +241,6 @@ python3 crates/hinoki/docs/research/check-fixed-tape-rank.py
 [`SecondTreeCertificate.lean`]: lean/SecondTreeCertificate.lean
 [pinned BEEP loop]: https://github.com/zakura-core/common/blob/c30370ef207b6ea90dc28b92373c050d792b5705/crates/hinoki/src/pcs/beep/mod.rs#L1027-L1388
 [`SecondTreeClearTape.lean`]: lean/SecondTreeClearTape.lean
+[`SecondTreeRankGrowth.lean`]: lean/SecondTreeRankGrowth.lean
+[`SecondTreeBinaryRatios.lean`]: lean/SecondTreeBinaryRatios.lean
+[existing binary field formalization]: https://github.com/zcash/pqzcash/blob/5ad73a2126a045f1be5a8ffa5cbcca7d996a3bdd/PQZcash/Fields/Binary128.lean
