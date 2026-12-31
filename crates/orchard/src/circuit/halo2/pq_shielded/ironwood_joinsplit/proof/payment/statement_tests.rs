@@ -12,7 +12,7 @@ use super::{
         tests::{
             claims::Claim,
             mutations::follow_cells,
-            wallet::{SIGHASH, Wallet, bonsai_authorization},
+            wallet::{REFUND, SIGHASH, Wallet, bonsai_authorization},
         },
     },
     tests::{five_note_key, two_note_key},
@@ -20,6 +20,7 @@ use super::{
 };
 use crate::{
     backend::{ff::PrimeField, halo2_gadgets::utilities::hinoki::blake2b::binary::CapturedHash},
+    hardware_wallet::OneTimeKeyId,
     keys::Scope,
     pq_shielded::testing::{
         Assignment, MutationAdapter, Statement, assert_agreement,
@@ -32,8 +33,8 @@ use crate::{
 };
 
 /// The calls before those of the notes: `ask`, `nk` and `rivk_ext` from `sk`, `rivk_ext`
-/// from `qk`, and the internal `rivk`.
-const KEY_CALLS: usize = 5;
+/// from `qk`, the internal `rivk` and the one-time `rivk`.
+const KEY_CALLS: usize = 6;
 
 /// Who authorizes a payment, and what is wrong with it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -189,7 +190,7 @@ impl<'c, const N: usize> Payment<'c, N> {
             owner: wallet.fvk,
             sk,
             qk,
-            circuit: BonsaiPayment::new(&claim.fvk, by_sk, sk, qk, notes),
+            circuit: BonsaiPayment::new(&claim.fvk, by_sk, sk, qk, claim.one_time, notes),
             by_sk,
             authorization,
             claim,
@@ -227,7 +228,9 @@ impl<'c, const N: usize> Payment<'c, N> {
         scopes: Option<&'a [Scope; N]>,
     ) -> ReferenceClaim<'a, N, N> {
         ReferenceClaim {
-            internal_rivk: &calls[KEY_CALLS - 1],
+            internal_rivk: &calls[KEY_CALLS - 2],
+            one_time_rivk: &calls[KEY_CALLS - 1],
+            one_time: self.claim.one_time.is_some(),
             notes: &calls[KEY_CALLS..],
             paths: &self.claim.paths,
             scopes,
@@ -243,7 +246,8 @@ impl<const N: usize> MutationAdapter<BonsaiPayment<N>> for &Payment<'_, N> {
         let claim = || Claim::new(&self.owner, &self.shape, self.edit);
         let notes = follow_cells(claim, trace.instance(), &leaves)?;
         let Payment { by_sk, sk, qk, .. } = **self;
-        Some(BonsaiPayment::new(&self.claim.fvk, by_sk, sk, qk, notes))
+        let Claim { fvk, one_time, .. } = &self.claim;
+        Some(BonsaiPayment::new(fvk, by_sk, sk, qk, *one_time, notes))
     }
 
     fn instance(&self, trace: &AdviceTrace, instance: &mut [Vec<Fp>]) {
@@ -306,6 +310,7 @@ fn only_the_public_inputs_refuse_a_note_spent_twice<const N: usize>(key: &Bonsai
         seed: 1,
         inputs: vec![9; N],
         outputs: vec![3; N],
+        one_time: None,
     };
     for (edit, accepted) in [(Edit::Nothing, true), (Edit::SameNote, false)] {
         let payment = Payment::new(key, &cells, &shape, edit, &Authority::SpendingKey);
@@ -327,6 +332,7 @@ fn a_payment_cannot_spend_a_note_twice() {
 fn check_payment_mutations<const N: usize>(
     key: &BonsaiJoinSplitKey<N>,
     authority: &Authority,
+    one_time: Option<OneTimeKeyId>,
     samples_per_site: usize,
 ) -> MutationReport {
     let cells = Cells::<N>::new();
@@ -340,6 +346,7 @@ fn check_payment_mutations<const N: usize>(
         seed: 1,
         inputs,
         outputs: vec![3; N],
+        one_time,
     };
     let payment = Payment::new(key, &cells, &shape, Edit::Nothing, authority);
     payment
@@ -382,6 +389,7 @@ const PAYMENT_COVERAGE: Coverage<'static> = Coverage {
         "limb carry",
         "nk",
         "offset signed balance",
+        "one-time key choice",
         "packed word",
         "qk",
         "quotient limb",
@@ -398,25 +406,32 @@ const PAYMENT_COVERAGE: Coverage<'static> = Coverage {
 
 #[test]
 fn a_signed_payment_accepts_only_mutations_that_leave_it_true() {
-    let report = check_payment_mutations(two_note_key(), &Authority::Signature(0..u16::MAX), 16);
+    let report =
+        check_payment_mutations(two_note_key(), &Authority::Signature(0..u16::MAX), None, 16);
     report.assert_coverage(PAYMENT_COVERAGE);
 }
 
 #[test]
 fn a_payment_by_a_spending_key_accepts_only_mutations_that_leave_it_true() {
-    let report = check_payment_mutations(two_note_key(), &Authority::SpendingKey, 16);
+    // The first 16 samples miss the permitted preimage changes in this layout.
+    let report = check_payment_mutations(two_note_key(), &Authority::SpendingKey, None, 64);
     report.assert_coverage(PAYMENT_COVERAGE);
 }
 
 #[test]
 fn a_signed_five_note_payment_accepts_only_mutations_that_leave_it_true() {
-    let report = check_payment_mutations(five_note_key(), &Authority::Signature(0..u16::MAX), 16);
+    let report = check_payment_mutations(
+        five_note_key(),
+        &Authority::Signature(0..u16::MAX),
+        Some(REFUND),
+        16,
+    );
     report.assert_coverage(PAYMENT_COVERAGE);
 }
 
 #[test]
 fn a_five_note_payment_by_a_spending_key_accepts_only_mutations_that_leave_it_true() {
     // The first 32 samples miss the permitted preimage changes in this layout.
-    let report = check_payment_mutations(five_note_key(), &Authority::SpendingKey, 64);
+    let report = check_payment_mutations(five_note_key(), &Authority::SpendingKey, None, 64);
     report.assert_coverage(PAYMENT_COVERAGE);
 }

@@ -1,6 +1,7 @@
 //! Evaluate JoinSplit claims from hash preimages and public inputs.
 //! Recompute note commitments and ownership independently of the circuit's assignments.
 use super::Fp;
+use crate::hardware_wallet::ONE_TIME_RIVK_DOMAIN;
 use crate::pq_shielded::gadget::prf_expand::{INTERNAL_RIVK_DOMAIN, PSI_DOMAIN};
 use crate::pq_shielded::ironwood_joinsplit::{
     BALANCE_ROW, FIELD_BYTES, NULLIFIER_ROW, PRIMARY_COLUMN, RecoveryPath,
@@ -117,6 +118,10 @@ fn encode(balance: i64) -> Fp {
 pub(in super::super::super) struct ReferenceClaim<'a, const N: usize, const M: usize> {
     /// The preimage of the internal `rivk`, which has all the keys.
     pub(in super::super::super) internal_rivk: &'a [u8],
+    /// The preimage of the one-time `rivk`, which has all the keys and what names it.
+    pub(in super::super::super) one_time_rivk: &'a [u8],
+    /// Whether the one-time key stands in the place of the internal one.
+    pub(in super::super::super) one_time: bool,
     /// The preimages of the `psi` and `rcm` of each input and then its output.
     pub(in super::super::super) notes: &'a [Vec<u8>],
     pub(in super::super::super) paths: &'a [RecoveryPath; N],
@@ -157,7 +162,16 @@ impl<const N: usize, const M: usize> ReferenceClaim<'_, N, M> {
         let external: Option<pallas::Scalar> =
             pallas::Scalar::from_repr(rivk.try_into().expect("32 bytes")).into();
         let external = external.ok_or("a noncanonical rivk")?;
-        let internal = pallas::Scalar::from_uniform_bytes(&prf_expand(self.internal_rivk));
+        let (one_time_keys, _suffix) = self.one_time_rivk.split_at(self.internal_rivk.len());
+        if one_time_keys != [rivk, &[ONE_TIME_RIVK_DOMAIN], ak_nk].concat() {
+            return Err("the one-time rivk is of other keys".into());
+        }
+        let second = if self.one_time {
+            self.one_time_rivk
+        } else {
+            self.internal_rivk
+        };
+        let internal = pallas::Scalar::from_uniform_bytes(&prf_expand(second));
         let ivks = [external, internal].map(|rivk| {
             let message = bits(ak, FIELD_BITS).chain(bits(nk, FIELD_BITS));
             let ivk = CommitDomain::new(COMMIT_IVK_PERSONALIZATION).short_commit(message, &rivk);

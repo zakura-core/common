@@ -7,15 +7,19 @@ mod lookup_selection;
 use alloc::{vec, vec::Vec};
 
 use ff::Field;
-use pasta_curves::pallas::Base as Fp;
+use pasta_curves::{deferred::DeferredField, pallas::Base as Fp};
 
 use super::super::Batch;
 
 use super::{
     masked_pallas::{Affine, Exchange},
-    sumcheck::{arity, dot_round, eq_table, fold},
+    sumcheck::{arity, eq_table, fold},
 };
-use crate::circuit::relation::{BitProduct, ProductRun, Relation, SELECTION_LOG, scatter};
+#[cfg(feature = "multicore")]
+use crate::circuit::relation::scatter_jobs;
+use crate::circuit::relation::{
+    BitProduct, Product, ProductRun, Relation, SELECTION_LOG, Words, scatter,
+};
 #[cfg(feature = "multicore")]
 use crate::multicore::{current_num_threads, prelude::*};
 
@@ -62,30 +66,97 @@ fn product_terms(groups: &[Group]) -> usize {
         .unwrap_or(0)
 }
 
-/// Lookup selections can require more rounds than the product groups.
 /// Build the first `len` entries of `eq_table(point)` in the same order.
-fn product_weights(point: &[Fp], len: usize) -> Vec<Fp> {
+/// Lookup selections can require more rounds than the product groups, and
+/// a relation seldom has a power of two of equations.
+pub(in crate::proof) fn product_weights(point: &[Fp], len: usize) -> Vec<Fp> {
     if len == 0 {
         return Vec::new();
     }
     let (low, high) = point.split_at(arity(len));
     let mut weights = vec![Fp::ZERO; len];
     // Every retained index has zeroes in the high bits.
-    weights[0] = high.iter().fold(Fp::ONE, |w, &x| w * (Fp::ONE - x));
+    weights[0] = high.iter().fold(Fp::ONE, |w, &x| match x.upper_limbs() {
+        Some(u) => w - w.mul_upper_limbs(u),
+        None => w * (Fp::ONE - x),
+    });
     for (i, &x) in low.iter().enumerate() {
         let half = 1 << i;
         let (left, right) = weights[..len.min(2 * half)].split_at_mut(half);
-        for (a, b) in left.iter_mut().zip(right.iter_mut()) {
-            *b = *a * x;
-            *a -= *b;
+        // The last few coordinates double a long table, a pair of entries
+        // at a time: the workers share those.
+        #[cfg(feature = "multicore")]
+        if right.len() >= LONG_TABLE && current_num_threads() > 1 {
+            const ENTRIES_PER_PIECE: usize = 1 << 10;
+            let (paired, alone) = left.split_at_mut(right.len());
+            if let Some(upper) = x.upper_limbs() {
+                maybe_rayon::join(
+                    || {
+                        (paired.par_chunks_mut(ENTRIES_PER_PIECE))
+                            .zip(right.par_chunks_mut(ENTRIES_PER_PIECE))
+                            .for_each(|(left, right)| {
+                                for (a, b) in left.iter_mut().zip(right) {
+                                    *b = a.mul_upper_limbs(upper);
+                                    *a -= *b;
+                                }
+                            })
+                    },
+                    || {
+                        alone.par_chunks_mut(ENTRIES_PER_PIECE).for_each(|left| {
+                            for a in left {
+                                *a -= a.mul_upper_limbs(upper);
+                            }
+                        })
+                    },
+                );
+            } else {
+                let low = Fp::ONE - x;
+                maybe_rayon::join(
+                    || {
+                        (paired.par_chunks_mut(ENTRIES_PER_PIECE))
+                            .zip(right.par_chunks_mut(ENTRIES_PER_PIECE))
+                            .for_each(|(left, right)| {
+                                for (a, b) in left.iter_mut().zip(right) {
+                                    *b = *a * x;
+                                    *a -= *b;
+                                }
+                            })
+                    },
+                    || {
+                        alone.par_chunks_mut(ENTRIES_PER_PIECE).for_each(|left| {
+                            for a in left {
+                                *a *= low;
+                            }
+                        })
+                    },
+                );
+            }
+            continue;
         }
-        // In the last round some left entries have no retained right sibling.
-        for a in &mut left[right.len()..] {
-            *a *= Fp::ONE - x;
+        if let Some(upper) = x.upper_limbs() {
+            for (a, b) in left.iter_mut().zip(right.iter_mut()) {
+                *b = a.mul_upper_limbs(upper);
+                *a -= *b;
+            }
+            for a in &mut left[right.len()..] {
+                *a -= a.mul_upper_limbs(upper);
+            }
+        } else {
+            for (a, b) in left.iter_mut().zip(right.iter_mut()) {
+                *b = *a * x;
+                *a -= *b;
+            }
+            // In the last round some left entries have no retained right sibling.
+            for a in &mut left[right.len()..] {
+                *a *= Fp::ONE - x;
+            }
         }
     }
     weights
 }
+
+/// The shortest table that the workers share.
+pub(super) const LONG_TABLE: usize = 1 << 12;
 
 struct ProverTables {
     gates: Vec<Vec<Vec<Fp>>>,
@@ -93,26 +164,77 @@ struct ProverTables {
 }
 
 impl ProverTables {
+    /// Whether a round is given to the workers. It is while a table of the
+    /// gates is long. The workers are then asked once for all the groups and
+    /// selections of the round, not once for each long table: waking them
+    /// costs as much as a short table does.
+    #[cfg(feature = "multicore")]
+    fn shared(&self) -> bool {
+        current_num_threads() > 1
+            && (self.gates.iter().flatten()).any(|table| table.len() >= LONG_TABLE)
+    }
+
     fn coefficients(&self, degree: usize) -> Vec<Fp> {
-        let mut coefficients = vec![Fp::ZERO; degree];
-        for group in &self.gates {
-            add_coefficients(group, &mut coefficients);
+        // The coefficients of a group or selection, added to `coefficients`.
+        let add = |part: usize, coefficients: &mut [Fp]| match self.gates.get(part) {
+            Some(group) => add_coefficients(group, coefficients),
+            None => self.selections[part - self.gates.len()].add_coefficients(coefficients),
+        };
+        let parts = self.gates.len() + self.selections.len();
+        #[cfg(feature = "multicore")]
+        if self.shared() {
+            return (0..parts)
+                .into_par_iter()
+                .map(|part| {
+                    let mut coefficients = vec![Fp::ZERO; degree];
+                    add(part, &mut coefficients);
+                    coefficients
+                })
+                .reduce(
+                    || vec![Fp::ZERO; degree],
+                    |mut sums, part| {
+                        for (sum, value) in sums.iter_mut().zip(part) {
+                            *sum += value;
+                        }
+                        sums
+                    },
+                );
         }
-        for selection in &self.selections {
-            selection.add_coefficients(&mut coefficients);
+        let mut coefficients = vec![Fp::ZERO; degree];
+        for part in 0..parts {
+            add(part, &mut coefficients);
         }
         coefficients
     }
 
     fn fold(&mut self, at: Fp) {
+        // The workers fold a long table into a new one. A short table is
+        // not worth scheduling, and one worker has nobody to share with:
+        // those are folded where they are, without a new vector for each.
+        #[cfg(feature = "multicore")]
+        if self.shared() {
+            let tables: Vec<_> = self.gates.iter_mut().flatten().collect();
+            let selections = &mut self.selections;
+            maybe_rayon::join(
+                || {
+                    tables.into_par_iter().for_each(|table| {
+                        if table.len() >= LONG_TABLE {
+                            *table = fold(core::mem::take(table), at);
+                        } else {
+                            lookup_selection::fold_in_place(table, at);
+                        }
+                    })
+                },
+                || {
+                    selections
+                        .par_iter_mut()
+                        .for_each(|selection| selection.fold(at))
+                },
+            );
+            return;
+        }
         for table in self.gates.iter_mut().flatten() {
-            // Avoid scheduling and allocating a new vector for each small
-            // table in the last rounds. Large tables still shrink on each fold.
-            if table.len() >= 4096 {
-                *table = fold(core::mem::take(table), at);
-            } else {
-                lookup_selection::fold_in_place(table, at);
-            }
+            lookup_selection::fold_in_place(table, at);
         }
         for selection in &mut self.selections {
             selection.fold(at);
@@ -208,31 +330,37 @@ impl Layout {
     }
 
     fn tables(&self, relation: &Relation, batch: &Batch, witness: &[Fp]) -> ProverTables {
-        let gates = self
-            .groups
-            .iter()
-            .map(|group| {
-                let mut factors: Vec<_> = (0..group.degree)
-                    .map(|_| Vec::with_capacity(group.terms + group.bit_groups))
-                    .collect();
-                if let Some(run) = group.run.map(|run| relation.product_run(run)) {
-                    Self::materialize_run(run, relation, batch, witness, &mut factors);
+        let gates = |group: &Group| {
+            let mut factors: Vec<_> = (0..group.degree)
+                .map(|_| Vec::with_capacity(group.terms + group.bit_groups))
+                .collect();
+            if let Some(run) = group.run.map(|run| relation.product_run(run)) {
+                Self::materialize_run(run, relation, batch, witness, &mut factors);
+            }
+            if group.bit_groups != 0 {
+                for bits in bit_product_groups(&relation.bit_products) {
+                    factors[0].push(witness[bits[0].right as usize]);
+                    factors[1].push(weighted_bit_sum(bits, &batch.equations, witness));
                 }
-                if group.bit_groups != 0 {
-                    for bits in bit_product_groups(&relation.bit_products) {
-                        factors[0].push(witness[bits[0].right as usize]);
-                        factors[1].push(weighted_bit_sum(bits, &batch.equations, witness));
-                    }
-                }
-                factors
-            })
-            .collect();
-        let selections = relation
-            .selections
-            .iter()
-            .map(|selected| lookup_selection::Prover::new(selected, batch, witness))
-            .collect();
-        ProverTables { gates, selections }
+            }
+            factors
+        };
+        let selection = |selected| lookup_selection::Prover::new(selected, batch, witness);
+        // The groups and selections are filled beside one another. A short
+        // run of products then takes a worker of its own, and a long one
+        // still shares its pieces among those that are free.
+        #[cfg(feature = "multicore")]
+        if current_num_threads() > 1 {
+            let (gates, selections) = maybe_rayon::join(
+                || self.groups.par_iter().map(gates).collect(),
+                || relation.selections.par_iter().map(selection).collect(),
+            );
+            return ProverTables { gates, selections };
+        }
+        ProverTables {
+            gates: self.groups.iter().map(gates).collect(),
+            selections: relation.selections.iter().map(selection).collect(),
+        }
     }
 
     fn materialize_run(
@@ -299,7 +427,11 @@ impl Layout {
             let masked = (0..self.degree)
                 .map(|i| exchange.private(coefficients.as_ref().map(|c| c[i])))
                 .collect::<Option<Vec<_>>>()?;
-            let at = exchange.grind()?;
+            let at = if self.degree <= 256 {
+                exchange.grind_upper_limb()?
+            } else {
+                exchange.grind()?
+            };
             claim = claim.scale(at);
             claim.add_scaled(&masked[0], Fp::ONE - at.double());
             let mut power = at.square();
@@ -345,9 +477,8 @@ impl Layout {
         let eq = product_weights(point, product_terms(&self.groups));
         let mut next = 0;
         let mut power = Fp::ONE;
-        // The weight of each factor of each product, and of a group's bit
-        // products. They are worked out before any is added to a slot, so
-        // that the workers that add them share one copy.
+        // What weights the factors of each run of products, and a group's
+        // bit products.
         let groups: Vec<_> = (self.groups.iter())
             .map(|group| {
                 let mut weights = Vec::with_capacity(group.degree);
@@ -362,43 +493,53 @@ impl Layout {
                 // makes that case panic.
                 let (run_weights, bit_weights) =
                     eq[..group.terms + group.bit_groups].split_at(group.terms);
-                let factors = run.map(|run| {
-                    let factors =
-                        factor_weights(run, relation, &batch.equations, run_weights, &weights);
-                    (run, factors)
-                });
                 let bits = (group.bit_groups != 0).then_some((weights[0], weights[1], bit_weights));
-                (factors, bits)
+                let run =
+                    run.map(|run| (run, RunWeights::new(run, relation, run_weights, weights)));
+                (run, bits)
             })
             .collect();
-        let equations = &batch.equations;
-        scatter(&mut batch.words, |piece| {
-            for (factors, bits) in &groups {
-                if let Some((run, factors)) = factors {
-                    for ((_, forms), weights) in run.iter().zip(factors.chunks_exact(run.degree)) {
-                        for (form, &weight) in forms.zip(weights) {
-                            relation.add_scaled_terms_in(piece, &form, weight);
-                        }
-                    }
+        // The weights are worked out as they are added to the slots, a job
+        // at a time. Several workers take the jobs, so a long run is cut
+        // into pieces.
+        #[cfg(feature = "multicore")]
+        let shared = current_num_threads() > 1;
+        #[cfg(not(feature = "multicore"))]
+        let shared = false;
+        let mut jobs = Vec::new();
+        for (run, bits) in &groups {
+            if let Some((run, weights)) = run {
+                #[cfg(feature = "multicore")]
+                if shared {
+                    const PRODUCTS_PER_JOB: usize = 1 << 11;
+                    let eq = weights.eq.chunks(PRODUCTS_PER_JOB);
+                    jobs.extend(
+                        (run.pieces(PRODUCTS_PER_JOB).zip(eq))
+                            .map(|(run, eq)| Job::Products(run, eq, weights)),
+                    );
                 }
-                let Some((right, left, bit_weights)) = bits else {
-                    continue;
-                };
-                for (bits, &w) in bit_product_groups(&relation.bit_products).zip(*bit_weights) {
-                    if let Some(word) = piece.word(bits[0].right) {
-                        *word += *right * w;
-                    }
-                    // Few pieces hold a slot of the group.
-                    let mut scaled = None;
-                    for product in bits {
-                        if let Some(word) = piece.word(product.left) {
-                            let w = *scaled.get_or_insert_with(|| *left * w);
-                            *word += w * equations[product.equation as usize];
-                        }
-                    }
+                if !shared {
+                    jobs.push(Job::Products(*run, weights.eq, weights));
                 }
             }
-        });
+            if let Some((right, left, bit_weights)) = *bits {
+                jobs.push(Job::Bits(right, left, bit_weights));
+            }
+        }
+        let equations = &batch.equations;
+        #[cfg(feature = "multicore")]
+        if shared {
+            scatter_jobs(&mut batch.words, jobs.len(), |job, words| {
+                jobs[job].add(relation, equations, words)
+            });
+        }
+        if !shared {
+            scatter(&mut batch.words, |piece| {
+                for job in &jobs {
+                    job.add(relation, equations, piece);
+                }
+            });
+        }
         for selected in &relation.selections {
             let weights = core::array::from_fn(|_| {
                 power *= eta;
@@ -421,53 +562,89 @@ impl Layout {
     }
 }
 
-/// The weight that the terminal claim gives each factor of each product of
-/// `run`, a product after another: `weights` for the factors of a product,
-/// and `eq` and its equation's weight for the product.
-fn factor_weights(
-    run: ProductRun<'_>,
-    relation: &Relation,
-    equations: &[Fp],
-    eq: &[Fp],
-    weights: &[Fp],
-) -> Vec<Fp> {
-    let degree = run.degree;
-    let fill = |run: ProductRun<'_>, eq: &[Fp], factors: &mut [Fp]| {
-        for (((term, _), &w), factors) in (run.iter().zip(eq)).zip(factors.chunks_exact_mut(degree))
-        {
-            let last = relation
-                .scaled_coefficient(term.coefficient, w * equations[term.equation as usize]);
-            for (i, (factor, &weight)) in factors.iter_mut().zip(weights).enumerate() {
-                *factor = weight * if i + 1 == degree { last } else { w };
+/// What weights the factors of the products of a run in the terminal claim.
+struct RunWeights<'a> {
+    /// The weight of each product.
+    eq: &'a [Fp],
+    /// The weight of each factor of a product.
+    factors: Vec<Fp>,
+    /// The weight of the last factor times each coefficient that a product
+    /// of the run has, at the coefficient's index. A run has few distinct
+    /// coefficients for its products, so this spares a product one
+    /// multiplication.
+    last: Vec<Fp>,
+}
+
+impl<'a> RunWeights<'a> {
+    fn new(run: ProductRun<'_>, relation: &Relation, eq: &'a [Fp], factors: Vec<Fp>) -> Self {
+        let weight = factors[run.degree - 1];
+        let mut last = vec![Fp::ZERO; relation.coefficients().len()];
+        let mut known = vec![false; last.len()];
+        for (term, _) in run.iter() {
+            let index = term.coefficient.index() as usize;
+            if !known[index] {
+                known[index] = true;
+                last[index] = relation.scaled_coefficient(term.coefficient, weight);
             }
         }
-    };
-    let mut factors = vec![Fp::ZERO; run.len() * degree];
-    #[cfg(feature = "multicore")]
-    {
-        const PRODUCTS_PER_PIECE: usize = 1 << 11;
-        if run.len() >= 4 * PRODUCTS_PER_PIECE && current_num_threads() > 1 {
-            let pieces: Vec<_> = run.pieces(PRODUCTS_PER_PIECE).collect();
-            (pieces.into_par_iter())
-                .zip(eq.par_chunks(PRODUCTS_PER_PIECE))
-                .zip(factors.par_chunks_mut(PRODUCTS_PER_PIECE * degree))
-                .for_each(|((run, eq), factors)| fill(run, eq, factors));
-            return factors;
+        Self { eq, factors, last }
+    }
+
+    /// The weight that the terminal claim gives each factor of a product
+    /// with the weight `w`: the factor's own weight times `w`, and for the
+    /// last factor also the weight of the product's equation and the
+    /// product's coefficient.
+    #[inline]
+    fn fill(&self, term: &Product, w: Fp, equations: &[Fp], factors: &mut [Fp]) {
+        let (last, earlier) = factors.split_last_mut().expect("a product has a factor");
+        for (factor, &weight) in earlier.iter_mut().zip(&self.factors) {
+            *factor = weight * w;
+        }
+        *last =
+            w * equations[term.equation as usize] * self.last[term.coefficient.index() as usize];
+    }
+}
+
+/// Sums that the terminal claim adds to the slots, for a worker to add.
+enum Job<'a> {
+    /// The products of a run, or of a piece of it, with the weight of each.
+    Products(ProductRun<'a>, &'a [Fp], &'a RunWeights<'a>),
+    /// The bit products of a group: the weights of their right and left
+    /// factors, and of each group of them.
+    Bits(Fp, Fp, &'a [Fp]),
+}
+
+impl Job<'_> {
+    fn add(&self, relation: &Relation, equations: &[Fp], words: &mut impl Words) {
+        match *self {
+            Job::Products(run, eq, weights) => {
+                let mut factors = vec![Fp::ZERO; run.degree];
+                for ((term, forms), &w) in run.iter().zip(eq) {
+                    weights.fill(term, w, equations, &mut factors);
+                    for (form, &weight) in forms.zip(&factors) {
+                        relation.add_scaled_terms_in(words, &form, weight);
+                    }
+                }
+            }
+            Job::Bits(right, left, eq) => {
+                for (bits, &w) in bit_product_groups(&relation.bit_products).zip(eq) {
+                    words.add(bits[0].right, || right * w);
+                    let left = left * w;
+                    for product in bits {
+                        words.add(product.left, || left * equations[product.equation as usize]);
+                    }
+                }
+            }
         }
     }
-    fill(run, eq, &mut factors);
-    factors
 }
+
+/// A sum of products that are reduced once, as their sum.
+type Sum = <Fp as DeferredField>::Accumulator;
 
 /// Add the coefficients of sum_i product_j (a_ji + (b_ji-a_ji) X).
 /// Each factor is zero padded on the same Boolean cube.
 fn add_coefficients(tables: &[Vec<Fp>], coefficients: &mut [Fp]) {
-    if let [a, b] = tables {
-        let [c0, c2] = dot_round(a, b);
-        coefficients[0] += c0;
-        coefficients[1] += c2;
-        return;
-    }
     let len = tables[0].len();
     #[cfg(feature = "multicore")]
     {
@@ -506,29 +683,72 @@ fn add_coefficients(tables: &[Vec<Fp>], coefficients: &mut [Fp]) {
 
 /// [`add_coefficients`] for the entries in `piece`, which starts at an even
 /// one.
+///
+/// A pair of entries gives each factor as `a + (b - a) X`. The factors
+/// before the last are multiplied out into `poly`. The last one's products
+/// go straight to the sums of the piece, which are reduced once each: the
+/// round sends no coefficient of a single pair. It does not send the linear
+/// coefficient at all, so the last factor leaves that one out.
 fn add_piece_coefficients(
     tables: &[Vec<Fp>],
     piece: core::ops::Range<usize>,
     coefficients: &mut [Fp],
 ) {
-    let mut poly = vec![Fp::ZERO; tables.len() + 1];
+    let pair = |table: &[Fp], i: usize| {
+        let a = table[i];
+        (a, table.get(i + 1).copied().unwrap_or(Fp::ZERO))
+    };
+    let Some((last, earlier)) = tables.split_last() else {
+        return;
+    };
+    let Some((first, middle)) = earlier.split_first() else {
+        // One factor has no product to add. Its constant terms are the sum.
+        for i in piece.step_by(2) {
+            coefficients[0] += last[i];
+        }
+        return;
+    };
+    let degree = tables.len();
+    let mut poly = vec![Fp::ZERO; degree];
+    // The constant coefficient, then those from the quadratic one up.
+    let mut sums = vec![Sum::default(); degree];
     for i in piece.step_by(2) {
-        let a = tables[0][i];
-        poly[0] = a;
-        poly[1] = tables[0].get(i + 1).copied().unwrap_or(Fp::ZERO) - a;
-        for (degree, table) in tables.iter().enumerate().skip(1) {
-            let a = table[i];
-            let delta = table.get(i + 1).copied().unwrap_or(Fp::ZERO) - a;
-            poly[degree + 1] = poly[degree] * delta;
-            for k in (1..=degree).rev() {
+        let (a0, b0) = pair(first, i);
+        poly[0] = a0;
+        poly[1] = b0 - a0;
+        for (factor, table) in middle.iter().enumerate() {
+            let (a, b) = pair(table, i);
+            let delta = b - a;
+            if factor == 0 {
+                // Two factors take three products: the value of the product
+                // at one is `b0 * b`, and the middle coefficient is what the
+                // outer two leave of it.
+                let constant = a0 * a;
+                let quadratic = poly[1] * delta;
+                poly[1] = b0 * b - constant - quadratic;
+                poly[0] = constant;
+                poly[2] = quadratic;
+                continue;
+            }
+            let top = factor + 1;
+            poly[top + 1] = poly[top] * delta;
+            for k in (1..=top).rev() {
                 poly[k] = poly[k] * a + poly[k - 1] * delta;
             }
             poly[0] *= a;
         }
-        coefficients[0] += poly[0];
-        for (sum, c) in coefficients[1..].iter_mut().zip(&poly[2..]) {
-            *sum += c;
+        let (a, b) = pair(last, i);
+        let delta = b - a;
+        let top = degree - 1;
+        Fp::mul_accumulate(&mut sums[top], &poly[top], &delta);
+        for k in (2..=top).rev() {
+            Fp::mul_accumulate(&mut sums[k - 1], &poly[k], &a);
+            Fp::mul_accumulate(&mut sums[k - 1], &poly[k - 1], &delta);
         }
+        Fp::mul_accumulate(&mut sums[0], &poly[0], &a);
+    }
+    for (coefficient, sum) in coefficients.iter_mut().zip(sums) {
+        *coefficient += Fp::reduce(sum);
     }
 }
 
@@ -558,6 +778,53 @@ mod tests {
     }
 
     #[test]
+    fn product_weights_of_a_long_table_match_its_prefixes() {
+        // The workers share the coordinates that double 4,096 entries or
+        // more, with and without entries that have no sibling.
+        let point: Vec<_> = (0..14).map(|i| Fp::from(3 * i + 2)).collect();
+        let full = eq_table(&point);
+        for len in [4096, 8191, 8192, 8193, 12_289, 16_384] {
+            assert_eq!(product_weights(&point, len), full[..len]);
+        }
+        // Coordinates past those of the entries are zero in each of them.
+        let short = product_weights(&point, 4096);
+        assert_eq!(short.len(), 4096);
+    }
+
+    #[test]
+    fn round_coefficients_and_folds_are_those_of_each_group() {
+        // One table is long enough for the workers to share the round.
+        let table = |len: usize, seed: u64| -> Vec<Fp> {
+            (0..len as u64)
+                .map(|i| Fp::from(i * 37 + seed).square())
+                .collect()
+        };
+        let gates = vec![
+            vec![table(5001, 1), table(5001, 2)],
+            vec![table(300, 3), table(300, 4), table(300, 5)],
+            vec![table(3, 6), table(3, 7), table(3, 8), table(3, 9)],
+        ];
+        let mut tables = ProverTables {
+            gates: gates.clone(),
+            selections: vec![],
+        };
+        let mut expected = gates;
+        for round in 0..4 {
+            let mut coefficients = vec![Fp::ZERO; 4];
+            for group in &expected {
+                add_coefficients(group, &mut coefficients);
+            }
+            assert_eq!(tables.coefficients(4), coefficients);
+            let at = Fp::from(round + 5);
+            for table in expected.iter_mut().flatten() {
+                *table = fold(core::mem::take(table), at);
+            }
+            tables.fold(at);
+            assert_eq!(tables.gates, expected);
+        }
+    }
+
+    #[test]
     fn factored_round_matches_evaluation_on_the_padded_cube() {
         let a = vec![Fp::from(3), Fp::from(8), Fp::from(13)];
         let b = vec![Fp::from(5), Fp::from(2), Fp::from(21)];
@@ -574,20 +841,79 @@ mod tests {
         assert_eq!(eval_round(claim, &coefficients, x), expected);
     }
 
-    #[test]
-    fn gate_tables_match_separate_folds() {
-        for len in [0, 1, 2, 3, 4095, 4096, 4097] {
-            let mut expected: Vec<_> = (1..=len).map(Fp::from).collect();
-            let mut tables = ProverTables {
-                gates: vec![vec![expected.clone()]],
-                selections: vec![],
-            };
-            for round in 0..14 {
-                let at = Fp::from(round + 3);
-                expected = fold(expected, at);
-                tables.fold(at);
-                assert_eq!(tables.gates[0][0], expected);
+    /// The coefficients of sum_i product_j (a_ji + (b_ji - a_ji) X), each
+    /// product multiplied out a factor at a time.
+    fn multiplied_out(tables: &[Vec<Fp>]) -> Vec<Fp> {
+        let mut sums = vec![Fp::ZERO; tables.len() + 1];
+        for i in (0..tables[0].len()).step_by(2) {
+            let mut poly = vec![Fp::ONE];
+            for table in tables {
+                let a = table[i];
+                let delta = table.get(i + 1).copied().unwrap_or(Fp::ZERO) - a;
+                let mut next = vec![Fp::ZERO; poly.len() + 1];
+                for (k, &c) in poly.iter().enumerate() {
+                    next[k] += c * a;
+                    next[k + 1] += c * delta;
+                }
+                poly = next;
+            }
+            for (sum, c) in sums.iter_mut().zip(poly) {
+                *sum += c;
             }
         }
+        sums
+    }
+
+    #[test]
+    fn round_coefficients_are_those_of_the_products_without_the_linear_one() {
+        // The longest tables are shared among the workers, and end in a pair
+        // with one entry.
+        for len in [1, 2, 3, 8, 4095, 5001] {
+            for degree in 1..=6 {
+                let tables: Vec<Vec<_>> = (0..degree)
+                    .map(|j| {
+                        (0..len)
+                            .map(|i| Fp::from((i * 131 + j * 17 + 3) as u64).square())
+                            .collect()
+                    })
+                    .collect();
+                let mut expected = multiplied_out(&tables);
+                expected.remove(1);
+                // The sums are added to what the coefficients hold.
+                let mut coefficients: Vec<_> =
+                    (0..degree).map(|k| Fp::from(k as u64 + 7)).collect();
+                add_coefficients(&tables, &mut coefficients);
+                for (k, (sum, expected)) in coefficients.iter().zip(expected).enumerate() {
+                    assert_eq!(*sum, expected + Fp::from(k as u64 + 7));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn gate_tables_match_separate_folds() {
+        let check = || {
+            for len in [0, 1, 2, 3, 4095, 4096, 4097] {
+                let mut expected: Vec<_> = (1..=len).map(Fp::from).collect();
+                let mut tables = ProverTables {
+                    gates: vec![vec![expected.clone()]],
+                    selections: vec![],
+                };
+                for round in 0..14 {
+                    let at = Fp::from(round + 3);
+                    expected = fold(expected, at);
+                    tables.fold(at);
+                    assert_eq!(tables.gates[0][0], expected);
+                }
+            }
+        };
+        check();
+        // One worker folds the long tables in place too.
+        #[cfg(feature = "multicore")]
+        maybe_rayon::ThreadPoolBuilder::new()
+            .num_threads(1)
+            .build()
+            .unwrap()
+            .install(check);
     }
 }

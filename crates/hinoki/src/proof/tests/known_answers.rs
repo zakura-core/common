@@ -20,6 +20,7 @@ const PROFILE: OpeningProfile<'static> = OpeningProfile {
     recursive_k: 3,
     query_grinding: 18,
     final_log: 0,
+    fold_raise: 0,
 };
 
 fn key(
@@ -70,7 +71,7 @@ fn product_gate_digests_are_pinned() {
     check_digests(
         &key,
         "5ae305c5f66c46631c1c9e349a6a8b79886c9c08ed94496a63c3a15796580dc3",
-        "fd45eebd527e6d8dbc789dd4d7bbdde3a6b250d11b56a42613175d4169c09a5e",
+        "7e9a3be577c55a65d83de9fa70ea933e91dd818c98c6ec32c0a9b78147776864",
     );
 }
 
@@ -83,7 +84,7 @@ fn indexed_lookup_answers_are_pinned() {
     check_digests(
         &key,
         "8eef69d152943001823139b11b04f4c469222ef8d972d27426794443737c7527",
-        "7d73532d2fc43beb6bad332ba683465d7c54ee92be7de737bc56c0c46c92ed8f",
+        "dce4c0905e5174c138a4b53a5695f0aa301a7f54110718d2f56e65ff62b2ba04",
     );
     check_stored_proof(&key, "indexed_lookup_proof.bin", &[], || {
         key.prove_circuit_with_binary(&circuit, &[], &[])
@@ -99,7 +100,7 @@ fn binary_circuit_answers_are_pinned() {
     check_digests(
         &key,
         "eb97f6af71ed52ad039995612b2f964ad810ae0fca8ebf869fb642436bd91de8",
-        "05bf21482e05e1a8f3dae36d7ddacf0fc88ee20530678b941c402852914fcb91",
+        "ab1541bf27c21cf05dd9e2aef34ef98bd505f437575de83d90ccdfbd632f1185",
     );
     check_stored_proof(&key, "binary_circuit_proof.bin", &[&public], || {
         key.prove_circuit_with_binary(&cells, &[&public], &inputs)

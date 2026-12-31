@@ -6,12 +6,15 @@
 
 use super::{
     AffineBuilder, BinaryCircuitBuilder, BinaryWire, FormBuild, Wire, Wires,
-    projection::{Block, Boundary, locate, locate_near},
+    projection::{Block, Boundary, import, locate_near},
     word_additions::{Addition, Bit},
 };
 use std::{
     collections::HashMap,
-    sync::{Arc, Condvar, Mutex},
+    sync::{
+        Arc, Condvar, Mutex, OnceLock,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 /// The gates of a block, given its parameters and inputs. A function pointer
@@ -145,8 +148,7 @@ type Built = Vec<(BlockBody, Vec<u8>)>;
 #[derive(Debug)]
 enum Prebuilt {
     Pending,
-    /// The block, and whether a builder has copied it.
-    Ready(Arc<Template>, bool),
+    Ready(Arc<Template>),
     /// The block was not built, or cannot be copied.
     Absent,
 }
@@ -222,7 +224,9 @@ impl PrebuiltBlocks {
     /// How many announced blocks no builder has copied.
     pub fn unused(&self) -> usize {
         (locked(&self.0.blocks).values())
-            .filter(|block| !matches!(block, Prebuilt::Ready(_, true)))
+            .filter(|block| {
+                !matches!(block, Prebuilt::Ready(template) if template.copied.load(Ordering::Relaxed))
+            })
             .count()
     }
 
@@ -261,12 +265,9 @@ impl PrebuiltBlocks {
     fn wait(&self, key: &[usize]) -> Option<Arc<Template>> {
         let mut blocks = locked(&self.0.blocks);
         loop {
-            match blocks.get_mut(key)? {
+            match blocks.get(key)? {
                 Prebuilt::Pending => {}
-                Prebuilt::Ready(template, used) => {
-                    *used = true;
-                    return Some(template.clone());
-                }
+                Prebuilt::Ready(template) => return Some(template.clone()),
                 Prebuilt::Absent => return None,
             }
             blocks = (self.0.changed.wait(blocks)).unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -289,9 +290,7 @@ impl PrebuiltBlock {
 
     fn settle(&mut self, template: Option<Arc<Template>>) {
         if let Some(key) = self.announced.take() {
-            let block = template.map_or(Prebuilt::Absent, |template| {
-                Prebuilt::Ready(template, false)
-            });
+            let block = template.map_or(Prebuilt::Absent, Prebuilt::Ready);
             locked(&self.blocks.0.blocks).insert(key, block);
             self.blocks.0.changed.notify_all();
         }
@@ -302,6 +301,8 @@ impl PrebuiltBlock {
     /// key says, in the same places.
     fn template(&mut self) -> Option<Arc<Template>> {
         let g = &mut self.builder;
+        // Build the announced template directly so this job can settle its pending entry.
+        g.prebuilt = None;
         let (&budgets, form) = self.form.split_last()?;
         let &[outputs, fold, leading, parameters, ref rest @ ..] = form else {
             return None;
@@ -500,8 +501,11 @@ pub(super) struct Template {
     /// already where the block is copied: any other names a wire that the
     /// copy is the first to have.
     outside: Vec<u32>,
-    /// The slot of each of the others, by its form.
-    inside: HashMap<AffineBuilder, u32, FormBuild>,
+    /// Whether another of them has a wire of the block.
+    has_inside: bool,
+    /// The slot of each of those others, by its form. Few blocks are asked
+    /// for one, so the table is made when the first is.
+    inside: OnceLock<HashMap<AffineBuilder, u32, FormBuild>>,
     /// The distinct wires of the inputs, as the block was built.
     input_wires: Vec<Wire>,
     /// The word additions of the block, as it was built.
@@ -511,6 +515,8 @@ pub(super) struct Template {
     /// The slots of the block that are inputs of the circuit which its body
     /// made, from the block's first slot, in the order they were made.
     made_inputs: Vec<u32>,
+    /// Whether a builder has successfully copied this template.
+    copied: AtomicBool,
 }
 
 /// A copy of a block that committed word operands with wires of its own.
@@ -523,6 +529,28 @@ pub(super) struct CopiedBlock {
     template: Arc<Template>,
     /// The distinct wires of the copy's inputs.
     inputs: Vec<Wire>,
+}
+
+impl Template {
+    /// Whether `wire` is a wire of the block as it was built.
+    fn holds(&self, wire: &Wire) -> bool {
+        let start = self.range[0];
+        match *wire {
+            Wire::Witness(slot) => slot as usize >= start.bits,
+            Wire::Derived(index) => index as usize >= start.derived,
+        }
+    }
+
+    /// The slot of each committed operand that has a wire of the block, by
+    /// its form.
+    fn inside(&self) -> &HashMap<AffineBuilder, u32, FormBuild> {
+        self.inside.get_or_init(|| {
+            (self.operands.iter())
+                .filter(|(form, _)| form.wires.iter().any(|wire| self.holds(wire)))
+                .cloned()
+                .collect()
+        })
+    }
 }
 
 impl CopiedBlock {
@@ -549,7 +577,7 @@ impl CopiedBlock {
             constant: form.constant,
             wires: wires.into_iter().collect(),
         };
-        let slot = self.template.inside.get(&built)?;
+        let slot = self.template.inside().get(&built)?;
         Some(slot - from.bits as u32 + self.slots.start)
     }
 }
@@ -755,6 +783,11 @@ impl BinaryCircuitBuilder {
         }
         if let Some(template) = template {
             if self.copy_block(&template, &used.wires, outputs)? {
+                // The block around a copy is not copied either: its log
+                // does not have the operands that the copy committed.
+                if let Some(enclosing) = &mut self.operand_log {
+                    enclosing.earlier = true;
+                }
                 return Ok(());
             }
             // This copy would not be the block built again. Build it.
@@ -952,10 +985,16 @@ impl BinaryCircuitBuilder {
             return None;
         }
         let indices = inputs.indices();
+        // A wire is mostly of the block that the one before it is of.
+        let mut near = usize::MAX;
         let places: HashMap<_, _, FormBuild> = inputs
             .wires
             .iter()
-            .map(|&wire| locate(blocks, wire))
+            .map(|&wire| {
+                let place = locate_near(blocks, wire, near);
+                near = place.0;
+                place
+            })
             .zip(0..)
             .collect();
         let local = |wire: &Wire| match *wire {
@@ -1001,10 +1040,7 @@ impl BinaryCircuitBuilder {
             .filter(|((form, _), _)| !form.wires.iter().any(inside))
             .map(|(_, index)| index)
             .collect();
-        let within = (log.committed.iter())
-            .filter(|(form, _)| form.wires.iter().any(inside))
-            .cloned()
-            .collect();
+        let has_inside = outside.len() != log.committed.len();
         // The body made these after the block began, so each is a slot of it.
         let made_inputs = (self.circuit.inputs[made_inputs..].iter())
             .map(|&slot| (slot as usize).checked_sub(start.bits).map(|at| at as u32))
@@ -1013,17 +1049,19 @@ impl BinaryCircuitBuilder {
             made_inputs,
             additions,
             outside,
-            inside: within,
+            has_inside,
+            inside: OnceLock::new(),
             input_wires: inputs.wires,
             operands: log.committed,
             spent,
+            copied: AtomicBool::new(false),
             prototype: blocks[block].clone(),
             prototype_hashes: self.blocks.page_hashes(&blocks[block]),
             range: [start, end],
             imports: blocks[block]
                 .imports
                 .iter()
-                .map(|place| places.get(place).copied())
+                .map(|&(owner, register)| places.get(&(owner as usize, register as usize)).copied())
                 .collect::<Option<_>>()?,
             outputs: output_ends,
             output_wires,
@@ -1103,7 +1141,7 @@ impl BinaryCircuitBuilder {
             .map(|&input| {
                 let place = locate_near(blocks, inputs[input], near);
                 near = place.0;
-                place
+                import(place)
             })
             .collect();
         // The block is in this builder's compiler if this builder built it
@@ -1150,7 +1188,7 @@ impl BinaryCircuitBuilder {
         self.mark_nonlinear_from(derived, &template.nonlinear);
         self.word_operand_uses += template.operands.len();
         self.word_operands.extend(operands);
-        if !template.inside.is_empty() {
+        if template.has_inside {
             self.copies.push(CopiedBlock {
                 slots: start.bits as u32..end.bits as u32,
                 derived: start.derived as u32..end.derived as u32,
@@ -1168,6 +1206,9 @@ impl BinaryCircuitBuilder {
         }
         for kind in 0..2 {
             self.word_addition_budgets[kind] -= template.spent[kind];
+        }
+        if !template.copied.load(Ordering::Relaxed) {
+            template.copied.store(true, Ordering::Relaxed);
         }
         Ok(true)
     }
@@ -1676,6 +1717,38 @@ mod tests {
         assert_eq!(digest(&same), digest(&alone));
     }
 
+    #[test]
+    fn an_announced_block_builds_in_a_builder_with_the_same_cache() {
+        let circuit = |mut g: BinaryCircuitBuilder| {
+            let body: BlockBody = |g, _, inputs, outputs| {
+                outputs[0] = g.assign(inputs[0][0].clone(), None)?;
+                Ok(())
+            };
+            let inputs = [g.input().unwrap()];
+            g.repeated_block(&[], &[&inputs], &mut [BinaryWire::default()], body)
+                .unwrap();
+            g.build().unwrap()
+        };
+        let record = PrebuiltBlocks::recording();
+        let expected = circuit(BinaryCircuitBuilder::new().with_prebuilt_blocks(&record));
+        let [(body, form)] = record.built().try_into().unwrap();
+        let ahead = PrebuiltBlocks::new();
+        let builder = || BinaryCircuitBuilder::new().with_prebuilt_blocks(&ahead);
+        let job = ahead.announce(builder(), body, &form).unwrap();
+
+        let (done, wait) = std::sync::mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            job.build();
+            let _ = done.send(());
+        });
+        wait.recv_timeout(core::time::Duration::from_secs(10))
+            .expect("the announced block finishes building");
+        worker.join().unwrap();
+
+        assert_eq!(digest(&circuit(builder())), digest(&expected));
+        assert_eq!(ahead.unused(), 0);
+    }
+
     static BUILT_LEADING: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
 
     fn counted_leading(
@@ -1988,6 +2061,40 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_prebuilt_block_remains_unused_until_it_is_copied() {
+        let circuit = |mut g: BinaryCircuitBuilder, commit_operand| {
+            let [x, y, z]: [Vec<_>; 3] =
+                core::array::from_fn(|_| (0..WORD).map(|_| g.input().unwrap()).collect());
+            g.projection_boundary();
+            if commit_operand {
+                g.commit_word_operand(g.xor(&x[0], &y[0]).unwrap()).unwrap();
+                g.projection_boundary();
+            }
+            let mut outputs = vec![BinaryWire::default(); WORD];
+            g.repeated_block(&[], &[&x, &y, &z], &mut outputs, word_sum)
+                .unwrap();
+            g.build().unwrap()
+        };
+        let new = || BinaryCircuitBuilder::new().with_word_additions(2, 0);
+        let record = PrebuiltBlocks::recording();
+        let expected = circuit(new().with_prebuilt_blocks(&record), false);
+        let [(body, form)] = record.built().try_into().unwrap();
+        let ahead = PrebuiltBlocks::new();
+        ahead
+            .announce(BinaryCircuitBuilder::new(), body, &form)
+            .unwrap()
+            .build();
+
+        let fallback = circuit(new().with_prebuilt_blocks(&ahead), true);
+        assert_eq!(digest(&fallback), digest(&circuit(new(), true)));
+        assert_eq!(ahead.unused(), 1);
+
+        let copied = circuit(new().with_prebuilt_blocks(&ahead), false);
+        assert_eq!(digest(&copied), digest(&expected));
+        assert_eq!(ahead.unused(), 0);
+    }
+
     /// Commit the XOR of two inputs as a word operand, then use it.
     fn operand(
         circuit: &mut BinaryCircuitBuilder,
@@ -2054,6 +2161,49 @@ mod tests {
             });
             assert_eq!(copied, built);
         }
+    }
+
+    /// A block that is an [`operand`] block and nothing else.
+    fn around_operand(
+        circuit: &mut BinaryCircuitBuilder,
+        _: &[usize],
+        inputs: &[&[BinaryWire]],
+        outputs: &mut [BinaryWire],
+    ) -> Result<(), &'static str> {
+        circuit.repeated_block(&[], inputs, outputs, operand)
+    }
+
+    #[test]
+    fn a_block_around_a_copied_block_is_built_every_time() {
+        let [built, copied] = [false, true].map(|copy| {
+            let mut g = BinaryCircuitBuilder::new();
+            let inputs: [[_; 3]; 3] =
+                core::array::from_fn(|_| core::array::from_fn(|_| g.input().unwrap()));
+            g.projection_boundary();
+            let mut all = Vec::new();
+            // The second block copies the first inside it.
+            for (inputs, body) in
+                (inputs.iter()).zip([operand as BlockBody, around_operand, around_operand])
+            {
+                let mut outputs = [BinaryWire::default()];
+                if copy {
+                    g.repeated_block(&[], &[inputs], &mut outputs, body)
+                        .unwrap();
+                } else {
+                    operand(&mut g, &[], &[inputs], &mut outputs).unwrap();
+                    g.projection_boundary();
+                }
+                all.extend(outputs);
+            }
+            // The last block committed this operand, so it has a slot.
+            let [x, y, _] = &inputs[2];
+            all.push(g.commit_word_operand(g.xor(x, y).unwrap()).unwrap());
+            for wire in all {
+                g.assign(wire, None).unwrap();
+            }
+            digest(&g.build().unwrap())
+        });
+        assert_eq!(copied, built);
     }
 
     #[test]

@@ -19,6 +19,10 @@ mod evaluation;
 pub(crate) use evaluation::Bits;
 // Only `std` builds hold circuits as blocks.
 #[cfg(feature = "std")]
+mod input_bits;
+#[cfg(feature = "std")]
+pub use input_bits::InputBits;
+#[cfg(feature = "std")]
 pub(crate) mod projection;
 #[cfg(feature = "std")]
 pub(crate) mod repeated_blocks;
@@ -507,6 +511,23 @@ impl Operands {
             word |= next << (u64::BITS as usize - shift);
         }
         word
+    }
+
+    /// The left operands of the `count` products from `start`, a bit for
+    /// each in order, and their right operands: at most a word of products.
+    #[inline]
+    pub(crate) fn sides(&self, start: usize, count: usize) -> [u32; 2] {
+        debug_assert!((1..=Self::PAIRS).contains(&count));
+        let word = self.word_at(start);
+        [word, word >> 1].map(|mut side| {
+            // Drop the other side and move the bits together in order.
+            side &= Self::LEFT_MASK;
+            side = (side | (side >> 1)) & 0x3333_3333_3333_3333;
+            side = (side | (side >> 2)) & 0x0f0f_0f0f_0f0f_0f0f;
+            side = (side | (side >> 4)) & 0x00ff_00ff_00ff_00ff;
+            side = (side | (side >> 8)) & 0x0000_ffff_0000_ffff;
+            (side | (side >> 16)) as u32 & (u32::MAX >> (Self::PAIRS - count))
+        })
     }
 
     /// Pack the left bits of a contiguous range in product order.
@@ -2802,6 +2823,7 @@ impl BinaryCircuitBuilder {
     /// Without any calls the verifier retains its ordinary forward evaluation.
     /// A block of 2^31 wires or more makes [`Self::build`] return an error.
     pub fn projection_boundary(&mut self) {
+        self.log_step(repeated_parts::BOUNDARY);
         // A block that does not fit stays open, so `build` fails on it too.
         let _ = self.end_block();
     }
@@ -2855,6 +2877,10 @@ impl BinaryCircuitBuilder {
             .then(|| projection::Tail::compile(&mut self.circuit, self.blocks.end))
             .flatten();
         self.end_block()?;
+        // A block names each block that it imports from in 32 bits.
+        if u32::try_from(self.blocks.blocks().len()).is_err() {
+            return Err("too many binary blocks");
+        }
         let mut plan = self.blocks.finish();
         plan.block_digest = self.block_digest;
         if self.alignment != Alignment::Off && !self.nested {

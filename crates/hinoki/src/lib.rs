@@ -6,7 +6,9 @@
 //!
 //! On x86-64, binary field multiplication uses PCLMULQDQ when the build
 //! target guarantees it (e.g. `-C target-feature=+pclmulqdq` or a compatible
-//! `target-cpu`). Generic builds use portable multiplication.
+//! `target-cpu`). On little-endian AArch64 targets with `aes` (PMULL), batch
+//! binary field kernels are selected automatically, including in `no_std`
+//! builds. Other targets use portable multiplication.
 //!
 //! Without the default `std` feature the crate builds on `core` and `alloc` with
 //! only the low-memory prover, which `device-prover` enables.
@@ -35,6 +37,12 @@ compile_error!("Without `std` this crate proves on a device: enable `device-prov
 
 mod binary_field;
 #[cfg(all(
+    target_arch = "aarch64",
+    target_feature = "aes",
+    target_endian = "little"
+))]
+mod binary_field_aarch64;
+#[cfg(all(
     target_arch = "x86_64",
     target_endian = "little",
     feature = "experimental-field"
@@ -59,7 +67,7 @@ use std::sync::LazyLock;
 pub use circuit::binary_circuit::BinaryCircuit;
 #[cfg(feature = "std")]
 pub use circuit::binary_circuit::{
-    AlignedProjection, BinaryCircuitBuilder, BinaryWire,
+    AlignedProjection, BinaryCircuitBuilder, BinaryWire, InputBits,
     projection::{is_off_the_pool, off_the_pool},
     repeated_blocks::{BlockBody, PrebuiltBlock, PrebuiltBlocks},
 };

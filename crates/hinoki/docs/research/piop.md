@@ -19,7 +19,7 @@ sequenceDiagram
     P->>V: Witness Merkle root, masking seed, and binding evaluations
     P->>V: Masked Pallas gate and lookup checks
     P->>V: Masked bridge column sums and fp64 bit sumcheck
-    P->>V: Masked integer row folds and Pallas bridge quotient
+    P->>V: Masked integer column folds and Pallas bridge quotient
     Note over P,V: Sample three fingerprint primes
     P->>V: Masked fingerprint and fp64 congruence quotients, then GKR
     opt Circuit has a binary trace
@@ -140,9 +140,10 @@ of each chunk to the outer hash, then `0x00` and the section's total byte
 length as 8 little-endian bytes.
 
 To pin a verifier, use the [full key digest](../../src/proof/mod.rs), `key_digest()`.
-Under `zcash/halo2-hinoki/key/v2`, hash the application domain's byte length
-as 8 little-endian bytes, the application domain, the 32-byte relation
-digest, the base-two logarithms of the row count and total witness grid
+Under `zcash/halo2-hinoki/key/v3`, hash the outer transcript tag, the Pallas
+reduction tag, and the application domain, each preceded by its byte length
+as 8 little-endian bytes. Then hash the 32-byte relation digest, the
+base-two logarithms of the row count and total witness grid
 size in bits (one byte each), then the six-byte opening frame and
 `data_words` (8 bytes). Append the target and field width (8 bytes each),
 the default Johnson slack log (4 bytes), binding sample count (8 bytes),
@@ -198,7 +199,7 @@ messages in order.
 6. the six-byte opening frame,
 7. the tag `masked binary reduction v1`,
 8. the masking seed, then the two binding evaluations as one message,
-9. the tag `Halo2 BitZ masked Akita bridge v1`.
+9. the tag `Halo2 BitZ masked BEEP bridge v2`.
 
 The proof's nonce must then pass the 10-bit work check of the next section,
 before the first circuit challenge.
@@ -314,17 +315,17 @@ $1+(g^{d_i}-1)b_i$ and root $g^s$. A zero bit contributes $1$ and a one bit cont
 $g^{d_i}$. The fold bound keeps $s$ below the multiplicative group order
 $2^{128}-1$.
 
-The prover announces the row fold sums XORed with their pads.
+The prover announces the column fold sums XORed with their pads.
 The bridge column sums from before the bit sumcheck also have to recompose
 the Pallas claim, including its mask corrections. The prover binds a masked
 quotient for the multiple of the Pallas modulus in the lifted integer
 equation. This fixes the integer residual before both sides derive three
 distinct 64-bit primes from the transcript. Each prime gives a fingerprint
 of the same equality. Two further congruences check the fp64 terminal claim by
-recombining the row folds with the column weights and mask corrections, one
+recombining the column folds with the column weights and mask corrections, one
 congruence per base-field coordinate.
 
-GKR batches the row-fold products and the auxiliary products for these
+GKR batches the column-fold products and the auxiliary products for these
 congruences. Its leaf factors are affine in the witness and pad bits.
 The verifier carries their weighted sum and the product and sacrifice
 checks on the committed masks into the shared opening.
@@ -332,7 +333,7 @@ checks on the committed masks into the shared opening.
 ### BitZ reduction stream
 
 The reduction stream has its own transcript, with the domain
-`Halo2 BitZ Akita reduction v1`. It absorbs the 32-byte context, the Merkle
+`Halo2 BitZ reduction v2`. It absorbs the 32-byte context, the Merkle
 root, the masking seed, the binding evaluations, the two-byte grid frame, and
 the six-byte opening frame. The grid frame holds the base-two logarithms of
 the row and column counts. If the relation has shared point selections
@@ -341,7 +342,7 @@ from indexed lookups, absorb `compact opening work v1`. Always absorb
 
 - An element of $\mathbb{F}_{2^{128}}$ is 16 bytes, and every 16-byte string
   is valid. A challenge is 16 sampled bytes.
-- A masked row fold takes $\lceil (64 + r) / 8 \rceil$ bytes for $2^r$ rows.
+- A masked column fold takes $\lceil (64 + r) / 8 \rceil$ bytes for $2^r$ rows.
   The verifier rejects a value of $2^{64 + r}$ or more. Each masked quotient
   is 3 bytes. The transcript absorbs every message as it is read.
 - Each prime candidate is 8 sampled bytes with the top and bottom bits set.
@@ -360,9 +361,10 @@ from indexed lookups, absorb `compact opening work v1`. Always absorb
   transcript as 8 bytes. The circuit and BEEP always use 8-byte nonces.
 
 The prover sends the masked folds for the first coordinate across all
-arithmetic columns, then those for the second. It sends the masked Pallas
-bridge quotient before sampling the primes, then the three prime quotients
-and the two fp64 quotients.
+arithmetic columns, then those for the second. The transcript absorbs the
+fixed-width little-endian values as one length-prefixed frame in wire order.
+The prover sends the masked Pallas bridge quotient before sampling the
+primes, then the three prime quotients and the two fp64 quotients.
 
 For a grid of $2^r$ rows and $2^c$ columns, GKR samples a root block of
 $c + 2$ challenges. One layer joins the two branches of product trees and
@@ -386,7 +388,7 @@ The application specifies the gates and cell bindings
 at key generation. The prover supplies the private binary inputs. In a
 separated layout, the opening checks the bindings against canonical Pallas
 encodings. Binary-only columns share the commitment but skip the arithmetic
-row folds.
+column folds.
 
 The ordinary product layer reduces the gates to a claim on their operands.
 A circuit can also use intermediate products
@@ -396,7 +398,7 @@ reduces one more layer per dependency depth, deepest first.
 ### Binary gate messages
 
 The ring switch transcript absorbs `masked binary gate sumcheck v1`
-immediately after its header and the BitZ reduction stream.
+immediately after its header and the completed BitZ transcript digest.
 For $g > 1$ gates, a block of $\lceil\log_2 g\rceil$ challenges batches
 them. The following steps repeat for each product layer.
 
@@ -430,9 +432,12 @@ scalar to combine the claims. Neither the seed nor that scalar needs work.
 ### Ring switch messages
 
 The opening stream has the third transcript, with the domain
-`Halo2 BitZ ring switch v1`. It absorbs the same header as the reduction
-transcript, then the whole reduction stream as one message. It uses the same
-challenge blocks, work check, and nonce width.
+`Halo2 BitZ ring switch v2`. It absorbs the same header as the reduction
+transcript, then its final 32-byte BLAKE2s digest as one message. The digest
+binds the reduction messages, sampled values, and canonical 8-byte nonces.
+The verifier derives it after consuming the entire reduction stream. The
+proof still carries that stream. Both transcripts use the same challenge
+blocks, work check, and nonce width.
 
 After the optional binary gate reduction, the opening sumcheck
 runs once per bit address coordinate. Each round sends the masked constant
@@ -441,7 +446,8 @@ $z$ the verifier scales the bit weights by the terminal weight and the
 inherited mask weights by the product of the point's coordinates. It
 appends the opening sumcheck's mask weights.
 
-The prover sends 128 field elements. The verifier checks each trace is zero
+The prover sends 128 field elements, and the transcript absorbs them as one
+length-prefixed frame in wire order. The verifier checks each trace is zero
 before sampling a block of 128 challenges. The prover sends the blinded
 seed combination, then the verifier samples one more scalar. This gives
 the packed claim $\sum_i q_i M_i = t$ over $B$.
@@ -565,7 +571,7 @@ missing siblings or trailing bytes.
 <summary>Zero-knowledge masking</summary>
 
 The Pallas and fp64 sumcheck messages use additive masks. Committed bit pads
-mask bridge sums, row folds, and quotients. Committed multiplication triples
+mask bridge sums, column folds, and quotients. Committed multiplication triples
 check masked Pallas products. Checks from GKR, the binary sumchecks, and trace
 packing enter the shared packed opening with their mask corrections.
 
@@ -613,7 +619,7 @@ the interpolation of its two evaluations at the fold challenge. With
 
 Each first-tree lane holds 80 reserved pads. They cover the lane's
 first-level values while the opening reads at most 80 points of it. The
-pinned profiles read at most 76, counting queried rows, binding evaluations
+pinned profiles read at most 68, counting queried rows, binding evaluations
 and first-level DEEP points.
 
 These counts are necessary conditions. A joint hiding argument also has to

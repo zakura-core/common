@@ -137,9 +137,9 @@ subtree has no query while its parent has one. Under uniform sampling, a
 subtree with $s$ leaves is empty with probability
 $\binom{N-s}{q}/\binom{N}{q}$.
 
-The compact mask counts 1,367 and 1,472 disclosed field values for the
-current schedules, including the binding evaluations in the proof
-header. Each first-level query accounts for 16 of them. Both payment
+At the occupied sizes in the table, the compact mask counts 1,325 and
+1,432 disclosed field values, including the binding evaluations in the
+proof header. Each first-level query accounts for 16 of them. Both payment
 sizes fit the pad count and the per-lane pad selection limit. The
 length model includes the intermediate root and every nonce. It leaves
 out the initial binding evaluations because the proof header carries
@@ -148,9 +148,9 @@ model gives 524,288 expected query nonce trials per proof in either
 schedule. Inside a band, the joint budget removes a first-level row from
 the prover's opening and the verifier's authentication work.
 
-Of those disclosed values, 719 and 854 are read after the first fold. With
+Of those disclosed values, 699 and 838 are read after the first level. With
 one fold per first-level row and one interpolation per DEEP point of the
-first level's last fold, the verifier computes 761 and 895 values of the
+first level's last fold, the verifier computes 739 and 876 values of the
 folded message. They fit the 1,872 pads that reach it, as the mask's second
 budget requires.
 

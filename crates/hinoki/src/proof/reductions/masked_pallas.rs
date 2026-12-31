@@ -4,9 +4,9 @@
 
 use alloc::{vec, vec::Vec};
 use ff::{Field, PrimeField};
-use pasta_curves::pallas::Base as Fp;
+use pasta_curves::{deferred::DeferredField, pallas::Base as Fp};
 
-use super::super::{Batch, proof_encoding::take};
+use super::super::{Batch, PALLAS_REDUCTION_TAG, proof_encoding::take};
 
 use super::{
     pallas_gate_sumcheck,
@@ -175,7 +175,7 @@ impl<'a> Exchange<'a> {
         wire: Wire<'a>,
         pads: Option<&'a [Fp]>,
     ) -> Self {
-        transcript.absorb_slice(b"masked Pallas circuit reduction v2");
+        transcript.absorb_slice(PALLAS_REDUCTION_TAG);
         Self {
             transcript,
             wire,
@@ -231,6 +231,30 @@ impl<'a> Exchange<'a> {
             }
         };
         Some(self.challenge())
+    }
+
+    /// Processes the round work nonce, then samples a 126-bit upper-limb
+    /// Montgomery challenge (ePrint 2026/762, Section 5).
+    ///
+    /// For uniform sampling, a fixed nonzero degree-`d` polynomial is zero on
+    /// at most a fraction `d / 2^126` of the challenge set. A bound for the
+    /// composed Fiat–Shamir protocol must also account for the rounds, the
+    /// nonce work, and the rest of the proof.
+    pub(super) fn grind_upper_limb(&mut self) -> Option<Fp> {
+        match &mut self.wire {
+            Wire::Prove(bytes) => {
+                let nonce = grind(self.transcript);
+                bytes.extend_from_slice(&nonce.to_le_bytes());
+            }
+            Wire::Verify(bytes) => {
+                check_work(self.transcript, u64::from_le_bytes(take(bytes)?))?;
+            }
+        };
+        let mut bytes = [0u8; 16];
+        self.transcript.fill_sampling_bytes(&mut bytes);
+        let lo = u64::from_le_bytes(bytes[..8].try_into().unwrap());
+        let hi = u64::from_le_bytes(bytes[8..].try_into().unwrap());
+        Some(Fp::from_upper_limbs(lo, hi))
     }
 
     pub(super) fn constrain(&mut self, value: Affine) {
@@ -408,12 +432,12 @@ fn reduce(
     exchange.finish(claim)
 }
 
-/// The sum of the values, each times its weight.
+/// The sum of the values, each times its weight. The products of a piece
+/// are reduced once, as their sum.
 fn weighted_sum(weights: &[Fp], values: &[Fp]) -> Fp {
     let sum = |(weights, values): (&[Fp], &[Fp])| -> Fp {
-        (weights.iter().zip(values))
-            .map(|(&weight, &value)| weight * value)
-            .sum()
+        let len = weights.len().min(values.len());
+        Fp::inner_product(&weights[..len], &values[..len])
     };
     #[cfg(feature = "multicore")]
     {
@@ -464,6 +488,21 @@ pub(in crate::proof) fn verify(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn weighted_sum_adds_each_product() {
+        // Long enough for the workers to share, and odd.
+        for len in [0, 1, 2, 33, (1 << 14) + 1] {
+            let weights: Vec<_> = (0..len)
+                .map(|i| Fp::from(i as u64 * 97 + 5).square())
+                .collect();
+            let values: Vec<_> = (0..len + 3)
+                .map(|i| -Fp::from(i as u64 * 131 + 11))
+                .collect();
+            let expected: Fp = weights.iter().zip(&values).map(|(w, v)| w * v).sum();
+            assert_eq!(weighted_sum(&weights, &values), expected);
+        }
+    }
 
     #[test]
     fn batched_products_check_each_committed_product() {

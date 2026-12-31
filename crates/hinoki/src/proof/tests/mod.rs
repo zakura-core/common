@@ -305,6 +305,7 @@ fn direct_circuit_proof_round_trip_and_invalid_input() {
         recursive_k: 3,
         query_grinding: 0,
         final_log: 0,
+        fold_raise: 0,
     };
     let shape = InstanceShape::unbounded([3]);
     let key = keygen(&circuit, b"test circuit", shape.clone(), profile).unwrap();
@@ -368,6 +369,46 @@ fn direct_circuit_proof_round_trip_and_invalid_input() {
     assert!(HinokiProof::from_bytes(&key, &extra).is_none());
 }
 
+/// One worker weights the factors of a product as it adds them to the
+/// slots. Several share a table of the weights.
+#[cfg(feature = "multicore")]
+#[test]
+fn one_worker_and_several_agree_on_a_proof() {
+    let circuit = StaticCircuit;
+    let column = [Fp::ZERO, Fp::ZERO, Fp::from(3)];
+    let instance: &[&[Fp]] = &[&column];
+    let profile = OpeningProfile {
+        ladder: "beep-mask-pallas-compact:6-8",
+        row_log: Some(16),
+        recursive_k: 3,
+        query_grinding: 0,
+        final_log: 0,
+        fold_raise: 0,
+    };
+    let key = keygen(
+        &circuit,
+        b"test circuit",
+        InstanceShape::unbounded([3]),
+        profile,
+    )
+    .unwrap();
+    let pool = |workers| {
+        maybe_rayon::ThreadPoolBuilder::new()
+            .num_threads(workers)
+            .build()
+            .unwrap()
+    };
+    let (one, several) = (pool(1), pool(4));
+    let prove = || {
+        key.prove_circuit_with_binary(&circuit, instance, &[])
+            .unwrap()
+    };
+    let by_one = one.install(prove);
+    let by_several = several.install(prove);
+    assert!(several.install(|| key.verify(instance, &by_one)));
+    assert!(one.install(|| key.verify(instance, &by_several)));
+}
+
 #[cfg(debug_assertions)]
 #[test]
 fn debug_checks_copy_constrained_advice() {
@@ -428,6 +469,7 @@ fn debug_checks_copy_constrained_advice() {
         recursive_k: 3,
         query_grinding: 0,
         final_log: 0,
+        fold_raise: 0,
     };
     let assignments = [3, 3, 5, 7, 0];
     let circuit = CopyWitness(assignments);
@@ -465,6 +507,7 @@ fn circuits_without_product_constraints_prove_and_verify() {
         recursive_k: 3,
         query_grinding: 0,
         final_log: 0,
+        fold_raise: 0,
     };
     // A product gate that no row enables leaves no witness at all.
     let circuit = NoProductCircuit::<false>(Fp::from(5));
@@ -520,6 +563,7 @@ fn key_digest_binds_the_domain_and_opening_parameters() {
         recursive_k: 3,
         query_grinding: 0,
         final_log: 0,
+        fold_raise: 0,
     };
     let key = |domain, profile| {
         keygen(
@@ -535,6 +579,18 @@ fn key_digest_binds_the_domain_and_opening_parameters() {
         pinned.key_digest(),
         key(b"test circuit", profile).key_digest()
     );
+
+    // A verifier pinned before the Pallas transcript change must distinguish
+    // this key even when the circuit and opening parameters match.
+    let mut previous = crate::suite::domain("zcash/halo2-hinoki/key/v2");
+    previous.update(&(pinned.domain.len() as u64).to_le_bytes());
+    previous.update(pinned.domain);
+    previous.update(&pinned.circuit_digest());
+    previous.update(&[pinned.shape.log_rows() as u8, pinned.shape.log_bits() as u8]);
+    pinned.beep.update_key_digest(&mut previous);
+    previous.update(&WORK_BITS.to_le_bytes());
+    assert_ne!(&pinned.key_digest(), previous.finalize().as_array());
+
     // Each change keeps the relation and its digest.
     let others = [
         key(b"other test circuit", profile),
@@ -573,6 +629,14 @@ fn key_digest_binds_the_domain_and_opening_parameters() {
                 ..profile
             },
         ),
+        key(
+            b"test circuit",
+            OpeningProfile {
+                ladder: "beep-mask-pallas-compact:6-8~14-10",
+                fold_raise: 16,
+                ..profile
+            },
+        ),
     ];
     let mut digests = vec![pinned.key_digest()];
     for other in &others {
@@ -580,6 +644,44 @@ fn key_digest_binds_the_domain_and_opening_parameters() {
         assert!(!digests.contains(&other.key_digest()));
         digests.push(other.key_digest());
     }
+    // Automatic lossless raises already minimize fold_work when fold_raise == 0.
+    assert!(others[6].beep_fold_work()[0] <= others[5].beep_fold_work()[0]);
+    assert_eq!(others[6].beep_query_counts(), others[5].beep_query_counts());
+    let instance: &[&[Fp]] = &[&[Fp::ZERO, Fp::ZERO, Fp::from(3)]];
+    let proof = others[6]
+        .prove_circuit_with_binary(&StaticCircuit, instance, &[])
+        .unwrap();
+    assert!(others[6].verify(instance, &proof));
+    assert!(!others[5].verify(instance, &proof));
+
+    // A raise needs the finite bounds of the slacks, and a key whose
+    // queries it would add to is not made.
+    let refused = |profile| {
+        keygen(
+            &StaticCircuit,
+            b"test circuit",
+            InstanceShape::unbounded([3]),
+            profile,
+        )
+        .err()
+    };
+    assert_eq!(
+        refused(OpeningProfile {
+            fold_raise: 1,
+            ..profile
+        })
+        .as_deref(),
+        Some("a BEEP fold raise needs Johnson slacks"),
+    );
+    assert_eq!(
+        refused(OpeningProfile {
+            ladder: "beep-mask-pallas-compact:6-8~14-10",
+            fold_raise: 1 << 10,
+            ..profile
+        })
+        .as_deref(),
+        Some("BEEP fold raise costs this key a query"),
+    );
 }
 
 #[test]
@@ -590,6 +692,7 @@ fn decoding_and_verification_check_framed_stream_lengths() {
         recursive_k: 3,
         query_grinding: 0,
         final_log: 0,
+        fold_raise: 0,
     };
     let key = keygen(
         &StaticCircuit,
@@ -635,6 +738,7 @@ fn compact_beep_round_trips_and_binds_the_masking_seed() {
         recursive_k: 4,
         query_grinding: 0,
         final_log: 0,
+        fold_raise: 0,
     };
     let key = keygen(
         &circuit,
@@ -675,6 +779,7 @@ fn instance_shape_reduces_widths_and_rejects_invalid_inputs() {
         recursive_k: 3,
         query_grinding: 0,
         final_log: 0,
+        fold_raise: 0,
     };
     let unbounded = keygen(
         &circuit,
@@ -765,6 +870,7 @@ fn range_checks_bind_public_cells_without_other_readers() {
         recursive_k: 3,
         query_grinding: 0,
         final_log: 0,
+        fold_raise: 0,
     };
     let key = keygen(
         &circuit,
@@ -804,6 +910,7 @@ fn instance_shape_dimensions_and_descriptor_are_bound_to_key() {
         recursive_k: 3,
         query_grinding: 0,
         final_log: 0,
+        fold_raise: 0,
     };
     for shape in [
         InstanceShape::new(Vec::<Vec<_>>::new()),
@@ -842,6 +949,7 @@ fn private_advice_inlining_keeps_the_public_increment_constraint() {
         recursive_k: 3,
         query_grinding: 0,
         final_log: 0,
+        fold_raise: 0,
     };
     let domain = b"private advice inlining";
     let shape = InstanceShape::unbounded([2]);
@@ -878,8 +986,8 @@ fn private_advice_inlining_keeps_the_public_increment_constraint() {
     assert_eq!(
         key.key_digest(),
         [
-            155, 226, 189, 55, 209, 37, 221, 127, 2, 2, 12, 120, 202, 55, 3, 132, 186, 174, 71,
-            124, 194, 201, 211, 33, 153, 188, 60, 18, 234, 85, 228, 19
+            5, 237, 32, 170, 206, 237, 67, 205, 238, 231, 116, 69, 240, 34, 218, 234, 156, 87, 67,
+            162, 249, 228, 140, 96, 47, 57, 111, 246, 106, 187, 187, 153
         ]
     );
     // The private value a = p + 1 disappears. The verifier still checks (p + 1) * p = 6.
@@ -949,6 +1057,7 @@ fn unfactored_products_keep_the_shared_witness() {
         recursive_k: 3,
         query_grinding: 0,
         final_log: 0,
+        fold_raise: 0,
     };
     let compile = |options: KeygenOptions| {
         options

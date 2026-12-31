@@ -50,7 +50,7 @@ impl HinokiKey {
             let selection = &self.advice_selection;
             let advice = self.circuit_advice(circuit, instance, selection)?;
             stage("fp64 synthesis");
-            Ok::<_, String>(move |cell| advice[selection.rank(cell).expect("selected advice cell")])
+            Ok::<_, String>(move |cell| selection.rank(cell).map(|rank| advice[rank]))
         };
         #[cfg(feature = "multicore")]
         {
@@ -70,7 +70,7 @@ impl HinokiKey {
 
     #[cfg(feature = "multicore")]
     #[inline(never)]
-    fn witness_beside_synthesis<A: Fn(usize) -> Fp>(
+    fn witness_beside_synthesis<A: Fn(usize) -> Option<Fp>>(
         &self,
         instance: &[&[Fp]],
         inputs: &[bool],
@@ -123,7 +123,7 @@ impl HinokiKey {
         &self,
         instance: &[&[Fp]],
         inputs: &[bool],
-        advice: impl Fn(usize) -> Fp,
+        advice: impl Fn(usize) -> Option<Fp>,
     ) -> Result<HinokiProof, String> {
         #[cfg(debug_assertions)]
         self.relation.check_copy_advice(instance, &advice)?;
@@ -204,13 +204,7 @@ impl HinokiKey {
             .map(|(low, high)| (low.as_slice(), high.as_slice()));
         let opening = self
             .opening(root, &binding, context, Some(&operands))
-            .prove(
-                self.opening,
-                &claim,
-                &witness,
-                &padding.witness,
-                &commitment,
-            )?;
+            .prove(self.opening, &claim, &witness, &padding.witness, commitment)?;
         stage("fp64 opening");
         Ok(HinokiProof {
             root,

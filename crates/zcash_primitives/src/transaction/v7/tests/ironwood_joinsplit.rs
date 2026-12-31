@@ -235,24 +235,24 @@ fn hash(bytes: &[u8]) -> blake2b_simd::Hash {
     blake2b_simd::Params::new().hash_length(32).hash(bytes)
 }
 
-// Encoded and hashed separately with Python's struct and hashlib.blake2b, for a branch that
+// Encoded and hashed separately with the independent transaction model, for a branch that
 // only the envelope takes. The proof bytes exercise framing only.
 #[test]
 fn independent_vectors() {
     for (tx, bytes, txid, auth_digest, sighash) in [
         (
             payment(),
-            "6b4090aa094dc2ac43607620750f6d732324d71c61a9f6bb39d31557c38ee837",
-            "ec1b613217e0ee9083161f3814e82ce4c3aefb0802877c9706a63d805913df57",
+            "60d58f8ff32e62efd30d5a1abe59c9a53c1cca3ee87622153a0634878e7f4e8b",
+            "51da084648001693cb8d319a85ad4e1c118f8b6c257d19493f7dbeb33c04b59d",
             "8284bd59449557dc54dc87e7bedf09afb3512c4c75f5bd13060a527b917e50ff",
-            "ca167096a347e5a090d31d55f377934a0a0e8f77a392e352ef5ba0684c0dc607",
+            "9c88c2be2d90fbd41ac9f902843522e376c532b8534d32c1c67829ad68d635e0",
         ),
         (
             signed_key_switch(),
-            "723f604787f88a3dd47655c5c394337a42ab39c43ba261c219214b6d87e1c8dd",
-            "54e524c2416e3cd43d5c2e482c20048365b51d5c62377e39a0d9f32bbce601c8",
+            "15ac6f4bbc8c651923e596583455a3d60e5da3981a87a9bf9e5c95d44d4f0f9a",
+            "6c4a54a77e3e11646a24b5125ca646adbfd44fb5c67536fb3ec6ab82da07041f",
             "6135546a9b672e478ca1b7763ddad5c138748cbfc92ecb58b19b7c887fd043d9",
-            "f4926a22ad30f9f12836509d14d14e353495487cd56e060fba736f8130719433",
+            "b97e0107d32f15aed597adc81a2f1638f7c5272915877452e617678d8c7d0226",
         ),
     ] {
         let mut encoded = encode(&tx);
@@ -488,8 +488,7 @@ fn shared_vault_inputs_use_one_signature_and_credit_net_removals() {
     assert_eq!(quote(0, &[0, 0]), None);
 }
 
-/// The identifier and the digest under the proofs, hashed separately with Python's
-/// hashlib.blake2b.
+/// The identifier and the digest under the proofs, checked against the independent transaction model.
 #[cfg(feature = "pq-shielded-verification")]
 #[test]
 fn proofs_commit_to_the_spent_coins() {
@@ -503,11 +502,11 @@ fn proofs_commit_to_the_spent_coins() {
     let vault = effects([2; 32]);
     assert_eq!(
         hex::encode(vault.txid().as_ref()),
-        "dc7a099d16486a18c55a06419f1cc91886fd4df5a62ee43fb05cde2b7c4e3b83"
+        "d3a7e4c0268a7ebc2073036f68d5afdd9468eed9c550cd24515c14a335a0e0c2"
     );
     assert_eq!(
         hex::encode(vault.sighash()),
-        "eec605b3244061efe54690af4e7d4efdc1b14a75843f1b960577a9baa8f6bfb0"
+        "6d5c902330f3a60693172e00a889350efb41aa7fb9275a9e64ea0c60c9a8c48a"
     );
     // The identifier has the outpoint of the coin that an input spends, not the coin.
     let other = effects([3; 32]);
@@ -610,7 +609,7 @@ fn compact_scan_and_three_supplied_hashes_recover_the_payment_digest() {
     let rest =
         hex::decode("b17c677acc26bd44f0ef5525bc4844764f78e93e650747e6b8d41f9305b81bee").unwrap();
     let payloads =
-        hex::decode("6ff64d95b270f7057bc9e0369549e0ac39e3eebbab865710f5e69208bf6459b2").unwrap();
+        hex::decode("499953feb21152283292747ea161db943dffc2add1c33ac97360877ca831b223").unwrap();
     let mut root = hasher(b"ZTxIdIrnJSpl_Hsh");
     root.update(compact.finalize().as_bytes());
     root.update(&memos);
@@ -1119,7 +1118,8 @@ mod proofs {
         let inputs = [0, 1].map(|i| (notes[i], tree.path(i as u32, leaves[i]).unwrap()));
         let outputs = [1200, 0].map(|value| (address(&fvk), NoteValue::from_raw(value)));
         let witness =
-            JoinSplitWitness::<2>::new(fvk, tree.anchor(), inputs, outputs, &mut rng).unwrap();
+            JoinSplitWitness::<2>::new(fvk, None, tree.anchor(), inputs, outputs, &mut rng)
+                .unwrap();
 
         let (joinsplit, witness) =
             JoinSplit::encrypt(witness, [(None, [0; 512]); 2], &mut rng).unwrap();
@@ -1175,9 +1175,15 @@ mod proofs {
             });
             let outputs = [5200, 0].map(|value| (address(&new), NoteValue::from_raw(value)));
             let anchor = tree.anchor();
-            let witness =
-                JoinSplitWitness::<10, 2>::new(old.clone(), anchor, inputs, outputs, &mut rng)
-                    .unwrap();
+            let witness = JoinSplitWitness::<10, 2>::new(
+                old.clone(),
+                None,
+                anchor,
+                inputs,
+                outputs,
+                &mut rng,
+            )
+            .unwrap();
             let (joinsplit, witness) = JoinSplit::encrypt(witness, memos, &mut rng).unwrap();
             let extra = KeyCommitmentExtra::for_key_switch(&witness.nullifiers()[0]);
             let trapdoor = secrets.trapdoor_secret.trapdoor(&extra);
@@ -1284,7 +1290,8 @@ mod proofs {
         let inputs = [0, 1].map(|i| (notes[i], tree.path(i as u32, leaves[i]).unwrap()));
         let outputs = [4400, 0].map(|value| (address(&new), NoteValue::from_raw(value)));
         let anchor = tree.anchor();
-        let witness = JoinSplitWitness::<2>::new(new, anchor, inputs, outputs, &mut rng).unwrap();
+        let witness =
+            JoinSplitWitness::<2>::new(new, None, anchor, inputs, outputs, &mut rng).unwrap();
         let (joinsplit, witness) = JoinSplit::encrypt(witness, memos, &mut rng).unwrap();
         let effects = Effects::new(header(), fee, JoinSplitKind::Payment, vec![joinsplit]).unwrap();
         let sighash = effects.sighash();
@@ -1366,7 +1373,7 @@ mod proofs {
             let outputs = [value, 0].map(|value| (address(&fvk), NoteValue::from_raw(value)));
             let anchor = tree.anchor();
             let witness =
-                JoinSplitWitness::<2>::new(fvk.clone(), anchor, inputs, outputs, &mut *rng)
+                JoinSplitWitness::<2>::new(fvk.clone(), None, anchor, inputs, outputs, &mut *rng)
                     .unwrap();
             let (joinsplit, witness) =
                 JoinSplit::encrypt(witness, [(None, [0; 512]); 2], rng).unwrap();
@@ -1548,6 +1555,7 @@ mod proofs {
         let anchor = tree.anchor();
         let five = JoinSplitWitness::<5>::new(
             alice.clone(),
+            None,
             anchor,
             [0, 1, 2, 3, 4].map(input),
             [5000, 0, 0, 0, 0].map(|value| (address(&alice), NoteValue::from_raw(value))),
@@ -1556,6 +1564,7 @@ mod proofs {
         .unwrap();
         let two = JoinSplitWitness::<2>::new(
             bob.clone(),
+            None,
             anchor,
             [5, 6].map(input),
             [1200, 0].map(|value| (address(&bob), NoteValue::from_raw(value))),

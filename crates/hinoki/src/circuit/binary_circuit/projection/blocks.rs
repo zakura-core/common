@@ -75,6 +75,7 @@ pub(super) struct Steps<'a, T>(&'a [T]);
 
 impl<'a, T: Copy + Into<u32>> Steps<'a, T> {
     /// Take the next word.
+    #[inline(always)]
     fn word(&mut self) -> T {
         let (&word, rest) = self.0.split_first().expect("a complete step");
         self.0 = rest;
@@ -82,6 +83,7 @@ impl<'a, T: Copy + Into<u32>> Steps<'a, T> {
     }
 
     /// Take the next `len` registers.
+    #[inline(always)]
     fn form(&mut self, len: u32) -> &'a [T] {
         let (form, rest) = self.0.split_at(len as usize);
         self.0 = rest;
@@ -92,7 +94,10 @@ impl<'a, T: Copy + Into<u32>> Steps<'a, T> {
 impl<'a, T: Copy + Into<u32>> Iterator for Steps<'a, T> {
     type Item = Step<'a, T>;
 
-    #[inline]
+    // A block without a program is evaluated a step at a time, and a call
+    // for each step is a third of that time. Whether the compiler makes one
+    // has depended on code elsewhere in the crate.
+    #[inline(always)]
     fn next(&mut self) -> Option<Step<'a, T>> {
         if self.0.is_empty() {
             return None;
@@ -147,7 +152,7 @@ pub(in crate::circuit::binary_circuit) fn step_header(
 }
 
 /// The first word of a step as it is for a step without factors.
-pub(super) fn without_factors(header: u32) -> u32 {
+pub(in crate::circuit::binary_circuit) fn without_factors(header: u32) -> u32 {
     header & !PRODUCT
 }
 
@@ -1460,7 +1465,7 @@ impl Plan {
             (block, register)
         } else {
             let (owner, register) = block.imports[register - imports];
-            (&self.blocks[owner], register)
+            (&self.blocks[owner as usize], register as usize)
         };
         let base = 1 + block.slots.len();
         if register < base {
@@ -1655,9 +1660,11 @@ impl Plan {
         });
     }
 
-    /// The position in the gate sumcheck of each product's gate, in the order
-    /// of the product sumcheck.
-    pub(crate) fn product_gates(&self) -> Vec<u32> {
+    /// The blocks that place products, in the order of their first one: where
+    /// each is, and which of the returned lists has the offset of each of its
+    /// products' gates from its first gate. The blocks of a group share the
+    /// first one's entry.
+    fn product_writers(&self) -> (Vec<(super::aligned::Position, usize)>, Vec<Vec<u32>>) {
         use crate::multicore::prelude::*;
 
         // The blocks that write positions, each with the number of its shape
@@ -1680,6 +1687,18 @@ impl Plan {
             .into_par_iter()
             .map(|shape| shape.product_gates())
             .collect();
+        // A block without products places none, wherever it is.
+        writers.retain(|&(_, shape)| !offsets[shape].is_empty());
+        writers.sort_unstable_by_key(|(at, _)| at.product);
+        (writers, offsets)
+    }
+
+    /// The position in the gate sumcheck of each product's gate, in the order
+    /// of the product sumcheck.
+    pub(crate) fn product_gates(&self) -> Vec<u32> {
+        use crate::multicore::prelude::*;
+
+        let (writers, offsets) = self.product_writers();
         let write = |gates: &mut [u32], at: super::aligned::Position, offsets: &[u32]| {
             for (lanes, &offset) in gates.chunks_mut(at.width).zip(offsets) {
                 let first = at.gate + offset as usize * at.width;
@@ -1692,7 +1711,6 @@ impl Plan {
         // Blocks write disjoint ranges, so workers can share the table once
         // it is cut at their bounds.
         let mut gates = vec![0; self.products];
-        writers.sort_unstable_by_key(|(at, _)| at.product);
         let mut parts = Vec::with_capacity(writers.len());
         let mut rest = gates.as_mut_slice();
         let mut end = 0;
@@ -1717,6 +1735,42 @@ impl Plan {
             }
         }
         gates
+    }
+
+    /// What [`Self::product_gates`] holds, as the runs of products whose
+    /// gates are consecutive, or `None` if two blocks place the same product.
+    /// A circuit has far fewer runs than products, and they do not depend on
+    /// a proof, so they are found once.
+    pub(crate) fn product_runs(&self) -> Option<&ProductRuns> {
+        self.product_runs
+            .get_or_init(|| {
+                let (writers, offsets) = self.product_writers();
+                let mut runs = ProductRuns::default();
+                let mut end = 0;
+                for &(at, shape) in &writers {
+                    let offsets = &offsets[shape];
+                    let len = offsets.len() * at.width;
+                    if at.product < end || len > self.products - at.product {
+                        return None;
+                    }
+                    if at.product > end {
+                        runs.push(end, ProductRuns::UNPLACED);
+                    }
+                    for (k, &offset) in offsets.iter().enumerate() {
+                        if k == 0 || offset != offsets[k - 1] + 1 {
+                            let gate = at.gate + offset as usize * at.width;
+                            runs.push(at.product + k * at.width, u32::try_from(gate).ok()?);
+                        }
+                    }
+                    end = at.product + len;
+                }
+                if end < self.products {
+                    runs.push(end, ProductRuns::UNPLACED);
+                }
+                runs.starts.push(u32::try_from(self.products).ok()?);
+                Some(runs)
+            })
+            .as_ref()
     }
 
     /// Evaluate the blocks in construction order from `bits`, which holds the
@@ -1809,7 +1863,7 @@ impl Plan {
         imports.fill(0);
         for (lane, &i) in batch.iter().enumerate() {
             for (output, &(owner, register)) in imports.iter_mut().zip(&self.blocks[i].imports) {
-                let bit = self.witness_import(owner, register, bits, derived);
+                let bit = self.witness_import(owner as usize, register as usize, bits, derived);
                 *output |= u64::from(bit) << lane;
             }
         }
@@ -1907,7 +1961,8 @@ impl Plan {
                 packed.reserve(settled + block.derived.len());
                 packed.copy(0, bits, block.slots.start, slots);
                 for (import, &(owner, register)) in block.imports.iter().enumerate() {
-                    let value = self.witness_import(owner, register, bits, &derived);
+                    let value =
+                        self.witness_import(owner as usize, register as usize, bits, &derived);
                     packed.set(slots + words.imports[import] as usize, value);
                 }
                 for (index, &slot) in words.outside.iter().enumerate() {
@@ -1935,12 +1990,9 @@ impl Plan {
             work.push(true);
             work.resize(block.imports_start(), false);
             bits.store_over_zeros(block.slots.start, &mut work[1..1 + block.slots.len()]);
-            work.extend(
-                block
-                    .imports
-                    .iter()
-                    .map(|&(owner, register)| self.witness_import(owner, register, bits, &derived)),
-            );
+            work.extend(block.imports.iter().map(|&(owner, register)| {
+                self.witness_import(owner as usize, register as usize, bits, &derived)
+            }));
 
             let mut gate = block.gate;
             let mut product = at.product + at.lane;
@@ -2113,6 +2165,90 @@ impl Plan {
             block.shape = empty.clone();
         }
     }
+}
+
+/// The gates of a circuit's products, as runs of products whose gates are
+/// consecutive.
+#[derive(Debug, Default)]
+pub(crate) struct ProductRuns {
+    /// The first product of each run, and then the number of products.
+    starts: Vec<u32>,
+    /// The gate of each run's first product.
+    gates: Vec<u32>,
+}
+
+impl ProductRuns {
+    /// In place of a gate, for the products that no block places. Their gate
+    /// is the first one.
+    const UNPLACED: u32 = u32::MAX;
+
+    fn push(&mut self, start: usize, gate: u32) {
+        self.starts.push(start as u32);
+        self.gates.push(gate);
+    }
+
+    /// The gate of product `i`. `cursor` holds the run of the last product
+    /// asked for, or is new, and gives the products of that run their gates
+    /// without reading the table.
+    #[inline(always)]
+    pub(crate) fn gate(&self, cursor: &mut RunCursor, i: usize) -> usize {
+        if i.wrapping_sub(cursor.start) >= cursor.len {
+            self.seek(cursor, i);
+        }
+        cursor.gate + (i.wrapping_sub(cursor.start) & cursor.consecutive)
+    }
+
+    /// The gate of product `i` if those of the `count` products from it are
+    /// consecutive.
+    #[inline(always)]
+    pub(crate) fn consecutive(
+        &self,
+        cursor: &mut RunCursor,
+        i: usize,
+        count: usize,
+    ) -> Option<usize> {
+        if i.wrapping_sub(cursor.start) >= cursor.len {
+            self.seek(cursor, i);
+        }
+        let offset = i - cursor.start;
+        (cursor.consecutive != 0 && count <= cursor.len - offset).then_some(cursor.gate + offset)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn seek(&self, cursor: &mut RunCursor, i: usize) {
+        let at = i as u32;
+        let next = cursor.run + 1;
+        let run = match self.starts.get(next..next + 2) {
+            Some(&[start, end]) if cursor.len != 0 && start <= at && at < end => next,
+            _ => self.starts.partition_point(|&start| start <= at) - 1,
+        };
+        let start = self.starts[run] as usize;
+        let unplaced = self.gates[run] == Self::UNPLACED;
+        *cursor = RunCursor {
+            start,
+            len: self.starts[run + 1] as usize - start,
+            gate: if unplaced {
+                0
+            } else {
+                self.gates[run] as usize
+            },
+            consecutive: if unplaced { 0 } else { usize::MAX },
+            run,
+        };
+    }
+}
+
+/// A run of [`ProductRuns`]: its first product, how many it has, the gate of
+/// the first, all bits set if those of the others follow it, and where the
+/// run is among the runs.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct RunCursor {
+    start: usize,
+    len: usize,
+    gate: usize,
+    consecutive: usize,
+    run: usize,
 }
 
 /// The operands that the steps of a block record one after another, for
@@ -2380,7 +2516,8 @@ impl<'a> Evaluation<'a> {
     }
 
     #[inline]
-    fn import(&self, (owner, register): (usize, usize)) -> bool {
+    fn import(&self, (owner, register): (u32, u32)) -> bool {
+        let (owner, register) = (owner as usize, register as usize);
         let made = self.made[owner].get().expect("the job waited for it");
         made.register(register, self.plan.blocks[owner].slots.len())
     }

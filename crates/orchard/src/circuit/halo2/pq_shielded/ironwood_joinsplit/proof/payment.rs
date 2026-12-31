@@ -17,7 +17,7 @@ use super::{
     super::{
         Fp, Instance, JoinSplitWitness, SIGHASH_BYTES, bonsai_payment::BonsaiPayment, row_log,
     },
-    BALANCE_ROW, PRF_WORD_BUDGET, ROOT_LIMBS, SIGHASH_COLUMN, WIDE_FOLD_PROFILE, binary,
+    BALANCE_ROW, RAISED_FOLD_PROFILE, ROOT_LIMBS, SIGHASH_COLUMN, WIDE_FOLD_PROFILE, binary,
     distinct_nullifiers, instance_refs,
     layout::Layout,
     paths, preimages, primary_len, shape_columns, signature,
@@ -55,14 +55,6 @@ const fn pinned_digest(notes: usize) -> &'static [u8] {
 #[cfg(feature = "multicore")]
 const BLOCKS: &[u8] = include_bytes!("../../../../../circuit_data/binary_blocks_ironwood_payment");
 
-/// [`BLOCKS`] for a payment that groups note hashes. The compressions of
-/// those hashes have gates where the others have word additions, and the
-/// hashes after them take the additions in another order, so its kinds of
-/// block are not those of a payment that groups none.
-#[cfg(feature = "multicore")]
-const GROUPED_BLOCKS: &[u8] =
-    include_bytes!("../../../../../circuit_data/binary_blocks_ironwood_payment_grouped");
-
 /// Circuit domain size for a payment of `notes` inputs and outputs. All its BLAKE2b is in
 /// the binary circuit, so 2 notes fit in fewer rows than [`row_log`] leaves for a layout
 /// that checks BLAKE2b in its gates.
@@ -73,21 +65,10 @@ const fn payment_row_log(notes: usize) -> u32 {
     }
 }
 
-/// How many of the last PRFexpand calls of a payment of `notes` inputs and outputs the
-/// binary circuit builds first, so that they share projections
-/// ([`binary::compile`]).
-///
-/// Blocks share a projection in groups of at least eight. Each note has one `psi` call
-/// and one `rcm` call, and the calls of one kind have the same blocks. So 5 notes take
-/// the calls of the last 4 inputs and of their outputs, which are 8 of each kind. The
-/// calls before them check their additions as words, which a group cannot hold. With
-/// 2 notes there are 4 calls of each kind, too few for a group.
-const fn grouped_hashes(notes: usize) -> usize {
-    match notes {
-        5 => 16,
-        _ => 0,
-    }
-}
+/// How the binary circuit of a payment checks the additions of its delegated PRFexpand
+/// calls: with temporary carries, as its signature check does. The calls then take no
+/// word addition, and their compressions are blocks of the kind that the check copies.
+const ADDITIONS: binary::Additions = binary::Additions::TemporaryCarries;
 
 /// The public inputs of a payment: those of its JoinSplit, and the position of its first
 /// input below `SigHash`.
@@ -178,26 +159,25 @@ impl<const N: usize> BonsaiJoinSplitKey<N> {
 
     /// Compiles the statement without checking the pinned digest.
     fn compile() -> Result<Self, String> {
-        Self::compile_grouping(const { grouped_hashes(N) })
-    }
-
-    /// Compiles the statement with the last `grouped` hashes built first.
-    fn compile_grouping(grouped: usize) -> Result<Self, String> {
         // The signature check is the last part of the binary circuit and
         // most of it, and it reads nothing of the parts before it. Build it
         // on another worker from the start, for the binary circuit to
         // append when it gets there.
         #[cfg(feature = "multicore")]
         {
-            let list = if grouped == 0 { BLOCKS } else { GROUPED_BLOCKS };
             let blocks = PrebuiltBlocks::new();
-            Self::compile_ahead_grouping([&blocks, &blocks], list, grouped)
+            let key = Self::compile_ahead([&blocks, &blocks], BLOCKS);
+            // The key's circuit has its copies of the blocks. Freeing the
+            // blocks takes a part of a millisecond, on a worker that has
+            // nothing else to do, and the key is not kept for it.
+            maybe_rayon::spawn(move || drop(blocks));
+            key
         }
         #[cfg(not(feature = "multicore"))]
         Self::compile_with(
             || binary::paths::<N>(BinaryCircuitBuilder::new().with_constant_folding()),
             || None,
-            grouped,
+            ADDITIONS,
         )
     }
 
@@ -206,17 +186,7 @@ impl<const N: usize> BonsaiJoinSplitKey<N> {
     /// the signature check the second, which a build gives the same blocks.
     /// A test gives each a record of its own, to see what each builds.
     #[cfg(feature = "multicore")]
-    fn compile_ahead(blocks: [&PrebuiltBlocks; 2], list: &[u8]) -> Result<Self, String> {
-        Self::compile_ahead_grouping(blocks, list, const { grouped_hashes(N) })
-    }
-
-    /// [`Self::compile_ahead`], with the last `grouped` hashes built first.
-    #[cfg(feature = "multicore")]
-    fn compile_ahead_grouping(
-        [blocks, check]: [&PrebuiltBlocks; 2],
-        list: &[u8],
-        grouped: usize,
-    ) -> Result<Self, String> {
+    fn compile_ahead([blocks, check]: [&PrebuiltBlocks; 2], list: &[u8]) -> Result<Self, String> {
         // The kinds of block that the binary circuit copies are built on
         // threads of their own, from now. The circuit waits for one that
         // it comes to first.
@@ -227,11 +197,9 @@ impl<const N: usize> BonsaiJoinSplitKey<N> {
         // binary circuit starts when the whole list is read: a block that
         // it came to before would not be one that it waits for.
         let ahead = Ahead::default();
-        // A circuit that groups hashes spends fewer word additions on
-        // them, and has some left when it comes to the signature check.
         let signature = Early::new(|| {
             ahead.wait();
-            binary::signature(part_builder(check), grouped != 0, N as u16)
+            binary::signature(part_builder(check), N as u16)
         });
         // The membership paths are the first part of the binary circuit, and
         // their gates do not depend on where the field circuit puts its
@@ -255,18 +223,19 @@ impl<const N: usize> BonsaiJoinSplitKey<N> {
             }
             ahead.build_on(scope, |announced| binary::announce(blocks, list, announced));
             scope.spawn(|| signature.run());
-            let key = || Self::compile_with(|| paths.take(), || signature.take().ok(), grouped);
+            let key = || Self::compile_with(|| paths.take(), || signature.take().ok(), ADDITIONS);
             maybe_rayon::join(key, || paths.run()).0
         })
     }
 
     /// [`Self::compile`], asking `paths` for the membership paths when the
     /// binary circuit is built, and `signature` for the signature check
-    /// when the binary circuit has come to it.
+    /// when the binary circuit has come to it. Every key has the delegated
+    /// hashes of [`ADDITIONS`]. A test builds one with others.
     fn compile_with(
         paths: impl FnOnce() -> Result<binary::Paths, &'static str> + Send,
         signature: impl FnOnce() -> Option<binary::Signature> + Send,
-        grouped: usize,
+        additions: binary::Additions,
     ) -> Result<Self, String> {
         let circuit = BonsaiPayment::<N>::unknown();
         // Configured once, for finding the cells and for the key.
@@ -302,14 +271,17 @@ impl<const N: usize> BonsaiJoinSplitKey<N> {
                     layout.leaves,
                     layout.roots,
                     &layout.hashes,
-                    grouped,
-                    PRF_WORD_BUDGET,
+                    additions,
                     Some(signature_cells),
                 )?;
                 recipe = Some(made);
                 Ok(binary)
             },
-            WIDE_FOLD_PROFILE,
+            if N == 5 {
+                RAISED_FOLD_PROFILE
+            } else {
+                WIDE_FOLD_PROFILE
+            },
         )?;
         let recipe = recipe.expect("the key has the binary circuit of this recipe");
         Ok(Self { key, recipe })
@@ -365,7 +337,14 @@ impl<const N: usize> BonsaiJoinSplitKey<N> {
         let sk = sk.map_or(NO_SPENDING_KEY, |sk| *sk.to_bytes());
         let qk = bonsai_qk(&authorization.public_key);
         self.prove_circuit(
-            &BonsaiPayment::new(witness.viewing_key(), by_sk, sk, qk, witness.notes()),
+            &BonsaiPayment::new(
+                witness.viewing_key(),
+                by_sk,
+                sk,
+                qk,
+                witness.one_time_key(),
+                witness.notes(),
+            ),
             &preimages::capture_payment(witness, &sk, &qk)?,
             &signature::witness(authorization, by_sk, &sighash, first_input),
             &public_inputs(&witness.instance(sighash), first_input),
@@ -451,6 +430,7 @@ mod tests {
 
     use super::{
         super::super::{SIGHASH_WORD_BYTES, SIGHASH_WORDS, Scalar, keygen_test_guard},
+        super::PRF_WORD_BUDGET,
         *,
     };
     #[cfg(feature = "test-rigidity")]
@@ -462,7 +442,9 @@ mod tests {
         },
         hardware_wallet::QK_RIVK_DOMAIN,
         note::{Nullifier, PRF_EXPAND_PERSONALIZATION},
-        pq_shielded::ironwood_joinsplit::tests::wallet::{SIGHASH, Wallet, bonsai_authorization},
+        pq_shielded::ironwood_joinsplit::tests::wallet::{
+            REFUND, SIGHASH, Wallet, bonsai_authorization,
+        },
         spec::to_scalar,
         value::ValueSum,
     };
@@ -513,8 +495,7 @@ mod tests {
                 leaves,
                 roots,
                 hashes,
-                grouped_hashes(N),
-                PRF_WORD_BUDGET,
+                ADDITIONS,
                 Some(signature_cells),
             )
             .unwrap();
@@ -524,13 +505,12 @@ mod tests {
             assert_eq!(bound, expected);
         }
         check::<2>();
-        // With 5 notes the circuit builds 16 of the hashes first, in groups.
         check::<5>();
     }
 
-    /// The binary circuit of a payment of `N` notes that builds its last `grouped`
-    /// hashes first.
-    fn binary_circuit<const N: usize>(grouped: usize) -> hinoki::BinaryCircuit {
+    /// The binary circuit of a payment of `N` notes that checks the additions of its
+    /// delegated hashes as `additions` says.
+    fn binary_circuit<const N: usize>(additions: binary::Additions) -> hinoki::BinaryCircuit {
         let circuit = BonsaiPayment::<N>::unknown();
         let config = BonsaiPayment::<N>::configure(&mut ConstraintSystem::default());
         let lengths = preimages::payment_lengths(N);
@@ -543,35 +523,35 @@ mod tests {
             layout.leaves,
             layout.roots,
             &layout.hashes,
-            grouped,
-            PRF_WORD_BUDGET,
+            additions,
             Some(signature_cells),
         )
         .unwrap()
         .0
     }
 
-    /// A later change to the blocks of a hash, to the word additions or to the order of
-    /// the calls can leave fewer than eight equal blocks. The key would still build,
-    /// without the groups.
+    /// The delegated hashes are most of what a payment commits beside its signature
+    /// check. With temporary carries they take fewer bits than with word additions
+    /// or with a gate for each carry, and the same inputs: the bits of the preimages.
     #[test]
-    fn a_payment_of_five_notes_groups_its_note_hashes() {
+    fn the_hashes_of_a_payment_take_fewer_bits_with_temporary_carries() {
         let _guard = keygen_test_guard();
-        let plain = binary_circuit::<5>(0).aligned_projection().unwrap();
-        let grouped = binary_circuit::<5>(grouped_hashes(5))
-            .aligned_projection()
-            .unwrap();
-        // `psi` is one compression and `rcm` is two. Eight calls of each make a group
-        // of each compression.
-        assert_eq!(grouped.groups, plain.groups + 3);
-        assert_eq!(grouped.grouped_blocks, plain.grouped_blocks + 3 * 8);
-        // The groups hold the inputs of the calls, which no other group does.
-        assert!(grouped.grouped_slots > plain.grouped_slots);
-        assert_eq!(grouped_hashes(2), 0);
+        fn check<const N: usize>() {
+            let temporary = binary_circuit::<N>(ADDITIONS);
+            // No product of a temporary carry reads another, or the hashes would
+            // keep the circuit from an aligned projection.
+            assert!(temporary.aligned_projection().is_some());
+            for words in [PRF_WORD_BUDGET, 0] {
+                let other = binary_circuit::<N>(binary::Additions::Words(words));
+                assert_eq!(temporary.input_count(), other.input_count());
+                assert!(temporary.bit_count() < other.bit_count(), "{words} words");
+            }
+        }
+        check::<2>();
+        check::<5>();
     }
 
-    /// The circuit builds the hashes of 5 notes in another order than the protocol makes
-    /// them in. Each must still be the hash of its own preimage, bound to its own cells.
+    /// Each delegated hash is the hash of its own preimage, bound to its own cells.
     ///
     /// This tests the prover only. Given a wrong preimage it stops at the binary claim, so
     /// no bad proof reaches the verifier here.
@@ -582,7 +562,8 @@ mod tests {
         let witness: JoinSplitWitness<N> = wallet.witness();
         let qk = bonsai_qk(&authorization.public_key);
         let sk = NO_SPENDING_KEY;
-        let circuit = BonsaiPayment::new(witness.viewing_key(), false, sk, qk, witness.notes());
+        let circuit =
+            BonsaiPayment::new(witness.viewing_key(), false, sk, qk, None, witness.notes());
         let preimages = preimages::capture_payment(&witness, &sk, &qk).unwrap();
         let signature = signature::witness(&authorization, false, &SIGHASH, 0);
         let columns = public_inputs(&witness.instance(SIGHASH), 0);
@@ -601,15 +582,16 @@ mod tests {
             assert_eq!(refusal(&changed), BINARY_CLAIM_FAILS, "call {call}");
         }
         // Calls of one kind have the same length and the same gates, so only the cells
-        // that each is bound to tell them apart. The first of a kind in the group is
-        // `first` and `first + 1`. Exchange preimages inside the group, and between the
-        // group and the calls before it.
-        let first = calls - grouped_hashes(N);
+        // that each is bound to tell them apart: two of the calls on `sk`, the two
+        // that give a `rivk`, and the `psi` and `rcm` calls of two notes, which follow
+        // the six calls for the keys in turn.
+        let notes = preimages::payment_lengths(0).len();
         for (one, other) in [
-            (first, first + 2),
-            (first + 1, calls - 1),
-            (first - 2, first),
-            (first - 1, first + 1),
+            (0, 1),
+            (notes - 3, notes - 2),
+            (notes, notes + 2),
+            (notes + 1, calls - 1),
+            (notes + 3, calls - 3),
         ] {
             assert_eq!(preimages[one].len(), preimages[other].len());
             assert_ne!(preimages[one], preimages[other]);
@@ -623,26 +605,51 @@ mod tests {
         }
     }
 
-    /// The order of the hashes is part of the key. A key that builds them in the order
-    /// of the protocol checks the same statement and takes none of the proofs.
+    /// How the additions of the hashes are checked is part of the key. A key that checks
+    /// them as words checks the same statement and takes none of the proofs.
     #[test]
-    fn keys_that_order_the_hashes_differently_refuse_the_proofs_of_each_other() {
-        const N: usize = 5;
+    fn keys_that_check_the_additions_differently_refuse_the_proofs_of_each_other() {
+        const N: usize = 2;
         let (mut wallet, authorization) = Wallet::with_bonsai_key();
         let witness: JoinSplitWitness<N> = wallet.witness();
         let instance = witness.instance(SIGHASH);
-        let grouped = five_note_key();
-        let plain = {
+        let temporary = two_note_key();
+        let words = {
             let _guard = keygen_test_guard();
-            BonsaiJoinSplitKey::<N>::compile_grouping(0).unwrap()
+            BonsaiJoinSplitKey::<N>::compile_with(
+                || binary::paths::<N>(BinaryCircuitBuilder::new().with_constant_folding()),
+                || None,
+                binary::Additions::Words(PRF_WORD_BUDGET),
+            )
+            .unwrap()
         };
-        assert_ne!(grouped.key.key_digest(), plain.key.key_digest());
-        let by_grouped = grouped.prove(&authorization, &witness, SIGHASH, 0).unwrap();
-        let by_plain = plain.prove(&authorization, &witness, SIGHASH, 0).unwrap();
-        assert!(grouped.verify(&instance, 0, &by_grouped));
-        assert!(plain.verify(&instance, 0, &by_plain));
-        assert!(!grouped.verify(&instance, 0, &by_plain));
-        assert!(!plain.verify(&instance, 0, &by_grouped));
+        assert_ne!(temporary.key.key_digest(), words.key.key_digest());
+        let prove =
+            |key: &BonsaiJoinSplitKey<N>| key.prove(&authorization, &witness, SIGHASH, 0).unwrap();
+        let (by_temporary, by_words) = (prove(temporary), prove(&words));
+        assert!(temporary.verify(&instance, 0, &by_temporary));
+        assert!(words.verify(&instance, 0, &by_words));
+        assert!(!temporary.verify(&instance, 0, &by_words));
+        assert!(!words.verify(&instance, 0, &by_temporary));
+    }
+
+    /// A key that one builder makes, with no part built apart and no block built
+    /// ahead, is the pinned key. So the signature check that is built on its own is
+    /// the one that the circuit would build after its hashes.
+    #[test]
+    fn a_key_built_in_one_builder_is_the_pinned_key() {
+        let _guard = keygen_test_guard();
+        fn check<const N: usize>() {
+            let key = BonsaiJoinSplitKey::<N>::compile_with(
+                || binary::paths::<N>(BinaryCircuitBuilder::new().with_constant_folding()),
+                || None,
+                ADDITIONS,
+            )
+            .unwrap();
+            assert_eq!(key.key.key_digest(), pinned_digest(N));
+        }
+        check::<2>();
+        check::<5>();
     }
 
     /// Each key matches its pinned digest and keeps its opening domain. A payment of
@@ -652,7 +659,12 @@ mod tests {
     #[test]
     fn keys_match_the_pinned_digests() {
         let _guard = keygen_test_guard();
-        fn check<const N: usize>(name: &str, packed_words: usize, queries: [usize; 2]) {
+        fn check<const N: usize>(
+            name: &str,
+            packed_words: usize,
+            queries: [usize; 2],
+            fold_work: [usize; 2],
+        ) {
             let key = BonsaiJoinSplitKey::<N>::compile().unwrap().key;
             // The occupied words can cross a query threshold without changing the
             // padded domain. Check this even when regenerating the key digests.
@@ -660,6 +672,12 @@ mod tests {
                 key.beep_query_counts(),
                 queries,
                 "{N}×{N} payment BEEP queries"
+            );
+            // The work of a fold follows from the key's size and its raise.
+            assert_eq!(
+                key.beep_fold_work(),
+                fold_work,
+                "{N}×{N} payment BEEP fold work"
             );
             let digest = key.key_digest();
             if std::env::var_os("ORCHARD_CIRCUIT_TEST_GENERATE_NEW_PROOF").is_some() {
@@ -670,8 +688,8 @@ mod tests {
             assert_eq!(digest, pinned_digest(N));
             assert_eq!(key.packed_words(), packed_words);
         }
-        check::<2>("ironwood_payment", 1 << 16, [37, 28]);
-        check::<5>("ironwood_payment_5", 1 << 17, [36, 27]);
+        check::<2>("ironwood_payment", 1 << 16, [37, 28], [14, 13]);
+        check::<5>("ironwood_payment_5", 1 << 17, [35, 27], [14, 12]);
     }
 
     /// The signature check is built on a thread of its own, and the worker
@@ -733,18 +751,16 @@ mod tests {
         }
     }
 
-    /// The lists of blocks to build ahead are the lists of the blocks that a
-    /// payment's binary circuit builds: [`BLOCKS`] for a payment that groups
-    /// no note hash, and [`GROUPED_BLOCKS`] for one that does. A list that
-    /// is not costs time and changes no key. So does one with its blocks in
-    /// another order, which is why the order is checked too. To write the
-    /// lists anew, run this with `ORCHARD_CIRCUIT_TEST_GENERATE_NEW_PROOF`
-    /// set.
+    /// The list of blocks to build ahead is the list of the blocks that a
+    /// payment's binary circuit builds, of either size. A list that is not
+    /// costs time and changes no key. So does one with its blocks in another
+    /// order, which is why the order is checked too. To write the list anew,
+    /// run this with `ORCHARD_CIRCUIT_TEST_GENERATE_NEW_PROOF` set.
     #[cfg(feature = "multicore")]
     #[test]
     fn the_blocks_built_ahead_are_the_blocks_of_the_circuit() {
         let _guard = keygen_test_guard();
-        fn check<const N: usize>(name: &str, pinned: &[u8]) {
+        fn check<const N: usize>(write: bool) {
             // A record for each of the two builders, since which of them is
             // first to build a block differs from one run to the next.
             let records = [PrebuiltBlocks::recording(), PrebuiltBlocks::recording()];
@@ -754,14 +770,17 @@ mod tests {
             drop(key);
             let list = binary::block_list([rest, check]);
             if std::env::var_os("ORCHARD_CIRCUIT_TEST_GENERATE_NEW_PROOF").is_some() {
-                let path = std::format!(
-                    "{}/src/circuit_data/binary_blocks_ironwood_payment{name}",
-                    env!("CARGO_MANIFEST_DIR")
-                );
-                fs::write(path, &list).expect("write the list of blocks");
+                // The other size is checked against the new list in the next run.
+                if write {
+                    let path = std::format!(
+                        "{}/src/circuit_data/binary_blocks_ironwood_payment",
+                        env!("CARGO_MANIFEST_DIR")
+                    );
+                    fs::write(path, &list).expect("write the list of blocks");
+                }
             } else {
                 assert!(
-                    list == pinned,
+                    list == BLOCKS,
                     "the binary circuit builds other blocks than the list names, or in another \
                      order: write it anew"
                 );
@@ -773,9 +792,9 @@ mod tests {
             assert_eq!(ahead.unused(), 0);
             assert!(ahead.built().is_empty());
         }
-        const { assert!(grouped_hashes(2) == 0 && grouped_hashes(5) != 0) };
-        check::<2>("", BLOCKS);
-        check::<5>("_grouped", GROUPED_BLOCKS);
+        // The list is that of 2 notes. One of 5 notes builds the same blocks.
+        check::<2>(true);
+        check::<5>(false);
     }
 
     pub(super) fn two_note_key() -> &'static BonsaiJoinSplitKey<2> {
@@ -847,6 +866,26 @@ mod tests {
         let mut bytes = proof.as_ref().to_vec();
         bytes.pop();
         assert!(!verifier.verify(&instance, 0, &Proof::new(bytes)));
+    }
+
+    /// A payment spends notes of the external key and of a one-time key together, whichever
+    /// of the spending key and the Bonsai key authorizes it.
+    #[test]
+    fn a_payment_spends_the_notes_of_a_one_time_key() {
+        fn check<const N: usize>(key: &BonsaiJoinSplitKey<N>) {
+            let (wallet, authorization) = Wallet::with_bonsai_key();
+            let mut wallet = wallet.with_one_time_key(REFUND);
+            let witness = wallet.witness();
+            prove_payment(key, &authorization, &witness);
+
+            let mut wallet = Wallet::new().with_one_time_key(REFUND);
+            let witness: JoinSplitWitness<N> = wallet.witness();
+            let instance = witness.instance(SIGHASH);
+            let proof = (key.prove_with_spending_key(&wallet.sk, &witness, SIGHASH, 0)).unwrap();
+            assert!(key.verify(&instance, 0, &proof));
+        }
+        check(two_note_key());
+        check(five_note_key());
     }
 
     #[test]
@@ -939,7 +978,14 @@ mod tests {
             let sk = sk.unwrap_or(NO_SPENDING_KEY);
             let qk = bonsai_qk(&authorization.public_key);
             Self {
-                circuit: BonsaiPayment::new(witness.viewing_key(), by_sk, sk, qk, witness.notes()),
+                circuit: BonsaiPayment::new(
+                    witness.viewing_key(),
+                    by_sk,
+                    sk,
+                    qk,
+                    witness.one_time_key(),
+                    witness.notes(),
+                ),
                 preimages: preimages::capture_payment(&witness, &sk, &qk).unwrap(),
                 columns: public_inputs(&witness.instance(SIGHASH), 0),
                 witness,
@@ -1070,7 +1116,8 @@ mod tests {
         let no_signature = signature::witness(&NO_SIGNATURE, true, &SIGHASH, 0);
         let wallet = Wallet::new();
         let pays = |fvk: FullViewingKey| {
-            let mut wallet = Wallet::with_viewing_key(wallet.sk, fvk, StdRng::seed_from_u64(2));
+            let mut wallet =
+                Wallet::with_viewing_key(wallet.sk, fvk, None, StdRng::seed_from_u64(2));
             let honest = Honest::by_sk(wallet.witness(), &wallet.sk);
             let proved = honest.proves(key, &no_signature) == Ok(true);
             assert_eq!(honest.mock().verify().is_ok(), proved);
@@ -1258,7 +1305,8 @@ mod tests {
             let rivk: Scalar = to_scalar(*digest.as_array());
             keys[64..].copy_from_slice(&rivk.to_repr());
             let fvk = FullViewingKey::from_bytes(keys).unwrap();
-            let mut wallet = Wallet::with_viewing_key(wallet.sk, fvk, StdRng::seed_from_u64(2));
+            let mut wallet =
+                Wallet::with_viewing_key(wallet.sk, fvk, None, StdRng::seed_from_u64(2));
             let dummy = JoinSplitWitness::<2>::dummy_input(&wallet.fvk, &mut wallet.rng);
             let witness = wallet.spend([wallet.input(0), dummy], 1).unwrap();
             let mut honest = Honest::spending(witness, authorization.clone());

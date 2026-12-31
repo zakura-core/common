@@ -80,6 +80,7 @@ fn separated_binary_claim_binds_halo2_cells() {
             recursive_k: 3,
             query_grinding: 0,
             final_log: 0,
+            fold_raise: 0,
         },
     )
     .unwrap();
@@ -246,6 +247,7 @@ fn word_profile(ladder: &str, row_log: Option<usize>) -> OpeningProfile<'_> {
         recursive_k: 3,
         query_grinding: 0,
         final_log: 0,
+        fold_raise: 0,
     }
 }
 
@@ -362,7 +364,7 @@ fn separated_words_verify_the_pinned_proof() {
     let key = separated_word_key();
     assert_eq!(
         blake2s_simd::Hash::from(key.key_digest()).to_hex().as_str(),
-        "6456db2f1871fe11e9322f36de6ee59a586f0963e5f2d36c90fa4c993f5c9c39"
+        "cb9af8a27af5cab92d1699194f50cbfb5b7c9e61c0248df957019065cc1cbc7b"
     );
 
     let (cells, [public], inputs) = valid_words();
@@ -632,6 +634,51 @@ fn device_key_proves_as_the_stock_key() {
         |cells, public, inputs| keys.prove(cells, &[public], inputs),
         |public, bytes| keys.verify(&[public], bytes),
     );
+}
+
+#[cfg(all(feature = "device-key", feature = "device-prover"))]
+#[test]
+fn device_proofs_accept_reloaded_advice_and_report_missing_witness_cells() {
+    let circuit = Cells([true, false, true]);
+    let instance: &[&[Fp]] = &[&[Fp::ONE]];
+    let key = |binary| {
+        HinokiKey::from_circuit_with_separated_binary(
+            4,
+            &circuit,
+            b"device advice selection",
+            InstanceShape::unbounded([1]),
+            binary,
+            OpeningProfile {
+                ladder: "beep-mask-pallas-compact:6-8",
+                row_log: Some(16),
+                recursive_k: 3,
+                query_grinding: 0,
+                final_log: 0,
+                fold_raise: 0,
+            },
+        )
+        .unwrap()
+    };
+    let stock = key(BinaryCircuit::default());
+    let device = key(BinaryCircuit::default()).into_device();
+    let reloaded = DeviceKey::from_bytes(&device.to_bytes(), device.domain()).unwrap();
+    assert_eq!(device.key_digest(), reloaded.key_digest());
+    let proof = with_fixed_randomness(FIXED_RANDOMNESS_KEY, || {
+        let advice = reloaded.synthesize(&circuit, instance).unwrap();
+        device.prove_with_device(advice, instance, &[], TEST_DEVICE)
+    })
+    .unwrap();
+    assert!(stock.verify(instance, &proof));
+
+    let mut builder = BinaryCircuitBuilder::new();
+    let bit = builder.input().unwrap();
+    builder.bind((0, 0), &[bit]).unwrap();
+    let bound = key(builder.build().unwrap()).into_device();
+    let advice = reloaded.synthesize(&circuit, instance).unwrap();
+    let error = bound
+        .prove_with_device(advice, instance, &[true], TEST_DEVICE)
+        .unwrap_err();
+    assert_eq!(error, "missing advice cell required by the witness");
 }
 
 // A device's generator is a device proof's only randomness: without entropy
@@ -1672,7 +1719,7 @@ fn layered_products_verify_the_pinned_proof() {
     let key = layered_key(circuit, true);
     assert_eq!(
         blake2s_simd::Hash::from(key.key_digest()).to_hex().as_str(),
-        "0eabeac788e4565d1ca4992d65567f94cdacf0a1ec2b2fd2a6244c93c389ac0e"
+        "ee630ba5117928906d3be4cdec25e091646074539c01175e0682cfb1334b41df"
     );
     let public = [Fp::ZERO];
     let bytes = super::known_answers::check_stored_proof(&key, "layered.proof", &[&public], || {
@@ -1697,9 +1744,11 @@ fn fixed_randomness_proof_matches_reference_build() {
         .expect("fixed-randomness proof");
     assert!(keys.verify(&[&public], &bytes));
     // Every build produces these bytes with FIXED_RANDOMNESS_KEY.
-    assert_eq!(bytes.len(), 56_362);
     assert_eq!(
-        blake3::hash(&bytes).to_hex().as_str(),
-        "0bdc91988e3da8b2909d24607b873bcfb9773926588ae4b29b8f80fb1d78e447"
+        (bytes.len(), blake3::hash(&bytes).to_hex().as_str()),
+        (
+            54_698,
+            "e9276c98368fbbab644292e0a481efeabbb246a92384697ea9bcfd43b692c544",
+        )
     );
 }
