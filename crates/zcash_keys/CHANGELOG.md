@@ -10,6 +10,54 @@ internal implementation details are not tracked here.
 
 ## [Unreleased]
 
+## [8.0.0-alpha.11] - 2026-12-31
+
+### Added
+
+- Added experimental hybrid note delivery, recovery and discovery tags behind the optional
+  `hybrid-delivery` feature. It enables `hybrid-kem` and uses the receivers and viewing keys
+  from [#1451](https://github.com/zakura-core/common/pull/1451).
+  Discovery uses BLAKE2b-256 for the key digest and tags.
+  Encryption rejects non-V3 notes and mismatched recipients with distinct errors. Kemeleon
+  encoding remains variable-time and for testing only
+  ([#1432](https://github.com/zakura-core/common/pull/1432)).
+- Added `PQHybridIronwood` receiver validation, Unified Address support and account key
+  derivation behind the `hybrid-kem` feature ([#1451](https://github.com/zakura-core/common/pull/1451)).
+
+- Added standalone Revision 2 PQHybridIronwood incoming viewing keys. External addresses now
+  use a separate derivation root and must be reissued. Both scopes now use and recover all
+  88 bits of the ZIP 32 index. This changes the ML-KEM key of change addresses too.
+  Generic address requests now recognize standalone hybrid incoming keys. The change tag key
+  and UFVK encoding are unchanged
+  ([#1451](https://github.com/zakura-core/common/pull/1451)).
+- Hybrid wallets can try a compact Ironwood note prefix with the full opaque
+  payload before downloading the transaction for authentication
+  ([#1457](https://github.com/zakura-core/common/pull/1457)).
+- `hybrid::delivery::CompactCandidate::trial_decrypt_with_key` returns the key
+  of a compact hybrid note along with the note
+  ([#1478](https://github.com/zakura-core/common/pull/1478)).
+
+### Changed
+
+- Sped up standard Kemeleon encoding and decoding for experimental hybrid
+  note delivery without changing its wire format. The `hybrid-delivery`
+  feature also exposes compact encoding and decoding for experiments
+  ([#1452](https://github.com/zakura-core/common/pull/1452)).
+- Experimental hybrid delivery uses compact Kemeleon and retains the 32-byte
+  discovery tag. Senders can now receive an encoding error after repeated
+  rejection ([#1456](https://github.com/zakura-core/common/pull/1456)).
+- Sped up compact Kemeleon encoding for experimental hybrid note delivery
+  without changing the wire format or when senders retry
+  ([#1458](https://github.com/zakura-core/common/pull/1458)).
+- Hybrid compact trials now return the reconstructed Ironwood note. Memo
+  authentication still requires the full ciphertext
+  ([#1462](https://github.com/zakura-core/common/pull/1462)).
+- Sped up compact Kemeleon decoding for experimental hybrid note delivery
+  without changing the wire format or decoded ciphertexts
+  ([#1464](https://github.com/zakura-core/common/pull/1464)).
+- Hybrid delivery now uses random padding unless the recipient opts into PIR discovery
+  with `with_pir_discovery(true)` ([#1479](https://github.com/zakura-core/common/pull/1479)).
+
 ## [8.0.0-alpha.9] - 2026-12-27
 
 ### Removed

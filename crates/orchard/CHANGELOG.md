@@ -10,6 +10,130 @@ internal implementation details are not tracked here.
 
 ## [Unreleased]
 
+## [8.0.0-alpha.11] - 2026-12-31
+
+### Added
+
+- Use `Rho::from_nf_old` to derive an output’s note randomness directly from its matching input nullifier
+  ([#1277](https://github.com/zakura-core/common/pull/1277)).
+- Withdraw Sapling notes with an extended spending key that was exported without
+  its wallet's seed, up to the pre-quantum spend limit, through
+  `SaplingRecoveryWitness::new_exported` and `single_exported`
+  ([#1296](https://github.com/zakura-core/common/pull/1296)).
+- Added `hardware_wallet::payment_message` and `hardware_wallet::PAYMENT_MESSAGE_BYTES`, the message that a Bonsai key signs for a payment: the transaction's `SigHash` and a range of its Ironwood input positions
+  ([#1299](https://github.com/zakura-core/common/pull/1299)).
+- Added `BonsaiJoinSplitKey::prove_with_spending_key`, which pays from Ironwood notes with their spending key instead of a Bonsai signature. The proof doesn't show which of the two authorized the payment
+  ([#1329](https://github.com/zakura-core/common/pull/1329)).
+- `Proof::heap_bytes` and `OpaquePayload::heap_bytes` report the capacity of
+  their owned buffers ([#1344](https://github.com/zakura-core/common/pull/1344)).
+- Added `hardware_wallet::{OneTimeKeyId, OneTimePurpose}`, which name a one-time
+  key of an account, and `hardware_wallet::one_time_viewing_key`, which derives
+  it ([#1434](https://github.com/zakura-core/common/pull/1434)).
+
+### Changed
+
+- Payment, recovery and key switch proofs use Hinoki's new format, without salts
+  in the first Merkle tree. Proofs from earlier versions no longer verify
+  ([#1072](https://github.com/zakura-core/common/pull/1072)).
+- `KeySwitchOrchardKey::new` and `SaplingRecoveryKey::compile` check the
+  compiled key against a pinned digest and return an error when it differs, as
+  the other recovery keys do. A change to either circuit must regenerate its
+  digest ([#1279](https://github.com/zakura-core/common/pull/1279)).
+- Select `pq-shielded-proofs` for the PQ shielded proof implementation. The existing `recovery-proofs` feature continues to work
+  ([#1292](https://github.com/zakura-core/common/pull/1292)).
+- `SaplingRecoveryKey::prove` and `verify` take a `PreQuantumSpendLimit`, and a
+  proof verifies only under the limit it was made with. The Sapling withdrawal
+  circuit and its key digest changed, so earlier proofs no longer verify
+  ([#1296](https://github.com/zakura-core/common/pull/1296)).
+- A Bonsai payment signature now authorizes only the inputs in its signed range, instead of every input of its key in the transaction. `BonsaiAuthorization` has a new `inputs` field, and `prove` and `verify` of `BonsaiJoinSplitKey`, and `BonsaiJoinSplitVerifier::verify`, take the position of the JoinSplit's first input. Payment proofs and signatures from earlier releases no longer verify
+  ([#1299](https://github.com/zakura-core/common/pull/1299)).
+- The payment statement of `BonsaiJoinSplitKey` and `BonsaiJoinSplitVerifier` now also accepts a spending key. Payment proofs from earlier releases no longer verify
+  ([#1329](https://github.com/zakura-core/common/pull/1329)).
+- The payment circuit names one more word in each BLAKE2b mix of its signature
+  check. Both payment key digests change, and a payment proof made with an
+  earlier key no longer verifies. Building a payment key is about 9% faster on
+  one core
+  ([#1339](https://github.com/zakura-core/common/pull/1339)).
+- Changed the Ironwood JoinSplit, payment and key switch circuits to refuse a
+  note commitment or viewing key whose hash point equals its blinding point or
+  the negative of it, or whose blinding point is the identity, as the pqzcash
+  book's IronwoodJoinSplit statement does. Those circuits and their key digests
+  changed, so earlier proofs no longer verify. The key switch authorization and
+  Sapling withdrawal circuits are unchanged
+  ([#1347](https://github.com/zakura-core/common/pull/1347)).
+- The payment circuit checks its delegated PRFexpand hashes with temporary
+  carries and no longer groups any of them. Both payment key digests change,
+  and a payment proof made with an earlier key no longer verifies. A payment
+  of 5 notes takes one first-level query fewer, and verifying a payment is
+  about 11% faster for 2 notes and 5% faster for 5
+  ([#1361](https://github.com/zakura-core/common/pull/1361)).
+- Building a payment key takes less time on one core: the levels of the
+  membership paths are built once and copied for each further note. Keys,
+  key digests and proofs are unchanged
+  ([#1373](https://github.com/zakura-core/common/pull/1373)).
+- Payment, recovery and key-switch proofs use the new Hinoki opening
+  transcript. Wallets and hardware provers need to upgrade with verifiers
+  ([#1382](https://github.com/zakura-core/common/pull/1382)).
+- Building a payment key takes less time: the signature check makes the wires
+  of the signature where it reads them, and keeps the chains of a layer in one
+  place. Keys, key digests and proofs are unchanged
+  ([#1389](https://github.com/zakura-core/common/pull/1389)).
+- Building a payment key or a key switch validity key takes less time with
+  several workers: the generators that the circuit multiplies are got ready
+  beside its synthesis, and the circuit is configured once. Keys, key digests
+  and proofs are unchanged
+  ([#1406](https://github.com/zakura-core/common/pull/1406)).
+- Ironwood JoinSplit outputs now require exactly 1,952 bytes of opaque payload,
+  including padding outputs ([#1421](https://github.com/zakura-core/common/pull/1421)).
+- Updated witness masking for payment, recovery, and key-switch proofs.
+  Upgrade wallet and device provers together with verifiers
+  ([#1431](https://github.com/zakura-core/common/pull/1431)).
+- `JoinSplitWitness::new` takes an optional `OneTimeKeyId`. With one, it spends
+  Ironwood notes under that one-time key along with those at the account's
+  external addresses, in a payment or a key switch. Pass `None` to spend as
+  before ([#1434](https://github.com/zakura-core/common/pull/1434)).
+- The payment and key switch validity circuits accept notes under one one-time
+  key in the place of the internal key. Their key digests change, and a proof
+  made with an earlier key no longer verifies
+  ([#1434](https://github.com/zakura-core/common/pull/1434)).
+- NU9 Ironwood JoinSplit outputs now carry exactly 1,690 opaque bytes.
+  Rebuild and sign transactions made with the former 1,952-byte format
+  ([#1456](https://github.com/zakura-core/common/pull/1456)).
+- Changed the key of a payment of 5 notes: its first-level BEEP folds do 15
+  bits of proof of work where they did 19, which makes proving faster. A
+  proof made with the earlier key no longer verifies. The payment of 2 notes
+  and the key switch keys are unchanged
+  ([#1465](https://github.com/zakura-core/common/pull/1465)).
+- Updated pinned Hinoki key digests, proof fixtures, and payment BEEP fold-work
+  assertions for the tighter DKT26 schedule
+  ([#1476](https://github.com/zakura-core/common/pull/1476)).
+- Refresh the experimental Hinoki verifier key pins for the Pallas transcript
+  upgrade and the proof fixtures for BEEP vector framing
+  ([#1480](https://github.com/zakura-core/common/pull/1480)).
+- Payment, recovery and key-switch proofs use the renamed Hinoki transcript
+  labels. Wallets and hardware provers need to upgrade with verifiers
+  ([#1482](https://github.com/zakura-core/common/pull/1482)).
+- Updated payment, recovery, and key-switch proofs to Hinoki's v2 opening
+  transcripts. Wallets and hardware provers need to upgrade with verifiers
+  ([#1485](https://github.com/zakura-core/common/pull/1485)).
+
+### Removed
+
+- Removed the `mlkem1024` feature. `JoinSplitOutput::encrypt` is always
+  available and no longer depends on ML-KEM
+  ([#1424](https://github.com/zakura-core/common/pull/1424)).
+
+### Fixed
+
+- The debug output of `OrchardRecoveryPath` and `ClosedPoolPath` no longer
+  shows the position, leaf and siblings of the note, which say which note of
+  the pool a wallet holds
+  ([#1281](https://github.com/zakura-core/common/pull/1281)).
+- Fixed `JoinSplitOutput::encrypt` to fill the opaque payload with uniformly
+  random bytes. It used a raw ML-KEM-1024 ciphertext, which can be told apart
+  from random bytes and from a Kemeleon encoding
+  ([#1424](https://github.com/zakura-core/common/pull/1424)).
+
 ## [8.0.0-alpha.10] - 2026-12-28
 
 ### Changed
