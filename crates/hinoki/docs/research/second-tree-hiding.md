@@ -52,6 +52,13 @@ still requires the full transcript argument.
   final-fold kernel. `physicalPairedCertificate` proves that one rank
   inequality on the resulting matrices suffices for every unopened row
   at that tape. The theorem takes the remaining clear-view map as input.
+- [`SecondTreeClearTape.lean`] defines the remaining dense BEEP field
+  projection on a fixed tape. It models the initial and switch batches,
+  the round-by-round DEEP weight updates and both halves of each DEEP
+  query, the sumcheck coefficients, and the opened first-tree rows.
+  `foldedReadSwitch` and `foldedReadFinal` connect the projection to the
+  same folded coefficients used by the rank certificate.
+  `clearPadRank` specializes the rank implication to this projection.
 - `equalClearFibre` checks exact clear-view simulation when the witness
   difference lies in the image of the pad map. `certifiedClosedFibre` checks
   the two-field-word conditional bound if the paired certificate holds for
@@ -71,11 +78,11 @@ same budget applies at each closed row where the paired evaluation and
 base-rank premises hold. This is the paired-rank criterion from the local
 fixed-layout notes, connected here to the finite-fibre bound.
 
-For the [pinned BEEP loop], the remaining map `U` needs the first-tree
-binding pins and full opened rows, the constant and quadratic sumcheck
-coefficients and both DEEP evaluations at each fold of both levels, and
-the switch pins evaluated from the first-folded message. The dense
-weight vector at a fold already includes the earlier batching updates.
+The model of the [pinned BEEP loop] puts the first-tree binding pins
+and full opened rows, both sumcheck coefficients and DEEP evaluations,
+and the switch pins in `U`. The dense weight vector at a fold includes
+the earlier batching updates. The index set identifies field sites,
+so a replay proof must connect those sites to the Rust wire order.
 Any witness-dependent clear fields from the surrounding prover need to
 be included at the boundary where these BEEP fields are composed with
 the rest of the proof. Hashes, work searches, and the derivation of the
@@ -93,10 +100,10 @@ paired inequality is an additional obligation for this argument.
    second-code evaluation algebra, interleaving, coset order and fixed
    final coefficients. Transfer that result to the Rust paths, including
    the field representation, batched and fused kernels, row reconstruction
-   and serialization. Identify the complete clear-view map in the actual
-   order of binding, folding, DEEP and query messages. The
-   [trace refinement PR] relates accepted captures to its specification
-   and can help align those stages.
+   and serialization. Match the dense clear-view projection to the field
+   sites and tape extracted from Rust, including the deferred verifier
+   path. The [trace refinement PR] relates accepted captures to its
+   specification and can help align those stages.
 2. **Certificate coverage.** Prove that the clear-view image and paired
    rank conditions hold for each released tape. A checked-prover design
    also needs a verified correspondence between its public check and these
@@ -126,10 +133,12 @@ export LEAN_PATH="$proof_build:$(printf '%s:' "$deps"/*/.lake/build/lib/lean)"
 lean +leanprover/lean4:v4.30.0 -DwarningAsError=true --root="$proof_dir" \
   -o "$proof_build/SecondTreeHiding.olean" "$proof_dir/SecondTreeHiding.lean" &&
   lean +leanprover/lean4:v4.30.0 -DwarningAsError=true --root="$proof_dir" \
-    "$proof_dir/SecondTreeCertificate.lean"
+    -o "$proof_build/SecondTreeCertificate.olean" "$proof_dir/SecondTreeCertificate.lean" &&
+  lean +leanprover/lean4:v4.30.0 -DwarningAsError=true --root="$proof_dir" \
+    "$proof_dir/SecondTreeClearTape.lean"
 ```
 
-Both files print the axioms of their proof endpoints. The existing Rust
+The Lean files print the axioms of their proof endpoints. The existing Rust
 commitment tests exercise direct vs. butterfly evaluation, row order and
 Merkle openings:
 
@@ -145,3 +154,4 @@ cargo test --locked -p zakura-hinoki --lib pcs::commitment::tests
 [trace refinement PR]: https://github.com/zcash/pqzcash/pull/140
 [`SecondTreeCertificate.lean`]: lean/SecondTreeCertificate.lean
 [pinned BEEP loop]: https://github.com/zakura-core/common/blob/c30370ef207b6ea90dc28b92373c050d792b5705/crates/hinoki/src/pcs/beep/mod.rs#L1027-L1388
+[`SecondTreeClearTape.lean`]: lean/SecondTreeClearTape.lean
