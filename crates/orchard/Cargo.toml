@@ -112,6 +112,8 @@ hardware-wallet = []
 # backend. The Bonsai Lite tests use temporary products. The recovery circuits
 # themselves use the ordinary layout.
 recovery-circuit = ["closed-pool-recovery", "test-dependencies"]
+# Export Lean fixtures from the stored two-note Recovery proof in unit tests.
+recovery-fingerprint = ["recovery-circuit", "hinoki/verifier-fingerprint"]
 closed-pool-verification = ["pq-shielded-proofs", "dep:jubjub", "dep:sapling"]
 closed-pool-recovery = ["closed-pool-verification", "circuit", "sapling/wallet", "dep:zip32"]
 # Transactions need the proof implementation without the generated benchmark fixtures.

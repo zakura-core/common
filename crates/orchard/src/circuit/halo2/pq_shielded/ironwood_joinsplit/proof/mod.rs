@@ -279,6 +279,11 @@ impl<const N: usize> RecoveryKey<N> {
         HinokiProof::from_bytes(&self.key, bytes)
     }
 
+    #[cfg(all(test, feature = "recovery-fingerprint"))]
+    pub(super) fn hinoki_key(&self) -> &HinokiKey {
+        &self.key
+    }
+
     /// Return the digest of the complete key, which the pinned circuit description stores.
     pub(super) fn key_digest(&self) -> [u8; 32] {
         self.key.key_digest()
