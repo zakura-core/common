@@ -943,14 +943,15 @@ fn hash_parents(children: &[Hash]) -> Vec<Hash> {
 }
 
 fn hash_node(left: &Hash, right: &Hash) -> Hash {
-    NODE_HASHER
+    let parent = *NODE_HASHER
         .clone()
         .update(left)
         .update(right)
         .finalize()
-        .as_bytes()
-        .try_into()
-        .unwrap()
+        .as_array();
+    #[cfg(feature = "verifier-fingerprint")]
+    crate::fingerprint::capture::node_hash(left, right, &parent);
+    parent
 }
 
 /// Hash one row, after its salt if it has one.

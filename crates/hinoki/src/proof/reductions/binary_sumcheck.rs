@@ -2313,6 +2313,8 @@ impl<'a> BindingWeights<'a> {
         transcript.absorb_slice(b"Halo2 BitZ binary cell bindings v1");
         let mut seed = [0; 32];
         transcript.fill_sampling_bytes(&mut seed);
+        #[cfg(feature = "verifier-fingerprint")]
+        crate::fingerprint::capture::binding_seed(&seed);
         Self { placement, seed }
     }
 
@@ -2353,7 +2355,10 @@ impl<'a> BindingWeights<'a> {
             for i in 0..binding.width {
                 if next == batch.len() {
                     let count = remaining.min(batch.len() as u64);
-                    weights.fill(batch[..count as usize].as_flattened_mut());
+                    let bytes = batch[..count as usize].as_flattened_mut();
+                    weights.fill(bytes);
+                    #[cfg(feature = "verifier-fingerprint")]
+                    crate::fingerprint::capture::binding_weight(bytes);
                     remaining -= count;
                     next = 0;
                 }
@@ -2369,6 +2374,8 @@ impl<'a> BindingWeights<'a> {
                 }
             }
         }
+        #[cfg(feature = "verifier-fingerprint")]
+        crate::fingerprint::capture::binding_weights_end();
         constant
     }
 }

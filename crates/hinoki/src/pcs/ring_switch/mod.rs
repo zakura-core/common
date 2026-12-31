@@ -93,6 +93,11 @@ impl PackedWeights {
         }
     }
 
+    #[cfg(feature = "verifier-fingerprint")]
+    pub(super) fn coefficients(&self) -> &[F] {
+        &self.coefficients
+    }
+
     pub(super) fn into_dense(self) -> Vec<F> {
         self.coefficients
     }

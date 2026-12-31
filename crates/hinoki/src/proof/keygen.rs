@@ -389,14 +389,21 @@ fn debug_error(error: impl std::fmt::Debug) -> String {
 /// What [`relation_digest`] absorbs for a section that `write` writes: the
 /// digests of its chunks and its length.
 fn chunked_section(write: &(dyn Fn(&mut crate::transcript::BufferedHasher<'_>) + Sync)) -> Vec<u8> {
-    use crate::transcript::{BufferedHasher, ChunkedSection};
-    let mut written = BufferedHasher::recording();
-    write(&mut written);
     // What was encoded on the workers is hashed where it lies.
-    let written = written.into_pieces();
+    section_digests(&record_section(write))
+}
+
+fn record_section(write: impl FnOnce(&mut crate::transcript::BufferedHasher<'_>)) -> Vec<Vec<u8>> {
+    let mut written = crate::transcript::BufferedHasher::recording();
+    write(&mut written);
+    written.into_pieces()
+}
+
+fn section_digests(written: &[Vec<u8>]) -> Vec<u8> {
+    use crate::transcript::{BufferedHasher, ChunkedSection};
     let mut digests = BufferedHasher::recording();
     let mut chunks = ChunkedSection::new(&mut digests);
-    chunks.update(&written);
+    chunks.update(written);
     chunks.finish();
     digests.into_bytes()
 }
@@ -407,11 +414,13 @@ fn binary_section(binary: &BinaryCircuit) -> Vec<u8> {
     chunked_section(&|h| binary.absorb_into(h))
 }
 
+pub(crate) const CIRCUIT_DIGEST_DOMAIN: &str = "zcash/halo2-bitz/native-pallas-key/v1";
+
 /// The digest of a relation. `binary` is [`binary_section`] of its binary
 /// circuit, if that was made already.
 fn relation_digest(relation: &Relation, binary: Option<Vec<u8>>) -> [u8; 32] {
     use crate::transcript::BufferedHasher;
-    let mut hasher = crate::suite::domain("zcash/halo2-bitz/native-pallas-key/v1");
+    let mut hasher = crate::suite::domain(CIRCUIT_DIGEST_DOMAIN);
     let mut h = BufferedHasher::new(&mut hasher);
     // The field equations, the binary circuit and where its slots go are
     // the three long sections, and none reads what the hasher has absorbed.
@@ -435,9 +444,20 @@ fn relation_digest(relation: &Relation, binary: Option<Vec<u8>>) -> [u8; 32] {
     };
     let fields = || chunked_section(&|h| relation_fields(relation, h));
     let (binary, fields) = crate::multicore::join(binary, fields);
+    relation_input(relation, &fields, binary, &mut h);
+    drop(h);
+    *hasher.finalize().as_array()
+}
+
+fn relation_input(
+    relation: &Relation,
+    fields: &[u8],
+    binary: Option<(Vec<u8>, Option<Vec<u8>>)>,
+    h: &mut crate::transcript::BufferedHasher<'_>,
+) {
     h.update(b"Pallas relation in chunks v1");
-    h.update(&fields);
-    relation.instance_shape.bind(h.hasher());
+    h.update(fields);
+    relation.instance_shape.bind(h);
     if let Some((binary, placement)) = binary {
         h.update(b"binary circuit placement v2");
         h.update(&(relation.binary_start as u64).to_le_bytes());
@@ -447,14 +467,14 @@ fn relation_digest(relation: &Relation, binary: Option<Vec<u8>>) -> [u8; 32] {
             h.update(&placement);
         }
     }
-    let number = |h: &mut BufferedHasher<'_>, x: usize| {
+    let number = |h: &mut crate::transcript::BufferedHasher<'_>, x: usize| {
         h.update(&(x as u64).to_le_bytes());
     };
     if !relation.bit_products.is_empty() {
         h.update(b"batched Pallas bit products v1");
-        number(&mut h, relation.bit_products.len());
+        number(h, relation.bit_products.len());
         for product in &relation.bit_products {
-            number(&mut h, product.equation as usize);
+            number(h, product.equation as usize);
             for slot in [product.output, product.left, product.right] {
                 h.update(&slot.to_le_bytes());
             }
@@ -462,13 +482,43 @@ fn relation_digest(relation: &Relation, binary: Option<Vec<u8>>) -> [u8; 32] {
     }
     if !relation.selections.is_empty() {
         h.update(b"shared Pallas point selection v2");
-        number(&mut h, relation.selections.len());
+        number(h, relation.selections.len());
         for selection in &relation.selections {
-            selection.absorb(&mut h);
+            selection.absorb(h);
         }
     }
-    drop(h);
-    *hasher.finalize().as_array()
+}
+
+#[cfg(feature = "verifier-fingerprint")]
+pub(crate) struct RelationExport {
+    pub(crate) input: Vec<u8>,
+    pub(crate) sections: [Vec<Vec<u8>>; 3],
+}
+
+#[cfg(feature = "verifier-fingerprint")]
+pub(crate) fn export_relation(relation: &Relation) -> RelationExport {
+    let fields = record_section(|h| relation_fields(relation, h));
+    let mut binary = Vec::new();
+    let mut placement = Vec::new();
+    let binary_digests = (relation.binary.bits != 0).then(|| {
+        binary = record_section(|h| relation.binary.absorb_into(h));
+        let placement_digests = relation.separated_binary.as_ref().map(|layout| {
+            placement = record_section(|h| layout.absorb(h));
+            section_digests(&placement)
+        });
+        (section_digests(&binary), placement_digests)
+    });
+    let mut input = crate::transcript::BufferedHasher::recording();
+    relation_input(
+        relation,
+        &section_digests(&fields),
+        binary_digests,
+        &mut input,
+    );
+    RelationExport {
+        input: input.into_bytes(),
+        sections: [fields, binary, placement],
+    }
 }
 
 /// The first section of [`relation_digest`]: the sizes, the slots, the

@@ -19,6 +19,9 @@ use self::{
 };
 use alloc::{vec, vec::Vec};
 
+#[cfg(feature = "verifier-fingerprint")]
+use crate::fingerprint::{Stage, SumClaim, SumTerm, capture, fixture_point};
+
 use super::{
     binary_field::{F128 as F, dot, equality_table},
     circuit::{binary_circuit::Operands, relation::Packed},
@@ -120,6 +123,36 @@ impl<'a> SumClaimGf<'a> {
             sparse: (0, Vec::new()),
             target,
             mask_weights: Vec::new(),
+        }
+    }
+
+    #[cfg(feature = "verifier-fingerprint")]
+    fn capture(&self, shape: Shape) -> SumClaim {
+        let bytes = |weights: &[F]| weights.iter().map(|w| w.to_bytes()).collect();
+        let point = fixture_point(shape.log_bits());
+        let (row_point, column_point) = point.split_at(shape.log_rows());
+        let (rows, columns) = (equality_table(row_point), equality_table(column_point));
+        let mut evaluation = self.terms.iter().fold(F::ZERO, |sum, (r, c)| {
+            sum + dot(&rows, r) * dot(&columns, c)
+        });
+        if let Some(binary) = &self.binary {
+            evaluation += binary.evaluate(&rows, &columns);
+        }
+        // The host verifier evaluates deferred binary weights; streamed and sparse terms
+        // belong to the device prover.
+        assert!(self.streamed.is_none() && self.sparse.1.is_empty());
+        SumClaim {
+            target: self.target.to_bytes(),
+            terms: self
+                .terms
+                .iter()
+                .map(|(rows, columns)| SumTerm {
+                    rows: bytes(rows),
+                    columns: bytes(columns),
+                })
+                .collect(),
+            evaluation: evaluation.to_bytes(),
+            mask_weights: bytes(&self.mask_weights),
         }
     }
 
@@ -415,11 +448,16 @@ impl Opening<'_> {
         claim: &bitz::Claim<'_>,
         proof: &PairedProof,
     ) -> Option<(SumClaimGf<'static>, [u8; 32])> {
+        #[cfg(feature = "verifier-fingerprint")]
+        capture::stage(Stage::Fp64Reduction);
         let mut reduction = self.exchange(FP64_REDUCTION_DOMAIN, Wire::Verify(&proof.reduction));
         let arithmetic = bitz::reduce(&mut reduction, layout, claim, None)?;
         // Every reduction message and work nonce has been absorbed. A
         // verifier can hand off the digest only after consuming the wire.
-        Some((arithmetic, reduction.completed_verifier_digest()?))
+        let digest = reduction.completed_verifier_digest()?;
+        #[cfg(feature = "verifier-fingerprint")]
+        capture::claim(|claims| claims.arithmetic = Some(arithmetic.capture(self.shape)));
+        Some((arithmetic, digest))
     }
 
     pub(super) fn verify_opening(
@@ -427,10 +465,18 @@ impl Opening<'_> {
         (arithmetic, reduction_digest): (SumClaimGf<'static>, [u8; 32]),
         proof: &PairedProof,
     ) -> Option<()> {
+        #[cfg(feature = "verifier-fingerprint")]
+        capture::stage(Stage::RingSwitch);
         let mut opening = self.exchange(RING_SWITCH_DOMAIN, Wire::Verify(&proof.opening));
         opening.transcript.absorb_slice(&reduction_digest);
         let binary = self.masked_binary_claim(&mut opening, None)?;
+        #[cfg(feature = "verifier-fingerprint")]
+        capture::claim(|claims| {
+            claims.binary = binary.as_ref().map(|binary| binary.capture(self.shape))
+        });
         let claim = batch(&mut opening, arithmetic, binary);
+        #[cfg(feature = "verifier-fingerprint")]
+        capture::claim(|claims| claims.batched = Some(claim.capture(self.shape)));
         let (weights, target) =
             ring_switch::reduce_masked(&mut opening, self.shape, claim, self.binary_masks, None)?;
         let claim = PackedClaim {
@@ -440,6 +486,8 @@ impl Opening<'_> {
             weights,
             target,
         };
+        #[cfg(feature = "verifier-fingerprint")]
+        capture::stage(Stage::Opening);
         beep::verify(self.policy, claim, opening.remaining()).then_some(())
     }
 }

@@ -49,6 +49,9 @@ mod binary_field_aarch64;
 ))]
 mod binary_field_x86;
 mod circuit;
+mod digest_input;
+#[cfg(feature = "verifier-fingerprint")]
+pub mod fingerprint;
 mod fp64_field;
 mod instance;
 mod lowmem;

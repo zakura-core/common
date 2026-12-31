@@ -42,6 +42,9 @@ const BINDING_BYTES: usize = BINDING_SAMPLES * size_of::<F>();
 // placement. Version 1 also absorbed the seed that selected each word's pad.
 const BINDING_DOMAIN: &str = "Halo2 BEEP witness binding v2";
 const OPENING_DOMAIN: &str = "Halo2 BEEP opening v2";
+
+#[cfg(feature = "verifier-fingerprint")]
+use crate::fingerprint::{LevelClaim, OpeningCapture, capture};
 pub(crate) struct Binding {
     pub(crate) values: [u8; BINDING_BYTES],
 }
@@ -287,6 +290,11 @@ impl Policy {
         1 << self.levels[0].lanes_log
     }
 
+    #[cfg(feature = "verifier-fingerprint")]
+    pub(crate) fn data_words(&self) -> usize {
+        self.data_words
+    }
+
     pub(crate) fn packed_words(&self) -> usize {
         1 << self.packed_log
     }
@@ -417,7 +425,7 @@ impl Policy {
         ]
     }
 
-    pub(crate) fn update_key_digest(&self, digest: &mut blake2s_simd::State) {
+    pub(crate) fn update_key_digest(&self, digest: &mut impl crate::digest_input::DigestInput) {
         digest.update(&self.frame());
         // The occupied words fix each level's code dimension, and with it
         // the list bounds, work bits and query counts.
@@ -1262,6 +1270,19 @@ fn prove_or_verify(
         weights,
         target,
     } = statement;
+    #[cfg(feature = "verifier-fingerprint")]
+    capture::claim(|claims| {
+        claims.packed = Some(crate::fingerprint::PackedClaim {
+            root,
+            context,
+            weights: weights
+                .coefficients()
+                .iter()
+                .map(|weight| weight.to_bytes())
+                .collect(),
+            target: target.to_bytes(),
+        })
+    });
     let basis = NovelBasis::new(policy.packed_log);
     let mut log = policy.packed_log;
     let mut params = policy.params(0, log);
@@ -1587,6 +1608,15 @@ fn prove_or_verify(
 
         transcript.work(policy.query_work, Work::Query)?;
         let indices = transcript.positions(security.queries, security.positions);
+        #[cfg(feature = "verifier-fingerprint")]
+        capture::claim(|claims| {
+            claims.levels.push(LevelClaim {
+                root,
+                fold_point: fold_point.iter().map(|x| x.to_bytes()).collect(),
+                claim: claim.to_bytes(),
+                positions: indices.clone(),
+            })
+        });
         #[cfg(test)]
         model::step(|| model::Step::Rows(indices.clone()));
         let width = params.lanes();
@@ -1625,7 +1655,24 @@ fn prove_or_verify(
             .enumerate()
             .map(|(i, row)| commitment::hash_leaf(row, salts.get(i)))
             .collect();
-        if !commitment::verify(root, security.positions, &indices, &leaf_hashes, &siblings) {
+        #[cfg(feature = "verifier-fingerprint")]
+        capture::opening_begin();
+        let accepted =
+            commitment::verify(root, security.positions, &indices, &leaf_hashes, &siblings);
+        #[cfg(feature = "verifier-fingerprint")]
+        capture::opening(|| OpeningCapture {
+            root,
+            leaves: security.positions,
+            positions: indices.clone(),
+            width,
+            rows: opened.iter().map(|value| value.to_bytes()).collect(),
+            salts: salts.clone(),
+            leaf_hashes: leaf_hashes.clone(),
+            siblings: siblings.clone(),
+            node_hashes: Vec::new(),
+            accepted,
+        });
+        if !accepted {
             #[cfg(test)]
             model::fail("rows");
             return None;

@@ -7,6 +7,8 @@
 mod keygen;
 #[cfg(feature = "std")]
 pub use keygen::KeygenOptions;
+#[cfg(feature = "verifier-fingerprint")]
+pub(crate) use keygen::{CIRCUIT_DIGEST_DOMAIN, export_relation};
 mod proof_encoding;
 mod prover;
 
@@ -35,6 +37,7 @@ use crate::{
         binary_circuit::Operands,
         relation::{Relation, scatter},
     },
+    digest_input::DigestInput,
     fp64_field::Fq2,
     pcs::{BinaryMasks, Binding, MaskedCircuit, Opening, PairedProof, Policy, Root, Shape, bitz},
     transcript::Blake2sTranscript,
@@ -50,6 +53,7 @@ use self::reductions::{
 
 // Bind the opening transcript version to the verifier key identity.
 const TRANSCRIPT_TAG: &[u8] = b"Halo2 BitZ masked BEEP bridge v2";
+pub(crate) const KEY_DIGEST_DOMAIN: &str = "zcash/halo2-hinoki/key/v3";
 
 // A change to the masked Pallas transcript must also change the verifier key
 // identity, including for keys loaded by the device prover.
@@ -184,7 +188,12 @@ impl HinokiKey {
     /// witness grid, BEEP opening policy with its occupied message words and
     /// security constants, and the sumcheck proof-of-work threshold.
     pub fn key_digest(&self) -> [u8; 32] {
-        let mut h = crate::suite::domain("zcash/halo2-hinoki/key/v3");
+        let mut h = crate::suite::domain(KEY_DIGEST_DOMAIN);
+        self.key_input(&mut h);
+        *h.finalize().as_array()
+    }
+
+    pub(crate) fn key_input(&self, h: &mut impl DigestInput) {
         h.update(&(TRANSCRIPT_TAG.len() as u64).to_le_bytes());
         h.update(TRANSCRIPT_TAG);
         h.update(&(PALLAS_REDUCTION_TAG.len() as u64).to_le_bytes());
@@ -193,9 +202,24 @@ impl HinokiKey {
         h.update(self.domain);
         h.update(&self.digest);
         h.update(&[self.shape.log_rows() as u8, self.shape.log_bits() as u8]);
-        self.beep.update_key_digest(&mut h);
+        self.beep.update_key_digest(h);
         h.update(&WORK_BITS.to_le_bytes());
-        *h.finalize().as_array()
+    }
+
+    /// The domain, digests and opening parameters recorded in a fixture.
+    #[cfg(feature = "verifier-fingerprint")]
+    pub fn capture_key(&self) -> crate::fingerprint::KeyCapture {
+        crate::fingerprint::KeyCapture {
+            domain: self.domain.to_vec(),
+            circuit_digest: self.circuit_digest(),
+            key_digest: self.key_digest(),
+            log_rows: self.shape.log_rows(),
+            log_bits: self.shape.log_bits(),
+            beep_frame: self.beep.frame(),
+            packed_words: self.packed_words(),
+            data_words: self.beep.data_words(),
+            compact_work: self.relation.compact_opening_work(),
+        }
     }
 
     /// Check the public inputs against the key's instance shape. Each column
