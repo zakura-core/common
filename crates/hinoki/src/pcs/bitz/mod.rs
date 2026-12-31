@@ -328,19 +328,14 @@ fn prepare_congruence<'a>(
     Some(PreparedCongruence { clear, factors })
 }
 
-/// Encode a small-field congruence as one bounded integer product check.
-/// The prover fixes the quotient with a precommitted XOR pad. The signed
-/// integer check has magnitude far below the binary group's order.
-fn congruence(
-    exchange: &mut Exchange<'_>,
+fn finish_congruence(
     powers: &Powers,
-    prepared: PreparedCongruence<'_>,
+    mut factors: Vec<Factor>,
+    masked: u64,
     target: u64,
     modulus: u64,
     pad: usize,
-) -> Option<Vec<Factor>> {
-    let PreparedCongruence { clear, mut factors } = prepared;
-    let masked = masked_quotient(exchange, pad, clear)?;
+) -> Vec<Factor> {
     factors[0] = Factor::constant(negative_image(
         powers,
         u128::from(target) + u128::from(modulus) * u128::from(masked),
@@ -354,7 +349,25 @@ fn congruence(
         };
         factors.push(Factor::power(pad + i, image));
     }
-    Some(factors)
+    factors
+}
+
+/// Encode a small-field congruence as one bounded integer product check.
+/// The prover fixes the quotient with a precommitted XOR pad. The signed
+/// integer check has magnitude far below the binary group's order.
+fn congruence(
+    exchange: &mut Exchange<'_>,
+    powers: &Powers,
+    prepared: PreparedCongruence<'_>,
+    target: u64,
+    modulus: u64,
+    pad: usize,
+) -> Option<Vec<Factor>> {
+    let PreparedCongruence { clear, factors } = prepared;
+    let masked = masked_quotient(exchange, pad, clear)?;
+    Some(finish_congruence(
+        powers, factors, masked, target, modulus, pad,
+    ))
 }
 
 fn pallas_bridge(layout: Layout, claim: &Claim<'_>) -> (Vec<(usize, Canonical)>, Canonical) {
@@ -439,12 +452,7 @@ fn fingerprint_bridge(
         let prepared = prepare_congruence(powers, &residues, rhs, prime.modulus, witness);
         (prepared, rhs, prime.modulus)
     };
-    // The verifier keeps to the calling thread.
-    let prepared: Vec<_> = if witness.is_some() {
-        primes.into_par_iter().map(prepare).collect()
-    } else {
-        primes.into_iter().map(prepare).collect()
-    };
+    let prepared: Vec<_> = primes.into_par_iter().map(prepare).collect();
     prepared
         .into_iter()
         .enumerate()
@@ -521,6 +529,244 @@ fn fp64_equation(layout: Layout, claim: &Claim<'_>, announced: &[u128]) -> Fp64E
         );
     }
     equation
+}
+
+/// Verifier state after replaying the entire BitZ reduction transcript.
+/// Advancing the transcript depends only on the layout and proof bytes, so
+/// the verifier can compute `completed_verifier_digest()` up front and run
+/// the heavy arithmetic projections concurrently with the binary claim.
+pub(super) struct ReplayedReduction {
+    announced: Vec<u128>,
+    pallas_quotient: u64,
+    primes: [prime_fingerprints::Prime; prime_fingerprints::COUNT],
+    prime_quots: [u64; prime_fingerprints::COUNT],
+    coord_quots: [u64; COORDINATES],
+    data_point: Vec<F>,
+    branch: F,
+    target: F,
+    mask_weights: Vec<F>,
+}
+
+pub(super) fn replay_verify(
+    exchange: &mut Exchange<'_>,
+    layout: Layout,
+) -> Option<ReplayedReduction> {
+    let powers = &*POWERS;
+    let shape = layout.shape;
+    let bits = layout.fold_bits();
+    let width_bytes = bits.div_ceil(8);
+    let masked_folds = exchange.fixed_width_group(width_bytes, layout.folds(), |_, _| None)?;
+    let mut announced = Vec::with_capacity(layout.folds());
+    for bytes in masked_folds {
+        let mut encoded = [0; size_of::<u128>()];
+        encoded[..width_bytes].copy_from_slice(bytes);
+        let masked = u128::from_le_bytes(encoded);
+        if masked > low_bits(bits) {
+            return None;
+        }
+        announced.push(masked);
+    }
+    let pad = layout.quotient_start();
+    let pallas_quotient = masked_quotient(exchange, pad, None)?;
+    let primes = prime_fingerprints::sample(&mut exchange.transcript);
+    let mut prime_quots = [0u64; prime_fingerprints::COUNT];
+    for (i, slot) in prime_quots.iter_mut().enumerate() {
+        *slot = masked_quotient(exchange, pad + 64 * (1 + i), None)?;
+    }
+    let mut coord_quots = [0u64; COORDINATES];
+    for (i, slot) in coord_quots.iter_mut().enumerate() {
+        *slot = masked_quotient(
+            exchange,
+            pad + 64 * (1 + prime_fingerprints::COUNT + i),
+            None,
+        )?;
+    }
+    let point = exchange.challenge(shape.columns_log + FOLD_LOG)?;
+    let root = equality_table(&point)
+        .into_iter()
+        .enumerate()
+        .fold(F::ZERO, |sum, (i, weight)| {
+            let value = layout
+                .announcement_index(i)
+                .map_or(F::ONE, |index| powers.at(announced[index]));
+            sum + weight * value
+        });
+    let mut masks = gkr::transcript_masks::State::new(layout.gkr_layout(), None);
+    let (data_point, branch, terminal) = gkr::reduce_witness_with_auxiliary(
+        exchange,
+        shape,
+        layout.active_columns,
+        gkr::Images::Stored(&[]),
+        None,
+        point,
+        gkr::transcript_masks::Affine::public(root),
+        &mut masks,
+        gkr::WitnessProducts::Reuse,
+    )?;
+    let (target, mask_weights) = masks.finish(exchange, terminal)?;
+    Some(ReplayedReduction {
+        announced,
+        pallas_quotient,
+        primes,
+        prime_quots,
+        coord_quots,
+        data_point,
+        branch,
+        target,
+        mask_weights,
+    })
+}
+
+pub(super) fn finish_verify(
+    replayed: ReplayedReduction,
+    layout: Layout,
+    claim: &Claim<'_>,
+) -> Option<SumClaimGf<'static>> {
+    let ReplayedReduction {
+        announced,
+        pallas_quotient,
+        primes,
+        prime_quots,
+        coord_quots,
+        data_point,
+        branch,
+        mut target,
+        mask_weights,
+    } = replayed;
+    let powers = &*POWERS;
+    let shape = layout.shape;
+    let columns = shape.columns();
+    let active_columns = layout.active_columns;
+    let width = columns * FOLD_LANES;
+    let bits = layout.fold_bits();
+    let pad = layout.quotient_start();
+    let modulus = Canonical::modulus();
+
+    let build_prime_checks = || -> Option<Vec<Vec<Factor>>> {
+        let (terms, bridge_target) = pallas_bridge(layout, claim);
+        primes
+            .into_par_iter()
+            .enumerate()
+            .map(|(i, prime)| {
+                let q = u128::from(prime.modulus);
+                let p = u128::from(prime.residue(modulus));
+                let rhs = ((u128::from(prime.residue(bridge_target))
+                    + p * u128::from(pallas_quotient))
+                    % q) as u64;
+                let mut residues: Vec<_> = terms
+                    .iter()
+                    .map(|&(bit, value)| (bit, prime.residue(value)))
+                    .collect();
+                for j in 0..QUOTIENT_BITS {
+                    let residue = (p << j) % q;
+                    let coefficient = if (pallas_quotient >> j) & 1 == 0 {
+                        (q - residue) % q
+                    } else {
+                        residue
+                    };
+                    residues.push((pad + j, coefficient as u64));
+                }
+                let prepared = prepare_congruence(powers, &residues, rhs, prime.modulus, None)?;
+                Some(finish_congruence(
+                    powers,
+                    prepared.factors,
+                    prime_quots[i],
+                    rhs,
+                    prime.modulus,
+                    pad + 64 * (1 + i),
+                ))
+            })
+            .collect()
+    };
+    let build_fp64_checks = || -> Option<[Vec<Factor>; COORDINATES]> {
+        let equation = fp64_equation(layout, claim, &announced);
+        let targets = equation.target.coordinates().map(|t| t as u64);
+        let mut checks = Vec::with_capacity(COORDINATES);
+        for i in 0..COORDINATES {
+            let prepared = prepare_congruence(powers, &equation.terms[i], targets[i], MODULUS, None)?;
+            checks.push(finish_congruence(
+                powers,
+                prepared.factors,
+                coord_quots[i],
+                targets[i],
+                MODULUS,
+                pad + 64 * (1 + prime_fingerprints::COUNT + i),
+            ));
+        }
+        checks.try_into().ok()
+    };
+
+    let (stored, (prime_checks, fp64_checks)) = crate::multicore::join(
+        || row_images(powers, claim.rows),
+        || crate::multicore::join(build_prime_checks, build_fp64_checks),
+    );
+    let mut checks = prime_checks?;
+    checks.extend(fp64_checks?);
+
+    let mut trees = Vec::with_capacity(layout.folds() + 2 * CONGRUENCES);
+    for (i, &masked) in announced.iter().enumerate() {
+        let start = layout.first_bit + WORD_BITS * i;
+        let factors = (0..bits)
+            .map(|j| {
+                let exponent = 1u128 << j;
+                let image = if (masked >> j) & 1 == 0 {
+                    negative_image(powers, exponent)
+                } else {
+                    powers.at(exponent)
+                };
+                Factor::power(start + j, image)
+            })
+            .collect();
+        trees.push(Tree {
+            lane: width + layout.lane(i),
+            factors,
+        });
+    }
+    for (i, mut factors) in checks.into_iter().enumerate() {
+        if factors.len() > 2 * shape.rows() {
+            return None;
+        }
+        let lane = COORDINATES * columns + i;
+        if factors.len() > shape.rows() {
+            let tail = factors.split_off(shape.rows());
+            trees.push(Tree {
+                lane: width + lane,
+                factors: tail,
+            });
+        }
+        trees.push(Tree { lane, factors });
+    }
+
+    let images = gkr::Images::Stored(&stored);
+    let (lane_point, row_point) = data_point.split_at(shape.columns_log + FOLD_LOG);
+    let lanes = equality_table(lane_point);
+    let row_weights = equality_table(row_point);
+    let branches = [F::ONE + branch, branch];
+    let mut padding = vec![F::ZERO; layout.end_word() * WORD_BITS - layout.first_bit];
+    for tree in trees {
+        let scale = branches[tree.lane / width] * lanes[tree.lane % width];
+        for (i, factor) in tree.factors.into_iter().enumerate().take(row_weights.len()) {
+            target += project_factor(factor, scale * row_weights[i], layout.first_bit, &mut padding);
+        }
+    }
+    drop(row_weights);
+    let mut result = fold_claim(shape, images, &data_point, target)?;
+    let [(rows, columns)] = result.terms.as_mut_slice() else {
+        unreachable!()
+    };
+    columns[active_columns..].fill(F::ZERO);
+    if crate::binary_field::opt_f_enabled() {
+        crate::binary_field::mul_scalar_in_place(rows, branches[0]);
+    } else {
+        rows.iter_mut().for_each(|row| *row *= branches[0]);
+    }
+    for (offset, weight) in padding.iter_mut().enumerate() {
+        let bit = layout.first_bit + offset;
+        *weight += rows[bit % shape.rows()] * columns[bit / shape.rows()];
+    }
+    result.sparse = (layout.first_bit, padding);
+    result.mask_weights = mask_weights;
+    Some(result)
 }
 
 pub(super) fn reduce(
@@ -613,15 +859,10 @@ pub(super) fn reduce(
         });
         (prepared, targets)
     };
-    let (checks, (equation, targets)) = if prover.is_some() {
-        crate::multicore::join(
-            || fingerprint_bridge(exchange, layout, powers, claim, padded),
-            prepare_equation,
-        )
-    } else {
-        let checks = fingerprint_bridge(exchange, layout, powers, claim, padded);
-        (checks, prepare_equation())
-    };
+    let (checks, (equation, targets)) = crate::multicore::join(
+        || fingerprint_bridge(exchange, layout, powers, claim, padded),
+        prepare_equation,
+    );
     let mut checks = checks?;
     for (i, (prepared, target)) in equation.into_iter().zip(targets).enumerate() {
         let start = layout.quotient_start() + 64 * (1 + prime_fingerprints::COUNT + i);
@@ -768,7 +1009,7 @@ pub(super) fn reduce(
         let bit = layout.first_bit + offset;
         *weight += rows[bit % shape.rows()] * columns[bit / shape.rows()];
     }
-    if lowmem {
+    if lowmem || prover.is_none() {
         result.sparse = (layout.first_bit, padding);
     } else {
         result

@@ -1,11 +1,17 @@
 //! Replay the circuit reductions and verify the packed witness opening.
 
+use alloc::vec::Vec;
+
 use pasta_curves::pallas::Base as Fp;
 
 use super::{
-    HinokiKey, HinokiProof, TRANSCRIPT_TAG, open_claim, opening_weights,
-    reductions::{masked_pallas, sumcheck::check_work},
+    HinokiKey, HinokiProof, TRANSCRIPT_TAG, open_claim,
+    reductions::{
+        masked_pallas,
+        sumcheck::{check_work, eq_table},
+    },
 };
+use crate::fp64_field::Fq2;
 
 #[cfg(feature = "std")]
 /// A verification-only key. Construct it with [`HinokiKey::into_verifier`].
@@ -85,23 +91,51 @@ impl HinokiKey {
             &proof.pallas,
             &mut transcript,
         )?;
-        let terminal = self.bits.verify(
-            &batch.words,
-            self.shape.log_bits(),
-            &proof.bits,
-            &mut transcript,
-        )?;
-        drop(batch);
+        let replayed =
+            self.bits
+                .replay_transcript(self.shape.log_bits(), &proof.bits, &mut transcript)?;
         let mut context = [0; 32];
         transcript.fill_sampling_bytes(&mut context);
         let opening = self.opening(proof.root, &proof.binding, context, None);
-        let reduction = {
-            let (rows, columns) = opening_weights(self, &terminal, true);
-            let claim = open_claim(&proof.bits, &terminal, &bridge, &rows, &columns);
-            opening.verify_reduction(self.opening, &claim, &proof.opening)?
-        };
-        // The binary projection needs only the reduced claim and its digest.
-        drop((bridge, terminal));
-        opening.verify_opening(reduction, &proof.opening)
+        let (replayed_reduction, reduction_digest) =
+            opening.replay_reduction(self.opening, &proof.opening)?;
+        let opening_ref = &opening;
+        // Replaying the BitZ reduction transcript fixes `reduction_digest`, so
+        // the fp64 weight evaluation + BitZ projection and the binary circuit
+        // claim can run concurrently.
+        let (arithmetic, binary_prefix) = crate::multicore::join(
+            move || {
+                let (weight, rows) = crate::multicore::join(
+                    || {
+                        self.bits
+                            .evaluate_weights(&batch.words, &replayed.mixes, &replayed.point)
+                    },
+                    || {
+                        let (row, _) = replayed.point.split_at(self.shape.log_rows());
+                        let row = eq_table(row);
+                        [
+                            row.iter()
+                                .map(|w| w.coordinates()[0])
+                                .collect::<Vec<u128>>(),
+                            row.iter()
+                                .map(|w| w.coordinates()[1])
+                                .collect::<Vec<u128>>(),
+                        ]
+                    },
+                );
+                // Release the Pallas batch vector before BitZ allocates row images.
+                drop(batch);
+                let terminal = replayed.finish(weight);
+                let (_, col) = terminal.point.split_at(self.shape.log_rows());
+                let columns: Vec<Fq2> = eq_table(col)
+                    .into_iter()
+                    .map(|w| w * terminal.weight)
+                    .collect();
+                let claim = open_claim(&proof.bits, &terminal, &bridge, &rows, &columns);
+                opening_ref.finish_verify_reduction(self.opening, replayed_reduction, &claim)
+            },
+            || opening.verify_binary_prefix(reduction_digest, &proof.opening),
+        );
+        opening.finish_verify_opening(arithmetic?, binary_prefix?)
     }
 }

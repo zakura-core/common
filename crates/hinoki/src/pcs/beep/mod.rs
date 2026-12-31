@@ -1072,29 +1072,50 @@ impl DeferredWeights {
 
     /// The weights that dense batching would hold at this point.
     fn weights(&self, basis: &NovelBasis) -> Vec<F> {
-        let mut weights = vec![F::ZERO; self.base.len()];
+        let len = self.base.len();
+        let mut weights = vec![F::ZERO; len];
         binary_field::mul_scalar_into(&self.base, &mut weights, self.scale);
-        let mut row_weights = vec![F::ZERO; weights.len()];
-        for row in &self.rows {
-            let folds = &self.folds[row.depth..];
-            assert_eq!(weights.len(), 1 << (row.log - folds.len()));
-            let lane_point = (0..row.lanes_log).fold(row.point, |z, _| z.square());
-            let mut factors = core::iter::successors(Some(row.point), |z| Some(z.square()))
-                .take(row.lanes_log)
-                .chain(basis.factors(row.log - row.lanes_log, lane_point));
-            // Each fold after the row was batched took its lowest factor.
-            let mut coefficient = row.coefficient;
-            for (&x, factor) in folds.iter().zip(&mut factors) {
-                coefficient *= interpolate(F::ONE, factor, x);
+        let accum_rows = |rows: &[DeferredRow]| -> Vec<F> {
+            let mut sum = vec![F::ZERO; len];
+            let mut row_weights = vec![F::ZERO; len];
+            for row in rows {
+                let folds = &self.folds[row.depth..];
+                assert_eq!(len, 1 << (row.log - folds.len()));
+                let lane_point = (0..row.lanes_log).fold(row.point, |z, _| z.square());
+                let mut factors = core::iter::successors(Some(row.point), |z| Some(z.square()))
+                    .take(row.lanes_log)
+                    .chain(basis.factors(row.log - row.lanes_log, lane_point));
+                // Each fold after the row was batched took its lowest factor.
+                let mut coefficient = row.coefficient;
+                for (&x, factor) in folds.iter().zip(&mut factors) {
+                    coefficient *= interpolate(F::ONE, factor, x);
+                }
+                row_weights[0] = coefficient;
+                for (i, factor) in factors.enumerate() {
+                    let (lo, hi) = row_weights[..2 << i].split_at_mut(1 << i);
+                    binary_field::mul_scalar_into(lo, hi, factor);
+                }
+                for (weight, &value) in sum.iter_mut().zip(&row_weights) {
+                    *weight += value;
+                }
             }
-            row_weights[0] = coefficient;
-            for (i, factor) in factors.enumerate() {
-                let (lo, hi) = row_weights[..2 << i].split_at_mut(1 << i);
-                binary_field::mul_scalar_into(lo, hi, factor);
+            sum
+        };
+        #[cfg(feature = "multicore")]
+        if self.rows.len() >= 32 && crate::multicore::current_num_threads() > 1 {
+            let workers = crate::multicore::current_num_threads();
+            let chunk = self.rows.len().div_ceil(workers).max(16);
+            let partials: Vec<Vec<F>> = self.rows.par_chunks(chunk).map(accum_rows).collect();
+            for partial in partials {
+                for (weight, value) in weights.iter_mut().zip(partial) {
+                    *weight += value;
+                }
             }
-            for (weight, &value) in weights.iter_mut().zip(&row_weights) {
-                *weight += value;
-            }
+            return weights;
+        }
+        let partial = accum_rows(&self.rows);
+        for (weight, value) in weights.iter_mut().zip(partial) {
+            *weight += value;
         }
         weights
     }
@@ -1137,12 +1158,45 @@ pub(super) struct PackedClaim<'a> {
     pub target: F,
 }
 
+/// A non-final level's Merkle opening deferred to the verifier's final
+/// parallel check. Deferring preserves exact Fiat-Shamir state because every
+/// opened row, sibling, and salt has already been absorbed.
+struct PendingMerkle {
+    root: Hash,
+    positions: usize,
+    indices: Vec<usize>,
+    opened: Vec<F>,
+    width: usize,
+    salts: Vec<Seed>,
+    siblings: Vec<Hash>,
+}
+
+fn verify_merkle_opening(
+    root: Hash,
+    positions: usize,
+    indices: &[usize],
+    opened: &[F],
+    width: usize,
+    salts: &[Seed],
+    siblings: &[Hash],
+) -> bool {
+    let mut leaf_hashes = vec![[0; size_of::<Hash>()]; indices.len()];
+    commitment::hash_leaves_serial(
+        opened,
+        (!salts.is_empty()).then_some(salts),
+        width,
+        &mut leaf_hashes,
+    );
+    commitment::verify(root, positions, indices, &leaf_hashes, siblings)
+}
+
 fn prove_or_verify(
     policy: &Policy,
     statement: PackedClaim<'_>,
     transcript: &mut Transcript<'_>,
     mut witness: Option<Witness<'_>>,
 ) -> Option<()> {
+    let mut pending_merkle: Vec<PendingMerkle> = Vec::new();
     let PackedClaim {
         mut root,
         binding,
@@ -1426,22 +1480,15 @@ fn prove_or_verify(
             // The authenticated terminal polynomial is in the smaller RS
             // code by construction. Both sides supply the omitted zeros.
             message.resize(1 << log, F::ZERO);
-            let weights = match &deferred {
-                Some(deferred) => {
-                    let terminal = deferred.weights(&basis);
-                    if let Some(reference) = &dense {
-                        assert_eq!(&terminal, reference, "deferred rows differ from dense");
-                    }
-                    terminal
+            if witness.is_some() {
+                let weights = dense.take()?;
+                if dot(&weights[..used_words], &message[..used_words]) != claim {
+                    #[cfg(test)]
+                    model::fail("claim");
+                    return None;
                 }
-                None => dense.take()?,
-            };
-            if dot(&weights, &message) != claim {
-                #[cfg(test)]
-                model::fail("claim");
-                return None;
             }
-            (None, Some(message))
+            (None, Some((message, used_words)))
         } else {
             let new_params = policy.params(level + 1, log);
             let new_security = policy.security(&new_params, level + 1);
@@ -1484,12 +1531,44 @@ fn prove_or_verify(
         let width = params.lanes();
         let fold_basis = equality_table(&fold_point);
         let query_values = || witness.as_ref().unwrap().oracle().rows(&indices);
-        let opened = if let Some(message) = &final_message {
+        let opened = if let Some((message, used_words)) = &final_message {
+            let expected: Vec<F> = if witness.is_none() {
+                let used = &message[..*used_words];
+                let eval_chunk = |chunk: &[usize]| -> Vec<F> {
+                    let mut scratch = vec![F::ZERO; 1 << log];
+                    let mut out = Vec::with_capacity(chunk.len());
+                    for &idx in chunk {
+                        basis.scaled_at_into(log, F::from_bits(idx as u128), F::ONE, &mut scratch);
+                        out.push(dot(used, &scratch[..*used_words]));
+                    }
+                    out
+                };
+                #[cfg(feature = "multicore")]
+                if indices.len() >= 16 && crate::multicore::current_num_threads() > 1 {
+                    let chunk = indices
+                        .len()
+                        .div_ceil(crate::multicore::current_num_threads())
+                        .max(8);
+                    indices
+                        .par_chunks(chunk)
+                        .map(eval_chunk)
+                        .collect::<Vec<_>>()
+                        .into_iter()
+                        .flatten()
+                        .collect()
+                } else {
+                    eval_chunk(&indices)
+                }
+                #[cfg(not(feature = "multicore"))]
+                {
+                    eval_chunk(&indices)
+                }
+            } else {
+                Vec::new()
+            };
             transcript
                 .wire
-                .final_rows(security.queries, &fold_basis, query_values, |j| {
-                    dot(message, &basis.at(log, F::from_bits(indices[j] as u128)))
-                })?
+                .final_rows(security.queries, &fold_basis, query_values, |j| expected[j])?
         } else {
             transcript.fields(security.queries * width, query_values)?
         };
@@ -1512,27 +1591,98 @@ fn prove_or_verify(
                 transcript.challenger.absorb_slice(salts.as_flattened());
             }
         }
-        let leaf_hashes: Vec<_> = opened
-            .chunks_exact(width)
-            .enumerate()
-            .map(|(i, row)| commitment::hash_leaf(row, salts.get(i)))
-            .collect();
-        if !commitment::verify(root, security.positions, &indices, &leaf_hashes, &siblings) {
+        if let Some((message, used_words)) = &final_message
+            && witness.is_none()
+        {
+            let check_claim = || -> bool {
+                let weights = match &deferred {
+                    Some(deferred) => {
+                        let terminal = deferred.weights(&basis);
+                        if let Some(reference) = &dense {
+                            assert_eq!(&terminal, reference, "deferred rows differ from dense");
+                        }
+                        terminal
+                    }
+                    None => return false,
+                };
+                dot(&weights[..*used_words], &message[..*used_words]) == claim
+            };
+            let check_prev_merkle = || -> bool {
+                pending_merkle.iter().all(|job| {
+                    verify_merkle_opening(
+                        job.root,
+                        job.positions,
+                        &job.indices,
+                        &job.opened,
+                        job.width,
+                        &job.salts,
+                        &job.siblings,
+                    )
+                })
+            };
+            let check_last_merkle = || -> bool {
+                verify_merkle_opening(
+                    root,
+                    security.positions,
+                    &indices,
+                    &opened,
+                    width,
+                    &salts,
+                    &siblings,
+                )
+            };
+            let (claim_ok, (prev_ok, last_ok)) = crate::multicore::join(check_claim, || {
+                crate::multicore::join(check_prev_merkle, check_last_merkle)
+            });
+            if !claim_ok {
+                #[cfg(test)]
+                model::fail("claim");
+                return None;
+            }
+            if !prev_ok || !last_ok {
+                #[cfg(test)]
+                model::fail("rows");
+                return None;
+            }
             #[cfg(test)]
-            model::fail("rows");
-            return None;
-        }
-        #[cfg(test)]
-        if let Some(message) = &final_message {
             model::step(|| model::Step::Last {
                 message: message.clone(),
                 opened: opened.clone(),
                 table: fold_basis.clone(),
             });
-        }
-        if final_message.is_some() && witness.is_none() {
             // The reconstructed lanes already enforce the fold relation.
             return Some(());
+        }
+        if witness.is_none() {
+            pending_merkle.push(PendingMerkle {
+                root,
+                positions: security.positions,
+                indices: indices.clone(),
+                opened: opened.clone(),
+                width,
+                salts,
+                siblings,
+            });
+        } else if !verify_merkle_opening(
+            root,
+            security.positions,
+            &indices,
+            &opened,
+            width,
+            &salts,
+            &siblings,
+        ) {
+            #[cfg(test)]
+            model::fail("rows");
+            return None;
+        }
+        #[cfg(test)]
+        if let Some((message, _)) = &final_message {
+            model::step(|| model::Step::Last {
+                message: message.clone(),
+                opened: opened.clone(),
+                table: fold_basis.clone(),
+            });
         }
         let folded_queries: Vec<_> = opened
             .chunks_exact(width)
@@ -1549,12 +1699,14 @@ fn prove_or_verify(
                 message: witness.as_ref().unwrap().message.clone(),
             }));
         }
-        if let Some(message) = final_message {
+        if let Some((message, used_words)) = final_message {
+            let mut scratch = vec![F::ZERO; 1 << log];
             return indices
                 .iter()
                 .zip(folded_queries)
                 .all(|(&i, expected)| {
-                    dot(&message, &basis.at(log, F::from_bits(i as u128))) == expected
+                    basis.scaled_at_into(log, F::from_bits(i as u128), F::ONE, &mut scratch);
+                    dot(&message[..used_words], &scratch[..used_words]) == expected
                 })
                 .then_some(());
         }

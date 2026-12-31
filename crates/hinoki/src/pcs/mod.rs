@@ -409,27 +409,43 @@ impl Opening<'_> {
         Ok(PairedProof { reduction, opening })
     }
 
-    pub(super) fn verify_reduction(
+    pub(super) fn replay_reduction(
         &self,
         layout: bitz::Layout,
-        claim: &bitz::Claim<'_>,
         proof: &PairedProof,
-    ) -> Option<(SumClaimGf<'static>, [u8; 32])> {
+    ) -> Option<(bitz::ReplayedReduction, [u8; 32])> {
         let mut reduction = self.exchange(FP64_REDUCTION_DOMAIN, Wire::Verify(&proof.reduction));
-        let arithmetic = bitz::reduce(&mut reduction, layout, claim, None)?;
+        let replayed = bitz::replay_verify(&mut reduction, layout)?;
         // Every reduction message and work nonce has been absorbed. A
         // verifier can hand off the digest only after consuming the wire.
-        Some((arithmetic, reduction.completed_verifier_digest()?))
+        Some((replayed, reduction.completed_verifier_digest()?))
     }
 
-    pub(super) fn verify_opening(
+    pub(super) fn finish_verify_reduction(
         &self,
-        (arithmetic, reduction_digest): (SumClaimGf<'static>, [u8; 32]),
-        proof: &PairedProof,
-    ) -> Option<()> {
+        layout: bitz::Layout,
+        replayed: bitz::ReplayedReduction,
+        claim: &bitz::Claim<'_>,
+    ) -> Option<SumClaimGf<'static>> {
+        bitz::finish_verify(replayed, layout, claim)
+    }
+
+    pub(super) fn verify_binary_prefix<'a>(
+        &self,
+        reduction_digest: [u8; 32],
+        proof: &'a PairedProof,
+    ) -> Option<(Exchange<'a>, Option<SumClaimGf<'_>>)> {
         let mut opening = self.exchange(RING_SWITCH_DOMAIN, Wire::Verify(&proof.opening));
         opening.transcript.absorb_slice(&reduction_digest);
         let binary = self.masked_binary_claim(&mut opening, None)?;
+        Some((opening, binary))
+    }
+
+    pub(super) fn finish_verify_opening(
+        &self,
+        arithmetic: SumClaimGf<'static>,
+        (mut opening, binary): (Exchange<'_>, Option<SumClaimGf<'_>>),
+    ) -> Option<()> {
         let claim = batch(&mut opening, arithmetic, binary);
         let (weights, target) =
             ring_switch::reduce_masked(&mut opening, self.shape, claim, self.binary_masks, None)?;

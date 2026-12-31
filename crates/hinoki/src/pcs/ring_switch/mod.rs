@@ -887,6 +887,7 @@ fn verify_bit_sumcheck(
     let SumClaimGf {
         terms,
         binary,
+        sparse,
         mut target,
         ..
     } = claim;
@@ -900,6 +901,21 @@ fn verify_bit_sumcheck(
     let mut weight = terms.into_iter().fold(F::ZERO, |value, (r, c)| {
         value + dot(&rows, &r) * dot(&columns, &c)
     });
+    if !sparse.1.is_empty() {
+        let rows_log = shape.log_rows();
+        let row_mask = shape.rows() - 1;
+        let mut column = sparse.0 >> rows_log;
+        let mut row = sparse.0 & row_mask;
+        let mut remaining = sparse.1.as_slice();
+        while !remaining.is_empty() {
+            let len = (shape.rows() - row).min(remaining.len());
+            let (part, rest) = remaining.split_at(len);
+            weight += columns[column] * dot(&rows[row..row + len], part);
+            remaining = rest;
+            column += 1;
+            row = 0;
+        }
+    }
     if let Some(binary) = binary {
         weight += binary.evaluate(&rows, &columns);
     }

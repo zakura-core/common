@@ -298,28 +298,40 @@ impl Code {
     }
 }
 
+const MAX_CACHED_NOVEL_BASIS_LOG: usize = 32;
+
+static CACHED_NOVEL_BASIS: LazyLock<(
+    [F; MAX_CACHED_NOVEL_BASIS_LOG],
+    [F; MAX_CACHED_NOVEL_BASIS_LOG],
+)> = LazyLock::new(|| {
+    let mut normalizers = [F::ZERO; MAX_CACHED_NOVEL_BASIS_LOG];
+    let mut inverses = [F::ZERO; MAX_CACHED_NOVEL_BASIS_LOG];
+    for i in 0..MAX_CACHED_NOVEL_BASIS_LOG {
+        let mut value = F::from_bits(1 << i);
+        for &norm in &normalizers[..i] {
+            value *= value + norm;
+        }
+        normalizers[i] = value;
+        inverses[i] = value.inverse();
+    }
+    (normalizers, inverses)
+});
+
 /// The normalized subspace polynomial S_i is zero on the span of
 /// 1, X, ..., X^(i-1), and S_i(X^i) is one. The basis polynomial with index j
 /// is the product of S_i over the set bits i of j.
 pub(super) struct NovelBasis {
-    normalizers: Vec<F>,
-    inverses: Vec<F>,
+    normalizers: &'static [F],
+    inverses: &'static [F],
 }
 
 impl NovelBasis {
     pub(super) fn new(log: usize) -> Self {
-        let mut normalizers = Vec::with_capacity(log);
-        for i in 0..log {
-            let mut value = F::from_bits(1 << i);
-            for &norm in &normalizers {
-                value *= value + norm;
-            }
-            normalizers.push(value);
-        }
-        let inverses = normalizers.iter().map(|v| v.inverse()).collect();
+        assert!(log <= MAX_CACHED_NOVEL_BASIS_LOG);
+        let (normalizers, inverses) = &*CACHED_NOVEL_BASIS;
         Self {
-            normalizers,
-            inverses,
+            normalizers: &normalizers[..log],
+            inverses: &inverses[..log],
         }
     }
 
@@ -366,7 +378,7 @@ impl NovelBasis {
         let mut value = point;
         self.inverses[..log]
             .iter()
-            .zip(&self.normalizers)
+            .zip(self.normalizers)
             .map(move |(&inverse, &norm)| {
                 let factor = value * inverse;
                 value *= value + norm;
@@ -416,7 +428,7 @@ impl NovelBasis {
             for ((slot, &norm), &inv) in shifts
                 .iter_mut()
                 .zip(self.normalizers.iter())
-                .zip(&self.inverses)
+                .zip(self.inverses)
             {
                 *slot = offset * inv;
                 offset *= offset + norm;
@@ -427,7 +439,7 @@ impl NovelBasis {
         let shifts: Vec<_> = self
             .normalizers
             .iter()
-            .zip(&self.inverses)
+            .zip(self.inverses)
             .map(|(&norm, &inverse)| {
                 let shift = offset * inverse;
                 offset *= offset + norm;
@@ -800,6 +812,27 @@ fn row_salts(seed: &Seed, first_row: usize, count: usize) -> Vec<Seed> {
 
 /// Hash each row of `codeword`, with its salt if the tree has them.
 fn hash_leaves(codeword: &[F], salts: Option<&[Seed]>, lanes: usize, leaves: &mut [Hash]) {
+    hash_leaves_inner(codeword, salts, lanes, leaves, true);
+}
+
+/// [`hash_leaves`] on the calling thread, using SIMD batches without spawning
+/// rayon tasks (for verifier openings already parallelized across levels).
+pub(super) fn hash_leaves_serial(
+    codeword: &[F],
+    salts: Option<&[Seed]>,
+    lanes: usize,
+    leaves: &mut [Hash],
+) {
+    hash_leaves_inner(codeword, salts, lanes, leaves, false);
+}
+
+fn hash_leaves_inner(
+    codeword: &[F],
+    salts: Option<&[Seed]>,
+    lanes: usize,
+    leaves: &mut [Hash],
+    parallel: bool,
+) {
     #[cfg(any(
         all(
             target_arch = "aarch64",
@@ -812,27 +845,35 @@ fn hash_leaves(codeword: &[F], salts: Option<&[Seed]>, lanes: usize, leaves: &mu
         match (lanes, salts) {
             (16, None) => {
                 return hash_leaves_batched::<16, { padded_leaf_bytes(0, 16) }>(
-                    codeword, salts, leaves,
+                    codeword, salts, leaves, parallel,
                 );
             }
             (8, Some(_)) => {
                 return hash_leaves_batched::<8, { padded_leaf_bytes(size_of::<Seed>(), 8) }>(
-                    codeword, salts, leaves,
+                    codeword, salts, leaves, parallel,
                 );
             }
             (16, Some(_)) => {
                 return hash_leaves_batched::<16, { padded_leaf_bytes(size_of::<Seed>(), 16) }>(
-                    codeword, salts, leaves,
+                    codeword, salts, leaves, parallel,
                 );
             }
             _ => (),
         }
     }
-    codeword
-        .par_chunks_exact(lanes)
-        .zip(leaves)
-        .enumerate()
-        .for_each(|(i, (row, leaf))| *leaf = hash_leaf(row, salts.map(|salts| &salts[i])));
+    if parallel {
+        codeword
+            .par_chunks_exact(lanes)
+            .zip(leaves)
+            .enumerate()
+            .for_each(|(i, (row, leaf))| *leaf = hash_leaf(row, salts.map(|salts| &salts[i])));
+    } else {
+        codeword
+            .chunks_exact(lanes)
+            .zip(leaves)
+            .enumerate()
+            .for_each(|(i, (row, leaf))| *leaf = hash_leaf(row, salts.map(|salts| &salts[i])));
+    }
 }
 
 #[cfg(any(
@@ -861,6 +902,7 @@ fn hash_leaves_batched<const LANES: usize, const PADDED: usize>(
     codeword: &[F],
     salts: Option<&[Seed]>,
     leaves: &mut [Hash],
+    parallel: bool,
 ) {
     let (salt_bytes, personal) = match salts {
         Some(_) => (size_of::<Seed>(), SALTED_LEAF_PERSONAL),
@@ -877,36 +919,54 @@ fn hash_leaves_batched<const LANES: usize, const PADDED: usize>(
     // its bytes in memory are the bytes that a leaf hashes.
     let in_place =
         salts.is_none() && (LANES * size_of::<F>()).is_multiple_of(blake2s_simd::BLOCKBYTES);
-    leaves
-        .into_par_iter()
-        .zip(rows)
-        .enumerate()
-        .for_each(|(group, (out, rows))| {
-            if in_place {
-                let input = rows.each_ref().map(|row| F::slice_bytes(row));
-                return batch::hash_whole_blocks(input, personal, out);
+    let hash_group = |(group, (out, rows)): (
+        usize,
+        (
+            &mut [Hash; batch::BATCH_SIZE],
+            &[[F; LANES]; batch::BATCH_SIZE],
+        ),
+    )| {
+        if in_place {
+            let input = rows.each_ref().map(|row| F::slice_bytes(row));
+            return batch::hash_whole_blocks(input, personal, out);
+        }
+        let input: [[u8; PADDED]; batch::BATCH_SIZE] = core::array::from_fn(|i| {
+            let mut bytes = [0; PADDED];
+            if let Some(salt) = salt(group * batch::BATCH_SIZE + i) {
+                bytes[..salt_bytes].copy_from_slice(salt);
             }
-            let input: [[u8; PADDED]; batch::BATCH_SIZE] = core::array::from_fn(|i| {
-                let mut bytes = [0; PADDED];
-                if let Some(salt) = salt(group * batch::BATCH_SIZE + i) {
-                    bytes[..salt_bytes].copy_from_slice(salt);
-                }
-                for (&field, dst) in rows[i]
-                    .iter()
-                    .zip(bytes[salt_bytes..].as_chunks_mut::<16>().0)
-                {
-                    *dst = field.to_bytes();
-                }
-                bytes
-            });
-            batch::hash_padded(&input, salt_bytes + LANES * size_of::<F>(), personal, out);
+            for (&field, dst) in rows[i]
+                .iter()
+                .zip(bytes[salt_bytes..].as_chunks_mut::<16>().0)
+            {
+                *dst = field.to_bytes();
+            }
+            bytes
         });
+        batch::hash_padded(&input, salt_bytes + LANES * size_of::<F>(), personal, out);
+    };
+    if parallel {
+        leaves
+            .into_par_iter()
+            .zip(rows)
+            .enumerate()
+            .for_each(hash_group);
+    } else {
+        leaves.iter_mut().zip(rows).enumerate().for_each(hash_group);
+    }
     for (i, (leaf, row)) in leaf_tail.iter_mut().zip(row_tail).enumerate() {
         *leaf = hash_leaf(row, salt(tail_start + i));
     }
 }
 
 fn hash_parents(children: &[Hash]) -> Vec<Hash> {
+    let mut parents = vec![[0; size_of::<Hash>()]; children.len() / 2];
+    hash_parents_into(children, &mut parents, true);
+    parents
+}
+
+fn hash_parents_into(children: &[Hash], parents: &mut [Hash], parallel: bool) {
+    debug_assert_eq!(parents.len(), children.len() / 2);
     #[cfg(any(
         all(
             target_arch = "aarch64",
@@ -918,28 +978,44 @@ fn hash_parents(children: &[Hash]) -> Vec<Hash> {
     if children.len() >= 2 * batch::BATCH_SIZE && batch::enabled() {
         use blake2s_simd::BLOCKBYTES;
 
-        let mut parents = vec![[0; size_of::<Hash>()]; children.len() / 2];
         let (parents_batch, parents_tail) = parents.as_chunks_mut::<{ batch::BATCH_SIZE }>();
         let (children_batch, children_tail) = children.as_chunks::<{ 2 * batch::BATCH_SIZE }>();
-        parents_batch
-            .into_par_iter()
-            .zip(children_batch)
-            .for_each(|(out, children)| {
-                let blocks = children.as_flattened().as_chunks::<BLOCKBYTES>().0;
-                batch::hash_padded(blocks.try_into().unwrap(), BLOCKBYTES, NODE_PERSONAL, out);
-            });
+        let hash_group = |(out, children): (
+            &mut [Hash; batch::BATCH_SIZE],
+            &[Hash; 2 * batch::BATCH_SIZE],
+        )| {
+            let blocks = children.as_flattened().as_chunks::<BLOCKBYTES>().0;
+            batch::hash_padded(blocks.try_into().unwrap(), BLOCKBYTES, NODE_PERSONAL, out);
+        };
+        if parallel {
+            parents_batch
+                .into_par_iter()
+                .zip(children_batch)
+                .for_each(hash_group);
+        } else {
+            parents_batch
+                .iter_mut()
+                .zip(children_batch)
+                .for_each(hash_group);
+        }
         for (parent, pair) in parents_tail
             .iter_mut()
             .zip(children_tail.as_chunks::<2>().0)
         {
             *parent = hash_node(&pair[0], &pair[1]);
         }
-        return parents;
+        return;
     }
-    children
-        .par_chunks_exact(2)
-        .map(|pair| hash_node(&pair[0], &pair[1]))
-        .collect()
+    if parallel {
+        children
+            .par_chunks_exact(2)
+            .zip(parents.into_par_iter())
+            .for_each(|(pair, parent)| *parent = hash_node(&pair[0], &pair[1]));
+    } else {
+        for (pair, parent) in children.chunks_exact(2).zip(parents) {
+            *parent = hash_node(&pair[0], &pair[1]);
+        }
+    }
 }
 
 fn hash_node(left: &Hash, right: &Hash) -> Hash {
@@ -1201,6 +1277,7 @@ pub(super) fn verify(
     siblings: &[Hash],
 ) -> bool {
     if positions.is_empty()
+        || !leaves.is_power_of_two()
         || positions.len() != hashes.len()
         || positions.last().is_some_and(|&pos| pos >= leaves)
         || !positions.windows(2).all(|w| w[0] < w[1])
@@ -1208,23 +1285,41 @@ pub(super) fn verify(
     {
         return false;
     }
-    let mut input: alloc::collections::VecDeque<_> = hashes.iter().copied().collect();
+    let height = leaves.ilog2() as usize;
+    let mut active = positions.to_vec();
+    let mut current = hashes.to_vec();
+    let mut next_active = Vec::with_capacity(active.len());
+    let mut pairs = Vec::with_capacity(2 * active.len());
+    let mut next_hashes = Vec::with_capacity(active.len());
     let mut siblings = siblings.iter();
-    walk(positions, leaves.ilog2() as usize, |_, position, paired| {
-        let hash = input.pop_front().unwrap();
-        let sibling = if paired {
-            input.pop_front().unwrap()
-        } else {
-            *siblings.next().unwrap()
-        };
-        let parent = if position & 1 == 0 {
-            hash_node(&hash, &sibling)
-        } else {
-            hash_node(&sibling, &hash)
-        };
-        input.push_back(parent);
-    });
-    input.front() == Some(&root)
+    for _ in 0..height {
+        next_active.clear();
+        pairs.clear();
+        let mut i = 0;
+        while let Some(&position) = active.get(i) {
+            let hash = current[i];
+            let paired = position & 1 == 0 && active.get(i + 1) == Some(&(position + 1));
+            let sibling = if paired {
+                current[i + 1]
+            } else {
+                *siblings.next().unwrap()
+            };
+            if position & 1 == 0 {
+                pairs.push(hash);
+                pairs.push(sibling);
+            } else {
+                pairs.push(sibling);
+                pairs.push(hash);
+            }
+            next_active.push(position / 2);
+            i += 1 + usize::from(paired);
+        }
+        next_hashes.resize(next_active.len(), [0; size_of::<Hash>()]);
+        hash_parents_into(&pairs, &mut next_hashes, false);
+        core::mem::swap(&mut active, &mut next_active);
+        core::mem::swap(&mut current, &mut next_hashes);
+    }
+    current.as_slice() == [root] && siblings.next().is_none()
 }
 
 #[cfg(test)]

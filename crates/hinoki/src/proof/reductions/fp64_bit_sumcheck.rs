@@ -309,21 +309,28 @@ impl Layout {
         Some((proof, terminal(value, point, weight, mixes)))
     }
 
-    pub(in crate::proof) fn verify(
+    pub(in crate::proof) fn replay_transcript(
         &self,
-        pallas_weights: &[Fp],
         log_bits: usize,
         proof: &Proof,
         transcript: &mut Blake2sTranscript,
-    ) -> Option<Terminal> {
+    ) -> Option<Replayed> {
         let mixes = self.mixes(&proof.columns, transcript)?;
         let initial = combine_columns(&proof.columns, &mixes);
         let (value, point) = replay(&proof.rounds, log_bits, initial, transcript)?;
-        let weight = self.evaluate_weights(pallas_weights, &mixes, &point);
-        Some(terminal(value, point, weight, mixes))
+        Some(Replayed {
+            value,
+            point,
+            mixes,
+        })
     }
 
-    fn evaluate_weights(&self, weights: &[Fp], mixes: &[Fq2; COLUMNS], point: &[Fq2]) -> Fq2 {
+    pub(in crate::proof) fn evaluate_weights(
+        &self,
+        weights: &[Fp],
+        mixes: &[Fq2; COLUMNS],
+        point: &[Fq2],
+    ) -> Fq2 {
         let (low, high) = point.split_at(point.len().div_ceil(2));
         let low = eq_table(low);
         let high = eq_table(high);
@@ -338,39 +345,63 @@ impl Layout {
             .map(|w| w[0] - w[LIMB_BITS].scale(1 << LIMB_BITS))
             .collect();
         let coordinates = mixes.map(Fq2::coordinates);
-        let mut rows = vec![Fq2::ZERO; high.len()];
-        let mut words = self.chunks.intervals();
-        for (slot, &count) in self.limb_counts.iter().enumerate() {
-            let digits = digits(&weights[slot]);
-            for digit in 0..usize::from(count) {
-                let word = words.next().expect("one interval per limb");
-                let weight = limb_weight(&digits, &coordinates, digit);
-                let mut bit = word.bit;
-                let mut remaining = usize::from(word.width);
-                if remaining == LIMB_BITS
-                    && let Some(&interval) = full.get(bit % low.len())
-                {
-                    let row = &mut rows[bit / low.len()];
-                    *row = *row + weight * interval;
-                    continue;
-                }
-                let mut offset = 0;
-                while remaining != 0 {
-                    let start = bit % low.len();
-                    let len = remaining.min(low.len() - start);
-                    let interval = suffix[start] - suffix[start + len].scale(1 << len);
-                    let row = &mut rows[bit / low.len()];
-                    *row = *row + (weight * interval).scale(1 << offset);
-                    bit += len;
-                    remaining -= len;
-                    offset += len;
+        let eval_slice = |slots: Range<usize>, mut limb: usize| -> Fq2 {
+            let mut rows = vec![Fq2::ZERO; high.len()];
+            for slot in slots {
+                let digits = digits(&weights[slot]);
+                let count = usize::from(self.limb_counts[slot]);
+                for digit in 0..count {
+                    let word = self.chunks.interval(limb);
+                    limb += 1;
+                    let weight = limb_weight(&digits, &coordinates, digit);
+                    let mut bit = word.bit;
+                    let mut remaining = usize::from(word.width);
+                    if remaining == LIMB_BITS
+                        && let Some(&interval) = full.get(bit % low.len())
+                    {
+                        let row = &mut rows[bit / low.len()];
+                        *row = *row + weight * interval;
+                        continue;
+                    }
+                    let mut offset = 0;
+                    while remaining != 0 {
+                        let start = bit % low.len();
+                        let len = remaining.min(low.len() - start);
+                        let interval = suffix[start] - suffix[start + len].scale(1 << len);
+                        let row = &mut rows[bit / low.len()];
+                        *row = *row + (weight * interval).scale(1 << offset);
+                        bit += len;
+                        remaining -= len;
+                        offset += len;
+                    }
                 }
             }
+            high.iter()
+                .zip(rows)
+                .fold(Fq2::ZERO, |acc, (&h, row)| acc + h * row)
+        };
+        if crate::multicore::current_num_threads() > 1 {
+            let runs = self.slot_runs();
+            if runs.len() > 1 {
+                return runs
+                    .into_par_iter()
+                    .map(|(slots, limbs)| eval_slice(slots, limbs.start))
+                    .the_best_reduce(|| Fq2::ZERO, |a, b| a + b);
+            }
         }
-        // `Layout::new` checked that the limbs use every interval.
-        high.into_iter()
-            .zip(rows)
-            .fold(Fq2::ZERO, |acc, (h, row)| acc + h * row)
+        eval_slice(0..self.limb_counts.len(), 0)
+    }
+}
+
+pub(in crate::proof) struct Replayed {
+    pub(in crate::proof) value: Fq2,
+    pub(in crate::proof) point: Vec<Fq2>,
+    pub(in crate::proof) mixes: [Fq2; COLUMNS],
+}
+
+impl Replayed {
+    pub(in crate::proof) fn finish(self, weight: Fq2) -> Terminal {
+        terminal(self.value, self.point, weight, self.mixes)
     }
 }
 
