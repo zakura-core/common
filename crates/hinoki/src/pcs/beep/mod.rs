@@ -893,6 +893,8 @@ impl<'a> Transcript<'a> {
     }
 
     fn work(&mut self, bits: usize, phase: Work) -> Option<()> {
+        #[cfg(test)]
+        model::step(|| model::Step::Work(bits));
         match &mut self.wire {
             Wire::Prove(bytes) => {
                 #[cfg(feature = "std")]
@@ -1165,10 +1167,14 @@ fn prove_or_verify(
     #[cfg(test)]
     let statement = model::tracing(witness.is_some()).then(|| dense.clone().unwrap());
     let pins = policy.binding_points(root, &binding.masking_seed);
+    #[cfg(test)]
+    model::step(|| model::Step::Binding(pins.clone()));
     let (encoded_pins, _) = binding.values.as_chunks();
     let pin_claims: Vec<_> = encoded_pins.iter().copied().map(F::from_bytes).collect();
     transcript.work(initial.batch_work, Work::Batch)?;
     let gamma = transcript.points(pins.len() + 1);
+    #[cfg(test)]
+    model::step(|| model::Step::Weights(gamma.clone()));
     let mut claim = gamma[0] * target + dot(&gamma[1..], &pin_claims);
     if let Some(weights) = &mut dense {
         batch_interleaved(
@@ -1215,6 +1221,8 @@ fn prove_or_verify(
             log -= 1;
             let initial_fold = level == 0 && fold == 0;
             let points = transcript.points(security.fold_samples(log));
+            #[cfg(test)]
+            model::step(|| model::Step::Deep(points.clone()));
             // The batched prover evaluates the first fold from the row
             // and lane factors. Both paths send the same evaluations.
             let factored =
@@ -1301,6 +1309,8 @@ fn prove_or_verify(
             })?;
             transcript.work(security.fold_work, Work::Fold)?;
             let x = transcript.challenger.field();
+            #[cfg(test)]
+            model::step(|| model::Step::Challenge(x));
             // At zero the first fold would keep the first word of each pair
             // and drop the second. Rejecting that challenge spares the
             // masking argument the case. It is safe: the verifier only
@@ -1325,6 +1335,8 @@ fn prove_or_verify(
 
             transcript.work(security.batch_work, Work::Batch)?;
             let gamma = transcript.points(points.len() + 1);
+            #[cfg(test)]
+            model::step(|| model::Step::Weights(gamma.clone()));
             claim *= gamma[0];
             for (pair, &coeff) in deep_evaluations.as_chunks::<2>().0.iter().zip(&gamma[1..]) {
                 claim += coeff * interpolate(pair[0], pair[1], x);
@@ -1374,9 +1386,22 @@ fn prove_or_verify(
             {
                 return None;
             }
+            // A test of the last check has the prover send another message
+            // than the one it holds. The prover takes its own back once it
+            // is sent. Nothing here is on the verifier's path.
+            #[cfg(test)]
+            let held = match (&mut witness, &dense) {
+                (Some(state), Some(weights)) => model::tamper(&mut state.message, weights),
+                _ => None,
+            };
             let mut message = transcript.fields(used_words, || {
                 witness.as_ref().unwrap().message[..used_words].to_vec()
             })?;
+            #[cfg(test)]
+            if let (Some(state), Some(held)) = (&mut witness, held) {
+                message[..held.len()].copy_from_slice(&held);
+                state.message[..held.len()].copy_from_slice(&held);
+            }
             // The authenticated terminal polynomial is in the smaller RS
             // code by construction. Both sides supply the omitted zeros.
             message.resize(1 << log, F::ZERO);
@@ -1391,6 +1416,8 @@ fn prove_or_verify(
                 None => dense.take()?,
             };
             if dot(&weights, &message) != claim {
+                #[cfg(test)]
+                model::fail("claim");
                 return None;
             }
             (None, Some(message))
@@ -1404,6 +1431,8 @@ fn prove_or_verify(
             let new_root =
                 transcript.framed_bytes(1, || vec![new_oracle.as_ref().unwrap().root()])?[0];
             let pin_points = transcript.points(new_security.binding_samples(log));
+            #[cfg(test)]
+            model::step(|| model::Step::Pins(pin_points.clone()));
             let pins: Vec<_> = if dense.is_some() {
                 pin_points.iter().map(|&z| basis.at(log, z)).collect()
             } else {
@@ -1429,6 +1458,8 @@ fn prove_or_verify(
 
         transcript.work(policy.query_work, Work::Query)?;
         let indices = transcript.positions(security.queries, security.positions);
+        #[cfg(test)]
+        model::step(|| model::Step::Rows(indices.clone()));
         let width = params.lanes();
         let fold_basis = equality_table(&fold_point);
         let query_values = || witness.as_ref().unwrap().oracle().rows(&indices);
@@ -1456,7 +1487,17 @@ fn prove_or_verify(
             .map(|(i, row)| commitment::hash_leaf(row, salts.get(i)))
             .collect();
         if !commitment::verify(root, security.positions, &indices, &leaf_hashes, &siblings) {
+            #[cfg(test)]
+            model::fail("rows");
             return None;
+        }
+        #[cfg(test)]
+        if let Some(message) = &final_message {
+            model::step(|| model::Step::Last {
+                message: message.clone(),
+                opened: opened.clone(),
+                table: fold_basis.clone(),
+            });
         }
         if final_message.is_some() && witness.is_none() {
             // The reconstructed lanes already enforce the fold relation.
@@ -1498,6 +1539,8 @@ fn prove_or_verify(
         });
         transcript.work(new_security.batch_work, Work::Batch)?;
         let gamma = transcript.points(1 + pin_claims.len() + indices.len());
+        #[cfg(test)]
+        model::step(|| model::Step::Weights(gamma.clone()));
         let (pin_coefficients, query_coefficients) = gamma[1..].split_at(pin_claims.len());
         claim = gamma[0] * claim
             + dot(pin_coefficients, &pin_claims)

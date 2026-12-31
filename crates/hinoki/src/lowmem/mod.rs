@@ -190,6 +190,13 @@ impl LowMemory {
         .map(Self)
     }
 
+    /// Switches this thread to low-memory proving, for a test of a prover
+    /// path that asks [`active`].
+    #[cfg(test)]
+    pub(crate) fn enter_for_test() -> Self {
+        Self::enter()
+    }
+
     /// Switches this thread to stock proving.
     pub(crate) fn leave() -> Self {
         Self(replace_mode(Mode::STOCK))

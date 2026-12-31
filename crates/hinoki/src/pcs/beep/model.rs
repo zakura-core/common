@@ -101,23 +101,55 @@
 //!   keys have 1 + 2 + 35 equations. The small openings here have other
 //!   counts of pins and rows.
 //!
+//! # The verifier, the last check and the payment's size
+//!
+//! - **Steps.** The prover and the verifier each pass the same draws and
+//!   nonce checks in the same order, with the same values: the binding
+//!   points; the first batch behind `batch_work`; for each fold its DEEP
+//!   points, its challenge behind `fold_work` and its weights behind
+//!   `batch_work`; at the switch the pins, the rows behind `query_work` and
+//!   the weights behind the next level's `batch_work`; and at the end the
+//!   rows behind `query_work`. With four folds a level that is thirty
+//!   draws, twenty of them behind a nonce check, which are the oracle
+//!   points of `L2Sound.lean`. The verifier here also batches its rows
+//!   densely and compares them with the ones it defers.
+//! - **The last check** (`finalB` of `L2Final`). The prover sends the final
+//!   message and every lane of a queried row but the first whose weight in
+//!   the fold's table is not zero. The verifier sets that lane so that the
+//!   row folds to the message's value at the row's point, and checks the
+//!   row's leaf. The rows it rebuilds are the committed ones. A final
+//!   message with one word changed is refused by the verifier's inner
+//!   product, and one changed so that the inner product stays is refused
+//!   by the leaves.
+//! - **The second level's DEEP rows** are ordinary rows of one long lane at
+//!   each of its folds, while its messages still have 16, 8, 4 and 2 lanes;
+//!   a row over the lanes gives other responses.
+//! - **The payment of 5 notes.** An opening at its key's size is compared
+//!   like the others, and has six DEEP points at each fold of the first
+//!   level, five at each of the second, two pins, 35 and 27 rows and 38
+//!   equations at the switch. The policy gives the lane degrees, agreements
+//!   and list bounds of the Lean files for that size and for the size of
+//!   issue 1433, and for the payment of 2 notes six, six, six and five DEEP
+//!   points.
+//! - **The low-memory prover** passes the comparisons of a small opening.
+//!
 //! # What is not covered
 //!
-//! - Anything the verifier does. A proof the verifier accepts is checked to
-//!   exist, and no more.
+//! - The verifier's deferred rows beyond their equality with the dense
+//!   ones, and its checks other than the last one's two refusals.
 //! - The butterflies of `Code::commit` at every row: rows are sampled.
-//! - The payment keys' sizes, and x86's batched kernels unless the tests
-//!   run there.
-//! - The second level's own argument, which the Lean does not model. Its
-//!   folds are compared with the same reference all the same, since the
-//!   prover runs them in the same loop.
+//! - x86's batched kernels unless the tests run there.
+//! - The second level's own argument is modeled in the Lean's
+//!   `second-level/`; its folds and last check are compared here, its
+//!   bounds are not a matter for a test.
 //! - That the binding points are fresh draws, and that the prover could not
 //!   choose the root after seeing them: only what they are computed from.
 //! - That the field is a field of `2^128` elements, that the row points are
-//!   those of the code's evaluation domain, and the transcript.
+//!   those of the code's evaluation domain, and the transcript's hash.
+//! - A device proof: the low-memory mode is entered without a device.
 
 use alloc::{vec, vec::Vec};
-use core::cell::RefCell;
+use core::cell::{Cell, RefCell};
 
 use super::{F, Hash, PackedClaim, PackedWeights, Policy, Seed, commitment, equality_table, prove};
 
@@ -208,6 +240,111 @@ pub(super) fn record(event: Event) {
     TRACE.with(|trace| {
         if let Some(events) = trace.borrow_mut().as_mut() {
             events.push(event);
+        }
+    });
+}
+
+/// One draw of the verifier or one check of work, in the order of the
+/// transcript. The prover and the verifier both pass each of them.
+#[derive(Clone, PartialEq)]
+pub(super) enum Step {
+    /// The binding points, read from the root and the masking seed.
+    Binding(Vec<F>),
+    /// A nonce check of this many bits. The draw after it is gated by it.
+    Work(usize),
+    /// The DEEP points of a fold.
+    Deep(Vec<F>),
+    /// A fold's challenge.
+    Challenge(F),
+    /// The weights of a batch.
+    Weights(Vec<F>),
+    /// The pins of the switch to the second tree.
+    Pins(Vec<F>),
+    /// The rows a level opens.
+    Rows(Vec<usize>),
+    /// The last check: the final message with its zeros, the rows that
+    /// opened under the second root, and the table that folds a row.
+    Last {
+        message: Vec<F>,
+        opened: Vec<F>,
+        table: Vec<F>,
+    },
+}
+
+/// How a test has the prover change the final message it sends.
+#[derive(Clone, Copy, PartialEq)]
+enum Tamper {
+    /// One word, so that the message no longer has the claim.
+    Word,
+    /// Two words by amounts that keep the inner product with the weights.
+    Pair,
+}
+
+thread_local! {
+    /// The steps of the opening that this thread proves or verifies, while
+    /// a test records them.
+    static STEPS: RefCell<Option<Vec<Step>>> = const { RefCell::new(None) };
+    static TAMPER: Cell<Option<Tamper>> = const { Cell::new(None) };
+    /// The first check that refused the proof this thread verified.
+    static FAILED: Cell<Option<&'static str>> = const { Cell::new(None) };
+}
+
+pub(super) fn step(step: impl FnOnce() -> Step) {
+    STEPS.with(|steps| {
+        if let Some(steps) = steps.borrow_mut().as_mut() {
+            steps.push(step());
+        }
+    });
+}
+
+/// Run `open` and return the steps it passed.
+fn stepped<T>(open: impl FnOnce() -> T) -> (T, Vec<Step>) {
+    STEPS.with(|steps| *steps.borrow_mut() = Some(Vec::new()));
+    let result = open();
+    let steps = STEPS.with(|steps| steps.borrow_mut().take()).unwrap();
+    (result, steps)
+}
+
+/// Has the prover on this thread send a changed final message until it
+/// is dropped. Only [`the_last_check_refuses_another_final_message`] makes
+/// one: the type and the cell it sets are private to this module, and the
+/// cell belongs to the thread, so no other test's prover reads it.
+struct Tampering;
+
+impl Tampering {
+    fn new(tamper: Tamper) -> Self {
+        TAMPER.with(|cell| cell.set(Some(tamper)));
+        Self
+    }
+}
+
+impl Drop for Tampering {
+    fn drop(&mut self) {
+        TAMPER.with(|cell| cell.set(None));
+    }
+}
+
+/// Change the first words of the final message that the prover is about to
+/// send, if a test asks for it, and return what they were. The caller is
+/// the prover: the verifier holds no message.
+pub(super) fn tamper(message: &mut [F], weights: &[F]) -> Option<[F; 2]> {
+    let tamper = TAMPER.with(|cell| cell.get())?;
+    let held = [message[0], message[1]];
+    match tamper {
+        Tamper::Word => message[0] += F::ONE,
+        Tamper::Pair => {
+            // In characteristic two `w1 * w0 + w0 * w1` is zero.
+            message[0] += weights[1];
+            message[1] += weights[0];
+        }
+    }
+    Some(held)
+}
+
+pub(super) fn fail(check: &'static str) {
+    FAILED.with(|failed| {
+        if failed.get().is_none() {
+            failed.set(Some(check));
         }
     });
 }
@@ -372,29 +509,88 @@ pub(super) fn sample(positions: usize, count: usize) -> Vec<usize> {
     sample
 }
 
+/// A commitment and a true claim about it.
+struct Opening {
+    policy: Policy,
+    message: Vec<F>,
+    masking_seed: Seed,
+    oracle: commitment::Oracle,
+    root: Hash,
+    binding: super::Binding,
+    weights: PackedWeights,
+    /// The statement's weights over the whole message.
+    extended: Vec<F>,
+}
+
+impl Opening {
+    fn new(policy: Policy, seed: u64) -> Self {
+        let mut stream = Stream(seed);
+        let words: Vec<_> = (0..policy.data_words).map(|_| stream.random()).collect();
+        let weights = PackedWeights::for_test(policy.data_words, || stream.random());
+        let (message, masking_seed) = policy.prepare_message(&words).unwrap();
+        let oracle = policy.initial_params().commit(&message, None);
+        let root: Hash = oracle.root();
+        let binding = policy.bind(root, &message, masking_seed);
+        let extended = policy
+            .mask_layout()
+            .extend_weights(&weights.clone().into_dense(), &masking_seed)
+            .unwrap();
+        Self {
+            policy,
+            message,
+            masking_seed,
+            oracle,
+            root,
+            binding,
+            weights,
+            extended,
+        }
+    }
+
+    fn claim(&self) -> PackedClaim<'_> {
+        PackedClaim {
+            root: self.root,
+            binding: &self.binding,
+            context: [7; 32],
+            weights: self.weights.clone(),
+            target: dot(&self.extended, &self.message),
+        }
+    }
+
+    fn prove(&self) -> Vec<u8> {
+        prove(&self.policy, self.claim(), &self.message, &self.oracle).unwrap()
+    }
+}
+
+/// What an opening drew, for a test that pins the counts of a key.
+struct Counts {
+    /// The DEEP points of each fold, level by level.
+    deep: [Vec<usize>; 2],
+    pins: usize,
+    /// The equations of the batch that ends the first level.
+    switch: usize,
+    rows: [usize; 2],
+    /// The draws of the verifier, and those of them behind a nonce check.
+    points: usize,
+    gated: usize,
+}
+
 /// Prove an opening with `policy`, and compare what the prover held and
-/// sent at each step with the reference.
-fn check(policy: Policy, seed: u64) {
-    const ROWS: usize = 12;
-    let mut stream = Stream(seed);
-    let words: Vec<_> = (0..policy.data_words).map(|_| stream.random()).collect();
-    let weights = PackedWeights::for_test(policy.data_words, || stream.random());
-    let (message, masking_seed) = policy.prepare_message(&words).unwrap();
-    let params = policy.initial_params();
-    let oracle = params.commit(&message, None);
-    let root: Hash = oracle.root();
-    let binding = policy.bind(root, &message, masking_seed);
-    let extended = policy
-        .mask_layout()
-        .extend_weights(&weights.clone().into_dense(), &masking_seed)
-        .unwrap();
-    let claim = || PackedClaim {
+/// sent at each step with the reference. `ROWS` sets how many rows of a
+/// tree are read at each place that samples them.
+fn check<const ROWS: usize>(policy: Policy, seed: u64) -> Counts {
+    let opening = Opening::new(policy, seed);
+    let Opening {
+        message,
+        masking_seed,
+        oracle,
         root,
-        binding: &binding,
-        context: [7; 32],
-        weights: weights.clone(),
-        target: dot(&extended, &message),
-    };
+        binding,
+        extended,
+        ..
+    } = &opening;
+    let (root, masking_seed) = (*root, *masking_seed);
+    let params = policy.initial_params();
     // The binding points are read from the root and the masking seed
     // before there is a statement, and another root or seed gives others.
     let binding_points = policy.binding_points(root, &masking_seed);
@@ -405,8 +601,15 @@ fn check(policy: Policy, seed: u64) {
     let mut other = masking_seed;
     other[31] ^= 1;
     assert!(policy.binding_points(root, &other) != binding_points);
-    let (proof, events) = traced(|| prove(&policy, claim(), &message, &oracle).unwrap());
-    assert!(super::verify(&policy, claim(), &proof));
+    let ((proof, events), proved) = stepped(|| traced(|| opening.prove()));
+    // The verifier draws what the prover drew, in the same order, checks
+    // the same work, and rebuilds the rows of the last check. It also
+    // batches its rows densely here and compares them with the ones it
+    // defers, which is the `dense_reference` of the opening.
+    FAILED.with(|failed| failed.set(None));
+    let (accepted, verified) = stepped(|| super::verify(&policy, opening.claim(), &proof));
+    assert!(accepted && FAILED.with(|failed| failed.get()).is_none());
+    assert!(proved == verified);
 
     let reference = Reference::new(policy.packed_log);
     // The codes of the two levels, and the lanes and active coefficients
@@ -422,7 +625,7 @@ fn check(policy: Policy, seed: u64) {
     let positions = sample(params.positions(), 4 * ROWS);
     let rows: Vec<_> = positions
         .iter()
-        .map(|&p| reference.encoded(&message, lanes, degree(0), point(p)))
+        .map(|&p| reference.encoded(message, lanes, degree(0), point(p)))
         .collect();
     assert!(oracle.rows(&positions) == rows.concat());
     let leaves = |rows: &[Vec<F>]| -> Vec<Hash> {
@@ -461,9 +664,9 @@ fn check(policy: Policy, seed: u64) {
                 assert_eq!(step, 0);
                 assert!(initial.root == root && initial.seed == masking_seed);
                 assert!(initial.points == binding_points);
-                assert!(initial.weights == extended);
-                assert!(initial.after.message == message);
-                check_initial(&reference, lanes, &binding, initial);
+                assert!(initial.weights == *extended);
+                assert!(initial.after.message == *message);
+                check_initial(&reference, lanes, binding, initial);
                 held = Some(&initial.after);
             }
             Event::Fold(fold) => {
@@ -518,6 +721,163 @@ fn check(policy: Policy, seed: u64) {
     assert_eq!(folds, levels.map(|code| code.lanes_log));
     assert_eq!(queried, [true; 2]);
     assert!(switched && second.is_some());
+
+    let (points, gated) = check_steps(&policy, &levels, &proved);
+    let last = opened.filter(|queries| queries.level == 1).unwrap();
+    check_last(&reference, &proved, last, &proof);
+    let mut counts = Counts {
+        deep: [Vec::new(), Vec::new()],
+        pins: 0,
+        switch: 0,
+        rows: [0; 2],
+        points,
+        gated,
+    };
+    for event in &events {
+        match event {
+            Event::Fold(fold) => counts.deep[fold.level].push(fold.points.len()),
+            Event::Queries(queries) => counts.rows[queries.level] = queries.indices.len(),
+            Event::Switch(switch) => {
+                counts.pins = switch.points.len();
+                counts.switch = switch.gamma.len();
+            }
+            Event::Initial(_) => {}
+        }
+    }
+    counts
+}
+
+/// The steps of an opening against the order the Lean files give the
+/// verifier's messages: the binding points; the first batch behind its
+/// work; for each fold its DEEP points, its challenge behind the fold's
+/// work and its weights behind the batch's; for the switch the pins, the
+/// rows behind the query work and the weights behind the next level's batch
+/// work; and for the last check the rows behind the query work. Returns
+/// the number of draws and how many of them are behind a nonce check.
+fn check_steps(policy: &Policy, levels: &[super::Code; 2], steps: &[Step]) -> (usize, usize) {
+    #[derive(Debug, PartialEq)]
+    enum Kind {
+        Binding(usize),
+        Work(usize),
+        Deep(usize),
+        Challenge,
+        Weights(usize),
+        Pins(usize),
+        Rows(usize),
+        Last,
+    }
+    let kinds: Vec<_> = steps
+        .iter()
+        .map(|step| match step {
+            Step::Binding(points) => Kind::Binding(points.len()),
+            Step::Work(bits) => Kind::Work(*bits),
+            Step::Deep(points) => Kind::Deep(points.len()),
+            Step::Challenge(_) => Kind::Challenge,
+            Step::Weights(weights) => Kind::Weights(weights.len()),
+            Step::Pins(points) => Kind::Pins(points.len()),
+            Step::Rows(rows) => Kind::Rows(rows.len()),
+            Step::Last { .. } => Kind::Last,
+        })
+        .collect();
+    let security = [0, 1].map(|level| policy.security(&levels[level], level));
+    let mut expected = vec![
+        Kind::Binding(super::BINDING_SAMPLES),
+        Kind::Work(security[0].batch_work),
+        Kind::Weights(1 + super::BINDING_SAMPLES),
+    ];
+    for level in 0..2 {
+        let code = levels[level];
+        for fold in 0..code.lanes_log {
+            let samples = security[level].fold_samples(code.message_log - fold - 1);
+            expected.extend([
+                Kind::Deep(samples),
+                Kind::Work(security[level].fold_work),
+                Kind::Challenge,
+                Kind::Work(security[level].batch_work),
+                Kind::Weights(samples + 1),
+            ]);
+        }
+        if level == 0 {
+            let pins = security[1].binding_samples(levels[1].message_log);
+            expected.extend([
+                Kind::Pins(pins),
+                Kind::Work(policy.query_work),
+                Kind::Rows(security[0].queries),
+                Kind::Work(security[1].batch_work),
+                Kind::Weights(1 + pins + security[0].queries),
+            ]);
+        } else {
+            expected.extend([
+                Kind::Work(policy.query_work),
+                Kind::Rows(security[1].queries),
+                Kind::Last,
+            ]);
+        }
+    }
+    assert_eq!(kinds, expected);
+    // A nonce check gates the draw that follows it, and nothing else does.
+    let gated = kinds
+        .windows(2)
+        .filter(|pair| matches!(pair[0], Kind::Work(_)))
+        .inspect(|pair| assert!(!matches!(pair[1], Kind::Work(_) | Kind::Last)))
+        .count();
+    let points = kinds
+        .iter()
+        .filter(|kind| !matches!(kind, Kind::Work(_) | Kind::Last))
+        .count();
+    // The rows of a level are distinct and in order, as a set is read.
+    for step in steps {
+        if let Step::Rows(rows) = step {
+            assert!(rows.windows(2).all(|pair| pair[0] < pair[1]));
+        }
+    }
+    (points, gated)
+}
+
+/// The last check against the model's `finalB`: the prover sends the final
+/// message and every lane of a queried row but one. The lane left out is
+/// the first whose weight in the fold's table is not zero, and the verifier
+/// sets it so that the row folds to the message's value at the row's
+/// point. The rows it rebuilds are the committed ones, which is what makes
+/// its check of their leaves a check of that equation.
+fn check_last(reference: &Reference, steps: &[Step], queries: &Queries, proof: &[u8]) {
+    let Some(Step::Last {
+        message,
+        opened,
+        table,
+    }) = steps.last()
+    else {
+        panic!("an opening ends with its last check");
+    };
+    // The message sent is the one the folds left, and the rows are the
+    // ones the prover opened, which `check` compared with the second code.
+    assert!(*message == queries.message);
+    assert!(*opened == queries.opened);
+    assert!(*table == equality_table(&queries.challenges));
+    let width = table.len();
+    let omitted = table.iter().position(|&weight| weight != F::ZERO).unwrap();
+    let mut wire = Vec::new();
+    let mut whole = Vec::new();
+    for (&position, row) in queries.indices.iter().zip(opened.chunks_exact(width)) {
+        let r = F::from_bits(position as u128);
+        let value = dot(message, &reference.deep_row(message.len(), 1, r));
+        assert!(dot(row, table) == value);
+        // The lane left out, from the others and the message's value.
+        let mut others = value;
+        for lane in (0..width).filter(|&lane| lane != omitted) {
+            others += row[lane] * table[lane];
+            wire.extend_from_slice(&row[lane].to_bytes());
+        }
+        assert!(row[omitted] == others * table[omitted].inverse());
+        for value in row {
+            whole.extend_from_slice(&value.to_bytes());
+        }
+    }
+    // The proof carries the other lanes of the rows, one row after another,
+    // and not the rows whole.
+    let holds = |part: &[u8]| proof.windows(part.len()).any(|window| window == part);
+    assert!(holds(&wire));
+    assert!(!holds(&whole));
 }
 
 /// The batch before the first fold against the model: the binding values
@@ -727,6 +1087,14 @@ fn check_fold(
         assert!(dot(&f0, row) == pair[0]);
         assert!(dot(&f1, row) == pair[1]);
     }
+    // The other kind of row gives other responses. In particular the folds
+    // of the second level, whose messages still have lanes, read one long
+    // lane and not a row over their lanes.
+    if lanes >= 4 {
+        let other = if deep_lanes == 1 { lanes / 2 } else { 1 };
+        let row = reference.deep_row(after.message.len(), other, points[0]);
+        assert!(dot(&f0, &row) != fold.deep_evaluations[0]);
+    }
 
     // The round's coefficients and its claim.
     let sum = |a: &[F], b: &[F]| -> Vec<F> { a.iter().zip(b).map(|(&a, &b)| a + b).collect() };
@@ -871,9 +1239,13 @@ fn the_reference_basis_is_the_tensor_of_its_factors() {
 /// Eight lanes in the second level's rows, and a first level of sixteen.
 #[test]
 fn the_prover_computes_the_maps_of_the_model() {
-    check(
-        Policy::new(13, [4, 7], 13, 3, 3_700, Some([12, 10])).unwrap(),
-        11,
+    let policy = Policy::new(13, [4, 7], 13, 3, 3_700, Some([12, 10])).unwrap();
+    let counts = check::<12>(policy, 11);
+    // One draw for the binding points, one for the first batch, three a
+    // fold, three for the switch and one for the last check.
+    assert_eq!(
+        (counts.points, counts.gated),
+        (1 + 1 + 3 * 4 + 3 + 3 * 3 + 1, 18)
     );
 }
 
@@ -882,8 +1254,152 @@ fn the_prover_computes_the_maps_of_the_model() {
 #[test]
 fn the_prover_computes_the_maps_of_the_model_with_wide_second_rows() {
     let policy = Policy::new(15, [6, 8], 18, 4, 28_000, Some([14, 10])).unwrap();
-    check(policy, 12);
+    let counts = check::<12>(policy, 12);
+    assert_eq!((counts.points, counts.gated), (30, 20));
     let raised = policy.with_fold_raise(16).unwrap();
     assert_eq!(raised.fold_raise(), 16);
-    check(raised, 13);
+    check::<12>(raised, 13);
+}
+
+/// The policy of the payment of 5 notes, at a count of occupied words that
+/// gives it the lane degree the key has.
+fn payment5(words: usize) -> Policy {
+    Policy::new(17, [6, 8], 18, 4, words, Some([14, 10]))
+        .unwrap()
+        .with_fold_raise(64)
+        .unwrap()
+}
+
+/// The numbers the Lean files fix for a size: lane degrees, agreements,
+/// list bounds, DEEP points a fold, pins, queries and work, for each level.
+struct Size {
+    degree: [usize; 2],
+    agreement: [usize; 2],
+    list: [usize; 2],
+    deep: [[usize; 4]; 2],
+    queries: [usize; 2],
+    fold_work: [usize; 2],
+    batch_work: [usize; 2],
+    pins: usize,
+}
+
+fn size(policy: &Policy) -> Size {
+    let first = policy.initial_params();
+    let levels = [first, policy.params(1, policy.packed_log - first.lanes_log)];
+    let security = [0, 1].map(|level| policy.security(&levels[level], level));
+    Size {
+        degree: [0, 1].map(|level| policy.code_dimension(&levels[level])),
+        agreement: [0, 1].map(|level| security[level].agreement),
+        list: [0, 1].map(|level| security[level].list),
+        deep: [0, 1].map(|level| {
+            core::array::from_fn(|fold| {
+                security[level].fold_samples(levels[level].message_log - fold - 1)
+            })
+        }),
+        queries: policy.query_counts(),
+        fold_work: policy.fold_work(),
+        batch_work: [0, 1].map(|level| security[level].batch_work),
+        pins: security[1].binding_samples(levels[1].message_log),
+    }
+}
+
+/// The numbers the Lean files have for the payment of 5 notes, at the size
+/// of issue 1433 and at the key's, and for the payment of 2 notes: the
+/// policy gives the same. No opening is proved here.
+#[test]
+fn the_payment_policies_have_the_numbers_of_the_lean_files() {
+    // `Fold15.lean`, `Fold15List2.fixture2` and the second level's files.
+    let fixture = size(&payment5(98_975));
+    assert_eq!(fixture.degree, [6_384, 399]);
+    assert_eq!(fixture.agreement, [57_886, 7_360]);
+    assert_eq!(fixture.list, [6_340, 455]);
+    // `Fold15Key.lean` and `Fold15List2.key2`, at both ends of the counts
+    // of occupied words with the key's lane degree.
+    for words in [97_537, 97_792] {
+        let key = size(&payment5(words));
+        assert_eq!(key.degree, [6_304, 394], "{words} words");
+        assert_eq!(key.agreement, [57_523, 7_315]);
+        assert_eq!(key.list, [6_233, 454]);
+    }
+    for size in [fixture, size(&payment5(97_792))] {
+        // Six DEEP points at every fold of the first level, hence seven
+        // equations a batch, and five at every fold of the second.
+        assert_eq!(size.deep, [[6; 4], [5; 4]]);
+        assert_eq!(size.queries, [35, 27]);
+        assert_eq!(size.pins, 2);
+        // 15 bits with the raise of 64 rows, 13 for a batch of the first
+        // level, 17 and 9 at the second.
+        assert_eq!(size.fold_work, [15, 17]);
+        assert_eq!(size.batch_work, [13, 9]);
+    }
+
+    // The payment of 2 notes, whose last first-level fold has five points
+    // (`payment-2x2/` of the Lean files). Its key has no raise.
+    let two = Policy::new(16, [6, 8], 18, 4, 60_599, Some([14, 10])).unwrap();
+    let plain = size(&two);
+    assert_eq!(plain.degree[0], 3_984);
+    assert_eq!((plain.agreement[0], plain.list[0]), (32_333, 5_702));
+    assert_eq!(plain.deep[0], [6, 6, 6, 5]);
+    assert_eq!(plain.queries, [37, 28]);
+    assert_eq!(plain.fold_work[0], 18);
+    assert_eq!(size(&two.with_fold_raise(64).unwrap()).fold_work[0], 14);
+}
+
+/// An opening at the size of the key of the payment of 5 notes, with its
+/// raise: every comparison of the smaller openings, and the counts the Lean
+/// files argue with.
+#[test]
+fn the_prover_computes_the_maps_of_the_model_at_the_payment_key_s_size() {
+    let policy = payment5(97_792);
+    let counts = check::<12>(policy, 14);
+    assert_eq!(counts.deep, [vec![6; 4], vec![5; 4]]);
+    assert_eq!(counts.rows, [35, 27]);
+    assert_eq!(counts.pins, 2);
+    // The claim, two pins and 35 rows.
+    assert_eq!(counts.switch, 38);
+    // Thirty draws a verification, twenty of them behind a nonce check.
+    assert_eq!((counts.points, counts.gated), (30, 20));
+}
+
+/// The last check refuses a final message that is not the one committed.
+/// With one word changed the message no longer has the claim, and the
+/// verifier's own inner product refuses it. With two words changed so that
+/// the inner product stays, the rows the verifier rebuilds from the message
+/// are not the committed ones, and their leaves refuse it.
+///
+/// The prover here sends the changed message in place of its own and
+/// otherwise goes on as an honest one, so its nonces are valid for what it
+/// sent. No check is relaxed for it, and nothing of this is on the
+/// verifier's path: the verifier refuses the proof whether or not the
+/// thread is still set to change messages.
+#[test]
+fn the_last_check_refuses_another_final_message() {
+    let policy = Policy::new(15, [6, 8], 18, 4, 28_000, Some([14, 10])).unwrap();
+    let opening = Opening::new(policy, 15);
+    let verdict = |proof: &[u8]| {
+        FAILED.with(|failed| failed.set(None));
+        let accepted = super::verify(&policy, opening.claim(), proof);
+        (accepted, FAILED.with(|failed| failed.take()))
+    };
+    assert!(verdict(&opening.prove()) == (true, None));
+    for (tamper, check) in [(Tamper::Word, "claim"), (Tamper::Pair, "rows")] {
+        let tampering = Tampering::new(tamper);
+        let proof = opening.prove();
+        // While the thread still changes messages, and after.
+        assert!(verdict(&proof) == (false, Some(check)));
+        drop(tampering);
+        assert!(TAMPER.with(|cell| cell.get()).is_none());
+        assert!(verdict(&proof) == (false, Some(check)));
+    }
+    assert!(verdict(&opening.prove()) == (true, None));
+}
+
+/// The prover that keeps only the roots of its cosets computes the same
+/// maps. It is the one a device runs.
+#[test]
+fn the_low_memory_prover_computes_the_maps_of_the_model() {
+    let _mode = crate::lowmem::LowMemory::enter_for_test();
+    assert!(crate::lowmem::active());
+    let policy = Policy::new(13, [4, 7], 13, 3, 3_700, Some([12, 10])).unwrap();
+    check::<12>(policy, 16);
 }
