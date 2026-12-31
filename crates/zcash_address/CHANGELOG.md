@@ -10,6 +10,22 @@ internal implementation details are not tracked here.
 
 ## [Unreleased]
 
+## [8.0.0-alpha.11] - 2026-12-31
+
+### Added
+
+- Added the `hybrid-kem` feature and a Unified Address codec for experimental `PQHybridIronwood`
+  receivers (provisional typecode `0x05`, inline scheme `0x00`) on Mainnet, Testnet and Regtest.
+  Unknown delivery schemes round-trip without enabling payments. A `0x05` item is read as a
+  hybrid receiver or incoming key only when it is the sole item. Beside other items it stays
+  opaque, so a build with the feature and one without accept the same addresses and keys
+  ([#1450](https://github.com/zakura-core/common/pull/1450)).
+
+### Changed
+
+- Added a discovery flags byte after the scheme in experimental typecode 5 receivers.
+  Reissue existing inline addresses ([#1479](https://github.com/zakura-core/common/pull/1479)).
+
 ## [7.0.0] - 2026-12-14
 
 ### Added

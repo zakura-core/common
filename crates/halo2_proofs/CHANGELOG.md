@@ -10,6 +10,49 @@ internal implementation details are not tracked here.
 
 ## [Unreleased]
 
+## [8.0.0-alpha.11] - 2026-12-31
+
+### Added
+
+- Added `plonk::Assignment::skips_advice`, by which an assignment that never
+  reads the value of an advice cell lets the simple floor planner run each
+  region once. It is `false` by default
+  ([#1301](https://github.com/zakura-core/common/pull/1301)).
+- Added `plonk::backend::FixedColumn`, a fixed column of a circuit that the
+  unstable Hinoki backend synthesizes: its values and, for each row, the place
+  of the row's value among them
+  ([#1351](https://github.com/zakura-core/common/pull/1351)).
+- Added `plonk::backend::CopyCycles::cycle`, which the unstable Hinoki
+  backend reads: the cells of the copy cycle of a cell, in the order that
+  `CopyCycles::next` gives them, or nothing for a cell that is alone in its
+  cycle
+  ([#1406](https://github.com/zakura-core/common/pull/1406)).
+- Added `Assignment::placed_region` and `Assignment::region_placed`, with
+  `PlacedRegion`, so that an assignment that remembers where a floor planner
+  put a circuit's regions has each region run once
+  ([#1422](https://github.com/zakura-core/common/pull/1422)).
+- Added `Region::assign_advice_bits`, with `RegionLayouter::assign_advice_bits`
+  and `Assignment::assign_advice_bits`, which assign the bits of an integer
+  across one row of advice columns. An assignment that does not override the
+  method is asked for each cell as before
+  ([#1428](https://github.com/zakura-core/common/pull/1428)).
+
+### Changed
+
+- Speed up `MockProver` checks for circuits with many assignments in a region
+  ([#1325](https://github.com/zakura-core/common/pull/1325)).
+- Changed `plonk::backend::Assembled::fixed`, which the unstable Hinoki backend
+  reads, to hold each fixed column as a `plonk::backend::FixedColumn` in place
+  of a field element for each row. `Assembled::fixed_cell` gives the same
+  values. Synthesizing a circuit for a Hinoki key takes less memory and time
+  ([#1351](https://github.com/zakura-core/common/pull/1351)).
+- Sped up `synthesize_selected_advice` after the first call for an
+  `AdviceSelection`: it remembers where the regions went and runs each once
+  ([#1422](https://github.com/zakura-core/common/pull/1422)).
+- Sped up `synthesize_selected_advice` for circuits that assign rows of bits
+  with `Region::assign_advice_bits`
+  ([#1428](https://github.com/zakura-core/common/pull/1428)).
+
 ## [8.0.0-alpha.10] - 2026-12-28
 
 ### Added
