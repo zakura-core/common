@@ -90,7 +90,7 @@ pub(super) struct SumClaimGf<'a> {
     binary: Option<BinaryWeights<'a>>,
     streamed: Option<StreamedProjection<'a>>,
     /// Weights of consecutive packed addresses from a first address, used
-    /// by the low-memory prover.
+    /// by the low-memory prover and the verifier.
     pub(super) sparse: (usize, Vec<F>),
     target: F,
     pub(super) mask_weights: Vec<F>,
@@ -146,6 +146,11 @@ impl<'a> SumClaimGf<'a> {
                         sum += weight * coefficient;
                     }
                 }
+            }
+        }
+        for (offset, &coefficient) in self.sparse.1.iter().enumerate() {
+            if witness.bit(self.sparse.0 + offset) {
+                sum += coefficient;
             }
         }
         sum == self.target

@@ -529,6 +529,51 @@ fn streamed_limb_weights_match_individual_bits_across_row_boundaries() {
     }
 }
 
+#[cfg(feature = "multicore")]
+#[test]
+fn parallel_evaluate_weights_matches_serial_across_multiple_slot_runs() {
+    let slots = 5000usize;
+    let log = 17usize;
+    let mut limb_counts = Vec::with_capacity(slots);
+    let mut words = Vec::new();
+    let mut bit = 0usize;
+    for slot in 0..slots {
+        let count = if slot % 3 == 0 { 2u8 } else { 1u8 };
+        limb_counts.push(count);
+        for d in 0..usize::from(count) {
+            let width = if d == 0 { LIMB_BITS } else { 15 };
+            words.push(
+                Interval::new(WordShape {
+                    bit,
+                    width: width as u8,
+                })
+                .unwrap(),
+            );
+            bit += width;
+        }
+    }
+    let layout = Layout::new(limb_counts, BitChunks::from_intervals(words, bit, log), 40).unwrap();
+    assert!(layout.slot_runs().len() > 1);
+    let weights: Vec<Fp> = (0..slots)
+        .map(|i| Fp::from(i as u64 + 1) * Fp::from(0x9e37_79b9_7f4a_7c15))
+        .collect();
+    let mixes = core::array::from_fn(|i| Fq2::from_coordinates([i as u128 + 3, i as u128 + 7]));
+    let point: Vec<Fq2> = (0..log)
+        .map(|i| Fq2::from_coordinates([i as u128 + 11, i as u128 + 19]))
+        .collect();
+    let serial = maybe_rayon::ThreadPoolBuilder::new()
+        .num_threads(1)
+        .build()
+        .unwrap()
+        .install(|| layout.evaluate_weights(&weights, &mixes, &point));
+    let parallel = maybe_rayon::ThreadPoolBuilder::new()
+        .num_threads(4)
+        .build()
+        .unwrap()
+        .install(|| layout.evaluate_weights(&weights, &mixes, &point));
+    assert_eq!(parallel, serial);
+}
+
 #[test]
 fn layout_refuses_intervals_the_limbs_leave_over() {
     let words: Vec<_> = [(0, 20), (20, 20), (41, 17)]

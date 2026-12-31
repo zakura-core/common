@@ -904,6 +904,8 @@ fn hash_leaves_batched<const LANES: usize, const PADDED: usize>(
     leaves: &mut [Hash],
     parallel: bool,
 ) {
+    debug_assert_eq!(codeword.len(), leaves.len() * LANES);
+    debug_assert!(salts.is_none_or(|s| s.len() == leaves.len()));
     let (salt_bytes, personal) = match salts {
         Some(_) => (size_of::<Seed>(), SALTED_LEAF_PERSONAL),
         None => (0, LEAF_PERSONAL),
@@ -1553,6 +1555,63 @@ mod tests {
             &positions,
             &opened,
             &proof
+        ));
+    }
+
+    #[test]
+    fn wide_multiproof_and_serial_leaf_hashing_verify_and_reject_invalid_shapes() {
+        let code = Code {
+            message_log: 10,
+            lanes_log: 4,
+            log_inv_rate: 2,
+        };
+        let message: Vec<_> = (0..1 << code.message_log)
+            .map(|i: u128| F::from_bits((i + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15)))
+            .collect();
+        let seed = [0x5a; 32];
+        let oracle = code.commit(&message, Some(seed));
+        // 24 distinct positions exercise SIMD-batched parent and leaf hashing.
+        let positions: Vec<usize> = (0..24).map(|i| i * 9 + (i & 3)).collect();
+        let rows = oracle.rows(&positions);
+        let salts = oracle.salts(&positions);
+        let proof = oracle.open(&positions);
+        let mut leaves = vec![[0; size_of::<Hash>()]; positions.len()];
+        hash_leaves_serial(&rows, Some(&salts), code.lanes(), &mut leaves);
+        assert!(verify(
+            oracle.root(),
+            code.positions(),
+            &positions,
+            &leaves,
+            &proof
+        ));
+        // Reject invalid shapes cleanly without panicking.
+        assert!(!verify(oracle.root(), 0, &positions, &leaves, &proof));
+        assert!(!verify(oracle.root(), 3, &positions, &leaves, &proof));
+        assert!(!verify(oracle.root(), code.positions(), &[], &[], &[]));
+        let mut unsorted = positions.clone();
+        unsorted.swap(0, 1);
+        assert!(!verify(
+            oracle.root(),
+            code.positions(),
+            &unsorted,
+            &leaves,
+            &proof
+        ));
+        let mut dup = positions.clone();
+        dup[1] = dup[0];
+        assert!(!verify(
+            oracle.root(),
+            code.positions(),
+            &dup,
+            &leaves,
+            &proof
+        ));
+        assert!(!verify(
+            oracle.root(),
+            code.positions(),
+            &positions,
+            &leaves,
+            &proof[..proof.len() - 1]
         ));
     }
 

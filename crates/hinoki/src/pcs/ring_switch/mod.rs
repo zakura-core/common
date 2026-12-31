@@ -1649,4 +1649,74 @@ mod tests {
         }
         assert_eq!(transpose_bytes(y), x);
     }
+
+    #[test]
+    fn verify_bit_sumcheck_sparse_matches_dense_padding_terms() {
+        let shape = Shape::new(7, 3).unwrap();
+        let witness = test_witness(shape);
+        let base_rows: Vec<F> = (0..shape.rows())
+            .map(|i| F::from_bits((i as u128 + 3) * 0x1234_5679))
+            .collect();
+        let base_cols: Vec<F> = (0..shape.columns())
+            .map(|i| F::from_bits((i as u128 + 5) * 0x9876_5431))
+            .collect();
+        // Covers empty sparse, mid-row start, and multi-column spans.
+        for (start, len) in [(0usize, 0usize), (100, 12), (100, 220), (128, 256)] {
+            let padding: Vec<F> = (0..len)
+                .map(|i| F::from_bits((i as u128 + 11) * 0x517c_c1b7))
+                .collect();
+            let mut dense_terms = vec![(base_rows.clone(), base_cols.clone())];
+            let mut col = start / shape.rows();
+            let mut row = start % shape.rows();
+            let mut rem = padding.as_slice();
+            while !rem.is_empty() {
+                let take = (shape.rows() - row).min(rem.len());
+                let (part, rest) = rem.split_at(take);
+                let mut r = vec![F::ZERO; shape.rows()];
+                r[row..row + take].copy_from_slice(part);
+                let mut c = vec![F::ZERO; shape.columns()];
+                c[col] = F::ONE;
+                dense_terms.push((r, c));
+                rem = rest;
+                col += 1;
+                row = 0;
+            }
+            let target = dense_terms.iter().fold(F::ZERO, |sum, (r, c)| {
+                let mut acc = sum;
+                for (ci, &cw) in c.iter().enumerate() {
+                    for (ri, &rw) in r.iter().enumerate() {
+                        if witness.bit(ci * shape.rows() + ri) {
+                            acc += cw * rw;
+                        }
+                    }
+                }
+                acc
+            });
+            let prove_claim = SumClaimGf::new(shape, dense_terms, target).unwrap();
+            let mut prover_ex = Exchange {
+                transcript: Blake2sTranscript::with_domain("sparse-verify-test"),
+                wire: super::super::Wire::new(),
+                compact_work: false,
+            };
+            let proved = bit_sumcheck(&mut prover_ex, shape, prove_claim, Some(&witness), None)
+                .expect("prove");
+            let proof_bytes = prover_ex.into_bytes();
+
+            let mut verify_claim =
+                SumClaimGf::new(shape, vec![(base_rows.clone(), base_cols.clone())], target)
+                    .unwrap();
+            verify_claim.sparse = (start, padding);
+            assert!(verify_claim.holds(&witness));
+            let mut verifier_ex = Exchange {
+                transcript: Blake2sTranscript::with_domain("sparse-verify-test"),
+                wire: super::super::Wire::Verify(&proof_bytes),
+                compact_work: false,
+            };
+            let verified =
+                verify_bit_sumcheck(&mut verifier_ex, shape, verify_claim).expect("verify");
+            assert_eq!(verified.point, proved.point);
+            assert_eq!(verified.target, proved.target);
+            assert_eq!(verified.weight, proved.weight);
+        }
+    }
 }

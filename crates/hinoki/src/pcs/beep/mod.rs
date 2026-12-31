@@ -1075,8 +1075,7 @@ impl DeferredWeights {
         let len = self.base.len();
         let mut weights = vec![F::ZERO; len];
         binary_field::mul_scalar_into(&self.base, &mut weights, self.scale);
-        let accum_rows = |rows: &[DeferredRow]| -> Vec<F> {
-            let mut sum = vec![F::ZERO; len];
+        let accum_rows_into = |rows: &[DeferredRow], sum: &mut [F]| {
             let mut row_weights = vec![F::ZERO; len];
             for row in rows {
                 let folds = &self.folds[row.depth..];
@@ -1099,13 +1098,20 @@ impl DeferredWeights {
                     *weight += value;
                 }
             }
-            sum
         };
         #[cfg(feature = "multicore")]
         if self.rows.len() >= 32 && crate::multicore::current_num_threads() > 1 {
             let workers = crate::multicore::current_num_threads();
             let chunk = self.rows.len().div_ceil(workers).max(16);
-            let partials: Vec<Vec<F>> = self.rows.par_chunks(chunk).map(accum_rows).collect();
+            let partials: Vec<Vec<F>> = self
+                .rows
+                .par_chunks(chunk)
+                .map(|rows| {
+                    let mut sum = vec![F::ZERO; len];
+                    accum_rows_into(rows, &mut sum);
+                    sum
+                })
+                .collect();
             for partial in partials {
                 for (weight, value) in weights.iter_mut().zip(partial) {
                     *weight += value;
@@ -1113,10 +1119,7 @@ impl DeferredWeights {
             }
             return weights;
         }
-        let partial = accum_rows(&self.rows);
-        for (weight, value) in weights.iter_mut().zip(partial) {
-            *weight += value;
-        }
+        accum_rows_into(&self.rows, &mut weights);
         weights
     }
 }
@@ -1634,12 +1637,17 @@ fn prove_or_verify(
             let (claim_ok, (prev_ok, last_ok)) = crate::multicore::join(check_claim, || {
                 crate::multicore::join(check_prev_merkle, check_last_merkle)
             });
+            if !prev_ok {
+                #[cfg(test)]
+                model::fail("rows");
+                return None;
+            }
             if !claim_ok {
                 #[cfg(test)]
                 model::fail("claim");
                 return None;
             }
-            if !prev_ok || !last_ok {
+            if !last_ok {
                 #[cfg(test)]
                 model::fail("rows");
                 return None;
@@ -1653,25 +1661,17 @@ fn prove_or_verify(
             // The reconstructed lanes already enforce the fold relation.
             return Some(());
         }
-        if witness.is_none() {
-            pending_merkle.push(PendingMerkle {
+        if witness.is_some()
+            && !verify_merkle_opening(
                 root,
-                positions: security.positions,
-                indices: indices.clone(),
-                opened: opened.clone(),
+                security.positions,
+                &indices,
+                &opened,
                 width,
-                salts,
-                siblings,
-            });
-        } else if !verify_merkle_opening(
-            root,
-            security.positions,
-            &indices,
-            &opened,
-            width,
-            &salts,
-            &siblings,
-        ) {
+                &salts,
+                &siblings,
+            )
+        {
             #[cfg(test)]
             model::fail("rows");
             return None;
@@ -1746,7 +1746,11 @@ fn prove_or_verify(
                         }
                     }
                 };
-                let queries: Vec<_> = query_coefficients.iter().copied().zip(indices).collect();
+                let queries: Vec<_> = query_coefficients
+                    .iter()
+                    .copied()
+                    .zip(indices.iter().copied())
+                    .collect();
                 let workers = crate::multicore::current_num_threads();
                 if beside(1 << log) && queries.len() >= 2 * workers {
                     // Each worker sums the rows of its share of the queries.
@@ -1767,7 +1771,7 @@ fn prove_or_verify(
                     add_rows(weights, &queries);
                 }
             } else {
-                for (&coeff, i) in query_coefficients.iter().zip(indices) {
+                for (&coeff, &i) in query_coefficients.iter().zip(&indices) {
                     for (weight, value) in
                         weights
                             .iter_mut()
@@ -1777,6 +1781,17 @@ fn prove_or_verify(
                     }
                 }
             }
+        }
+        if witness.is_none() {
+            pending_merkle.push(PendingMerkle {
+                root,
+                positions: security.positions,
+                indices,
+                opened,
+                width,
+                salts,
+                siblings,
+            });
         }
         #[cfg(test)]
         if let Some(before) = before {

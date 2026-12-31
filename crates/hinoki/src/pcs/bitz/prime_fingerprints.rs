@@ -58,7 +58,7 @@ fn is_prime(n: u64) -> bool {
         }
     };
     let one = n.wrapping_neg() % n;
-    let minus_one = if one == 0 { 0 } else { n - one };
+    let minus_one = n - one;
     let r_squared = mul_mod(one, one, n);
     // Deterministic Miller–Rabin bases for unsigned 64-bit integers.
     'base: for a in [2, 325, 9_375, 28_178, 450_775, 9_780_504, 1_795_265_022] {
