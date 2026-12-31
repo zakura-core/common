@@ -356,7 +356,7 @@ mod tests {
             encrypt(&note, &memo, &other, &ovk, tag, &mut rng),
             Err(EncryptionError::RecipientMismatch)
         ));
-        let (output, payload, _) = encrypt(&note, &memo, &to, &ovk, tag, &mut rng).unwrap();
+        let (output, payload, note_key) = encrypt(&note, &memo, &to, &ovk, tag, &mut rng).unwrap();
         let candidate = Candidate::new(&output, rho, &payload);
         let (address, kem) = incoming.derive(index);
         let (received, read_memo, _) = candidate
@@ -368,6 +368,17 @@ mod tests {
             compact.trial_decrypt(&prefix, &incoming.prepare(), &kem, address.ironwood()),
             Some(note)
         );
+        // The prefix gives the same key as the sender's, and only with the whole payload intact.
+        let read = |payload: &OpaquePayload| {
+            CompactCandidate::new(*output.cmx(), &output.ephemeral_key(), rho, payload)
+                .trial_decrypt_with_key(&prefix, &incoming.prepare(), &kem, address.ironwood())
+        };
+        assert_eq!(read(&payload), Some((note, note_key)));
+        for byte in [0, payload.as_bytes().len() - 1] {
+            let mut damaged = payload.as_bytes().to_vec();
+            damaged[byte] ^= 1;
+            assert_eq!(read(&OpaquePayload::from_bytes(damaged).unwrap()), None);
+        }
         let (_, wrong_kem) = incoming.derive(index + 1);
         assert!(
             compact
