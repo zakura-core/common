@@ -373,6 +373,42 @@ impl Policy {
         (min..=max).contains(&(hashes / size_of::<Hash>()))
     }
 
+    #[cfg(feature = "hinoki-trace")]
+    pub(crate) fn trace_policy(&self) {
+        use crate::trace::{numbers, record};
+        let m = self.mask_layout();
+        record("key/frame", &self.frame());
+        numbers(
+            "key/policy",
+            &[
+                m.active,
+                m.words,
+                m.final_lanes,
+                m.message_end(),
+                m.pads(),
+                self.views(&self.schedule()),
+            ],
+        );
+        m.trace_groups();
+        let mut log = self.packed_log;
+        for (i, l) in self.levels.iter().enumerate() {
+            let s = self.security(&self.params(i, log), i);
+            numbers(
+                "key/policy",
+                &[
+                    s.positions,
+                    s.queries,
+                    s.fold_work,
+                    s.batch_work,
+                    s.binding_samples(log),
+                ],
+            );
+            for _ in 0..l.lanes_log {
+                log -= 1;
+                numbers("key/policy", &[s.fold_samples(log)]);
+            }
+        }
+    }
     fn mask_layout(&self) -> fixed_mask::Layout {
         fixed_mask::Layout {
             words: 1 << self.packed_log,
@@ -796,6 +832,8 @@ fn random_field(stream: &mut crate::suite::Reader) -> F {
 }
 
 pub(super) fn random_fields(count: usize) -> Option<Vec<F>> {
+    #[cfg(feature = "hinoki-trace")]
+    crate::trace::numbers("run/reads", &[count]);
     let mut stream = random_stream()?;
     Some((0..count).map(|_| random_field(&mut stream)).collect())
 }
@@ -1289,6 +1327,12 @@ fn prove_or_verify(
     #[cfg(test)]
     let statement = model::tracing(witness.is_some()).then(|| dense.clone().unwrap());
     let pins = policy.binding_points(root);
+    // End the nested binding transcript. This empty event never enters the hash.
+    #[cfg(feature = "hinoki-trace")]
+    {
+        crate::trace::record("run/events", &[4]);
+        crate::trace::numbers("run/events", &[0]);
+    }
     #[cfg(test)]
     model::step(|| model::Step::Binding(pins.clone()));
     let (encoded_pins, _) = binding.values.as_chunks();
@@ -1606,6 +1650,21 @@ fn prove_or_verify(
         } else {
             Vec::new()
         };
+        #[cfg(feature = "hinoki-trace")]
+        if final_message.is_some() && crate::trace::enabled() {
+            // The terminal Merkle opening is on the wire only. Record its
+            // reconstructed rows and authentication data apart from absorbs.
+            let rows: Vec<_> = opened.iter().map(|field| field.to_bytes()).collect();
+            for bytes in [
+                rows.as_flattened(),
+                siblings.as_flattened(),
+                salts.as_flattened(),
+            ] {
+                crate::trace::record("run/events", &[3]);
+                crate::trace::numbers("run/events", &[bytes.len()]);
+                crate::trace::record("run/events", bytes);
+            }
+        }
         // Only a nonterminal opening feeds into the next batch challenges.
         if final_message.is_none() {
             transcript.challenger.absorb_slice(siblings.as_flattened());

@@ -96,6 +96,12 @@ impl Layout {
         })
     }
 
+    #[cfg(feature = "hinoki-trace")]
+    pub(super) fn trace_groups(&self) {
+        for (home, g) in self.groups() {
+            crate::trace::numbers("key/groups", &[home, g.start, g.end]);
+        }
+    }
     pub(super) fn mask(&self, words: &[F]) -> Option<Vec<F>> {
         let (data, unused) = words.split_at_checked(self.active)?;
         if !self.fits() || unused.iter().any(|&word| word != F::ZERO) {
@@ -117,6 +123,11 @@ impl Layout {
                 *word += pad;
             }
         }
+        #[cfg(feature = "hinoki-trace")]
+        {
+            crate::trace::fields("run/data", words);
+            crate::trace::fields("run/masked", &message);
+        }
         Some(message)
     }
 
@@ -132,6 +143,11 @@ impl Layout {
             physical[home] = physical[group]
                 .iter()
                 .fold(F::ZERO, |sum, &weight| sum + weight);
+        }
+        #[cfg(feature = "hinoki-trace")]
+        {
+            crate::trace::fields("run/weights", weights);
+            crate::trace::fields("run/physical", &physical);
         }
         Some(physical)
     }

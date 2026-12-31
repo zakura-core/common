@@ -657,6 +657,29 @@ pub(super) fn reduce(
         }
         None => {
             stored = row_images(powers, claim.rows);
+            #[cfg(feature = "hinoki-trace")]
+            if let Some(p) = &prover {
+                use crate::trace::{fields, numbers};
+                let f = "run/forest";
+                numbers(
+                    f,
+                    &[
+                        shape.log_rows(),
+                        shape.columns_log,
+                        active_columns,
+                        stored.len(),
+                    ],
+                );
+                for rows in &stored {
+                    fields(f, rows);
+                }
+                numbers(f, &[trees.len()]);
+                for tree in &trees {
+                    numbers(f, &[tree.lane, tree.factors.len()]);
+                    let leaves: Vec<_> = tree.factors.iter().map(|&x| x.value(p.padded)).collect();
+                    fields(f, &leaves);
+                }
+            }
             gkr::Images::Stored(&stored)
         }
     };
