@@ -208,6 +208,40 @@ def protocolError [DecidableEq P] [DecidableEq D]
     (gated : P → Bool) (pass err : P → A → Bool) (m : Memo P D A H) : Bool :=
   OracleSides.errL (protocolGate gated) (protocolTest pass) (protocolTest err) m
 
+def protocolErrorAt [DecidableEq P] [DecidableEq D]
+    (gated : P → Bool) (pass err : P → A → Bool) (m : Memo P D A H) (p : P) : Bool :=
+  OracleSides.errP (protocolGate gated) (protocolTest pass) (protocolTest err) m (.inl p)
+
+theorem protocolErrorAt_eq [DecidableEq P] [DecidableEq D]
+    (gated : P → Bool) (pass err : P → A → Bool) (m : Memo P D A H) (p : P) :
+    protocolErrorAt gated pass err m p =
+      if gated p then
+        match look m (.inl p, false), look m (.inl p, true) with
+        | some w, some a => pass p w.1 && err p a.1
+        | _, _ => false
+      else
+        match look m (.inl p, true) with
+        | some a => err p a.1
+        | none => false := by
+  unfold protocolErrorAt OracleSides.errP
+  cases look m (.inl p, false) <;> cases look m (.inl p, true) <;>
+    simp only [protocolGate, protocolTest]
+
+theorem protocolError_iff [DecidableEq P] [DecidableEq D]
+    (gated : P → Bool) (pass err : P → A → Bool) (m : Memo P D A H) :
+    protocolError gated pass err m = true ↔
+      ∃ p side a, ((.inl p, side), a) ∈ m ∧ protocolErrorAt gated pass err m p = true := by
+  simp only [protocolError, OracleSides.errL, List.any_eq_true]
+  constructor
+  · rintro ⟨⟨⟨p, side⟩, a⟩, present, error⟩
+    cases p with
+    | inl p => exact ⟨p, side, a, present, error⟩
+    | inr d =>
+      cases h : look m (.inr d, true) <;>
+        simp [OracleSides.errP, protocolGate, protocolTest, h] at error
+  · rintro ⟨p, side, a, present, error⟩
+    exact ⟨((.inl p, side), a), present, error⟩
+
 private theorem weightedCharge [DecidableEq P] [DecidableEq D]
     (e : P → Nat) (s : Strat (Point P D) (A × H)) (t : List (A × H)) :
     cost (fun q => protocolWeight e q.1) s [] t =

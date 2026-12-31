@@ -109,6 +109,40 @@ predicates and cut data are fixed for the same attempt across both
 sides, and that accepted Rust openings imply the theorem's error
 event on those tapes. The query limits apply to all admitted traces.
 
+### Work and challenge attempt data
+
+`Dkt26Attempts` models the Rust fold from the pre-work transcript
+finalization through the single field draw immediately after the work
+nonce. It checks the byte layout of the work input, the sampling header,
+the BLAKE2Xs root parameters, and output block zero. In a clean
+functional digest memo, `foldPairIdentity` proves that the two keys
+identify the same attempt when difficulty is read from the policy at
+the framed prefix. `typedRunFunctional` supplies the memo functionality
+for typed oracle runs.
+[Fold call site](https://github.com/zakura-core/common/blob/e479f5f13e38dba432f45d5d596646e6bb794e4e/crates/hinoki/src/pcs/beep/mod.rs#L1468-L1469)
+· [Sampling and work inputs](https://github.com/zakura-core/common/blob/e479f5f13e38dba432f45d5d596646e6bb794e4e/crates/hinoki/src/transcript/mod.rs#L73-L100)
+· [XOF parameters](https://github.com/zakura-core/common/blob/e479f5f13e38dba432f45d5d596646e6bb794e4e/crates/hinoki/src/suite.rs#L32-L102)
+
+`Dkt26Work` checks the predicate on the decoded 64-bit work word.
+Exactly `2^(64-bits)` words pass for difficulty `bits ≤ 64`, and
+the fraction stays `2^(-bits)` in the product with the unused suffix.
+
+`Dkt26Register` fixes attempt data from the memo before the first
+queried side. `runRegisteredEmpty` proves equality with the original
+execution after erasing labels, including cached replies and fresh
+query counts. `Dkt26AttemptData.readRowsStable` proves the committed
+rows are stable from that cut in a clean run. The opening theorem
+`openingWithStableData` can therefore test error events on the original
+memo using the committed rows as read at the end.
+
+The fold identity uses recorded finalizations and XOF roots, and a
+policy-derived difficulty. The Rust refinement still needs to route
+all raw requests to the canonical inputs, decode policy and root
+metadata at each fold, and handle the sequence of individual field
+draws in batching and the distinct-position loop. The count of
+distinct positions is a stopping condition for the loop. The oracle
+budget counts every fresh draw used before that condition is reached.
+
 ## Reproduce the checks
 
 Run `sh check.sh` in this directory with elan and Python 3. The script

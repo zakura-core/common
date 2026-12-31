@@ -41,6 +41,17 @@ private theorem littleEndian_inj {width a b : Nat} (ha : a < 256 ^ width)
       _ = b % 256 + 256 * (b / 256) := by rw [modEq, divEq]
       _ = b := Nat.mod_add_div b 256
 
+theorem littleEndian_length (width n : Nat) : (littleEndian width n).length = width := by
+  simp [littleEndian]
+
+theorem littleEndian32_inj {a b : UInt32}
+    (eq : littleEndian 4 a.toNat = littleEndian 4 b.toNat) : a = b :=
+  UInt32.toNat_inj.mp (littleEndian_inj a.toBitVec.isLt b.toBitVec.isLt eq)
+
+theorem littleEndian64_inj {a b : UInt64}
+    (eq : littleEndian 8 a.toNat = littleEndian 8 b.toNat) : a = b :=
+  UInt64.toNat_inj.mp (littleEndian_inj a.toBitVec.isLt b.toBitVec.isLt eq)
+
 def domainBytes (label : Bytes) : Bytes := littleEndian 8 label.length ++ label
 
 def header (marker : UInt8) (len : Nat) : Bytes := marker :: littleEndian 8 len

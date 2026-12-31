@@ -15,7 +15,8 @@ python3 export_policy.py policy-rows.txt > "$out/Dkt26Policy.lean"
 cmp Dkt26Policy.lean "$out/Dkt26Policy.lean"
 export LEAN_PATH="../build/6304:$out"
 for module in Dkt26Fold Dkt26Policy Dkt26Transfers Dkt26Model Dkt26Link Dkt26Trace \
-    Dkt26Sound Dkt26Memo Dkt26Oracle Dkt26Names Dkt26Frames; do
+    Dkt26Sound Dkt26Memo Dkt26Oracle Dkt26Names Dkt26Frames Dkt26Attempts \
+    Dkt26Register Dkt26AttemptData Dkt26Work; do
     elan run leanprover/lean4:v4.24.0 lean -DwarningAsError=true \
         -o "$out/$module.olean" "$module.lean" > "$out/$module.log" 2>&1 || {
         cat "$out/$module.log"
