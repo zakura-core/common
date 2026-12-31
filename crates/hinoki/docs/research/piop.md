@@ -617,8 +617,7 @@ disclosures using the public challenges, query positions and weights.
 The check uses the first-stage rank conditions alone when the pads reach
 the entire second-stage message. On rejection, the prover rebuilds the proof
 with fresh randomness, up to 16 attempts. The check-free joint Fiat–Shamir
-guarantee remains part of the
-[formalization work](https://github.com/zakura-core/common/issues/1386).
+guarantee remains open.
 
 ### Error budget
 

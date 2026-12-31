@@ -1,7 +1,5 @@
 //! The public check for fixed BEEP pad placement.
 //!
-//! This implements the algebraic checks in PQZcash's
-//! [PruneCheck](https://github.com/zcash/pqzcash/blob/5ad73a2126a045f1be5a8ffa5cbcca7d996a3bdd/PQZcash/Hinoki/ZK/PruneCheck.lean).
 //! Level zero tests independence on the independent reserve. Level one tests
 //! independence on the prefix before the block pads. The attempt supplies
 //! public challenges, query positions and opening weights.
