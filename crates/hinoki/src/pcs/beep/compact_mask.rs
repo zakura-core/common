@@ -23,6 +23,7 @@ pub(super) const PAD_WORDS: usize = 3072;
 // dimension divides the occupied prefix.
 const _: () =
     assert!(PAD_WORDS.is_multiple_of(1 << (super::FIRST_FOLD_LOG + super::MAX_SECOND_FOLD_LOG)));
+const _: () = assert!(PAD_WORDS - 1 <= u16::MAX as usize);
 
 /// Reads the XOF without a buffer in builds without `std`, for the same bytes.
 #[cfg(not(feature = "std"))]
@@ -97,6 +98,15 @@ impl Stream {
     }
 }
 
+/// The pad indices and scales selected from the public masking seed, in lane order.
+/// Separate arrays store each pair in 18 bytes.
+pub(super) struct MaskPlan {
+    layout: Layout,
+    pads: Vec<u16>,
+    scales: Vec<F>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) struct Layout {
     pub(super) active: usize,
     pub(super) words: usize,
@@ -107,6 +117,10 @@ impl Layout {
     /// The mask anchors and occupied final-fold blocks form the message prefix.
     pub(super) fn message_end(&self) -> usize {
         PAD_WORDS + self.active.next_multiple_of(self.final_lanes)
+    }
+
+    fn lane_positions(&self, lane: usize, end: usize) -> impl Iterator<Item = usize> {
+        (PAD_WORDS + lane..end).step_by(self.final_lanes)
     }
 
     /// Select distinct pads within each lane and exclude pads in that lane.
@@ -134,8 +148,7 @@ impl Layout {
                 start = skip + 1;
             }
             available.extend(start..PAD_WORDS);
-            let first = PAD_WORDS + lane;
-            for (i, pos) in (first..end).step_by(self.final_lanes).enumerate() {
+            for (i, pos) in self.lane_positions(lane, end).enumerate() {
                 let remaining = available.len().checked_sub(i).filter(|&n| n > 0)?;
                 let mut bytes = [0; 8];
                 stream.read_exact(&mut bytes)?;
@@ -155,15 +168,49 @@ impl Layout {
         Some(())
     }
 
-    pub(super) fn mask(&self, words: &[F], seed: &Seed) -> Option<Vec<F>> {
+    fn visit_with_plan(
+        &self,
+        seed: &Seed,
+        plan: Option<&MaskPlan>,
+        mut visit_mask: impl FnMut(usize, usize, F),
+    ) -> Option<()> {
+        let Some(plan) = plan else {
+            return self.visit(seed, visit_mask);
+        };
+        let end = self.message_end();
+        if plan.layout != *self
+            || plan.pads.len() != end - PAD_WORDS
+            || plan.scales.len() != plan.pads.len()
+        {
+            return None;
+        }
+        let positions = (0..self.final_lanes).flat_map(|lane| self.lane_positions(lane, end));
+        for (pos, (&pad, &scale)) in positions.zip(plan.pads.iter().zip(&plan.scales)) {
+            visit_mask(pos, usize::from(pad), scale);
+        }
+        Some(())
+    }
+
+    pub(super) fn mask(&self, words: &[F], seed: &Seed) -> Option<(Vec<F>, Option<MaskPlan>)> {
         let (data, unused) = words.split_at_checked(self.active)?;
-        if unused.iter().any(|&word| word != F::ZERO) {
+        let end = self.message_end();
+        if end > self.words || unused.iter().any(|&word| word != F::ZERO) {
             return None;
         }
         let mut message = random_fields(PAD_WORDS)?;
         message.resize(self.words, F::ZERO);
-        let end = self.message_end();
         let start = end - self.active;
+        let mut plan = (!crate::lowmem::active()).then(|| MaskPlan {
+            layout: *self,
+            pads: Vec::with_capacity(end - PAD_WORDS),
+            scales: Vec::with_capacity(end - PAD_WORDS),
+        });
+        let mut record = |pad: usize, scale| {
+            if let Some(plan) = &mut plan {
+                plan.pads.push(pad as u16);
+                plan.scales.push(scale);
+            }
+        };
         if crate::binary_field::opt_f_enabled() {
             const STRIP: usize = 64;
             let mut pos_buf = [0usize; STRIP];
@@ -172,6 +219,7 @@ impl Layout {
             let mut prod_buf = [F::ZERO; STRIP];
             let mut n = 0usize;
             self.visit(seed, |pos, pad, scale| {
+                record(pad, scale);
                 pos_buf[n] = pos;
                 scale_buf[n] = scale;
                 pad_val_buf[n] = message[pad];
@@ -198,17 +246,23 @@ impl Layout {
                     message[p] = word + prod_buf[k];
                 }
             }
-            return Some(message);
+            return Some((message, plan));
         }
         self.visit(seed, |pos, pad, scale| {
+            record(pad, scale);
             // Words below `start` complete a block and hold no data.
             let word = pos.checked_sub(start).map_or(F::ZERO, |i| data[i]);
             message[pos] = word + scale * message[pad];
         })?;
-        Some(message)
+        Some((message, plan))
     }
 
-    pub(super) fn extend_weights(&self, weights: &[F], seed: &Seed) -> Option<Vec<F>> {
+    pub(super) fn extend_weights(
+        &self,
+        weights: &[F],
+        seed: &Seed,
+        plan: Option<&MaskPlan>,
+    ) -> Option<Vec<F>> {
         let (weights, unused) = weights.split_at_checked(self.active)?;
         if unused.iter().any(|&weight| weight != F::ZERO) {
             return None;
@@ -224,7 +278,7 @@ impl Layout {
             let mut w_buf = [F::ZERO; STRIP];
             let mut prod_buf = [F::ZERO; STRIP];
             let mut n = 0usize;
-            self.visit(seed, |pos, pad, scale| {
+            self.visit_with_plan(seed, plan, |pos, pad, scale| {
                 if let Some(i) = pos.checked_sub(start) {
                     pad_buf[n] = pad;
                     scale_buf[n] = scale;
@@ -247,7 +301,7 @@ impl Layout {
             }
             return Some(result);
         }
-        self.visit(seed, |pos, pad, scale| {
+        self.visit_with_plan(seed, plan, |pos, pad, scale| {
             if let Some(i) = pos.checked_sub(start) {
                 result[pad] += scale * weights[i];
             }
@@ -346,8 +400,13 @@ mod tests {
         let weights: Vec<_> = (0..layout.active)
             .map(|i| F::from_bits(33 + 19 * i as u128))
             .collect();
-        let message = layout.mask(&values, &seed).unwrap();
-        let physical = layout.extend_weights(&weights, &seed).unwrap();
+        let (message, plan) = layout.mask(&values, &seed).unwrap();
+        let plan = plan.unwrap();
+        let physical = layout.extend_weights(&weights, &seed, Some(&plan)).unwrap();
+        assert_eq!(
+            physical,
+            layout.extend_weights(&weights, &seed, None).unwrap()
+        );
         assert_eq!(dot(&physical, &message), dot(&weights, &values));
     }
 
@@ -380,8 +439,13 @@ mod tests {
         let weights: Vec<_> = (0..layout.active)
             .map(|i| F::from_bits(9 + 31 * i as u128))
             .collect();
-        let message = layout.mask(&values, &seed).unwrap();
-        let physical = layout.extend_weights(&weights, &seed).unwrap();
+        let (message, plan) = layout.mask(&values, &seed).unwrap();
+        let plan = plan.unwrap();
+        let physical = layout.extend_weights(&weights, &seed, Some(&plan)).unwrap();
+        assert_eq!(
+            physical,
+            layout.extend_weights(&weights, &seed, None).unwrap()
+        );
         // The added words hold a scaled pad and carry no opening weight.
         layout
             .visit(&seed, |pos, pad, scale| {

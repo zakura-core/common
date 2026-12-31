@@ -51,6 +51,13 @@ impl Binding {
     }
 }
 
+/// The masked message and its prover-local state until the opening.
+pub(super) struct MaskedMessage {
+    pub(super) words: Vec<F>,
+    masking_seed: Seed,
+    mask_plan: Option<compact_mask::MaskPlan>,
+}
+
 #[derive(Clone, Copy, Debug)]
 #[cfg_attr(
     any(feature = "device-key", feature = "device-prover"),
@@ -334,9 +341,14 @@ impl Policy {
                 .sum::<usize>()
     }
 
-    pub(super) fn prepare_message(&self, words: &[F]) -> Option<(Vec<F>, Seed)> {
+    pub(super) fn prepare_message(&self, words: &[F]) -> Option<MaskedMessage> {
         let masking_seed = random_seed()?;
-        Some((self.mask_layout().mask(words, &masking_seed)?, masking_seed))
+        let (words, mask_plan) = self.mask_layout().mask(words, &masking_seed)?;
+        Some(MaskedMessage {
+            words,
+            masking_seed,
+            mask_plan,
+        })
     }
 
     pub(crate) fn frame(&self) -> [u8; 6] {
@@ -403,7 +415,9 @@ impl Policy {
 
     /// Openings must authenticate these samples. Absorb them before the
     /// first circuit challenge so that the circuit uses one list candidate.
-    pub(super) fn bind(&self, root: Hash, message: &[F], masking_seed: Seed) -> Binding {
+    pub(super) fn bind(&self, root: Hash, masked: &MaskedMessage) -> Binding {
+        let message = masked.words.as_slice();
+        let masking_seed = masked.masking_seed;
         if crate::binary_field::opt_f_enabled() {
             let basis = NovelBasis::new(self.packed_log);
             let lanes_log = self.levels[0].lanes_log;
@@ -1105,6 +1119,7 @@ fn dense_reference() -> bool {
 
 struct Witness<'a> {
     message: Vec<F>,
+    mask_plan: Option<compact_mask::MaskPlan>,
     initial: &'a Oracle,
     switched: Option<Oracle>,
 }
@@ -1144,9 +1159,16 @@ fn prove_or_verify(
     transcript.challenger.absorb_slice(&binding.values);
     transcript.challenger.absorb_slice(&context);
     weights.absorb(&mut transcript.challenger);
-    let weights = policy
-        .mask_layout()
-        .extend_weights(&weights.into_dense(), &binding.masking_seed)?;
+    let weights = {
+        let plan = witness
+            .as_mut()
+            .and_then(|witness| witness.mask_plan.take());
+        policy.mask_layout().extend_weights(
+            &weights.into_dense(),
+            &binding.masking_seed,
+            plan.as_ref(),
+        )?
+    };
     if weights.len() != 1 << policy.packed_log {
         return None;
     }
@@ -1630,15 +1652,19 @@ fn prove_or_verify(
 pub(super) fn prove(
     policy: &Policy,
     claim: PackedClaim<'_>,
-    message: &[F],
+    masked: MaskedMessage,
     oracle: &Oracle,
 ) -> Option<Vec<u8>> {
+    if masked.masking_seed != claim.binding.masking_seed {
+        return None;
+    }
     #[cfg(feature = "std")]
     let start = std::env::var_os("HALO2_BITZ_OPENING_TIMINGS")
         .is_some()
         .then(Instant::now);
     let witness = Witness {
-        message: message.to_vec(),
+        message: masked.words,
+        mask_plan: masked.mask_plan,
         initial: oracle,
         switched: None,
     };
@@ -1907,15 +1933,15 @@ mod tests {
         fn new(policy: Policy, stream: &mut Stream) -> Self {
             let words: Vec<_> = (0..policy.data_words).map(|_| stream.random()).collect();
             let weights = PackedWeights::for_test(policy.data_words, || stream.random());
-            let (message, masking_seed) = policy.prepare_message(&words).unwrap();
-            let oracle = policy.initial_params().commit(&message, None);
+            let masked = policy.prepare_message(&words).unwrap();
+            let oracle = policy.initial_params().commit(&masked.words, None);
             let root = oracle.root();
-            let binding = policy.bind(root, &message, masking_seed);
+            let binding = policy.bind(root, &masked);
             let extended = policy
                 .mask_layout()
-                .extend_weights(&weights.clone().into_dense(), &masking_seed)
+                .extend_weights(&weights.clone().into_dense(), &binding.masking_seed, None)
                 .unwrap();
-            let target = dot(&extended, &message);
+            let target = dot(&extended, &masked.words);
             let mut opening = Self {
                 binding,
                 root,
@@ -1923,7 +1949,7 @@ mod tests {
                 target,
                 proof: Vec::new(),
             };
-            opening.proof = prove(&policy, opening.claim(), &message, &oracle).unwrap();
+            opening.proof = prove(&policy, opening.claim(), masked, &oracle).unwrap();
             opening
         }
 
