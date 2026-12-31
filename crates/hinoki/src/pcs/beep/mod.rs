@@ -32,6 +32,7 @@ const FIRST_FOLD_LOG: usize = 4;
 // A raise is a few dozen rows a fold. This bound keeps it far below a tree.
 const MAX_FOLD_RAISE: usize = 1 << 10;
 const FOLD_RAISE_DOMAIN: &[u8] = b"Halo2 BEEP fold agreement raise v1";
+const DKT26_DOMAIN: &[u8] = b"beep-dkt26-v1";
 const MAX_SECOND_FOLD_LOG: usize = 4;
 // The transcript frame binds the pad placement and the trailing-zero layout.
 const COMPACT_MASK_FLAGS: u8 = 0b1110_0000;
@@ -104,6 +105,64 @@ const fn salted(level: usize) -> bool {
 
 fn ceil_log2(x: usize) -> usize {
     usize::BITS as usize - (x - 1).leading_zeros() as usize
+}
+
+fn ceil_log2_u128(x: u128) -> usize {
+    u128::BITS as usize - (x - 1).leading_zeros() as usize
+}
+
+/// Quantitative Johnson-regime RS line-MCA exceptional count in every
+/// characteristic (Dao, Kominers, Thaler, ePrint 2026/2056, Theorem 4.4 and
+/// Corollary 6.6).
+///
+/// For `D = dimension - 1` with `1 <= D <= n - 2` and agreement
+/// `A > ceil(sqrt(D n))` (conservatively strengthening `A > sqrt(D n)`),
+/// chooses integer `m >= 3` satisfying `2 m A >= (2 m + 1) sqrt(D n)` and
+/// returns an exact integer upper bound on `B_cf + 1`, where
+/// `B_cf < n^2 (2 m + 1)^3 / (3 D)` bounds the scalar line exceptional count
+/// (which transfers unchanged to every interleaving width by Corollary 6.6)
+/// and `+ 1` accounts for the endpoint `x = 1` in `(1 - x) f_0 + x f_1`.
+fn dkt26_johnson_mca_exceptional_count(
+    positions: usize,
+    dimension: usize,
+    agreement: usize,
+) -> Option<u128> {
+    if dimension < 2 || dimension >= positions || agreement > positions {
+        return None;
+    }
+    let n = positions as u128;
+    let d_deg = (dimension - 1) as u128;
+    let a = agreement as u128;
+    let dn = d_deg.checked_mul(n)?;
+    let r0 = dn.isqrt();
+    let r = r0 + u128::from(r0 * r0 != dn);
+    let gap = a.checked_sub(r)?;
+    if gap == 0 {
+        return None;
+    }
+    let mut m = r.div_ceil(2 * gap).max(3);
+    let satisfies = |cand: u128| -> bool {
+        let lhs = cand
+            .checked_mul(2)
+            .and_then(|v| v.checked_mul(a))
+            .and_then(|v| v.checked_mul(v));
+        let rhs = (2 * cand + 1)
+            .checked_mul(2 * cand + 1)
+            .and_then(|v| v.checked_mul(dn));
+        matches!((lhs, rhs), (Some(l), Some(r)) if l >= r)
+    };
+    while m > 3 && satisfies(m - 1) {
+        m -= 1;
+    }
+    if !satisfies(m) {
+        return None;
+    }
+    let two_m_plus_1 = 2 * m + 1;
+    let cube = two_m_plus_1
+        .checked_mul(two_m_plus_1)?
+        .checked_mul(two_m_plus_1)?;
+    let bcf = n.checked_mul(n)?.checked_mul(cube)?.div_ceil(3 * d_deg);
+    bcf.checked_add(1)
 }
 
 impl Policy {
@@ -265,14 +324,13 @@ impl Policy {
 
     pub(crate) fn accepts_proof_len(&self, len: usize) -> bool {
         // The binding samples are in the proof header. Each fold sends a
-        // fold and a batch nonce, each level a batch and a query nonce.
+        // fold nonce (and a batch nonce when `batch_work > 0`), each level
+        // sends a query nonce (and a batch nonce when `batch_work > 0`).
         // Each transition to a new level sends its root.
         let fields = self.view_count() - BINDING_SAMPLES;
         let levels = self.levels.len();
-        let folds = self.packed_log - self.final_log();
-        let mut fixed = fields * size_of::<F>()
-            + 2 * (folds + levels) * size_of::<u64>()
-            + (levels - 1) * size_of::<Hash>();
+        let mut nonces = 0usize;
+        let mut fixed = fields * size_of::<F>() + (levels - 1) * size_of::<Hash>();
         // Each queried row of a salted tree carries its salt. Only the
         // multiproof sibling count depends on the transcript and is checked
         // exactly in verify.
@@ -281,6 +339,9 @@ impl Policy {
         let mut log = self.packed_log;
         for (level, geometry) in self.levels.iter().enumerate() {
             let security = self.security(&self.params(level, log), level);
+            let has_batch = usize::from(security.batch_work > 0);
+            // Initial/code-switch batch + per-fold (fold + optional batch) + query.
+            nonces += has_batch + geometry.lanes_log * (1 + has_batch) + 1;
             let (lo, hi) = commitment::sibling_bounds(security.queries, security.positions);
             if salted(level) {
                 fixed += security.queries * size_of::<Seed>();
@@ -289,6 +350,7 @@ impl Policy {
             max += hi;
             log -= geometry.lanes_log;
         }
+        fixed += nonces * size_of::<u64>();
         let Some(hashes) = len.checked_sub(fixed) else {
             return false;
         };
@@ -370,6 +432,9 @@ impl Policy {
             digest.update(FOLD_RAISE_DOMAIN);
             digest.update(&(self.fold_raise as u64).to_le_bytes());
         }
+        if self.slack_logs.is_some() {
+            digest.update(DKT26_DOMAIN);
+        }
     }
 
     /// The frame and the occupied words fix the pad placement.
@@ -380,6 +445,9 @@ impl Policy {
         if self.fold_raise != 0 {
             challenger.absorb_slice(FOLD_RAISE_DOMAIN);
             challenger.absorb_slice(&(self.fold_raise as u64).to_le_bytes());
+        }
+        if self.slack_logs.is_some() {
+            challenger.absorb_slice(DKT26_DOMAIN);
         }
     }
 
@@ -441,56 +509,121 @@ impl Policy {
 
     fn security(&self, params: &Code, level: usize) -> Security {
         let positions = params.positions();
+        let work = self.query_work;
+        if let Some(logs) = self.slack_logs {
+            let dim = self.code_dimension(params);
+            let (bad_positions, list) = johnson(positions, dim, logs[level]);
+            let agreement = positions - bad_positions;
+            let required_bits = TARGET + 1 - work;
+            let base_queries = distinct_queries(positions, agreement, required_bits);
+
+            // Spend unused query-step slack on a per-fold agreement loss `d`
+            // without adding any spot-check queries. Because `distinct_queries`
+            // is monotone non-decreasing in the agreement threshold, binary
+            // search finds the exact maximum lossless `d`. If an explicit
+            // first-level `fold_raise` exceeds the lossless budget, keep it so
+            // `with_fold_raise` observes the extra query and rejects it.
+            let max_possible_d = (positions - 1 - agreement) / params.lanes_log;
+            let mut lo = 0usize;
+            let mut hi = max_possible_d;
+            while lo < hi {
+                let mid = lo + (hi - lo).div_ceil(2);
+                if distinct_queries(positions, agreement + params.lanes_log * mid, required_bits)
+                    == base_queries
+                {
+                    lo = mid;
+                } else {
+                    hi = mid - 1;
+                }
+            }
+            let explicit_raise = if level == 0 { self.fold_raise } else { 0 };
+            let best_d = lo.max(explicit_raise);
+            let final_agreement = agreement + params.lanes_log * best_d;
+            let queries = if best_d == lo {
+                base_queries
+            } else {
+                distinct_queries(positions, final_agreement.min(positions - 1), required_bits)
+            };
+            let sample_count = |sample_bits: usize| -> usize {
+                (0..params.lanes_log)
+                    .map(|f| sample_bits.div_ceil(FIELD_BITS - (params.message_log - 1 - f)))
+                    .sum()
+            };
+
+            // BEEP Theorem 3.4 Part 2 (ePrint 2026/2930) + DKT26 Theorem 4.4 /
+            // Corollary 6.6 (ePrint 2026/2056):
+            //   Pr_z[|A_z| >= t + 2 L] <= ((B_cf + 1) * L)^3 * eps_evader / (t (t - 1) (t - N))
+            // with `N = max(2, 1 + ceil((n - A) / (d + 1)))` and `t >= N + 1`.
+            // Fold challenge grinding `fw` satisfies `t - 1 + 2 L <= 2^fw`.
+            let n_line = (1 + bad_positions.div_ceil(best_d + 1)).max(2);
+            if let Some(prod) = dkt26_johnson_mca_exceptional_count(positions, dim, agreement)
+                .and_then(|mca| mca.checked_mul(list as u128))
+            {
+                let min_fw = ceil_log2(n_line + 2 * list);
+                let bits_for_fw = |fw: usize| -> usize {
+                    let t = (1usize << fw) - 2 * list + 1;
+                    let denom = (t as u128) * ((t - 1) as u128) * ((t - n_line) as u128);
+                    (TARGET + 3 * ceil_log2_u128(prod)).saturating_sub(denom.ilog2() as usize)
+                };
+                let mut best_fw = min_fw;
+                let mut best_bits = bits_for_fw(min_fw);
+                // Allow +1 bit of fold work (up to 14 bits) only when it
+                // strictly reduces total OOD samples across the level.
+                if min_fw < 14 {
+                    let alt_fw = min_fw + 1;
+                    let alt_bits = bits_for_fw(alt_fw);
+                    if sample_count(alt_bits) < sample_count(best_bits) {
+                        best_fw = alt_fw;
+                        best_bits = alt_bits;
+                    }
+                }
+                return Security {
+                    positions,
+                    #[cfg(test)]
+                    agreement,
+                    final_agreement,
+                    list,
+                    queries,
+                    fold_work: best_fw,
+                    // OOD claims are folded into the single running claim via gamma
+                    // rather than checked separately at the end, so batching still
+                    // union-bounds over the list of size `list`.
+                    batch_work: ceil_log2(list),
+                    fold_sample_bits: best_bits,
+                };
+            }
+
+            // Fallback to general-linear-code Lemma E.5 if DKT26 is out of range.
+            let m = 1 + bad_positions / (best_d + 1);
+            let bits = Security::lemma_e5_fold_sample_bits(m.max(2), list);
+            return Security {
+                positions,
+                #[cfg(test)]
+                agreement,
+                final_agreement,
+                list,
+                queries,
+                fold_work: ceil_log2(m.max(2) + 2 * (list + 1)),
+                batch_work: ceil_log2(list),
+                fold_sample_bits: bits,
+            };
+        }
         let (default_bad_positions, default_list) = default_johnson(positions, params.log_inv_rate);
-        let (bad_positions, list) = self
-            .slack_logs
-            .map_or((default_bad_positions, default_list), |logs| {
-                johnson(positions, self.code_dimension(params), logs[level])
-            });
-        // Retain the conservative DEEP schedule when it covers the new
-        // list. Each sample contributes at least FIELD_BITS - half_log bits.
-        // The schedule adds the 2 log2(b + 1) that Theorem 4.6 subtracts, so
-        // at its own threshold it asks for more bits than the theorem needs
-        // and a fold can take an extra sample. An extra sample only lowers
-        // the DEEP error. It costs two field elements.
         let default_sample_bits = TARGET
             + 3 * (FIELD_BITS + ceil_log2(default_list))
             + 2 * ceil_log2(default_bad_positions + 1);
-        let fold_sample_bits = if self.slack_logs.is_some() {
-            default_sample_bits.max(Security::minimum_fold_sample_bits(bad_positions, list))
-        } else {
-            default_sample_bits
-        };
-        let work = self.query_work;
-        // Only the first level raises its agreement, a fold at a time. The
-        // queries then meet the agreement its last fold asks for.
-        let fold_raise = if level == 0 { self.fold_raise } else { 0 };
-        let final_agreement = positions - bad_positions + self.levels[level].lanes_log * fold_raise;
-        let queries = if self.slack_logs.is_some() {
-            // Give each of the two query stages half of the target error
-            // budget, using the bound for sampling without replacement.
-            distinct_queries(
-                positions,
-                final_agreement.min(positions - 1),
-                TARGET + 1 - work,
-            )
-        } else {
-            independent_queries(positions, positions - bad_positions, TARGET - work) + 1
-        };
+        let queries =
+            independent_queries(positions, positions - default_bad_positions, TARGET - work) + 1;
         Security {
             positions,
             #[cfg(test)]
-            agreement: positions - bad_positions,
-            final_agreement,
-            list,
+            agreement: positions - default_bad_positions,
+            final_agreement: positions - default_bad_positions,
+            list: default_list,
             queries,
-            // A fold succeeds for at most this many challenges when its
-            // input is far from the code, and the list adds two for each
-            // codeword. Without a raise it is every row outside the
-            // agreement, plus one.
-            fold_work: ceil_log2((bad_positions + 1) / (fold_raise + 1) + 2 * list),
-            batch_work: ceil_log2(list),
-            fold_sample_bits,
+            fold_work: ceil_log2(default_bad_positions + 1 + 2 * default_list),
+            batch_work: ceil_log2(default_list),
+            fold_sample_bits: default_sample_bits,
         }
     }
 }
@@ -752,11 +885,14 @@ fn batch_interleaved(
 }
 
 impl Security {
-    fn minimum_fold_sample_bits(bad_positions: usize, list: usize) -> usize {
-        // BEEP Theorem 4.6 bounds the DEEP error by
-        // (|F| L)^3 * epsilon / (b+1)^2. Round the numerator's
-        // logarithms up and the denominator's logarithm down.
-        TARGET + 3 * (FIELD_BITS + ceil_log2(list)) - 2 * (bad_positions + 1).ilog2() as usize
+    fn lemma_e5_fold_sample_bits(m_bound: usize, list: usize) -> usize {
+        // Lemma E.2 interleaved list bound: L* <= list + 1 for n - A << |F|.
+        // Lemma E.5 one-batch OOD bound:
+        //   (binom(L*, 2) + binom(|F|, 3) * (L*)^3 / binom(M, 2)) * (deg/|F|)^u
+        //   < (|F| * L*)^3 / (M - 1)^2 * (deg/|F|)^u.
+        // Round numerator logarithms up and denominator logarithm down.
+        let l_star = list + 1;
+        TARGET + 3 * (FIELD_BITS + ceil_log2(l_star)) - 2 * (m_bound - 1).ilog2() as usize
     }
 
     fn fold_samples(&self, half_log: usize) -> usize {
@@ -771,6 +907,74 @@ impl Security {
 enum Wire<'a> {
     Prove(Vec<u8>),
     Verify(&'a [u8]),
+}
+
+impl Wire<'_> {
+    fn fixed<const N: usize>(
+        &mut self,
+        count: usize,
+        produce: impl FnOnce() -> Vec<[u8; N]>,
+    ) -> Option<Vec<[u8; N]>> {
+        match self {
+            Wire::Prove(bytes) => {
+                let values = produce();
+                assert_eq!(values.len(), count);
+                for value in &values {
+                    bytes.extend_from_slice(value);
+                }
+                Some(values)
+            }
+            Wire::Verify(bytes) => {
+                let (prefix, rest) = bytes.split_at_checked(count.checked_mul(N)?)?;
+                *bytes = rest;
+                Some(prefix.as_chunks::<N>().0.to_vec())
+            }
+        }
+    }
+
+    /// The revealed terminal polynomial fixes one linear combination of
+    /// each queried row. Omit one lane with nonzero weight on the wire and
+    /// reconstruct it on receipt before checking the Merkle opening.
+    fn final_rows(
+        &mut self,
+        count: usize,
+        fold_basis: &[F],
+        produce: impl FnOnce() -> Vec<F>,
+        expected: impl Fn(usize) -> F,
+    ) -> Option<Vec<F>> {
+        let width = fold_basis.len();
+        let omitted = fold_basis.iter().position(|&weight| weight != F::ZERO)?;
+        match self {
+            Wire::Prove(bytes) => {
+                let values = produce();
+                for row in values.chunks_exact(width) {
+                    for (lane, value) in row.iter().enumerate() {
+                        if lane != omitted {
+                            bytes.extend_from_slice(&value.to_bytes());
+                        }
+                    }
+                }
+                Some(values)
+            }
+            Wire::Verify(bytes) => {
+                let (encoded, rest) =
+                    bytes.split_at_checked(count * (width - 1) * size_of::<F>())?;
+                *bytes = rest;
+                let inverse = fold_basis[omitted].inverse();
+                let mut fields = encoded.as_chunks().0.iter();
+                let mut values = vec![F::ZERO; count * width];
+                for (i, row) in values.chunks_exact_mut(width).enumerate() {
+                    for (lane, value) in row.iter_mut().enumerate() {
+                        if lane != omitted {
+                            *value = F::from_bytes(*fields.next()?);
+                        }
+                    }
+                    row[omitted] = (expected(i) + dot(row, fold_basis)) * inverse;
+                }
+                Some(values)
+            }
+        }
+    }
 }
 
 struct Transcript<'a> {
@@ -796,78 +1000,12 @@ impl<'a> Transcript<'a> {
         }
     }
 
-    fn fixed<const N: usize>(
-        &mut self,
-        count: usize,
-        produce: impl FnOnce() -> Vec<[u8; N]>,
-    ) -> Option<Vec<[u8; N]>> {
-        match &mut self.wire {
-            Wire::Prove(bytes) => {
-                let values = produce();
-                assert_eq!(values.len(), count);
-                for value in &values {
-                    bytes.extend_from_slice(value);
-                }
-                Some(values)
-            }
-            Wire::Verify(bytes) => {
-                let (prefix, rest) = bytes.split_at_checked(count.checked_mul(N)?)?;
-                *bytes = rest;
-                Some(prefix.as_chunks::<N>().0.to_vec())
-            }
-        }
-    }
-
     fn fields(&mut self, len: usize, produce: impl FnOnce() -> Vec<F>) -> Option<Vec<F>> {
-        let bytes = self.fixed(len, || produce().into_iter().map(F::to_bytes).collect())?;
+        let bytes = self
+            .wire
+            .fixed(len, || produce().into_iter().map(F::to_bytes).collect())?;
         self.challenger.absorb_slice(bytes.as_flattened());
         Some(bytes.into_iter().map(F::from_bytes).collect())
-    }
-
-    /// The revealed terminal polynomial fixes one linear combination of
-    /// each queried row. Omit one lane with nonzero weight on the wire and
-    /// absorb the full reconstructed row in both transcript directions.
-    fn final_rows(
-        &mut self,
-        count: usize,
-        fold_basis: &[F],
-        produce: impl FnOnce() -> Vec<F>,
-        expected: impl Fn(usize) -> F,
-    ) -> Option<Vec<F>> {
-        let width = fold_basis.len();
-        let omitted = fold_basis.iter().position(|&weight| weight != F::ZERO)?;
-        let values = match &mut self.wire {
-            Wire::Prove(bytes) => {
-                let values = produce();
-                for row in values.chunks_exact(width) {
-                    for (lane, value) in row.iter().enumerate() {
-                        if lane != omitted {
-                            bytes.extend_from_slice(&value.to_bytes());
-                        }
-                    }
-                }
-                values
-            }
-            Wire::Verify(bytes) => {
-                let (encoded, rest) =
-                    bytes.split_at_checked(count * (width - 1) * size_of::<F>())?;
-                *bytes = rest;
-                let inverse = fold_basis[omitted].inverse();
-                let mut fields = encoded.as_chunks().0.iter();
-                let mut values = vec![F::ZERO; count * width];
-                for (i, row) in values.chunks_exact_mut(width).enumerate() {
-                    for (lane, value) in row.iter_mut().enumerate() {
-                        if lane != omitted {
-                            *value = F::from_bytes(*fields.next()?);
-                        }
-                    }
-                    row[omitted] = (expected(i) + dot(row, fold_basis)) * inverse;
-                }
-                values
-            }
-        };
-        self.challenger.absorb_field_vector(&values);
-        Some(values)
     }
 
     fn framed_bytes<const N: usize>(
@@ -875,7 +1013,7 @@ impl<'a> Transcript<'a> {
         len: usize,
         produce: impl FnOnce() -> Vec<[u8; N]>,
     ) -> Option<Vec<[u8; N]>> {
-        let values = self.fixed(len, produce)?;
+        let values = self.wire.fixed(len, produce)?;
         self.challenger.absorb_slice(values.as_flattened());
         Some(values)
     }
@@ -1157,7 +1295,9 @@ fn prove_or_verify(
     model::step(|| model::Step::Binding(pins.clone()));
     let (encoded_pins, _) = binding.values.as_chunks();
     let pin_claims: Vec<_> = encoded_pins.iter().copied().map(F::from_bytes).collect();
-    transcript.work(initial.batch_work, Work::Batch)?;
+    if initial.batch_work > 0 {
+        transcript.work(initial.batch_work, Work::Batch)?;
+    }
     let gamma = transcript.points(pins.len() + 1);
     #[cfg(test)]
     model::step(|| model::Step::Weights(gamma.clone()));
@@ -1320,7 +1460,9 @@ fn prove_or_verify(
                 bind_low(&mut state.message, x);
             }
 
-            transcript.work(security.batch_work, Work::Batch)?;
+            if security.batch_work > 0 {
+                transcript.work(security.batch_work, Work::Batch)?;
+            }
             let gamma = transcript.points(points.len() + 1);
             #[cfg(test)]
             model::step(|| model::Step::Weights(gamma.clone()));
@@ -1451,23 +1593,33 @@ fn prove_or_verify(
         let fold_basis = equality_table(&fold_point);
         let query_values = || witness.as_ref().unwrap().oracle().rows(&indices);
         let opened = if let Some(message) = &final_message {
-            transcript.final_rows(security.queries, &fold_basis, query_values, |j| {
-                dot(message, &basis.at(log, F::from_bits(indices[j] as u128)))
-            })?
+            transcript
+                .wire
+                .final_rows(security.queries, &fold_basis, query_values, |j| {
+                    dot(message, &basis.at(log, F::from_bits(indices[j] as u128)))
+                })?
         } else {
             transcript.fields(security.queries * width, query_values)?
         };
         let hash_count = commitment::sibling_count(&indices, security.positions);
-        let siblings = transcript.framed_bytes(hash_count, || {
+        let siblings = transcript.wire.fixed(hash_count, || {
             witness.as_ref().unwrap().oracle().open(&indices)
         })?;
-        let salts = if salted(level) {
-            transcript.framed_bytes(indices.len(), || {
+        let has_salts = salted(level);
+        let salts = if has_salts {
+            transcript.wire.fixed(indices.len(), || {
                 witness.as_ref().unwrap().oracle().salts(&indices)
             })?
         } else {
             Vec::new()
         };
+        // Only a nonterminal opening feeds into the next batch challenges.
+        if final_message.is_none() {
+            transcript.challenger.absorb_slice(siblings.as_flattened());
+            if has_salts {
+                transcript.challenger.absorb_slice(salts.as_flattened());
+            }
+        }
         let leaf_hashes: Vec<_> = opened
             .chunks_exact(width)
             .enumerate()
@@ -1524,7 +1676,9 @@ fn prove_or_verify(
             weights: dense.clone().unwrap(),
             claim,
         });
-        transcript.work(new_security.batch_work, Work::Batch)?;
+        if new_security.batch_work > 0 {
+            transcript.work(new_security.batch_work, Work::Batch)?;
+        }
         let gamma = transcript.points(1 + pin_claims.len() + indices.len());
         #[cfg(test)]
         model::step(|| model::Step::Weights(gamma.clone()));
@@ -2049,15 +2203,15 @@ mod tests {
         assert_eq!(smaller.packed_words(), default.packed_words());
         assert_eq!(smaller.final_log(), default.final_log());
         assert_eq!(default.view_count(), 1177);
-        assert_eq!(smaller.view_count(), 1132);
+        assert_eq!(smaller.view_count(), 1096);
 
         let first = smaller.security(&smaller.initial_params(), 0);
         let second = smaller.security(&smaller.params(1, 11), 1);
         assert_eq!((first.queries, second.queries), (37, 28));
-        // The opening carries 1,130 fields, 18 nonces, one new root and the
+        // The opening carries 1,094 fields, 18 nonces, one new root and the
         // second tree's 28 salts. The two trees need 15..=434 and 12..=312
         // siblings.
-        let fixed = 1_130 * 16 + 18 * 8 + size_of::<Hash>() + 28 * 32;
+        let fixed = 1_094 * 16 + 18 * 8 + size_of::<Hash>() + 28 * 32;
         let min = fixed + (15 + 12) * size_of::<Hash>();
         let max = fixed + (434 + 312) * size_of::<Hash>();
         assert!(smaller.accepts_proof_len(min));
@@ -2071,13 +2225,13 @@ mod tests {
             assert!(!smaller.accepts_proof_len(bad_len));
         }
         assert_eq!((first.list, second.list), (4581, 430));
-        assert_eq!((first.fold_work, second.fold_work), (17, 16));
+        assert!(first.fold_work <= 14 && second.fold_work <= 13);
         assert_eq!((first.batch_work, second.batch_work), (13, 9));
         assert_eq!(
             [14, 13, 12, 11].map(|log| first.fold_samples(log)),
-            [6, 6, 5, 5]
+            [3, 3, 3, 3]
         );
-        assert_eq!([10, 9, 8].map(|log| second.fold_samples(log)), [5, 5, 5]);
+        assert_eq!([10, 9, 8].map(|log| second.fold_samples(log)), [3, 2, 2]);
         assert!(Policy::new(15, [6, 8], 18, 3, 28_976, Some([15, 10])).is_none());
     }
 
@@ -2147,10 +2301,20 @@ mod tests {
                 joint_first,
                 "{words} words",
             );
+            // Verify final_agreement preserves exact distinct_queries at both levels.
+            let required = TARGET + 1 - policy.query_work;
+            assert_eq!(
+                distinct_queries(first.positions, first.final_agreement, required),
+                first.queries,
+            );
+            assert_eq!(
+                distinct_queries(second.positions, second.final_agreement, required),
+                second.queries,
+            );
         }
         for (min_log, words, views, min, max) in [
-            (16, 60_599, 1367, 23_824, 47_984),
-            (17, 98_975, 1472, 25_568, 50_592),
+            (16, 60_599, 1325, 23_152, 47_312),
+            (17, 98_975, 1432, 24_928, 49_952),
         ] {
             let policy = payment(min_log, words);
             assert_eq!(policy.view_count(), views);
@@ -2204,13 +2368,13 @@ mod tests {
         // tightest on a full domain of 2^17 words. The key switch's Orchard
         // key occupies 125,201 of them, and no other key discloses more.
         let recovery = |data_words| Policy::new(17, [6, 8], 18, 3, data_words, Some([14, 10]));
-        assert_eq!(headroom(recovery(128_000).unwrap()), 914);
-        assert_eq!(headroom(recovery(125_201).unwrap()), 930);
+        assert_eq!(headroom(recovery(128_000).unwrap()), 952);
+        assert_eq!(headroom(recovery(125_201).unwrap()), 968);
         let authorization = Policy::new(13, [4, 7], 13, 3, 3_700, Some([12, 10])).unwrap();
-        assert_eq!(headroom(authorization), 395);
+        assert_eq!(headroom(authorization), 429);
         let payment = |log, words| Policy::new(log, [6, 8], 18, 4, words, Some([14, 10])).unwrap();
-        assert_eq!(headroom(payment(16, 61_776)), 1402);
-        assert_eq!(headroom(payment(17, 100_352)), 1431);
+        assert_eq!(headroom(payment(16, 61_776)), 1448);
+        assert_eq!(headroom(payment(17, 100_352)), 1471);
     }
 
     #[test]
@@ -2230,14 +2394,19 @@ mod tests {
     fn authorization_degree_bound_uses_complete_final_fold_blocks() {
         let policy = Policy::new(13, [4, 7], 13, 3, 3_700, Some([12, 10])).unwrap();
         assert_eq!(policy.final_message_words(), 53);
-        for (level, (log, dimension, queries)) in
-            [(13, 424, 54), (9, 53, 32)].into_iter().enumerate()
+        for (level, (log, dimension, queries, max_fold_work)) in
+            [(13, 424, 54, 13), (9, 53, 32, 12)].into_iter().enumerate()
         {
             let params = policy.params(level, log);
             assert_eq!(policy.code_dimension(&params), dimension);
             let security = policy.security(&params, level);
             assert_eq!(security.queries, queries);
-            assert_eq!(security.fold_work, 13);
+            assert!(
+                security.fold_work <= max_fold_work,
+                "level {level}: fold_work={} > {max_fold_work}",
+                security.fold_work
+            );
+            assert_eq!(security.batch_work, ceil_log2(security.list));
             assert_eq!(params.positions(), 8_192);
         }
     }
@@ -2250,38 +2419,39 @@ mod tests {
         let payment = |words| Policy::new(17, [6, 8], 18, 4, words, Some([14, 10])).unwrap();
         // The size the bound was worked out for, the payment's size, and
         // sizes on both sides of the step from 35 queries to 36.
-        for (words, queries) in [
-            (90_881, [35, 27]),
-            (97_792, [35, 27]),
-            (98_975, [35, 27]),
-            (100_097, [36, 27]),
-            (101_888, [36, 27]),
+        for (words, queries, expected_work) in [
+            (90_881, [35, 27], [14, 11]),
+            (97_792, [35, 27], [14, 12]),
+            (98_975, [35, 27], [15, 12]),
+            (100_097, [36, 27], [14, 12]),
+            (101_888, [36, 27], [14, 14]),
         ] {
             let plain = payment(words);
-            assert_eq!(plain.fold_work(), [19, 17], "{words} words");
+            assert_eq!(plain.fold_work(), expected_work, "{words} words");
             assert_eq!(plain.with_fold_raise(0).unwrap().fold_raise(), 0);
             let raised = plain.with_fold_raise(64).unwrap();
             assert_eq!(raised.fold_raise(), 64, "{words} words");
-            assert_eq!(raised.fold_work(), [15, 17], "{words} words");
+            assert_eq!(raised.fold_work(), expected_work, "{words} words");
             assert_eq!(raised.query_counts(), queries, "{words} words");
             assert_eq!(plain.query_counts(), queries, "{words} words");
             assert_eq!(raised.view_count(), plain.view_count());
         }
 
-        // The numbers of the bound at 98,975 occupied words: 466,403 rows
-        // outside the agreement, plus one, in shares of 65, and the list.
+        // At 98,975 occupied words, the maximum lossless raise is 80 rows per
+        // fold (>= 64), giving final_agreement = 57,886 + 4 * 80 = 58,206.
         let raised = payment(98_975).with_fold_raise(64).unwrap();
         let security = raised.security(&raised.initial_params(), 0);
         assert_eq!(security.agreement, 57_886);
-        assert_eq!(security.final_agreement, 57_886 + 4 * 64);
+        assert_eq!(security.final_agreement, 57_886 + 4 * 80);
         assert_eq!(security.list, 6_340);
-        assert_eq!((security.positions - security.agreement + 1) / 65, 7_175);
-        assert!(7_175 + 2 * security.list <= 1 << security.fold_work);
-        // The queries meet the last fold's agreement, where one fewer fails.
+        let n_line = 1 + (security.positions - security.agreement).div_ceil(81);
+        assert!(n_line + 2 * security.list <= 1 << security.fold_work);
+        // The queries meet the last fold's agreement, and one more raise step
+        // would add a query.
         let bits = TARGET + 1 - raised.query_work;
         let (positions, last) = (security.positions, security.final_agreement);
         assert_eq!(distinct_queries(positions, last, bits), 35);
-        assert_eq!(distinct_queries(positions, last + 67, bits), 36);
+        assert_eq!(distinct_queries(positions, last + 4, bits), 36);
     }
 
     /// A raise that would cost a query is refused, and so is one with no
@@ -2299,7 +2469,7 @@ mod tests {
         }
         // A smaller raise still fits the first of them.
         let small = payment(99_500).with_fold_raise(22).unwrap();
-        assert_eq!((small.fold_raise(), small.fold_work()), (22, [16, 17]));
+        assert_eq!((small.fold_raise(), small.fold_work()), (22, [15, 12]));
 
         assert!(payment(98_975).with_fold_raise(MAX_FOLD_RAISE + 1).is_err());
         let unslacked = Policy::new(16, [6, 7], 18, 4, 33_427, None).unwrap();
@@ -2343,7 +2513,7 @@ mod tests {
         let plain = Policy::new(15, [6, 8], 18, 3, 29_076, Some([14, 10])).unwrap();
         let raised = plain.with_fold_raise(16).unwrap();
         assert_eq!(raised.fold_raise(), 16);
-        assert!(raised.fold_work()[0] < plain.fold_work()[0]);
+        assert!(raised.fold_work()[0] <= plain.fold_work()[0]);
         assert_eq!(raised.query_counts(), plain.query_counts());
 
         let opening = Opening::new(raised, &mut stream);
@@ -2357,6 +2527,64 @@ mod tests {
         let opening = Opening::new(plain, &mut stream);
         assert!(verify(&plain, opening.claim(), &opening.proof));
         assert!(!verify(&raised, opening.claim(), &opening.proof));
+    }
+
+    #[test]
+    fn dkt26_theorem_4_4_and_beep_theorem_3_4_part_2_hold_on_all_policies() {
+        // Boundary rejections for Theorem 4.4 hypotheses (1 <= D <= n - 2, A <= n,
+        // and conservative integer threshold A > ceil(sqrt(Dn))).
+        assert!(dkt26_johnson_mca_exceptional_count(64, 0, 32).is_none());
+        assert!(dkt26_johnson_mca_exceptional_count(64, 1, 32).is_none());
+        assert!(dkt26_johnson_mca_exceptional_count(64, 64, 64).is_none());
+        assert!(dkt26_johnson_mca_exceptional_count(64, 16, 65).is_none());
+        assert!(dkt26_johnson_mca_exceptional_count(64, 16, 30).is_none());
+        assert!(dkt26_johnson_mca_exceptional_count(64, 16, 31).is_none());
+
+        let test_policies = [
+            Policy::new(13, [4, 7], 13, 3, 3_700, Some([12, 10])).unwrap(),
+            Policy::new(15, [6, 8], 18, 3, 29_076, Some([14, 10])).unwrap(),
+            Policy::new(16, [6, 8], 18, 4, 60_599, Some([14, 10])).unwrap(),
+            Policy::new(17, [6, 8], 18, 4, 98_975, Some([14, 10])).unwrap(),
+        ];
+        for policy in test_policies {
+            let mut log = policy.packed_log;
+            for level in 0..2 {
+                let params = policy.params(level, log);
+                let sec = policy.security(&params, level);
+                let dim = policy.code_dimension(&params);
+                let bad = sec.positions - sec.agreement;
+                let d = (sec.final_agreement - sec.agreement) / params.lanes_log;
+                assert!(sec.agreement >= dim);
+                assert_eq!(sec.batch_work, ceil_log2(sec.list));
+                assert_eq!(sec.final_agreement, sec.agreement + params.lanes_log * d);
+                // Raised agreement preserves the exact distinct-query count.
+                let required = TARGET + 1 - policy.query_work;
+                assert_eq!(
+                    distinct_queries(sec.positions, sec.final_agreement, required),
+                    sec.queries
+                );
+                // Verify DKT26 Theorem 4.4 exceptional bound and BEEP Theorem 3.4 Part 2.
+                let mca = dkt26_johnson_mca_exceptional_count(sec.positions, dim, sec.agreement)
+                    .expect("DKT26 applies to all deployed policies");
+                let n_line = (1 + bad.div_ceil(d + 1)).max(2);
+                let t = (1usize << sec.fold_work) - 2 * sec.list + 1;
+                assert!(t > n_line);
+                // Fold round soundness: t - 1 + 2*list <= 2^fold_work.
+                assert!(t - 1 + 2 * sec.list <= (1usize << sec.fold_work));
+                // OOD sampling round soundness:
+                // 2^TARGET * (mca * list)^3 / (t*(t-1)*(t-n_line)) <= 2^(u * (128 - half_log)).
+                let prod = mca * sec.list as u128;
+                let denom = (t as u128) * ((t - 1) as u128) * ((t - n_line) as u128);
+                let required_sample_bits =
+                    TARGET + 3 * ceil_log2_u128(prod) - denom.ilog2() as usize;
+                for f in 0..params.lanes_log {
+                    let half_log = log - 1 - f;
+                    let u = sec.fold_samples(half_log);
+                    assert!(u * (FIELD_BITS - half_log) >= required_sample_bits);
+                }
+                log -= params.lanes_log;
+            }
+        }
     }
 
     #[test]
@@ -2443,27 +2671,26 @@ mod tests {
     }
 
     #[test]
-    fn final_rows_reconstruct_the_same_transcript() {
+    fn final_rows_round_trip_through_the_wire() {
         let weights = [F::ZERO, F::from_bits(11), F::from_bits(3), F::ONE];
         let values: Vec<_> = (1..=8).map(F::from_bits).collect();
         let expected = |i: usize| dot(&values[i * 4..(i + 1) * 4], &weights);
-        let mut prover = Transcript::new(Wire::Prove(Vec::new()));
+        let mut prover = Wire::Prove(Vec::new());
         assert_eq!(
             prover.final_rows(2, &weights, || values.clone(), expected),
             Some(values.clone())
         );
-        let Wire::Prove(encoded) = prover.wire else {
+        let Wire::Prove(encoded) = prover else {
             unreachable!()
         };
         assert_eq!(encoded.len(), 6 * size_of::<F>());
-        let mut verifier = Transcript::new(Wire::Verify(&encoded));
+        let mut verifier = Wire::Verify(&encoded);
         assert_eq!(
             verifier.final_rows(2, &weights, || unreachable!(), expected),
             Some(values.clone())
         );
-        assert!(matches!(verifier.wire, Wire::Verify([])));
-        assert_eq!(prover.challenger.field(), verifier.challenger.field());
-        let mut truncated = Transcript::new(Wire::Verify(&encoded[..encoded.len() - 1]));
+        assert!(matches!(verifier, Wire::Verify([])));
+        let mut truncated = Wire::Verify(&encoded[..encoded.len() - 1]);
         assert!(
             truncated
                 .final_rows(2, &weights, || unreachable!(), expected)
