@@ -8,8 +8,12 @@ uses no `sorry` and no axiom beyond `propext`, `Classical.choice` and
 
 ```sh
 ./check.sh          # everything: the fixture, the 5×5 key, both levels, the 2×2 folds (about 8 minutes)
-./check.sh 6288     # another lane degree of the same geometry
 ```
+
+A third lane degree needs a certificate for its second level's list
+(`Fold15List2.fixture2` and `key2` are the two there are) before the files
+from `Fold15Sound` on will check; the first-level files up to
+`Fold15Opening` regenerate for any lane degree the generator accepts.
 
 | File | What it proves |
 | --- | --- |
