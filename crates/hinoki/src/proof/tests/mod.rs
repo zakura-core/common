@@ -644,7 +644,8 @@ fn key_digest_binds_the_domain_and_opening_parameters() {
         assert!(!digests.contains(&other.key_digest()));
         digests.push(other.key_digest());
     }
-    assert!(others[6].beep_fold_work()[0] < others[5].beep_fold_work()[0]);
+    // Automatic lossless raises already minimize fold_work when fold_raise == 0.
+    assert!(others[6].beep_fold_work()[0] <= others[5].beep_fold_work()[0]);
     assert_eq!(others[6].beep_query_counts(), others[5].beep_query_counts());
     let instance: &[&[Fp]] = &[&[Fp::ZERO, Fp::ZERO, Fp::from(3)]];
     let proof = others[6]

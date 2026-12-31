@@ -1328,27 +1328,24 @@ fn the_payment_policies_have_the_numbers_of_the_lean_files() {
         assert_eq!(key.agreement, [57_523, 7_315]);
         assert_eq!(key.list, [6_233, 454]);
     }
-    for size in [fixture, size(&payment5(97_792))] {
-        // Six DEEP points at every fold of the first level, hence seven
-        // equations a batch, and five at every fold of the second.
-        assert_eq!(size.deep, [[6; 4], [5; 4]]);
+    for (size, expected_work) in [(fixture, [15, 12]), (size(&payment5(97_792)), [14, 12])] {
+        // DKT26 Theorem 4.4 cuts DEEP samples to three at every fold of both levels.
+        assert_eq!(size.deep, [[3; 4], [3; 4]]);
         assert_eq!(size.queries, [35, 27]);
         assert_eq!(size.pins, 2);
-        // 15 bits with the raise of 64 rows, 13 for a batch of the first
-        // level, 17 and 9 at the second.
-        assert_eq!(size.fold_work, [15, 17]);
+        // Automatic lossless per-fold raises tighten both levels' fold work.
+        assert_eq!(size.fold_work, expected_work);
         assert_eq!(size.batch_work, [13, 9]);
     }
 
-    // The payment of 2 notes, whose last first-level fold has five points
-    // (`payment-2x2/` of the Lean files). Its key has no raise.
+    // The payment of 2 notes.
     let two = Policy::new(16, [6, 8], 18, 4, 60_599, Some([14, 10])).unwrap();
     let plain = size(&two);
     assert_eq!(plain.degree[0], 3_984);
     assert_eq!((plain.agreement[0], plain.list[0]), (32_333, 5_702));
-    assert_eq!(plain.deep[0], [6, 6, 6, 5]);
+    assert_eq!(plain.deep[0], [3, 3, 3, 3]);
     assert_eq!(plain.queries, [37, 28]);
-    assert_eq!(plain.fold_work[0], 18);
+    assert_eq!(plain.fold_work[0], 14);
     assert_eq!(size(&two.with_fold_raise(64).unwrap()).fold_work[0], 14);
 }
 
@@ -1359,7 +1356,7 @@ fn the_payment_policies_have_the_numbers_of_the_lean_files() {
 fn the_prover_computes_the_maps_of_the_model_at_the_payment_key_s_size() {
     let policy = payment5(97_792);
     let counts = check::<12>(policy, 14);
-    assert_eq!(counts.deep, [vec![6; 4], vec![5; 4]]);
+    assert_eq!(counts.deep, [vec![3; 4], vec![3; 4]]);
     assert_eq!(counts.rows, [35, 27]);
     assert_eq!(counts.pins, 2);
     // The claim, two pins and 35 rows.
