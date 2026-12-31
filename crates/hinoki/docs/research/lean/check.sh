@@ -25,7 +25,8 @@ check() {
         # In the order of their imports.
         for file in Fold15Erasures Fold15Rounds Fold15Chain Fold15Switch \
             OracleRounds Fold15Oracle Fold15List2 Fold15Init Fold15Masked \
-            Fold15Opening Fold15MaskedOracle Fold15MaskedOpening Fold15Sound; do
+            Fold15Opening Fold15MaskedOracle Fold15MaskedOpening Fold15Sound \
+            OracleSides Fold15Sided MerkleOracle MerkleExtracts; do
             sed "s/7175/$2/g; s/6384/$3/g" "$OLDPWD/$file.lean" > "$file.lean"
             LEAN_PATH=. $lean -o "$file.olean" "$file.lean" > "$file.log"
         done
@@ -55,3 +56,11 @@ successes="$(python3 gen_fold15.py --lane-degree "$degree" --table |
     awk '/^k /{print $NF}')"
 check "$work/key" "$successes" "$degree"
 echo "key (lane degree $degree, at most $successes challenges succeed): ok"
+
+# The second level and the whole opening, at both sizes, and the 2x2
+# payment key's first-level folds.
+sh second-level/check.sh 6384
+if [ "$degree" != 6384 ]; then
+    sh second-level/check.sh "$degree"
+fi
+sh payment-2x2/check.sh

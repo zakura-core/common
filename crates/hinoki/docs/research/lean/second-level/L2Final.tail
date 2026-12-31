@@ -1,0 +1,133 @@
+
+section FinalCheck
+open Lean.Grind
+variable {K : Type} [Field K] [IsCharP K 2] [DecidableEq K]
+variable (N : Nat) (code : List K)
+
+/-- The verifier's check of a draw `t` of second-tree rows against the
+final message `m`, which the prover sent in clear before the rows were
+drawn: every row opens, and the folded value `fv r` of the opened row is
+the value of `m` at the row's point.
+
+In the Rust (`Transcript::final_rows`) the prover omits one lane of each
+row, the verifier solves for it from `dot(row, fold_basis) = expected`
+with `expected` the value of `m` at the row's point, and then checks the
+whole row's leaf under the second root. That accepts exactly when some
+row with the sent lanes opens under the root and folds to the value of
+`m`, which is this check. -/
+def finalB (opens : K → Bool) (fv : K → K) (m : Fin N → K) (t : List K) : Bool :=
+  t.all (fun r => opens r && decide (ev N code m r = fv r))
+
+omit [IsCharP K 2] in
+/-- The last message of the opening: 27 distinct rows. `far` is the state
+after the last fold's weights: a message that satisfies the last batched
+equation agrees with the folded word on fewer than `a` rows. The final
+message `m` satisfies that equation, because the verifier checks its
+inner product itself. So the draws that `m` survives lie in an agreement
+of fewer than `a` rows. No list is summed over: `m` is one message. -/
+theorem finalStep (rs : List K) (dr : rs.Nodup) (nr : rs.length = n)
+    (W0 : Fin N → K) (c0 : K) (ag : (Fin N → K) → K → Bool)
+    (far : ∀ u, dot u W0 (List.finRange N) = c0 → sumN rs (fun r => bit (ag u r)) < a+4*0)
+    (opens : K → Bool) (fv : K → K)
+    (link : ∀ u r, opens r = true → ev N code u r = fv r → ag u r = true)
+    (m : Fin N → K) (ok : dot m W0 (List.finRange N) = c0) :
+    2^111 * ((arr rs 27).filter (finalB N code opens fv m)).length ≤ (arr rs 27).length := by
+  have le := Fold152Rounds.filterLe (arr rs 27) (finalB N code opens fv m)
+    (fun t => t.all (ag m)) (by
+      intro t _ h
+      unfold finalB at h
+      rw [List.all_eq_true] at h ⊢
+      intro r hr
+      have hrr := h r hr
+      rw [Bool.and_eq_true,decide_eq_true_iff] at hrr
+      exact link m r hrr.1 hrr.2)
+  exact Nat.le_trans (Nat.mul_le_mul_left _ le) (distinctQueries rs dr nr (ag m) (far m ok))
+
+omit [IsCharP K 2] in
+/-- The same with the verifier's inner-product check and 18 bits of work
+before the rows: the pairs of a passing word and a draw the verifier
+accepts are at most `2^-129` of all pairs, for every final message. -/
+theorem finalGate {U : Type} (work : List U) (pass : U → Bool)
+    (word : work.length = 2^64) (gate : (work.filter pass).length ≤ 2^46)
+    (rs : List K) (dr : rs.Nodup) (nr : rs.length = n)
+    (W0 : Fin N → K) (c0 : K) (ag : (Fin N → K) → K → Bool)
+    (far : ∀ u, dot u W0 (List.finRange N) = c0 → sumN rs (fun r => bit (ag u r)) < a+4*0)
+    (opens : K → Bool) (fv : K → K)
+    (link : ∀ u r, opens r = true → ev N code u r = fv r → ag u r = true)
+    (m : Fin N → K) :
+    2^129 * ((pairs work (arr rs 27)).filter (fun p => pass p.1 &&
+      (decide (dot m W0 (List.finRange N) = c0) && finalB N code opens fv m p.2))).length ≤
+      (pairs work (arr rs 27)).length := by
+  rw [gateCount work (arr rs 27) pass (fun t => decide (dot m W0 (List.finRange N) = c0) &&
+    finalB N code opens fv m t),pairSize,word]
+  by_cases ok : dot m W0 (List.finRange N) = c0
+  · have s := finalStep N code rs dr nr W0 c0 ag far opens fv link m ok
+    have e : (arr rs 27).filter (fun t => decide (dot m W0 (List.finRange N) = c0) &&
+        finalB N code opens fv m t) = (arr rs 27).filter (finalB N code opens fv m) := by
+      apply List.filter_congr
+      intro t _
+      simp [ok]
+    rw [e]
+    have g : 2^18 * (work.filter pass).length ≤ 2^64 :=
+      Nat.le_trans (Nat.mul_le_mul_left _ gate) (by decide)
+    have h := Nat.mul_le_mul g s
+    rw [Nat.mul_mul_mul_comm] at h
+    rw [show (2:Nat)^129 = 2^18 * 2^111 by decide]
+    exact h
+  · have e : (arr rs 27).filter (fun t => decide (dot m W0 (List.finRange N) = c0) &&
+        finalB N code opens fv m t) = [] := by
+      apply List.filter_eq_nil_iff.mpr
+      intro t _
+      simp [ok]
+    rw [e]
+    simp
+
+omit [DecidableEq K] [IsCharP K 2] in
+/-- The state after the last fold's weights, as the final check reads it:
+a one-lane message that satisfies the last batched equation agrees with
+the word folded four times on fewer than `a` rows. -/
+theorem farOfLast (lanes : Nat) (deep rs : List K) (recv delta : K → Fin 1 → K)
+    (w d : Fin N → K) (target : K) (s : List K) (responses diff : Fin 5 → K)
+    (constant square x : K) (gs : List K)
+    (doomed : Fold152Rounds.Doomed3 N 1 lanes code deep rs recv delta w d target 3
+      s responses diff constant square x gs) (u : Fin N → K)
+    (eq : dot u (combine (Fold152Rounds.eqsAt N lanes deep w d target s responses diff
+        constant square x) gs).1 (List.finRange N) =
+      (combine (Fold152Rounds.eqsAt N lanes deep w d target s responses diff
+        constant square x) gs).2) :
+    sumN rs (fun r => bit (Fold152Rounds.hitRow N 1 code recv delta x u r)) < a+4*0 :=
+  farOfDoomed3 N code lanes deep rs recv delta w d target s responses diff constant square x gs
+    doomed u eq
+
+omit [IsCharP K 2] in
+/-- The final check after the last fold of the second level, for the
+total word. From `Doomed3` of fold 3 with one lane: whatever final message
+the prover sends, the pairs of a passing work word and a draw of 27 rows
+on which the verifier's inner-product check and all row checks pass are
+at most `2^-129` of all pairs. -/
+theorem finalAfterLastFold {U : Type} (work : List U) (pass : U → Bool)
+    (word : work.length = 2^64) (gate : (work.filter pass).length ≤ 2^46)
+    (lanes dl : Nat) (geometry : geometry5 N 1 lanes dl)
+    (deep rs : List K) (dr : rs.Nodup) (nr : rs.length = n)
+    (recv delta : K → Fin 1 → K)
+    (w d : Fin N → K) (target : K) (s : List K) (responses diff : Fin 5 → K)
+    (constant square x : K) (gs : List K)
+    (doomed : Fold152Rounds.Doomed3 N 1 lanes code deep rs recv delta w d target 3
+      s responses diff constant square x gs) (m : Fin N → K) :
+    let eq := combine (Fold152Rounds.eqsAt N lanes deep w d target s responses diff
+      constant square x) gs
+    2^129 * ((pairs work (arr rs 27)).filter (fun p => pass p.1 &&
+      (decide (dot m eq.1 (List.finRange N) = eq.2) &&
+        finalB N code (fun _ => true) (fun r => lin (recv r) (delta r) x 0) m p.2))).length ≤
+      (pairs work (arr rs 27)).length := by
+  intro eq
+  exact finalGate N code work pass word gate rs dr nr eq.1 eq.2
+    (Fold152Rounds.hitRow N 1 code recv delta x)
+    (fun u h => farOfLast N code lanes deep rs recv delta w d target s responses diff
+      constant square x gs doomed u h)
+    (fun _ => true) (fun r => lin (recv r) (delta r) x 0)
+    (fun u r _ h => totalLink N code lanes dl geometry recv delta x u r h) m
+#print axioms finalStep
+#print axioms finalGate
+#print axioms finalAfterLastFold
+end FinalCheck

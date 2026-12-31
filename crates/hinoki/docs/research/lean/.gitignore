@@ -1,0 +1,5 @@
+__pycache__/
+second-level/out*/
+payment-2x2/k2/
+payment-2x2/Fold15Key2.lean
+payment-2x2/Fold15Key2Last.lean
