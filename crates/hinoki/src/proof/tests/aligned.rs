@@ -394,8 +394,8 @@ fn aligned_key_digests_and_proof_are_fixed() {
         ],
         [
             "4f163e735ed372d44b9f99190b43fe0d5c4cfa44b26888844e1a34594b6cf1c9",
-            "971506ac99bfb236f55fd761508b158b0e40fd1ecfff619194bb0a7002c989f6",
-            "b64b254e2c5306331e6c67892d1d41796396cf06dc7e813d4687e13d0026bc67",
+            "25c56539635c36871dc4caff7b2506de1e8348d2aee68d56c639d0ac282022bd",
+            "c7a9430c91b744b5dbf2046d7bc067b7be159e5028602123f3e6ed19f554e299",
         ]
     );
 

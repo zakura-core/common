@@ -1,15 +1,12 @@
 //! Domain-separated BLAKE2s transcripts for the circuit and its opening.
 
 use super::binary_field::F128;
-use alloc::{vec, vec::Vec};
+use alloc::vec::Vec;
 
 pub(super) struct Blake2sTranscript(
     blake2s_simd::State,
     #[cfg(feature = "std")] Option<std::time::Duration>,
 );
-
-// Keep the staging buffer at 12.5 KiB for long field messages.
-const FIELDS_PER_BATCH: usize = 512;
 
 #[cfg(all(
     target_arch = "aarch64",
@@ -31,7 +28,6 @@ pub(crate) const SUMCHECK_WORK_DOMAIN: &str = "zcash/halo2-blake2s-bitz/work/v1"
 const HEADER_LEN: usize = 1 + size_of::<u64>();
 
 // Each absorbed value starts with the absorb marker and its byte length.
-// The batched path can reuse the same header for every field.
 fn absorb_header(len: usize) -> [u8; HEADER_LEN] {
     let mut header = [0; HEADER_LEN];
     header[1..].copy_from_slice(&(len as u64).to_le_bytes());
@@ -55,25 +51,16 @@ impl Blake2sTranscript {
         self.0.update(&absorb_header(message.len())).update(message);
     }
 
-    /// Equivalent to a separate `absorb_slice` for each field, in order.
-    pub(super) fn absorb_fields(&mut self, fields: &[F128]) {
-        if fields.len() < FIELDS_PER_BATCH {
-            for field in fields {
-                self.absorb_slice(&field.to_bytes());
-            }
-            return;
-        }
-
-        // Reuse each field's absorb marker and length across batches. Only the
-        // payload changes. Hash just the populated frames of the final batch.
-        const FIELD_LEN: usize = size_of::<F128>();
-        let mut frame = [0; HEADER_LEN + FIELD_LEN];
-        frame[..HEADER_LEN].copy_from_slice(&absorb_header(FIELD_LEN));
-        let mut frames = vec![frame; FIELDS_PER_BATCH];
-        for chunk in fields.chunks(FIELDS_PER_BATCH) {
-            let used = &mut frames[..chunk.len()];
-            for (frame, field) in used.iter_mut().zip(chunk) {
-                frame[HEADER_LEN..].copy_from_slice(&field.to_bytes());
+    /// Absorb the canonical field encodings in a single byte-length frame.
+    pub(super) fn absorb_field_vector(&mut self, fields: &[F128]) {
+        const FIELDS_PER_CHUNK: usize = 32;
+        self.0
+            .update(&absorb_header(core::mem::size_of_val(fields)));
+        let mut encoded = [[0; size_of::<F128>()]; FIELDS_PER_CHUNK];
+        for chunk in fields.chunks(FIELDS_PER_CHUNK) {
+            let used = &mut encoded[..chunk.len()];
+            for (bytes, field) in used.iter_mut().zip(chunk) {
+                *bytes = field.to_bytes();
             }
             self.0.update(used.as_flattened());
         }
@@ -638,10 +625,11 @@ mod tests {
     // Python hashlib.blake2s with Go x/crypto/blake2s.NewXOF in unknown-length mode.
     // BLAKE2s/BLAKE2Xs vector for 513 individual little-endian fields.
     #[test]
-    fn batched_fields_match_pinned_challenges() {
+    fn individual_fields_match_pinned_challenges() {
         let mut transcript = Blake2sTranscript::new();
-        let fields: Vec<_> = (0..513).map(F128::from_bits).collect();
-        transcript.absorb_fields(&fields);
+        for field in (0..513).map(F128::from_bits) {
+            transcript.absorb_slice(&field.to_bytes());
+        }
         assert_eq!(
             transcript.fields(4),
             [
@@ -655,33 +643,22 @@ mod tests {
     }
 
     #[test]
-    fn batched_fields_preserve_individual_frames_and_challenges() {
-        let batch = FIELDS_PER_BATCH;
-        for len in [
-            0,
-            1,
-            batch - 1,
-            batch,
-            batch + 1,
-            2 * batch,
-            2 * batch + 7,
-            1 << 17,
-        ] {
+    fn field_vector_matches_one_byte_frame() {
+        for len in [0, 1, 31, 32, 33, 65, 1 << 17] {
             let fields: Vec<_> = (0..len)
                 .map(|i| F128::from_bits((i as u128).wrapping_mul(u128::MAX / 37)))
                 .collect();
-            let mut individual = Blake2sTranscript::new();
-            let mut batched = Blake2sTranscript::new();
-            individual.absorb_slice(b"before");
-            batched.absorb_slice(b"before");
-            for field in &fields {
-                individual.absorb_slice(&field.to_bytes());
-            }
-            batched.absorb_fields(&fields);
-            assert_eq!(individual.0.finalize(), batched.0.finalize());
-            individual.absorb_slice(b"after");
-            batched.absorb_slice(b"after");
-            assert_eq!(individual.fields(4), batched.fields(4));
+            let bytes: Vec<_> = fields.iter().flat_map(|field| field.to_bytes()).collect();
+            let mut reference = Blake2sTranscript::new();
+            let mut chunked = Blake2sTranscript::new();
+            reference.absorb_slice(b"before");
+            chunked.absorb_slice(b"before");
+            reference.absorb_slice(&bytes);
+            chunked.absorb_field_vector(&fields);
+            assert_eq!(reference.0.finalize(), chunked.0.finalize());
+            reference.absorb_slice(b"after");
+            chunked.absorb_slice(b"after");
+            assert_eq!(reference.fields(4), chunked.fields(4));
         }
     }
 }

@@ -89,7 +89,7 @@ impl PackedWeights {
         let masks = &self.coefficients[self.occupied..];
         for fields in [self.point.as_slice(), &self.map, masks] {
             transcript.absorb_slice(&(fields.len() as u64).to_le_bytes());
-            transcript.absorb_fields(fields);
+            transcript.absorb_field_vector(fields);
         }
     }
 
@@ -1332,9 +1332,8 @@ mod tests {
         reference.absorb_slice(&(occupied as u64).to_le_bytes());
         for fields in [point.as_slice(), &map, &masks] {
             reference.absorb_slice(&(fields.len() as u64).to_le_bytes());
-            for field in fields {
-                reference.absorb_slice(&field.to_bytes());
-            }
+            let bytes: Vec<_> = fields.iter().flat_map(|field| field.to_bytes()).collect();
+            reference.absorb_slice(&bytes);
         }
         assert_eq!(initial, reference.field());
 
