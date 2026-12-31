@@ -1083,7 +1083,7 @@ fn check_fold(
         .collect();
     // The responses are the DEEP rows at the two ends.
     assert_eq!(fold.deep_evaluations.len(), 2 * points.len());
-    for (row, pair) in deep.iter().zip(fold.deep_evaluations.chunks_exact(2)) {
+    for (row, pair) in deep.iter().zip(fold.deep_evaluations.as_chunks::<2>().0) {
         assert!(dot(&f0, row) == pair[0]);
         assert!(dot(&f1, row) == pair[1]);
     }
@@ -1109,7 +1109,7 @@ fn check_fold(
     let weights = self::fold(&before.weights, x);
     assert!(after.message == message);
     assert!(dot(&message, &weights) == round);
-    for (row, pair) in deep.iter().zip(fold.deep_evaluations.chunks_exact(2)) {
+    for (row, pair) in deep.iter().zip(fold.deep_evaluations.as_chunks::<2>().0) {
         assert!(dot(&message, row) == lin(pair[0], pair[0] + pair[1], x));
     }
 
@@ -1119,7 +1119,7 @@ fn check_fold(
     let mut claim = F::ZERO;
     let equations = core::iter::once((&weights, round)).chain(
         deep.iter()
-            .zip(fold.deep_evaluations.chunks_exact(2))
+            .zip(fold.deep_evaluations.as_chunks::<2>().0)
             .map(|(row, pair)| (row, lin(pair[0], pair[0] + pair[1], x))),
     );
     for ((row, value), &g) in equations.zip(&fold.gamma) {
