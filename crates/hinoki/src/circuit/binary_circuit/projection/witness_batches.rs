@@ -181,7 +181,8 @@ impl Plan {
         if words.len() != self.blocks.len() || u32::try_from(self.blocks.len()).is_err() {
             return None;
         }
-        // Blocks are packed as `schedule_witness_batches` packs them.
+        // Only aligned blocks after the word additions can be packed.
+        // Blocks with word programs run as individual jobs.
         let first = if self.temporaries == 0 || !self.is_aligned() {
             self.blocks.len()
         } else {

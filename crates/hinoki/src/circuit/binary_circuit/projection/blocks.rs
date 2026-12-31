@@ -413,8 +413,7 @@ impl Words {
 impl Shape {
     /// The shape's own circuit: its slots, its imports and `outside` are the
     /// witness bits, with import `i` at `imports[i]` among the imports.
-    /// `additions` read and write those bits. `None` with a temporary
-    /// product, which no program groups.
+    /// `additions` read and write those bits.
     fn words(
         &self,
         imports: Box<[u32]>,
@@ -695,10 +694,10 @@ enum WitnessJob<'a> {
     Batch(&'a [usize]),
 }
 
-/// Why the steps of a shape make no program.
+/// Why direct compilation of a shape stopped.
 enum Stop {
-    /// The shape has none: it has a temporary product, or a form reads a
-    /// value before it is evaluated.
+    /// A form reads a value before it is available, or a temporary product
+    /// follows the last gate.
     Nothing,
     /// A form is longer than the forms that are compared register by
     /// register, so the tables of a circuit have to say which are alike.
@@ -1149,54 +1148,54 @@ impl Operations<'_> {
                     }
                 }
             }
-            if len <= 2 && at + 3 < forms.len() {
-                by_even.clear();
-                by_odd.clear();
-                if self.stride(first, forms[at + 2], &mut by_even)
-                    && self.stride(forms[at + 1], forms[at + 3], &mut by_odd)
-                {
-                    let mut pairs = 2;
-                    while at + 2 * pairs + 1 < forms.len() {
-                        next_by.clear();
-                        if !self.stride(
-                            forms[at + 2 * pairs - 2],
-                            forms[at + 2 * pairs],
-                            &mut next_by,
-                        ) || next_by != by_even
-                        {
-                            break;
-                        }
-                        next_by.clear();
-                        if !self.stride(
-                            forms[at + 2 * pairs - 1],
-                            forms[at + 2 * pairs + 1],
-                            &mut next_by,
-                        ) || next_by != by_odd
-                        {
-                            break;
-                        }
-                        pairs += 1;
-                    }
-                    let start = self.code.len();
-                    self.code.extend([evaluation::DERIVED_PAIR, pairs as u32]);
-                    if self.settled_form(first, &by_even, pairs, None)
-                        && self.settled_form(forms[at + 1], &by_odd, pairs, None)
+            by_even.clear();
+            by_odd.clear();
+            let start = self.code.len();
+            if len <= 2
+                && at + 3 < forms.len()
+                && self.stride(first, forms[at + 2], &mut by_even)
+                && self.stride(forms[at + 1], forms[at + 3], &mut by_odd)
+            {
+                let mut pairs = 2;
+                while at + 2 * pairs + 1 < forms.len() {
+                    next_by.clear();
+                    if !self.stride(
+                        forms[at + 2 * pairs - 2],
+                        forms[at + 2 * pairs],
+                        &mut next_by,
+                    ) || next_by != by_even
                     {
-                        self.derived += 2 * pairs;
-                        at += 2 * pairs;
-                        continue;
+                        break;
                     }
-                    self.code.truncate(start);
+                    next_by.clear();
+                    if !self.stride(
+                        forms[at + 2 * pairs - 1],
+                        forms[at + 2 * pairs + 1],
+                        &mut next_by,
+                    ) || next_by != by_odd
+                    {
+                        break;
+                    }
+                    pairs += 1;
+                }
+                self.code.extend([evaluation::DERIVED_PAIR, pairs as u32]);
+                if self.settled_form(first, &by_even, pairs, None)
+                    && self.settled_form(forms[at + 1], &by_odd, pairs, None)
+                {
+                    self.derived += 2 * pairs;
+                    at += 2 * pairs;
+                    continue;
+                }
+                // Emit the full rejected run to keep compilation linear.
+                len = 2 * pairs;
+            } else if len > 1 {
+                self.code.extend([evaluation::DERIVED, len as u32]);
+                if self.moving_form(first, &by, len, None, None).is_some() {
+                    self.derived += len;
+                    at += len;
+                    continue;
                 }
             }
-            let start = self.code.len();
-            self.code.extend([evaluation::DERIVED, len as u32]);
-            if len > 1 && self.moving_form(first, &by, len, None, None).is_some() {
-                self.derived += len;
-                at += len;
-                continue;
-            }
-            // A form of the group reads another: append them one by one.
             self.code.truncate(start);
             for form in &forms[at..at + len] {
                 self.code.push(evaluation::SINGLE_DERIVED);
@@ -1208,8 +1207,8 @@ impl Operations<'_> {
         Ok(())
     }
 
-    /// Try to emit a `GATES_PAIR` run of pure affine gates (no derived steps,
-    /// no products, no additions) with contiguous outputs and period-2 strides.
+    /// Emit a period-two run of pure affine gates with contiguous outputs.
+    /// Gates that read within the run are emitted individually.
     fn try_gate_pairs<'a, T: Copy + Into<u32>>(
         &mut self,
         rest: &mut Steps<'a, T>,
@@ -1285,23 +1284,27 @@ impl Operations<'_> {
             pairs += 1;
         }
         let first_output = first_output_u32 as usize;
-        let last_output = first_output + 2 * pairs - 1;
-        if last_output >= self.places.1 {
-            return Ok(false);
-        }
+        let count = 2 * pairs;
+        let last_output = first_output + count - 1;
         let written = Some((first_output as i64, last_output as i64));
         let start = self.code.len();
         self.code
             .extend([evaluation::GATES_PAIR, pairs as u32, first_output_u32]);
-        if self.settled_form(f0, &by_e, pairs, written)
+        if last_output < self.places.1
+            && self.settled_form(f0, &by_e, pairs, written)
             && self.settled_form(f1, &by_o, pairs, written)
         {
-            self.gate += 2 * pairs;
+            self.gate += count;
             *rest = end;
-            return Ok(true);
+        } else {
+            self.code.truncate(start);
+            let mut visit = Visit::new();
+            for _ in 0..count {
+                visit.read(rest)?;
+                self.single(&visit)?;
+            }
         }
-        self.code.truncate(start);
-        Ok(false)
+        Ok(true)
     }
 
     /// Append the next gate, after the additions and the derived forms
@@ -3605,18 +3608,18 @@ mod tests {
                     assert_eq!(made.unpack(circuit.bits), expected.unpack(circuit.bits));
                     assert_eq!(made_operands, expected_operands);
 
-                    let no_words = vec![None; plan.blocks.len()];
-                    if let Some(packed_jobs) =
-                        plan.schedule_witness_jobs(&circuit.additions, &no_words)
-                    {
-                        assert!(
-                            (0..packed_jobs.jobs()).any(|job| packed_jobs.blocks(job).len() >= 8)
-                        );
-                        let mut made = circuit.input_bits(&inputs).unwrap();
-                        let made_operands = plan.evaluate_jobs(&mut made, &no_words, &packed_jobs);
-                        assert_eq!(made.unpack(circuit.bits), expected.unpack(circuit.bits));
-                        assert_eq!(made_operands, expected_operands);
-                    }
+                    // Keep the program for the addition in the prefix.
+                    // Let the scheduler pack copies of the later blocks.
+                    let mut packed_words = vec![None; words.len()];
+                    packed_words[..batches.first].clone_from_slice(&words[..batches.first]);
+                    let packed_jobs = plan
+                        .schedule_witness_jobs(&circuit.additions, &packed_words)
+                        .expect("schedule with a word program for the addition");
+                    assert!((0..packed_jobs.jobs()).any(|job| packed_jobs.blocks(job).len() >= 8));
+                    let mut made = circuit.input_bits(&inputs).unwrap();
+                    let made_operands = plan.evaluate_jobs(&mut made, &packed_words, &packed_jobs);
+                    assert_eq!(made.unpack(circuit.bits), expected.unpack(circuit.bits));
+                    assert_eq!(made_operands, expected_operands);
                 }
             }
         }

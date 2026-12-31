@@ -25,9 +25,6 @@ pub(super) const DERIVED: u32 = 1;
 /// of the outputs. Then the first gate's forms, each with its lags: the
 /// derived forms, the linear form and the factors.
 pub(super) const GATES: u32 = 2;
-/// A count of consecutive derived wires that each hold a temporary product,
-/// followed by their linear, left-factor and right-factor forms.
-pub(super) const DERIVED_PRODUCT: u32 = 3;
 /// A run of consecutive gates where each gate has one temporary product at
 /// `temp_idx` among its `derived` preceding derived forms:
 /// `[GATES_TEMP, count, derived | (has_product ? FLAG : 0), temp_idx,
@@ -1086,56 +1083,56 @@ impl Compiler<'_> {
                     }
                 }
             }
-            if len <= 2 && at + 3 < stop {
-                by_even.clear();
-                by_odd.clear();
-                if circuit.form_strides(first, &circuit.derived[at + 2], &mut by_even)
-                    && circuit.form_strides(
-                        &circuit.derived[at + 1],
-                        &circuit.derived[at + 3],
-                        &mut by_odd,
-                    )
+            by_even.clear();
+            by_odd.clear();
+            let start = self.code.len();
+            if len <= 2
+                && at + 3 < stop
+                && circuit.form_strides(first, &circuit.derived[at + 2], &mut by_even)
+                && circuit.form_strides(
+                    &circuit.derived[at + 1],
+                    &circuit.derived[at + 3],
+                    &mut by_odd,
+                )
+            {
+                let mut pairs = 2;
+                while at + 2 * pairs + 1 < stop {
+                    next_by.clear();
+                    let ok_e = circuit.form_strides(
+                        &circuit.derived[at + 2 * pairs - 2],
+                        &circuit.derived[at + 2 * pairs],
+                        &mut next_by,
+                    ) && next_by == by_even;
+                    if !ok_e {
+                        break;
+                    }
+                    next_by.clear();
+                    let ok_o = circuit.form_strides(
+                        &circuit.derived[at + 2 * pairs - 1],
+                        &circuit.derived[at + 2 * pairs + 1],
+                        &mut next_by,
+                    ) && next_by == by_odd;
+                    if !ok_o {
+                        break;
+                    }
+                    pairs += 1;
+                }
+                self.code.extend([DERIVED_PAIR, pairs as u32]);
+                if self.settled_form(first, &by_even, pairs, None)
+                    && self.settled_form(&circuit.derived[at + 1], &by_odd, pairs, None)
                 {
-                    let mut pairs = 2;
-                    while at + 2 * pairs + 1 < stop {
-                        next_by.clear();
-                        let ok_e = circuit.form_strides(
-                            &circuit.derived[at + 2 * pairs - 2],
-                            &circuit.derived[at + 2 * pairs],
-                            &mut next_by,
-                        ) && next_by == by_even;
-                        if !ok_e {
-                            break;
-                        }
-                        next_by.clear();
-                        let ok_o = circuit.form_strides(
-                            &circuit.derived[at + 2 * pairs - 1],
-                            &circuit.derived[at + 2 * pairs + 1],
-                            &mut next_by,
-                        ) && next_by == by_odd;
-                        if !ok_o {
-                            break;
-                        }
-                        pairs += 1;
-                    }
-                    let start = self.code.len();
-                    self.code.extend([DERIVED_PAIR, pairs as u32]);
-                    if self.settled_form(first, &by_even, pairs, None)
-                        && self.settled_form(&circuit.derived[at + 1], &by_odd, pairs, None)
-                    {
-                        self.derived += 2 * pairs;
-                        continue;
-                    }
-                    self.code.truncate(start);
+                    self.derived += 2 * pairs;
+                    continue;
+                }
+                // Emit the full rejected run to keep compilation linear.
+                len = 2 * pairs;
+            } else if len > 1 {
+                self.code.extend([DERIVED, len as u32]);
+                if self.moving_form(first, &by, len, None, None).is_some() {
+                    self.derived += len;
+                    continue;
                 }
             }
-            let start = self.code.len();
-            self.code.extend([DERIVED, len as u32]);
-            if len > 1 && self.moving_form(first, &by, len, None, None).is_some() {
-                self.derived += len;
-                continue;
-            }
-            // A form of the group reads another: append them one by one.
             self.code.truncate(start);
             for form in &circuit.derived[at..at + len] {
                 self.code.push(SINGLE_DERIVED);
@@ -1146,13 +1143,13 @@ impl Compiler<'_> {
         Ok(())
     }
 
-    /// Try to emit a `GATES_PAIR` run of pure affine gates (no derived steps,
-    /// no products, no additions) with contiguous outputs and period-2 strides.
-    fn try_gate_pairs(&mut self) -> bool {
+    /// Emit a period-two run of pure affine gates with contiguous outputs.
+    /// Gates that read within the run are emitted individually.
+    fn try_gate_pairs(&mut self) -> Result<bool, &'static str> {
         let circuit = self.circuit;
         let g0 = self.gate;
         if g0 + 3 >= circuit.gates.len() {
-            return false;
+            return Ok(false);
         }
         let plain = |gate: usize| {
             circuit
@@ -1168,7 +1165,7 @@ impl Compiler<'_> {
         let first_output = circuit.gates[g0].output as usize;
         for k in 0..4 {
             if !plain(g0 + k) || circuit.gates[g0 + k].output as usize != first_output + k {
-                return false;
+                return Ok(false);
             }
         }
         let mut by_e = Vec::new();
@@ -1182,7 +1179,7 @@ impl Compiler<'_> {
             &circuit.gates[g0 + 3].linear,
             &mut by_o,
         ) {
-            return false;
+            return Ok(false);
         }
         let mut next_by = Vec::new();
         let mut pairs = 2;
@@ -1216,22 +1213,24 @@ impl Compiler<'_> {
             }
             pairs += 1;
         }
-        let last_output = first_output + 2 * pairs - 1;
-        if last_output >= circuit.bits {
-            return false;
-        }
+        let count = 2 * pairs;
+        let last_output = first_output + count - 1;
         let written = Some((first_output as i64, last_output as i64));
         let start = self.code.len();
         self.code
             .extend([GATES_PAIR, pairs as u32, first_output as u32]);
-        if self.settled_form(&circuit.gates[g0].linear, &by_e, pairs, written)
+        if last_output < circuit.bits
+            && self.settled_form(&circuit.gates[g0].linear, &by_e, pairs, written)
             && self.settled_form(&circuit.gates[g0 + 1].linear, &by_o, pairs, written)
         {
-            self.gate += 2 * pairs;
-            return true;
+            self.gate += count;
+        } else {
+            self.code.truncate(start);
+            for _ in 0..count {
+                self.single()?;
+            }
         }
-        self.code.truncate(start);
-        false
+        Ok(true)
     }
 
     /// Append the next gate, after the additions and the derived forms
@@ -1441,7 +1440,7 @@ impl Program {
         while compiler.gate < circuit.gates.len() {
             compiler.additions();
             let count = compiler.run_len(&mut by, &mut next_by);
-            if count <= 2 && compiler.try_gate_pairs() {
+            if count <= 2 && compiler.try_gate_pairs()? {
                 continue;
             }
             if count < 2 || !compiler.run(count, &by) {
@@ -1605,29 +1604,6 @@ impl Program {
                         for start in (0..count).step_by(WORD) {
                             let len = (count - start).min(WORD);
                             bits.write(frontier + start, len, form.word(bits, start, len));
-                        }
-                    }
-                    frontier += count;
-                }
-                DERIVED_PRODUCT => {
-                    let count = code[at] as usize;
-                    at += 1;
-                    let linear = Form::read(code, &mut at, 0);
-                    let left_form = Form::read(code, &mut at, 0);
-                    let right_form = Form::read(code, &mut at, 0);
-                    if count == 1 {
-                        let l = left_form.bit(bits);
-                        let r = right_form.bit(bits);
-                        record(true, u64::from(l), u64::from(r), 1);
-                        bits.set(frontier, linear.bit(bits) ^ (l & r));
-                    } else {
-                        for start in (0..count).step_by(WORD) {
-                            let len = (count - start).min(WORD);
-                            let l = left_form.word(bits, start, len);
-                            let r = right_form.word(bits, start, len);
-                            record(true, l, r, len);
-                            let v = linear.word(bits, start, len) ^ (l & r);
-                            bits.write(frontier + start, len, v);
                         }
                     }
                     frontier += count;
@@ -2342,13 +2318,6 @@ mod tests {
                 DERIVED => {
                     at += 1;
                     Form::read(&code, &mut at, 0);
-                    grouped[1] += if count > 1 { count } else { 0 };
-                }
-                DERIVED_PRODUCT => {
-                    at += 1;
-                    for _ in 0..3 {
-                        Form::read(&code, &mut at, 0);
-                    }
                     grouped[1] += if count > 1 { count } else { 0 };
                 }
                 DERIVED_PAIR => {
