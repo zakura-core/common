@@ -78,6 +78,43 @@ same budget applies at each closed row where the paired evaluation and
 base-rank premises hold. This is the paired-rank criterion from the local
 fixed-layout notes, connected here to the finite-fibre bound.
 
+### Rank check on the fixed-mask prover
+
+The paired column stack now includes the 1,200 reserved-word directions
+as pairs with a zero lower column. Lean proves that their first-folded
+message is zero, so adjoining them preserves the shift identity at every
+second-tree row. `witnessedRankGain` also checks the implication from
+explicit kernel columns with a left inverse to a lower bound on the rank
+increment.
+
+Let `N` count the remaining field coordinates and `s` count the terminal
+DEEP points. `terminalPairEval` identifies the interpolated value of each
+last-round pair with an evaluation of the final message.
+`terminalRankCeiling` proves that these give `s` independent linear
+relations once the final message is fixed, even when point coordinates
+repeat. `clearAugmentedRank` uses `N − s` as an upper bound on both the
+restricted clear rank and the lower-column rank. If the two matrices
+stack to rank `h`, the residual rank at every unopened row is at least
+`15 + h − 2(N − s)`.
+
+The research-only checker ran the [pinned BEEP loop] on six independently
+padded synthetic openings, two at each size. It records linear weights
+and verifier-derived challenge and query coordinates in memory, and
+prints only ranks and counts. Every opening passed the salted verifier.
+
+| Synthetic data words | Second queries | N | s | Lower rank | Stacked rank | Residual lower bound from stacked rank |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 60,599 | 28 | 698 | 5 | 692 | 1,379 | 8 |
+| 98,975 | 27 | 668 | 5 | 662 | 1,319 | 8 |
+| 62,464 | 28 | 714 | 5 | 708 | 1,411 | 8 |
+
+The rank computations use Rust field operations and Gaussian elimination.
+The Lean theorem checks the implication from those ranks in the model.
+The experiment gives concrete checks on the sampled tapes. A uniform or
+probabilistic guarantee still needs a rank lower bound for the allowed
+query geometries and field challenges, plus correspondence to the actual
+tape distribution.
+
 The model of the [pinned BEEP loop] puts the first-tree binding pins
 and full opened rows, both sumcheck coefficients and DEEP evaluations,
 and the switch pins in `U`. The dense weight vector at a fold includes
@@ -145,6 +182,16 @@ Merkle openings:
 ```sh
 cargo test --locked -p zakura-hinoki --lib pcs::commitment::tests
 ```
+
+To rerun the synthetic rank checks, use an ARM64 or x86-64 build with
+the pinned candidate commit accessible to the local Git repository.
+The script exports that commit to a temporary directory and adds test-only
+instrumentation to the export.
+
+```sh
+python3 crates/hinoki/docs/research/check-fixed-tape-rank.py
+```
+
 
 [#1386]: https://github.com/zakura-core/common/issues/1386
 [fixed-pad implementation candidate]: https://github.com/zakura-core/common/blob/c30370ef207b6ea90dc28b92373c050d792b5705/crates/hinoki/src/pcs/beep/fixed_mask.rs#L21-L119

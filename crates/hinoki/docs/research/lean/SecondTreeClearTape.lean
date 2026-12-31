@@ -170,6 +170,120 @@ noncomputable def remainingPadView (basis : ℕ → K) (tape : ClearTape K) (occ
     PadWords K →ₗ[K] (FieldSite tape → K) :=
   (LinearMap.pi (clearField basis tape)).comp (maskedPadSource occupied)
 
+/-- The two terminal DEEP fields at each point are the even and odd
+evaluations before the last fold. -/
+def terminalSite (tape : ClearTape K) (j : Fin (tape.deepPoints 7).length) (side : Fin 2) :
+    tape.FieldSite :=
+  .inr (.inr (.inr (.inl ⟨7, j, side⟩)))
+
+/-- Interpolating the terminal DEEP pair is exactly evaluating the final
+folded message at the sample point. -/
+theorem terminalPairEval (basis : ℕ → K) (tape : ClearTape K) (binary : ∀ a : K, a + a = 0)
+    (j : Fin (tape.deepPoints 7).length) (source : ℕ → K) :
+    bindPair (tape.challenge 7)
+        (tape.clearField basis (tape.terminalSite j 0) source)
+        (tape.clearField basis (tape.terminalSite j 1) source) =
+      dotRead (tape.packedLog - 8) (deepWeights basis tape 7 ((tape.deepPoints 7).get j).1)
+        (tape.foldedRead 8) source := by
+  let w := deepWeights basis tape 7 ((tape.deepPoints 7).get j).1
+  change bindPair (tape.challenge 7)
+    (dotRead (tape.packedLog - 8) w (fun b => tape.foldedRead 7 (2 * b + 0)) source)
+    (dotRead (tape.packedLog - 8) w (fun b => tape.foldedRead 7 (2 * b + 1)) source) = _
+  rw [bindPairWeighted binary]
+  simp only [dotRead, LinearMap.sum_apply, LinearMap.smul_apply, smul_eq_mul,
+    Finset.mul_sum, ← Finset.sum_add_distrib]
+  apply Finset.sum_congr rfl
+  intro b _
+  have fold : tape.foldedRead 8 b source = bindPair (tape.challenge 7)
+      (tape.foldedRead 7 (2 * b) source) (tape.foldedRead 7 (2 * b + 1) source) := by
+    rw [foldedReadEval tape binary, foldedReadEval tape binary, foldedReadEval tape binary]
+    rfl
+  rw [fold, bindPairWeighted binary, Nat.add_zero]
+  change (1 - tape.challenge 7) * (w b * _) + tape.challenge 7 * (w b * _) =
+    w b * ((1 - tape.challenge 7) * _ + tape.challenge 7 * _)
+  ring
+
+/-- A normalized linear reading of each terminal DEEP pair. -/
+noncomputable def terminalRelations (tape : ClearTape K) :
+    (tape.FieldSite → K) →ₗ[K] (Fin (tape.deepPoints 7).length → K) :=
+  LinearMap.pi fun j =>
+    (1 - tape.challenge 7) • LinearMap.proj (tape.terminalSite j 0) +
+      tape.challenge 7 • LinearMap.proj (tape.terminalSite j 1)
+
+theorem terminalRelationsSurj (tape : ClearTape K) :
+    Function.Surjective tape.terminalRelations := by
+  classical
+  intro target
+  let side : Fin 2 := if tape.challenge 7 = 0 then 0 else 1
+  let weight : K := if tape.challenge 7 = 0 then 1 else tape.challenge 7
+  let slot := fun j => tape.terminalSite j side
+  have inj : Function.Injective slot := by
+    intro i j eq
+    change tape.terminalSite i side = tape.terminalSite j side at eq
+    simpa [terminalSite] using eq
+  let values := fun j => target j / weight
+  let view := Function.extend slot values 0
+  refine ⟨view, ?_⟩
+  funext j
+  change (1 - tape.challenge 7) * view (tape.terminalSite j 0) +
+    tape.challenge 7 * view (tape.terminalSite j 1) = target j
+  have read : view (tape.terminalSite j side) = target j / weight :=
+    inj.extend_apply values 0 j
+  by_cases h : tape.challenge 7 = 0
+  · have zeroSide : side = 0 := if_pos h
+    rw [zeroSide] at read
+    simp only [h, sub_zero, one_mul, zero_mul, add_zero, read, weight, if_pos h, div_one]
+  · have oneSide : side = 1 := if_neg h
+    have scalar : weight = tape.challenge 7 := if_neg h
+    rw [oneSide, scalar] at read
+    have unused : ¬∃ i, slot i = tape.terminalSite j 0 := by
+      rintro ⟨i, eq⟩
+      change tape.terminalSite i side = tape.terminalSite j 0 at eq
+      simp [terminalSite, oneSide] at eq
+    have zero : view (tape.terminalSite j 0) = 0 :=
+      Function.extend_apply' values (0 : tape.FieldSite → K) _ unused
+    rw [zero, mul_zero, zero_add, read, mul_div_cancel₀ _ h]
+
+/-- Once the final folded message is fixed, each last-round sample supplies
+one independent relation on the remaining clear field coordinates. -/
+theorem terminalRelationsFixed (basis : ℕ → K) (tape : ClearTape K)
+    (binary : ∀ a : K, a + a = 0) (occupied : ℕ) (pad : PadWords K)
+    (fixed : finalPadWords (tape.packedLog - 8) occupied (weights16 tape.challenge)
+      (weights16 (fun j => tape.challenge (4 + j))) pad = 0) :
+    tape.terminalRelations (tape.remainingPadView basis occupied pad) = 0 := by
+  funext j
+  change (1 - tape.challenge 7) *
+      (tape.clearField basis (tape.terminalSite j 0) (maskedPadSource occupied pad)) +
+    tape.challenge 7 *
+      (tape.clearField basis (tape.terminalSite j 1) (maskedPadSource occupied pad)) = 0
+  rw [← bindPairWeighted binary, terminalPairEval basis tape binary]
+  simp only [dotRead, LinearMap.sum_apply, LinearMap.smul_apply, smul_eq_mul]
+  apply Finset.sum_eq_zero
+  intro b hb
+  have value := foldedReadFinal tape binary occupied pad
+    (⟨b, Finset.mem_range.mp hb⟩ : Fin (2 ^ (tape.packedLog - 8)))
+  rw [fixed, Pi.zero_apply] at value
+  rw [value, mul_zero]
+
+/-- The rank of any variation of the remaining field view at fixed final
+message loses at least one coordinate for each terminal DEEP sample. -/
+theorem terminalRankCeiling (basis : ℕ → K) (tape : ClearTape K)
+    (binary : ∀ a : K, a + a = 0) (occupied : ℕ) (D : Type*)
+    [AddCommGroup D] [Module K D] (lift : D →ₗ[K] PadWords K)
+    (fixed : ∀ d, finalPadWords (tape.packedLog - 8) occupied (weights16 tape.challenge)
+      (weights16 (fun j => tape.challenge (4 + j))) (lift d) = 0) :
+    finrank K (range ((tape.remainingPadView basis occupied).comp lift)) +
+        (tape.deepPoints 7).length ≤ Fintype.card tape.FieldSite := by
+  have inclusion : range ((tape.remainingPadView basis occupied).comp lift) ≤
+      ker tape.terminalRelations := by
+    rintro _ ⟨d, rfl⟩
+    exact mem_ker.mpr (terminalRelationsFixed basis tape binary occupied (lift d) (fixed d))
+  have lower := Submodule.finrank_mono inclusion
+  have rank := finrank_range_add_finrank_ker tape.terminalRelations
+  rw [range_eq_top.mpr tape.terminalRelationsSurj, finrank_top,
+    finrank_fintype_fun_eq_card K, finrank_fintype_fun_eq_card K, Fintype.card_fin] at rank
+  omega
+
 /-- Specialize the rank implication to the dense BEEP field projection. One
 rank budget at the fixed tape yields two residual field dimensions at each
 unopened second-tree position. -/
@@ -198,11 +312,76 @@ theorem clearPadRank [DecidableEq K] (basis : ℕ → K) (binary : ∀ a : K, a 
     queries queryBudget inDomain tape.challenge (fun i => tape.challenge (4 + i)) nonzero
     (tape.remainingPadView basis occupied)
 
+/-- For the full dense field projection, a conservative check uses the
+number of clear field sites instead of computing the rank of the clear map
+restricted to the retained-view kernel. -/
+theorem clearAugmentedRank [DecidableEq K] (basis : ℕ → K) (binary : ∀ a : K, a + a = 0)
+    (tape : ClearTape K) (rate occupied : ℕ) (queries : Finset ℕ)
+    (independent : ∀ i < tape.packedLog - 8 + rate, ¬ binarySpan basis i (basis i))
+    (wide : 7 ≤ tape.packedLog - 8) (fit : 88 ≤ occupied) (queryBudget : queries.card ≤ 28)
+    (inDomain : ∀ q ∈ queries, q < 2 ^ (tape.packedLog - 8 + rate))
+    (nonzero : ∀ i < 4, tape.challenge i ≠ 0) :
+    let log := tape.packedLog - 8
+    let final := fun i => tape.challenge (4 + i)
+    let rows := retainedPadView basis log rate occupied queries
+      (weights16 tape.challenge) (weights16 final)
+    let leaf := secondPadRow basis log rate occupied (weights16 tape.challenge)
+    let other := tape.remainingPadView basis occupied
+    let point := rowOffset basis (log + rate)
+    let p := fun j : Fin 59 => Lagrange.nodal (queries.image point) _root_.id * X ^ j.val
+    let C := (Fin 59 → ker (foldLinear (weights16 final))) × (Fin 80 → Fin 15 → K)
+    ∃ lo hi : C →ₗ[K] PadWords K,
+      (∀ c q, leaf q (lo c) = ∑ j, (p j).eval (point q) • (c.1 j).val) ∧
+      ∀ closed < 2 ^ (log + rate), closed ∉ queries →
+        let stackRank := finrank K (range ((other.comp lo).prod (other.comp hi)))
+        let rowRank := finrank K (residual (rows.prod other) (leaf closed))
+        let fields := Fintype.card (FieldSite tape)
+        (15 + stackRank ≤ rowRank + fields + finrank K (range (other.comp lo))) ∧
+        (15 + stackRank + 2 * (tape.deepPoints 7).length ≤ rowRank + 2 * fields) := by
+  let rows := retainedPadView basis (tape.packedLog - 8) rate occupied queries
+    (weights16 tape.challenge) (weights16 (fun i => tape.challenge (4 + i)))
+  let leaf := secondPadRow basis (tape.packedLog - 8) rate occupied (weights16 tape.challenge)
+  let other := tape.remainingPadView basis occupied
+  obtain ⟨lo, hi, eval, quiet, bound⟩ :=
+    physicalAugmentedCertificate basis binary (tape.packedLog - 8) rate occupied independent
+      wide fit queries queryBudget inDomain tape.challenge (fun i => tape.challenge (4 + i))
+      nonzero other
+  refine ⟨lo, hi, eval, ?_⟩
+  intro closed valid unopened
+  have observed := bound closed valid unopened
+  have fixed (c : _) : finalPadWords (tape.packedLog - 8) occupied (weights16 tape.challenge)
+      (weights16 (fun i => tape.challenge (4 + i))) (lo c) = 0 :=
+    congrArg Prod.snd (quiet c).1
+  have fixedRows (pad : ker rows) : finalPadWords (tape.packedLog - 8) occupied
+      (weights16 tape.challenge) (weights16 (fun i => tape.challenge (4 + i))) pad.val = 0 :=
+    congrArg Prod.snd (mem_ker.mp pad.property)
+  have lowCeiling := terminalRankCeiling basis tape binary occupied _ lo fixed
+  have viewCeiling := terminalRankCeiling basis tape binary occupied _ (ker rows).subtype fixedRows
+  change finrank K (range (other.comp lo)) + (tape.deepPoints 7).length ≤
+    Fintype.card tape.FieldSite at lowCeiling
+  change finrank K (residual rows other) + (tape.deepPoints 7).length ≤
+    Fintype.card tape.FieldSite at viewCeiling
+  change 15 + finrank K (range ((other.comp lo).prod (other.comp hi))) ≤
+    finrank K (residual (rows.prod other) (leaf closed)) +
+      finrank K (residual rows other) + finrank K (range (other.comp lo)) at observed
+  constructor
+  · change 15 + finrank K (range ((other.comp lo).prod (other.comp hi))) ≤
+      finrank K (residual (rows.prod other) (leaf closed)) + Fintype.card tape.FieldSite +
+        finrank K (range (other.comp lo))
+    omega
+  · change 15 + finrank K (range ((other.comp lo).prod (other.comp hi))) +
+      2 * (tape.deepPoints 7).length ≤
+        finrank K (residual (rows.prod other) (leaf closed)) + 2 * Fintype.card tape.FieldSite
+    omega
+
 end ClearTape
 
 #print axioms ClearTape.foldedReadEval
 #print axioms ClearTape.foldedReadSwitch
 #print axioms ClearTape.foldedReadFinal
+#print axioms ClearTape.terminalPairEval
+#print axioms ClearTape.terminalRankCeiling
 #print axioms ClearTape.clearPadRank
+#print axioms ClearTape.clearAugmentedRank
 
 end Hinoki.SecondTreeHiding

@@ -247,6 +247,57 @@ theorem foldedPadBind (binary : ∀ a : K, a + a = 0) (occupied : ℕ)
   have slot : (⟨(group * 16 + j.val) % 16, by omega⟩ : Fin 16) = j := Fin.ext remainder
   simp only [quotient, slot, LinearMap.smul_apply, smul_eq_mul]
 
+private noncomputable def reservedGroup (weight : Fin 16 → K) :
+    (Fin 15 → K) →ₗ[K] (Fin 16 → K) :=
+  LinearMap.pi fun slot =>
+    if h : slot.val < 15 then LinearMap.proj ⟨slot.val, h⟩
+    else -(weight 15)⁻¹ • ∑ j : Fin 15, weight j.castSucc • LinearMap.proj j
+
+/-- Directions inside the 80 reserved groups. The last word cancels the
+first fold in each group, and no copied pad is changed. -/
+noncomputable def reservedPadMap (weight : Fin 16 → K) :
+    (Fin 80 → Fin 15 → K) →ₗ[K] PadWords K :=
+  (LinearMap.pi fun group : Fin 80 => (reservedGroup weight).comp (LinearMap.proj group)).prod 0
+
+/-- Reserved directions are invisible in the entire first-folded message. -/
+theorem reservedPadFold (occupied : ℕ) (weight : Fin 16 → K) (pivot : weight 15 ≠ 0)
+    (direction : Fin 80 → Fin 15 → K) (group : ℕ) :
+    foldedPadWord occupied weight group (reservedPadMap weight direction) = 0 := by
+  by_cases reserved : group < 80
+  · let row : Fin 15 → K := direction ⟨group, reserved⟩
+    let known := ∑ j : Fin 15, weight j.castSucc * row j
+    have read (slot : Fin 16) :
+        maskedPadWord occupied group slot (reservedPadMap weight direction) =
+          if h : slot.val < 15 then row ⟨slot.val, h⟩ else -(weight 15)⁻¹ * known := by
+      rw [maskedPadWord, dif_pos reserved]
+      change reservedGroup weight row slot = _
+      by_cases h : slot.val < 15 <;>
+        simp [reservedGroup, h, known, LinearMap.sum_apply]
+    have low (j : Fin 15) :
+        maskedPadWord occupied group j.castSucc (reservedPadMap weight direction) = row j := by
+      rw [read, dif_pos (show j.castSucc.val < 15 from j.isLt)]
+      rfl
+    have last : maskedPadWord occupied group (Fin.last 15) (reservedPadMap weight direction) =
+        -(weight 15)⁻¹ * known := by
+      have out : ¬ (Fin.last 15).val < 15 := Nat.lt_irrefl _
+      exact (read (Fin.last 15)).trans (dif_neg out)
+    rw [foldedPadWord, LinearMap.sum_apply, Fin.sum_univ_castSucc]
+    simp only [LinearMap.smul_apply, smul_eq_mul, low, last]
+    have inverse : weight (Fin.last 15) * -(weight 15)⁻¹ = -1 := by
+      change weight 15 * -(weight 15)⁻¹ = -1
+      rw [mul_neg, mul_inv_cancel₀ pivot]
+    change known + weight (Fin.last 15) * (-(weight 15)⁻¹ * known) = 0
+    rw [← mul_assoc, inverse, neg_one_mul, add_neg_cancel]
+  · have copyZero (i : ℕ) : copyWord occupied i (reservedPadMap weight direction) = 0 := by
+      rw [copyWord]
+      split_ifs <;> rfl
+    have other (slot : Fin 16) :
+        maskedPadWord occupied group slot (reservedPadMap weight direction) = 0 := by
+      rw [maskedPadWord, dif_neg reserved]
+      split_ifs <;> first | exact copyZero _ | rfl
+    simp only [foldedPadWord, LinearMap.sum_apply, LinearMap.smul_apply, smul_eq_mul, other,
+      mul_zero, Finset.sum_const_zero]
+
 private def prefixPads (weight : Fin 16 → K) (target : ℕ → ℕ → K) : PadWords K :=
   (fun group slot =>
     if slot.val = 15 then target (group.val / 16) (group.val % 16) / weight 15 else 0,
@@ -628,6 +679,30 @@ theorem physicalPairedColumns [DecidableEq K] (x : ℕ → K) (binary : ∀ a : 
     rw [leafHi, leafLo, Finset.smul_sum]
     simp only [eval_mul, eval_X, mul_smul, point]
 
+/-- Reserve directions can be included on the shifted side of the paired
+stack. They leave the complete second-stage message fixed. -/
+theorem reservedPadSilent (x : ℕ → K) (log rate occupied : ℕ) (queries : Finset ℕ)
+    (firstWeight finalWeight : Fin 16 → K) (pivot : firstWeight 15 ≠ 0)
+    (direction : Fin 80 → Fin 15 → K) :
+    retainedPadView x log rate occupied queries firstWeight finalWeight
+        (reservedPadMap firstWeight direction) = 0 ∧
+      ∀ q, secondPadRow x log rate occupied firstWeight q
+        (reservedPadMap firstWeight direction) = 0 := by
+  have leaf q : secondPadRow x log rate occupied firstWeight q
+      (reservedPadMap firstWeight direction) = 0 := by
+    funext lane
+    simp only [secondPadRow, LinearMap.pi_apply, LinearMap.sum_apply, LinearMap.smul_apply,
+      smul_eq_mul, reservedPadFold occupied firstWeight pivot, mul_zero, Finset.sum_const_zero,
+      Pi.zero_apply]
+  refine ⟨Prod.ext ?_ ?_, leaf⟩
+  · funext q
+    exact leaf q.val
+  · funext b
+    change (∑ i, finalWeight i *
+      foldedPadWord occupied firstWeight (16 * b.val + i.val)
+        (reservedPadMap firstWeight direction)) = 0
+    simp [reservedPadFold occupied firstWeight pivot]
+
 /-- At a fixed tape the same two maps give a sufficient rank check for
 every unopened second-tree row in the wide fixed layout. The remaining
 clear fields are supplied as a linear map on the original pad words. -/
@@ -663,16 +738,75 @@ theorem physicalPairedCertificate [DecidableEq K] (x : ℕ → K) (binary : ∀ 
   · rw [residual, base, rank]
   · exact budget
 
+/-- The paired rank accounting with the reserved directions included on
+the shifted side. A rank bound on the remaining scalar field projection
+can be used with this same construction for every unopened row. -/
+theorem physicalAugmentedCertificate [DecidableEq K] (x : ℕ → K) (binary : ∀ a : K, a + a = 0)
+    (log rate occupied : ℕ) (independent : ∀ i < log + rate, ¬ binarySpan x i (x i))
+    (wide : 7 ≤ log) (fit : 88 ≤ occupied)
+    (queries : Finset ℕ) (queryBudget : queries.card ≤ 28)
+    (inDomain : ∀ q ∈ queries, q < 2 ^ (log + rate))
+    (first final : ℕ → K) (nonzero : ∀ i < 4, first i ≠ 0)
+    {U : Type*} [AddCommGroup U] [Module K U] (other : PadWords K →ₗ[K] U) :
+    let rows := retainedPadView x log rate occupied queries (weights16 first) (weights16 final)
+    let leaf := secondPadRow x log rate occupied (weights16 first)
+    let point := rowOffset x (log + rate)
+    let p := fun j : Fin 59 => Lagrange.nodal (queries.image point) _root_.id * X ^ j.val
+    let C := (Fin 59 → ker (foldLinear (weights16 final))) × (Fin 80 → Fin 15 → K)
+    ∃ lo hi : C →ₗ[K] PadWords K,
+      (∀ c q, leaf q (lo c) = ∑ j, (p j).eval (point q) • (c.1 j).val) ∧
+      (∀ c, rows (lo c) = 0 ∧ rows (hi c) = 0) ∧
+      ∀ closed < 2 ^ (log + rate), closed ∉ queries →
+        15 + finrank K (range ((other.comp lo).prod (other.comp hi))) ≤
+          finrank K (residual (rows.prod other) (leaf closed)) +
+            finrank K (residual rows other) + finrank K (range (other.comp lo)) := by
+  obtain ⟨lo, hi, silent, valueLo, shift⟩ :=
+    physicalPairedColumns x binary log rate occupied independent wide fit queries queryBudget
+      first final nonzero
+  let C := Fin 59 → ker (foldLinear (weights16 final))
+  let D := Fin 80 → Fin 15 → K
+  let rows := retainedPadView x log rate occupied queries (weights16 first) (weights16 final)
+  let leaf := secondPadRow x log rate occupied (weights16 first)
+  let point := rowOffset x (log + rate)
+  let lo' := lo.comp (LinearMap.fst K C D)
+  let hi' := hi.comp (LinearMap.fst K C D) +
+    (reservedPadMap (weights16 first)).comp (LinearMap.snd K C D)
+  have reserve (d : D) : rows (reservedPadMap (weights16 first) d) = 0 ∧
+      ∀ q, leaf q (reservedPadMap (weights16 first) d) = 0 :=
+    reservedPadSilent x log rate occupied queries _ _ (weights16Pivot first nonzero) d
+  have quiet (c : C × D) : rows (lo' c) = 0 ∧ rows (hi' c) = 0 := by
+    refine ⟨(silent c.1).1, ?_⟩
+    change rows (hi c.1 + reservedPadMap (weights16 first) c.2) = 0
+    rw [map_add, (silent c.1).2, (reserve c.2).1, add_zero]
+  have shifted (q : ℕ) (c : C × D) : leaf q (hi' c) = point q • leaf q (lo' c) := by
+    change leaf q (hi c.1 + reservedPadMap (weights16 first) c.2) = point q • leaf q (lo c.1)
+    rw [map_add, (reserve c.2).2 q, add_zero]
+    exact shift c.1 q
+  refine ⟨lo', hi', fun c q => valueLo c.1 q, quiet, ?_⟩
+  intro closed valid unopened
+  have room : queries.card < 88 := by omega
+  have base : residual rows (leaf closed) = ker (foldLinear (weights16 final)) :=
+    retainedPadLeafRange x binary log rate occupied independent wide fit queries room inDomain
+      closed valid unopened first final nonzero
+  have rank := foldKernelRank (weights16 final) (weights16Sum final)
+  have accounting := pairedRankAccounting rows other (leaf closed) (point closed) lo' hi' quiet
+    (shifted closed)
+  rw [base, rank] at accounting
+  exact accounting
+
 #print axioms bindLowDot
 #print axioms bindLowFour
 #print axioms weights16Sum
 #print axioms weights16Pivot
 #print axioms rawPadEquiv
+#print axioms reservedPadFold
+#print axioms reservedPadSilent
 #print axioms foldedPadBind
 #print axioms foldedPadLift
 #print axioms secondPadRowEval
 #print axioms retainedPadLeafRange
 #print axioms physicalPairedColumns
 #print axioms physicalPairedCertificate
+#print axioms physicalAugmentedCertificate
 
 end Hinoki.SecondTreeHiding

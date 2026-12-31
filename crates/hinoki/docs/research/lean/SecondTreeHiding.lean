@@ -890,6 +890,25 @@ theorem rankIncrement [FiniteDimensional K P] (view : P →ₗ[K] V) (leaf : P �
   unfold residual
   omega
 
+/-- A rank witness can be checked by linear identities. Its columns lie
+in the lower-map kernel, and the upper-map image has a left inverse.
+The witness needs only a lower bound on the increment of the stack. -/
+theorem witnessedRankGain [FiniteDimensional K P] {D : Type*}
+    [AddCommGroup D] [Module K D] [FiniteDimensional K D]
+    (low high : P →ₗ[K] V) (columns : D →ₗ[K] P) (readBack : V →ₗ[K] D)
+    (silent : low.comp columns = 0) (independent : readBack.comp (high.comp columns) = 1) :
+    finrank K (range low) + finrank K D ≤ finrank K (range (low.prod high)) := by
+  let image : D →ₗ[K] residual low high :=
+    (high.comp columns).codRestrict _ fun d =>
+      ⟨⟨columns d, mem_ker.mpr (LinearMap.congr_fun silent d)⟩, rfl⟩
+  have injective : Function.Injective image := by
+    intro a b eq
+    have line := congrArg (fun z : residual low high => readBack z.val) eq
+    have read (d : D) : readBack (image d).val = d := LinearMap.congr_fun independent d
+    simpa only [read] using line
+  rw [rankIncrement]
+  exact Nat.add_le_add_left (image.finrank_le_finrank_of_injective injective) _
+
 /-- Rank accounting when the clear view includes additional observations. -/
 theorem additionalCost [FiniteDimensional K P] {U : Type*} [AddCommGroup U] [Module K U]
     (view : P →ₗ[K] V) (leaf : P →ₗ[K] W) (more : P →ₗ[K] U) :
@@ -905,6 +924,28 @@ theorem additionalCost [FiniteDimensional K P] {U : Type*} [AddCommGroup U] [Mod
   rw [rankIncrement, rankIncrement, rankIncrement (view.prod leaf), rankIncrement] at swap
   omega
 
+/-- A paired stack lower-bounds the leaf rank retained by the full view. -/
+theorem pairedRankAccounting [FiniteDimensional K P] {U C : Type*}
+    [AddCommGroup U] [Module K U] [AddCommGroup C] [Module K C] [FiniteDimensional K C]
+    (rows : P →ₗ[K] V) (other : P →ₗ[K] U) (leaf : P →ₗ[K] W) (t : K)
+    (lo hi : C →ₗ[K] P) (silent : ∀ c, rows (lo c) = 0 ∧ rows (hi c) = 0)
+    (shift : ∀ c, leaf (hi c) = t • leaf (lo c)) :
+    finrank K (residual rows leaf) + finrank K (range ((other.comp lo).prod (other.comp hi))) ≤
+      finrank K (residual (rows.prod other) leaf) + finrank K (residual rows other) +
+        finrank K (range (other.comp lo)) := by
+  have sub : residual (other.comp lo) (other.comp hi) ≤ residual (rows.prod leaf) other := by
+    rintro _ ⟨c, rfl⟩
+    have z : other (lo c.val) = 0 := mem_ker.mp c.property
+    refine ⟨⟨hi c.val - t • lo c.val, mem_ker.mpr (Prod.ext ?_ ?_)⟩, ?_⟩
+    · simp [(silent _).1, (silent _).2]
+    · simp [shift]
+    · change other (hi c.val - t • lo c.val) = other (hi c.val)
+      rw [map_sub, map_smul, z, smul_zero, sub_zero]
+  have span := Submodule.finrank_mono sub
+  have stack := rankIncrement (other.comp lo) (other.comp hi)
+  have cost := additionalCost rows leaf other
+  omega
+
 /-- The two projected matrices give one sufficient rank certificate for
 all closed rows on a fixed tape. The row-specific premises are the known
 base rank and the evaluation identity for the paired columns. -/
@@ -917,17 +958,7 @@ theorem pairedCertificate [FiniteDimensional K P] {U C : Type*}
     (budget : finrank K (residual rows other) + finrank K (range (other.comp lo)) ≤
       finrank K (range ((other.comp lo).prod (other.comp hi))) + 13) :
     2 ≤ finrank K (residual (rows.prod other) leaf) := by
-  have sub : residual (other.comp lo) (other.comp hi) ≤ residual (rows.prod leaf) other := by
-    rintro _ ⟨c, rfl⟩
-    have z : other (lo c.val) = 0 := mem_ker.mp c.property
-    refine ⟨⟨hi c.val - t • lo c.val, mem_ker.mpr (Prod.ext ?_ ?_)⟩, ?_⟩
-    · simp [(silent _).1, (silent _).2]
-    · simp [shift]
-    · change other (hi c.val - t • lo c.val) = other (hi c.val)
-      rw [map_sub, map_smul, z, smul_zero, sub_zero]
-  have span := Submodule.finrank_mono sub
-  rw [rankIncrement] at budget
-  have cost := additionalCost rows leaf other
+  have retained := pairedRankAccounting rows other leaf t lo hi silent shift
   omega
 
 /-- A checked tape with 15 base directions and the paired rank budget has
@@ -1002,6 +1033,8 @@ end FixedTape
 #print axioms closedRowEncoderLift
 #print axioms closedFibreBound
 #print axioms equalClearFibre
+#print axioms witnessedRankGain
+#print axioms pairedRankAccounting
 #print axioms pairedCertificate
 #print axioms certifiedClosedFibre
 #print axioms queryListBound
