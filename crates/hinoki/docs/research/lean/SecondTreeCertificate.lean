@@ -213,6 +213,10 @@ private def copyWord (occupied copy : ℕ) : PadWords K →ₗ[K] K :=
       ((LinearMap.snd K (Fin 112 → K) _).comp (LinearMap.snd K (Fin 80 → Fin 16 → K) _))
   else 0
 
+/-- Index of the copied pad for a data group in the 16 × 16 layout. -/
+def dataGroupCopy (group : ℕ) : ℕ :=
+  if group < 1408 then group - 192 else 1216 + (group / 16 - 88)
+
 /-- The mask difference at a physical word. The first 192 groups supply the
 reserved words, pivots and homes. The next groups use lane pads up to block
 88 and then one shared pad per occupied block. -/
@@ -226,8 +230,51 @@ def maskedPadWord (occupied group : ℕ) (slot : Fin 16) : PadWords K →ₗ[K] 
         ((LinearMap.fst K (Fin 112 → K) _).comp (LinearMap.snd K (Fin 80 → Fin 16 → K) _))
     else copyWord occupied ((group - 80) * 15 + slot.val)
   else if group < occupied * 16 then
-    copyWord occupied (if group < 1408 then group - 192 else 1216 + (group / 16 - 88))
+    copyWord occupied (dataGroupCopy group)
   else 0
+
+/-- An occupied group has an in-range home if all copies fit the layout. -/
+theorem dataGroupCopyValid (occupied group : ℕ) (capacity : 1216 + (occupied - 88) ≤ 1680)
+    (inData : group < occupied * 16) : dataGroupCopy group < 1680 := by
+  unfold dataGroupCopy
+  split_ifs <;> omega
+
+theorem copyHomeBound (copy : ℕ) (valid : copy < 1680) : home copy < 3072 := by
+  unfold home
+  omega
+
+theorem copyHomeInjective : Function.Injective home := by
+  intro a b same
+  have quotient (i : ℕ) : home i / 16 = 80 + i / 15 := by unfold home; omega
+  have slot (i : ℕ) : home i % 16 = i % 15 := by unfold home; omega
+  have high : home a / 16 = home b / 16 := congrArg (· / 16) same
+  have low : home a % 16 = home b % 16 := congrArg (· % 16) same
+  rw [quotient, quotient] at high
+  rw [slot, slot] at low
+  omega
+
+/-- The masked variation at a copied data word equals the variation
+at its home. This is the cancellation used by the extended weights. -/
+theorem maskedDataPadMatchesHome (occupied group : ℕ) (slot : Fin 16)
+    (inData : 192 ≤ group) (inRange : group < occupied * 16)
+    (valid : dataGroupCopy group < 1680) :
+    maskedPadWord (K := K) occupied group slot =
+      maskedPadWord occupied (home (dataGroupCopy group) / 16)
+        ⟨home (dataGroupCopy group) % 16, by omega⟩ := by
+  let copy := dataGroupCopy group
+  have address : home copy = (80 + copy / 15) * 16 + copy % 15 := by
+    simp only [home]
+    omega
+  have quotient : home copy / 16 = 80 + copy / 15 := by omega
+  have slotIndex : home copy % 16 = copy % 15 := by omega
+  have top : 80 + copy / 15 < 192 := by change copy < 1680 at valid; omega
+  have index : (80 + copy / 15 - 80) * 15 + copy % 15 = copy := by
+    rw [Nat.add_sub_cancel_left, Nat.mul_comm, Nat.div_add_mod]
+  change maskedPadWord occupied group slot =
+    maskedPadWord occupied (home copy / 16) ⟨home copy % 16, by omega⟩
+  simp only [maskedPadWord, dif_neg (show ¬ group < 80 by omega), dif_neg (not_lt.mpr inData),
+    if_pos inRange, quotient, slotIndex, dif_neg (show ¬ 80 + copy / 15 < 80 by omega),
+    dif_pos top, if_neg (show copy % 15 ≠ 15 by omega), index, copy]
 
 /-- Second-code coefficients obtained by folding the masked pad words. -/
 noncomputable def foldedPadWord (occupied : ℕ) (weight : Fin 16 → K) (group : ℕ) :
@@ -400,7 +447,7 @@ theorem foldedPadLift (occupied : ℕ) (fit : 88 ≤ occupied)
       · have early : group < 1408 ↔ block < 88 := groupBlock 88
         have address : group - 192 = 16 * (block - 12) + lane.val := by omega
         simp only [maskedPadWord, dif_neg reserved, dif_neg homes, if_pos active,
-          copyWordPrefix occupied, early, address, quotient]
+          dataGroupCopy, copyWordPrefix occupied, early, address, quotient]
       · have later : ¬ block < 88 := by
           intro h
           apply active
@@ -849,6 +896,7 @@ theorem physicalAugmentedCertificate [DecidableEq K] (x : ℕ → K) (binary : �
 #print axioms rawPadEquiv
 #print axioms reservedPadFold
 #print axioms reservedPadSilent
+#print axioms maskedDataPadMatchesHome
 #print axioms foldedPadBind
 #print axioms foldedPadLift
 #print axioms secondPadRowEval

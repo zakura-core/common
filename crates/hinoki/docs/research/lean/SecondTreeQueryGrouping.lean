@@ -100,14 +100,148 @@ noncomputable def groupedRead (x : ℕ → K) (d n : ℕ) (coefficient : ℕ →
     (point : K) : K :=
   ∑ b ∈ Finset.range (2 ^ n), coefficient b * (novel x (d + n) (2 ^ d * b)).eval point
 
-private theorem rangePairs {A : Type*} [AddCommMonoid A] (f : ℕ → A) (n : ℕ) :
-    (∑ b ∈ Finset.range (n * 2), f b) =
-      ∑ b ∈ Finset.range n, (f (2 * b) + f (2 * b + 1)) := by
+/-- Project the higher coordinates through the subspace polynomial for
+the bits already grouped. -/
+noncomputable def quotientBasis (x : ℕ → K) (d : ℕ) (i : ℕ) : K :=
+  (subspacePoly x d).eval (x (d + i))
+
+/-- The subspace polynomial at a later stage factors through the
+quotient by the low-coordinate span. -/
+theorem subspaceQuotient (x : ℕ → K) (d n : ℕ) :
+    subspacePoly x (d + n) =
+      (subspacePoly (quotientBasis x d) n).comp (subspacePoly x d) := by
   induction n with
-  | zero => simp
+  | zero => simp [subspacePoly]
   | succ n ih =>
-    rw [show (n+1)*2 = (n*2+1)+1 by omega, Finset.sum_range_succ,
-      Finset.sum_range_succ, Finset.sum_range_succ, ih, Nat.mul_comm 2 n, add_assoc]
+    have same : normalizer x (d + n) = normalizer (quotientBasis x d) n := by
+      simp only [normalizer, ih, eval_comp, quotientBasis]
+    simp only [normalizer] at same
+    rw [Nat.add_succ, subspacePoly, subspacePoly, mul_comp, Polynomial.add_comp, C_comp,
+      ← ih, ← same]
+
+private theorem normalizerQuotient (x : ℕ → K) (d n : ℕ) :
+    normalizer x (d + n) = normalizer (quotientBasis x d) n := by
+  simp only [normalizer, subspaceQuotient x d n, eval_comp, quotientBasis]
+
+/-- The upper-column basis in a group is exactly the ordinary novel
+basis in the quotient evaluation variable. -/
+theorem novelQuotient (x : ℕ → K) (d n b : ℕ) (valid : b < 2 ^ n) :
+    novel x (d + n) (2 ^ d * b) =
+      (novel (quotientBasis x d) n b).comp (subspacePoly x d) := by
+  induction n generalizing b with
+  | zero =>
+    have only : b = 0 := by simpa using valid
+    simp [only, novelZero]
+  | succ n ih =>
+    have bounds := packedLess d n b 0 (Nat.two_pow_pos _)
+    rw [add_zero] at bounds
+    rw [Nat.add_succ, novel, novel]
+    by_cases h : b < 2 ^ n
+    · rw [if_pos (bounds.mpr h), if_pos h, ih _ h]
+    · have smaller : b - 2 ^ n < 2 ^ n := by rw [pow_succ] at valid; omega
+      have subtract := packedSub d n b 0 (le_of_not_gt h)
+      rw [add_zero, add_zero] at subtract
+      rw [if_neg (fun before => h (bounds.mp before)), if_neg h, subtract, ih _ smaller,
+        mul_comp, mul_comp, C_comp, ← subspaceQuotient, normalizerQuotient]
+
+private theorem quotientOffset (x : ℕ → K) (binary : ∀ a : K, a + a = 0)
+    (d n p : ℕ) :
+    (subspacePoly x d).eval (rowOffset (fun i => x (d + i)) n p) =
+      rowOffset (quotientBasis x d) n p := by
+  induction n generalizing p with
+  | zero =>
+    have spanZero (i : ℕ) : binarySpan x i 0 := by
+      induction i with
+      | zero => rfl
+      | succ _ ih => exact Or.inl ih
+    exact (subspaceZero x binary d 0).mpr (spanZero d)
+  | succ n ih =>
+    rw [rowOffset, rowOffset]
+    split_ifs
+    · exact ih _
+    · rw [subspaceAdd x binary, ih]
+      rfl
+
+/-- Grouped queries read ordinary evaluations at the parent positions,
+with the higher-coordinate domain mapped through the quotient. -/
+theorem groupedReadAtParent (x : ℕ → K) (binary : ∀ a : K, a + a = 0)
+    (d n parent lane : ℕ) (valid : parent < 2 ^ n) (inLane : lane < 2 ^ d)
+    (coefficient : ℕ → K) :
+    groupedRead x d n coefficient (rowOffset x (d + n) (parent * 2 ^ d + lane)) =
+      (lanePolynomial (quotientBasis x d) n coefficient).eval
+        (rowOffset (quotientBasis x d) n parent) := by
+  simp only [groupedRead, lanePolynomial, eval_finsetSum, eval_C, eval_mul]
+  apply Finset.sum_congr rfl
+  intro b hb
+  rw [novelQuotient x d n b (Finset.mem_range.mp hb), eval_comp,
+    rowOffsetSplit x d n parent lane valid inLane, subspaceAdd x binary,
+    (subspaceZero x binary d _).mpr (rowOffsetInSpan x binary d lane), add_zero,
+    quotientOffset x binary]
+
+private theorem quotientIndependent (x : ℕ → K) (binary : ∀ a : K, a + a = 0)
+    (d n : ℕ) (independent : ∀ i < d + n, ¬ binarySpan x i (x i)) (i : ℕ) (hi : i < n) :
+    ¬ binarySpan (quotientBasis x d) i (quotientBasis x d i) := by
+  intro span
+  have zero : normalizer (quotientBasis x d) i = 0 :=
+    (subspaceZero (quotientBasis x d) binary i _).mpr span
+  rw [← normalizerQuotient] at zero
+  exact normalizerNonzero x binary (d + i) (independent (d + i) (by omega)) zero
+
+/-- Distinct parent indices stay distinct in the quotient whenever the
+original coordinate basis is independent. -/
+theorem quotientParentInjective (x : ℕ → K) (binary : ∀ a : K, a + a = 0) (d n : ℕ)
+    (independent : ∀ i < d + n, ¬ binarySpan x i (x i)) (p q : Fin (2 ^ n))
+    (same : rowOffset (quotientBasis x d) n p.val = rowOffset (quotientBasis x d) n q.val) :
+    p = q := by
+  exact Fin.ext (rowOffsetInjective (quotientBasis x d) binary n
+    (quotientIndependent x binary d n independent) p.isLt q.isLt same)
+
+/-- A single grouped evaluation family can prescribe all selected parent
+values using a free coefficient prefix of at least that size. -/
+theorem groupedPrefixSurjective (x : ℕ → K) (binary : ∀ a : K, a + a = 0)
+    (d n m : ℕ) (independent : ∀ i < d + n, ¬ binarySpan x i (x i))
+    (parents : Finset (Fin (2 ^ n))) (room : parents.card ≤ m) (fits : m ≤ 2 ^ n)
+    (target : Fin (2 ^ n) → K) :
+    ∃ coefficient : ℕ → K, (∀ j ≥ m, coefficient j = 0) ∧
+      ∀ parent ∈ parents, ∀ lane < 2 ^ d,
+        groupedRead x d n coefficient (rowOffset x (d + n) (parent.val * 2 ^ d + lane)) =
+          target parent := by
+  classical
+  let y := quotientBasis x d
+  let points := fun p : Fin (2 ^ n) => rowOffset y n p.val
+  have distinct : Set.InjOn points parents := fun p _ q _ =>
+    quotientParentInjective x binary d n independent p q
+  let poly := Lagrange.interpolate parents points target
+  have small : poly.degree < (m : WithBot ℕ) :=
+    (Lagrange.degree_interpolate_lt target distinct).trans_le (WithBot.coe_le_coe.mpr room)
+  have normal : ∀ i < n, normalizer y i ≠ 0 :=
+    fun i hi => normalizerNonzero y binary i (quotientIndependent x binary d n independent i hi)
+  have fromPrefix : poly ∈ Submodule.span K ((novel y n) '' Set.Iio m) :=
+    degreePrefixSpan m (fun j hj => novelDegree y n normal j (hj.trans_le fits)) poly small
+  have spanRange : poly ∈ Submodule.span K (Set.range (fun j : Fin m => novel y n j.val)) := by
+    apply Submodule.span_mono _ fromPrefix
+    rintro _ ⟨j, hj, rfl⟩
+    exact ⟨⟨j, hj⟩, rfl⟩
+  obtain ⟨coeffs, represented⟩ := (Submodule.mem_span_range_iff_exists_fun (R := K)).mp spanRange
+  let coefficient := fun j => if h : j < m then coeffs ⟨j, h⟩ else 0
+  have suffix (j : ℕ) (hj : m ≤ j) : coefficient j = 0 := dif_neg (not_lt.mpr hj)
+  have built : lanePolynomial y n coefficient = poly := by
+    rw [lanePolynomial, ← represented]
+    calc
+      _ = ∑ j ∈ Finset.range m, C (coefficient j) * novel y n j := by
+        symm
+        apply Finset.sum_subset (Finset.range_mono fits)
+        intro j _ outside
+        rw [suffix j (le_of_not_gt (fun h => outside (Finset.mem_range.mpr h))), C_0, zero_mul]
+      _ = _ := by
+        rw [← Fin.sum_univ_eq_sum_range]
+        apply Finset.sum_congr rfl
+        intro j _
+        simp only [coefficient, dif_pos j.isLt, smul_eq_C_mul]
+  refine ⟨coefficient, suffix, ?_⟩
+  intro parent hp lane inLane
+  rw [groupedReadAtParent x binary d n parent.val lane parent.isLt inLane, built]
+  exact Lagrange.eval_interpolate_at_node target distinct hp
 
 /-- Expose one lower factor and read the two remaining lane polynomials. -/
 theorem groupedReadSplit (x : ℕ → K) (d n : ℕ) (coefficient : ℕ → K) (point : K) :
@@ -119,7 +253,7 @@ theorem groupedReadSplit (x : ℕ → K) (d n : ℕ) (coefficient : ℕ → K) (
   have factor : novel x (d + 1) (2 ^ d) = C (normalizer x d)⁻¹ * subspacePoly x d := by
     rw [novel, if_neg (lt_irrefl _), Nat.sub_self, novelZero, one_mul]
   unfold groupedRead
-  rw [pow_succ, rangePairs, same, Finset.mul_sum, ← Finset.sum_add_distrib]
+  rw [pow_succ, ClearTape.sumRangePairs, same, Finset.mul_sum, ← Finset.sum_add_distrib]
   apply Finset.sum_congr rfl
   intro b hb
   have even : 2 ^ d * (2 * b) = 2 ^ (d + 1) * b := by rw [pow_succ]; ring
@@ -630,6 +764,10 @@ theorem carryThroughCard (queries : Finset ℕ) (depth : ℕ) :
     exact (Nat.mul_le_mul_left (2 ^ depth) half).trans ih
 
 #print axioms novelLowFactor
+#print axioms subspaceQuotient
+#print axioms groupedReadAtParent
+#print axioms quotientParentInjective
+#print axioms groupedPrefixSurjective
 #print axioms groupedReadSplit
 #print axioms groupedCarryValues
 #print axioms groupedPairKernel

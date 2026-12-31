@@ -99,6 +99,28 @@ restricted clear rank and the lower-column rank. If the two matrices
 stack to rank `h`, the residual rank at every unopened row is at least
 `15 + h − 2(N − s)`.
 
+The dense replay now follows the [sumcheck and DEEP updates] through all
+eight rounds. `denseSumcheckStep` derives the pre-batch claim from the
+constant, quadratic and entering claim. `denseBatchStep` and
+`replayClaimDense` carry that identity through the DEEP batches and the
+switch batch, including the folded readings from the opened first-tree
+rows. On directions killed by a fold, `pulseSumcheckKernel` gives the
+coordinate change from the current constant and quadratic to the
+preceding pre-batch claim and the quadratic. It requires the incoming
+batch offset to be fixed and the fold and effective batch multipliers
+to be nonzero.
+
+The [fixed-mask weight extension] adds each occupied data weight at
+the corresponding pad home. `statementPadTargetFixed` proves that this
+keeps the statement target fixed for every modeled pad variation.
+`terminalSumcheckRankCeiling` then subtracts one more independent
+relation for the final pre-batch claim. Its coefficient on the last
+constant is one, and that coordinate is outside the terminal DEEP
+relations. For tapes with the modeled extended weights,
+`clearAugmentedRankAtFixedStatement` tightens the residual lower bound
+to `15 + h − 2(N − s − 1)` under the same column hypotheses and the
+layout's capacity for copied pads.
+
 The research-only checker ran the [pinned BEEP loop] on six independently
 padded synthetic openings, two at each size. It records linear weights
 and verifier-derived challenge and query coordinates in memory, and
@@ -192,6 +214,14 @@ reading at `16*q + lane` for every lane. The relation also holds on
 the kernel of the retained pad view. These relations concern the
 folded readings. The first-tree openings disclose the full rows.
 
+`groupedReadAtParent` identifies a grouped upper evaluation with an
+ordinary novel-basis evaluation after mapping the higher coordinates
+through the low-span subspace polynomial. Distinct parent positions
+stay distinct under the basis-independence premise. The resulting
+interpolation proof, `groupedPrefixSurjective`, gives one independent
+reading per selected parent for a single family on a free coefficient
+prefix of sufficient length.
+
 [`SecondTreeQuerySampling.lean`] models the mask and duplicate
 rejection in the [pinned position sampler]. With independent uniform
 128-bit words and a domain of size `2^log` that fits the machine word,
@@ -284,6 +314,8 @@ python3 crates/hinoki/docs/research/check-fixed-tape-rank.py
 [trace refinement PR]: https://github.com/zcash/pqzcash/pull/140
 [`SecondTreeCertificate.lean`]: lean/SecondTreeCertificate.lean
 [pinned BEEP loop]: https://github.com/zakura-core/common/blob/c30370ef207b6ea90dc28b92373c050d792b5705/crates/hinoki/src/pcs/beep/mod.rs#L1027-L1388
+[sumcheck and DEEP updates]: https://github.com/zakura-core/common/blob/c30370ef207b6ea90dc28b92373c050d792b5705/crates/hinoki/src/pcs/beep/mod.rs#L1162-L1221
+[fixed-mask weight extension]: https://github.com/zakura-core/common/blob/c30370ef207b6ea90dc28b92373c050d792b5705/crates/hinoki/src/pcs/beep/fixed_mask.rs#L123-L136
 [`SecondTreeClearTape.lean`]: lean/SecondTreeClearTape.lean
 [`SecondTreeRankGrowth.lean`]: lean/SecondTreeRankGrowth.lean
 [`SecondTreeBinaryRatios.lean`]: lean/SecondTreeBinaryRatios.lean
