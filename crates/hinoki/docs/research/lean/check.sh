@@ -27,6 +27,7 @@ second="L2Fold15 L2Fold15Rounds L2Fold15Chain L2Fold15Oracle L2Final
 joins="L2Sided OpeningHash"
 masked="L2Fold15Erasures L2Fold15Masked L2MaskedFinal L2Fold15MaskedOracle
     L2MaskedOpening L2MaskedBridge L2MaskedSound"
+last="FullHash FullSided BeepSound"
 
 size() {
     d1="$1"
@@ -42,13 +43,13 @@ size() {
         sed "s/7175/$k/g; s/6384/$d1/g" "$f.lean" > "$out/$f.lean"
     done
     python3 second-level/gen_l2.py --lane-degree "$d2" --out "$out" > /dev/null
-    for f in $joins; do
+    for f in $joins $last; do
         sed "s/6384/$d1/g; s/399/$d2/g" "joins/$f.lean" > "$out/$f.lean"
     done
     python3 second-level-masked/gen_j1.py --lane-degree "$d2" --out "$out" > /dev/null
     (
         cd "$out"
-        for f in Fold15 $first $second $joins $masked; do
+        for f in Fold15 $first $second $joins $masked $last; do
             LEAN_PATH=. $lean -o "$f.olean" "$f.lean" > "$f.log"
         done
         if grep -l sorryAx ./*.log; then
