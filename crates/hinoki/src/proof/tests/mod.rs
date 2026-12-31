@@ -305,6 +305,7 @@ fn direct_circuit_proof_round_trip_and_invalid_input() {
         recursive_k: 3,
         query_grinding: 0,
         final_log: 0,
+        fold_raise: 0,
     };
     let shape = InstanceShape::unbounded([3]);
     let key = keygen(&circuit, b"test circuit", shape.clone(), profile).unwrap();
@@ -382,6 +383,7 @@ fn one_worker_and_several_agree_on_a_proof() {
         recursive_k: 3,
         query_grinding: 0,
         final_log: 0,
+        fold_raise: 0,
     };
     let key = keygen(
         &circuit,
@@ -467,6 +469,7 @@ fn debug_checks_copy_constrained_advice() {
         recursive_k: 3,
         query_grinding: 0,
         final_log: 0,
+        fold_raise: 0,
     };
     let assignments = [3, 3, 5, 7, 0];
     let circuit = CopyWitness(assignments);
@@ -504,6 +507,7 @@ fn circuits_without_product_constraints_prove_and_verify() {
         recursive_k: 3,
         query_grinding: 0,
         final_log: 0,
+        fold_raise: 0,
     };
     // A product gate that no row enables leaves no witness at all.
     let circuit = NoProductCircuit::<false>(Fp::from(5));
@@ -559,6 +563,7 @@ fn key_digest_binds_the_domain_and_opening_parameters() {
         recursive_k: 3,
         query_grinding: 0,
         final_log: 0,
+        fold_raise: 0,
     };
     let key = |domain, profile| {
         keygen(
@@ -612,6 +617,14 @@ fn key_digest_binds_the_domain_and_opening_parameters() {
                 ..profile
             },
         ),
+        key(
+            b"test circuit",
+            OpeningProfile {
+                ladder: "beep-mask-pallas-compact:6-8~14-10",
+                fold_raise: 16,
+                ..profile
+            },
+        ),
     ];
     let mut digests = vec![pinned.key_digest()];
     for other in &others {
@@ -619,6 +632,43 @@ fn key_digest_binds_the_domain_and_opening_parameters() {
         assert!(!digests.contains(&other.key_digest()));
         digests.push(other.key_digest());
     }
+    assert!(others[6].beep_fold_work()[0] < others[5].beep_fold_work()[0]);
+    assert_eq!(others[6].beep_query_counts(), others[5].beep_query_counts());
+    let instance: &[&[Fp]] = &[&[Fp::ZERO, Fp::ZERO, Fp::from(3)]];
+    let proof = others[6]
+        .prove_circuit_with_binary(&StaticCircuit, instance, &[])
+        .unwrap();
+    assert!(others[6].verify(instance, &proof));
+    assert!(!others[5].verify(instance, &proof));
+
+    // A raise needs the finite bounds of the slacks, and a key whose
+    // queries it would add to is not made.
+    let refused = |profile| {
+        keygen(
+            &StaticCircuit,
+            b"test circuit",
+            InstanceShape::unbounded([3]),
+            profile,
+        )
+        .err()
+    };
+    assert_eq!(
+        refused(OpeningProfile {
+            fold_raise: 1,
+            ..profile
+        })
+        .as_deref(),
+        Some("a BEEP fold raise needs Johnson slacks"),
+    );
+    assert_eq!(
+        refused(OpeningProfile {
+            ladder: "beep-mask-pallas-compact:6-8~14-10",
+            fold_raise: 1 << 10,
+            ..profile
+        })
+        .as_deref(),
+        Some("BEEP fold raise costs this key a query"),
+    );
 }
 
 #[test]
@@ -629,6 +679,7 @@ fn decoding_and_verification_check_framed_stream_lengths() {
         recursive_k: 3,
         query_grinding: 0,
         final_log: 0,
+        fold_raise: 0,
     };
     let key = keygen(
         &StaticCircuit,
@@ -674,6 +725,7 @@ fn compact_beep_round_trips_and_binds_the_masking_seed() {
         recursive_k: 4,
         query_grinding: 0,
         final_log: 0,
+        fold_raise: 0,
     };
     let key = keygen(
         &circuit,
@@ -714,6 +766,7 @@ fn instance_shape_reduces_widths_and_rejects_invalid_inputs() {
         recursive_k: 3,
         query_grinding: 0,
         final_log: 0,
+        fold_raise: 0,
     };
     let unbounded = keygen(
         &circuit,
@@ -804,6 +857,7 @@ fn range_checks_bind_public_cells_without_other_readers() {
         recursive_k: 3,
         query_grinding: 0,
         final_log: 0,
+        fold_raise: 0,
     };
     let key = keygen(
         &circuit,
@@ -843,6 +897,7 @@ fn instance_shape_dimensions_and_descriptor_are_bound_to_key() {
         recursive_k: 3,
         query_grinding: 0,
         final_log: 0,
+        fold_raise: 0,
     };
     for shape in [
         InstanceShape::new(Vec::<Vec<_>>::new()),
@@ -881,6 +936,7 @@ fn private_advice_inlining_keeps_the_public_increment_constraint() {
         recursive_k: 3,
         query_grinding: 0,
         final_log: 0,
+        fold_raise: 0,
     };
     let domain = b"private advice inlining";
     let shape = InstanceShape::unbounded([2]);
@@ -988,6 +1044,7 @@ fn unfactored_products_keep_the_shared_witness() {
         recursive_k: 3,
         query_grinding: 0,
         final_log: 0,
+        fold_raise: 0,
     };
     let compile = |options: KeygenOptions| {
         options

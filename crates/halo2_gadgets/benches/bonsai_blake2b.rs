@@ -160,6 +160,7 @@ fn build(layout: Layout) -> Workload {
             query_grinding: 18,
             row_log: Some(16),
             final_log: 0,
+            fold_raise: 0,
         },
     )
     .unwrap();

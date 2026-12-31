@@ -17,8 +17,8 @@ use super::{
     super::{
         Fp, Instance, JoinSplitWitness, SIGHASH_BYTES, bonsai_payment::BonsaiPayment, row_log,
     },
-    BALANCE_ROW, ROOT_LIMBS, SIGHASH_COLUMN, WIDE_FOLD_PROFILE, binary, distinct_nullifiers,
-    instance_refs,
+    BALANCE_ROW, RAISED_FOLD_PROFILE, ROOT_LIMBS, SIGHASH_COLUMN, WIDE_FOLD_PROFILE, binary,
+    distinct_nullifiers, instance_refs,
     layout::Layout,
     paths, preimages, primary_len, shape_columns, signature,
 };
@@ -277,7 +277,11 @@ impl<const N: usize> BonsaiJoinSplitKey<N> {
                 recipe = Some(made);
                 Ok(binary)
             },
-            WIDE_FOLD_PROFILE,
+            if N == 5 {
+                RAISED_FOLD_PROFILE
+            } else {
+                WIDE_FOLD_PROFILE
+            },
         )?;
         let recipe = recipe.expect("the key has the binary circuit of this recipe");
         Ok(Self { key, recipe })
@@ -655,7 +659,12 @@ mod tests {
     #[test]
     fn keys_match_the_pinned_digests() {
         let _guard = keygen_test_guard();
-        fn check<const N: usize>(name: &str, packed_words: usize, queries: [usize; 2]) {
+        fn check<const N: usize>(
+            name: &str,
+            packed_words: usize,
+            queries: [usize; 2],
+            fold_work: [usize; 2],
+        ) {
             let key = BonsaiJoinSplitKey::<N>::compile().unwrap().key;
             // The occupied words can cross a query threshold without changing the
             // padded domain. Check this even when regenerating the key digests.
@@ -663,6 +672,12 @@ mod tests {
                 key.beep_query_counts(),
                 queries,
                 "{N}×{N} payment BEEP queries"
+            );
+            // The work of a fold follows from the key's size and its raise.
+            assert_eq!(
+                key.beep_fold_work(),
+                fold_work,
+                "{N}×{N} payment BEEP fold work"
             );
             let digest = key.key_digest();
             if std::env::var_os("ORCHARD_CIRCUIT_TEST_GENERATE_NEW_PROOF").is_some() {
@@ -673,8 +688,8 @@ mod tests {
             assert_eq!(digest, pinned_digest(N));
             assert_eq!(key.packed_words(), packed_words);
         }
-        check::<2>("ironwood_payment", 1 << 16, [37, 28]);
-        check::<5>("ironwood_payment_5", 1 << 17, [35, 27]);
+        check::<2>("ironwood_payment", 1 << 16, [37, 28], [18, 16]);
+        check::<5>("ironwood_payment_5", 1 << 17, [35, 27], [15, 17]);
     }
 
     /// The signature check is built on a thread of its own, and the worker

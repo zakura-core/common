@@ -191,6 +191,7 @@ fn profile() -> OpeningProfile<'static> {
         recursive_k: 3,
         query_grinding: 0,
         final_log: 0,
+        fold_raise: 0,
     }
 }
 

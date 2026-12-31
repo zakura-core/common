@@ -376,7 +376,9 @@ impl HinokiKey {
             active_words,
             slack_logs,
         )
-        .ok_or_else(|| "invalid BEEP parameters".into())
+        .ok_or("invalid BEEP parameters")?
+        .with_fold_raise(profile.fold_raise)
+        .map_err(Into::into)
     }
 }
 

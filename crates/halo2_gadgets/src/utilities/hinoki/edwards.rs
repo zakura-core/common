@@ -757,6 +757,7 @@ mod tests {
         query_grinding: 18,
         row_log: Some(16),
         final_log: 0,
+        fold_raise: 0,
     };
     const VARIABLE_REGION: &str = "variable digits";
     const FIXED_REGION: &str = "fixed digits";

@@ -57,6 +57,7 @@ const PROFILE: OpeningProfile<'static> = OpeningProfile {
     query_grinding: 13,
     row_log: Some(ROW_LOG as usize),
     final_log: 0,
+    fold_raise: 0,
 };
 
 /// An encoded key switch authorization proof.

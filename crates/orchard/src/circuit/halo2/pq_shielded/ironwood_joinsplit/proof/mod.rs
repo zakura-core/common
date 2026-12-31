@@ -67,6 +67,7 @@ pub(crate) const PROFILE: OpeningProfile<'static> = OpeningProfile {
     query_grinding: 18,
     row_log: Some(16),
     final_log: 0,
+    fold_raise: 0,
 };
 
 /// [`PROFILE`] with a second fold of four variables, for the payment and key switch
@@ -75,6 +76,20 @@ pub(crate) const PROFILE: OpeningProfile<'static> = OpeningProfile {
 pub(crate) const WIDE_FOLD_PROFILE: OpeningProfile<'static> = OpeningProfile {
     recursive_k: 4,
     ..PROFILE
+};
+
+/// [`WIDE_FOLD_PROFILE`] for a payment of 5 notes, with each fold of the first
+/// level asking 64 more agreeing rows of its output than of its input.
+///
+/// A fold of a commitment far from the code then succeeds for few challenges,
+/// so its proof of work is 15 bits where one threshold for the level needs 19.
+/// The 35 first-level queries still meet the agreement after the last fold.
+/// The bound is worked out for this key's size alone (issue 1433), so the
+/// payment of 2 notes and the key switch keep one threshold. The key is not
+/// made if a change to the circuit leaves the raise costing it a query.
+pub(crate) const RAISED_FOLD_PROFILE: OpeningProfile<'static> = OpeningProfile {
+    fold_raise: 64,
+    ..WIDE_FOLD_PROFILE
 };
 
 /// The compiled Orchard recovery relation for `N` inputs and `N` outputs, including
