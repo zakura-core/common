@@ -121,3 +121,68 @@ fn empty_messages_and_context_boundaries_work_with_a_reusable_key() {
     let signature = key.sign(&MESSAGE, CONTEXT).unwrap();
     assert!(verify(&public_key, &MESSAGE, &[5; 256], &signature).is_err());
 }
+
+#[test]
+fn signatures_are_canonical_for_both_key_modes() {
+    for mode in [KeyMode::Regular, KeyMode::Custody] {
+        let signing_key = SigningKey::from_seed(mode, SEED);
+        let public_key = signing_key.public_key();
+        let signature = signing_key.sign(&MESSAGE, CONTEXT).unwrap();
+        assert!(is_canonical(&public_key, &MESSAGE, CONTEXT, &signature));
+    }
+}
+
+#[test]
+fn pre_release_check_rejects_and_wipes_faulted_signatures() {
+    let public_key = bonsai_key();
+    let original: [u8; SIGNATURE_BYTES] = key()
+        .sign(&MESSAGE, CONTEXT)
+        .unwrap()
+        .try_into()
+        .expect("signature has exact length");
+
+    let mut valid = original;
+    assert_eq!(
+        check_and_release(&public_key, &MESSAGE, CONTEXT, &mut valid).unwrap(),
+        original
+    );
+
+    // Fault the randomizer, a FORS secret, and the last hypertree node.
+    for position in [0, 20, SIGNATURE_BYTES - 1] {
+        let mut faulted = original;
+        faulted[position] ^= 1;
+        assert_eq!(
+            check_and_release(&public_key, &MESSAGE, CONTEXT, &mut faulted),
+            Err(super::Error)
+        );
+        assert_eq!(faulted, [0u8; SIGNATURE_BYTES]);
+    }
+
+    let mut wrong_message = original;
+    assert_eq!(
+        check_and_release(&public_key, &[43; 32], CONTEXT, &mut wrong_message),
+        Err(super::Error)
+    );
+    assert_eq!(wrong_message, [0u8; SIGNATURE_BYTES]);
+
+    let mut wrong_context = original;
+    assert_eq!(
+        check_and_release(
+            &public_key,
+            &MESSAGE,
+            b"another context",
+            &mut wrong_context
+        ),
+        Err(super::Error)
+    );
+    assert_eq!(wrong_context, [0u8; SIGNATURE_BYTES]);
+
+    let mut wrong_key = public_key;
+    wrong_key[0] ^= 1;
+    let mut sig_for_wrong_key = original;
+    assert_eq!(
+        check_and_release(&wrong_key, &MESSAGE, CONTEXT, &mut sig_for_wrong_key),
+        Err(super::Error)
+    );
+    assert_eq!(sig_for_wrong_key, [0u8; SIGNATURE_BYTES]);
+}

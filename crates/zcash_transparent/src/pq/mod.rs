@@ -129,6 +129,34 @@ pub mod bonsai {
     /// A 40-byte secret followed by a 20-byte public seed.
     pub const SEED_BYTES: usize = 3 * N;
 
+    /// Overwrites `bytes` with zeros using volatile writes so the compiler cannot elide
+    /// clearing a rejected signature buffer before returning an error.
+    fn wipe_bytes(bytes: &mut [u8]) {
+        for byte in bytes {
+            // SAFETY: `byte` is a valid, aligned, uniquely borrowed mutable reference.
+            unsafe {
+                core::ptr::write_volatile(byte, 0);
+            }
+        }
+        core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Checks a freshly produced signature with [`is_canonical`] before releasing it to
+    /// the caller, wiping `signature` in place if the check fails.
+    pub(super) fn check_and_release(
+        public_key: &[u8; PUBLIC_KEY_BYTES],
+        message: &[u8],
+        context: &[u8],
+        signature: &mut [u8; SIGNATURE_BYTES],
+    ) -> Result<Vec<u8>, Error> {
+        if is_canonical(public_key, message, context, signature) {
+            Ok(signature.to_vec())
+        } else {
+            wipe_bytes(signature);
+            Err(Error)
+        }
+    }
+
     /// Reusable private signing key, with no debug formatting or secret export.
     /// Stored secrets are zeroized by the dependency on drop.
     pub struct SigningKey(zpq_blake2_160::SigningKey);
@@ -160,14 +188,24 @@ pub mod bonsai {
         /// Deterministic signing with a context of at most 255 bytes. The message is used as
         /// supplied, without an additional application hash.
         ///
+        /// Before returning, this checks the produced signature with [`is_canonical`], which
+        /// verifies the signature against [`Self::public_key`] and checks that every WOTS+C
+        /// counter is the smallest qualifying one. If that check fails, the rejected
+        /// signature buffer is overwritten with zeros and `Err(Error)` is returned so no
+        /// faulted or non-canonical signature bytes are released.
+        ///
+        /// This guards against single-pass signing faults that break verification or skip a
+        /// qualifying WOTS+C counter without doubling signing cost. Detecting faults in an
+        /// intermediate hypertree layer whose corrupted subtree root is still validly and
+        /// canonically signed by the layer above requires double computation (tracked
+        /// upstream in `valargroup/bonsai#23`).
+        ///
         /// A key must make at most 2^21 signatures in regular mode or 2^28 in custody mode,
         /// counted across every copy and restore of the seed. Security falls quickly past
         /// that. This key keeps no count, so the caller enforces the limit.
         pub fn sign(&self, message: &[u8], context: &[u8]) -> Result<Vec<u8>, Error> {
-            self.0
-                .sign(message, context)
-                .map(|signature| signature.to_vec())
-                .map_err(|_| Error)
+            let mut signature = self.0.sign(message, context).map_err(|_| Error)?;
+            check_and_release(&self.public_key(), message, context, &mut signature)
         }
     }
 
