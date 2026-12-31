@@ -1175,12 +1175,14 @@ fn prove_or_verify(
             })?;
             transcript.work(security.fold_work, Work::Fold)?;
             let x = transcript.challenger.field();
-            // At zero the first fold would keep the first word of each pair
-            // and drop the second. Rejecting that challenge spares the
-            // masking argument the case. It is safe: the verifier only
-            // becomes stricter, and an honest prover draws zero with
-            // probability 2^-128.
-            if initial_fold && x == F::ZERO {
+            // At zero a fold keeps the first word of each pair and drops the
+            // second. In the first group of folds that drops the last lane of
+            // every row, which holds the independent pad of each home group.
+            // The folded homes would then repeat pads that mask data words.
+            // Rejecting the challenge is safe: the verifier only becomes
+            // stricter, and an honest prover draws zero with probability
+            // 2^-128 at each fold.
+            if level == 0 && x == F::ZERO {
                 return None;
             }
             fold_point.push(x);

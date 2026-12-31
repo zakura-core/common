@@ -524,7 +524,8 @@ Proofs must be generated and verified with the same statement encoding.
    the two initial binding evaluations.
 2. For each fold, sample the DEEP points. Send two evaluations per point,
    then the constant and quadratic coefficients of the round polynomial.
-   Check the fold nonce and sample $x$. Reject zero on the very first fold.
+   Check the fold nonce and sample $x$. Reject zero on each of the first
+   four folds.
    Fold the message pairs at $x$. Check the batch nonce and combine the
    new claim with the interpolated evaluations using fresh weights.
 3. After four folds, send the second root, sample its binding points and send
