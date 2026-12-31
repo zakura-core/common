@@ -40,6 +40,18 @@ still requires the full transcript argument.
   prefix for up to 28 distinct opened second-tree positions. Both leave
   opened rows fixed. Their relation at the closed row is an evaluation
   identity, independent of the closed position.
+- [`SecondTreeCertificate.lean`] models the independent pad words and the
+  chronological adjacent-pair folds. `rawPadEquiv` checks the bijection with
+  the 3,072 raw random-word slots, including the home addresses.
+  `weights16Pivot` derives the pivot
+  from the first four fold challenges, assuming each is nonzero.
+  `retainedPadLeafRange` identifies the unopened-row image exactly with
+  the 15-dimensional kernel of the final fold.
+- `physicalPairedColumns` constructs the two families of 59 polynomial
+  columns on those same pad words. Each column takes a direction in the
+  final-fold kernel. `physicalPairedCertificate` proves that one rank
+  inequality on the resulting matrices suffices for every unopened row
+  at that tape. The theorem takes the remaining clear-view map as input.
 - `equalClearFibre` checks exact clear-view simulation when the witness
   difference lies in the image of the pad map. `certifiedClosedFibre` checks
   the two-field-word conditional bound if the paired certificate holds for
@@ -58,6 +70,22 @@ is `d ≤ g + 13`, with 15 base directions before accounting for `U`. The
 same budget applies at each closed row where the paired evaluation and
 base-rank premises hold. This is the paired-rank criterion from the local
 fixed-layout notes, connected here to the finite-fibre bound.
+
+For the [pinned BEEP loop], the remaining map `U` needs the first-tree
+binding pins and full opened rows, the constant and quadratic sumcheck
+coefficients and both DEEP evaluations at each fold of both levels, and
+the switch pins evaluated from the first-folded message. The dense
+weight vector at a fold already includes the earlier batching updates.
+Any witness-dependent clear fields from the surrounding prover need to
+be included at the boundary where these BEEP fields are composed with
+the rest of the proof. Hashes, work searches, and the derivation of the
+fixed challenges are handled by the transcript argument.
+
+The [trace refinement PR] provides a point of comparison for the field
+order and concrete values in supplied traces. The [existing S′
+zero-knowledge formalization] gives a checked-prover proof under its
+stated hypotheses and keeps the second-tree salts in its games. The
+paired inequality is an additional obligation for this argument.
 
 ## Conditions for end-to-end zero knowledge
 
@@ -80,8 +108,7 @@ fixed-layout notes, connected here to the finite-fibre bound.
    the leaf and node domains, tree and position binding, and transcript
    framing to the implementation. A bound for a list fixed given the
    clear view requires that the hybrid justify this conditioning for
-   adaptive queries. The [existing S′ zero-knowledge formalization]
-   provides context and retains second-tree salts in its games.
+   adaptive queries.
 
 The branch changes only the proof and its notes. The second-tree salt and
 frozen vectors stay in place.
@@ -93,12 +120,16 @@ Lean 4.30.0. Use a built mathlib project at
 
 ```sh
 deps=/path/to/mathlib/project/.lake/packages
-LEAN_PATH="$(printf '%s:' "$deps"/*/.lake/build/lib/lean)" \
-  lean +leanprover/lean4:v4.30.0 -DwarningAsError=true \
-  crates/hinoki/docs/research/lean/SecondTreeHiding.lean
+proof_dir="$PWD/crates/hinoki/docs/research/lean"
+proof_build="$(mktemp -d)"
+export LEAN_PATH="$proof_build:$(printf '%s:' "$deps"/*/.lake/build/lib/lean)"
+lean +leanprover/lean4:v4.30.0 -DwarningAsError=true --root="$proof_dir" \
+  -o "$proof_build/SecondTreeHiding.olean" "$proof_dir/SecondTreeHiding.lean" &&
+  lean +leanprover/lean4:v4.30.0 -DwarningAsError=true --root="$proof_dir" \
+    "$proof_dir/SecondTreeCertificate.lean"
 ```
 
-The file prints the axioms of its proof endpoints. The existing Rust
+Both files print the axioms of their proof endpoints. The existing Rust
 commitment tests exercise direct vs. butterfly evaluation, row order and
 Merkle openings:
 
@@ -112,3 +143,5 @@ cargo test --locked -p zakura-hinoki --lib pcs::commitment::tests
 [existing S′ zero-knowledge formalization]: https://github.com/zcash/pqzcash/pull/100
 [commitment encoder and row evaluator]: https://github.com/zakura-core/common/blob/82058d4921a8e7af0db31355d62325f1cbe6a8a0/crates/hinoki/src/pcs/commitment.rs#L199-L475
 [trace refinement PR]: https://github.com/zcash/pqzcash/pull/140
+[`SecondTreeCertificate.lean`]: lean/SecondTreeCertificate.lean
+[pinned BEEP loop]: https://github.com/zakura-core/common/blob/c30370ef207b6ea90dc28b92373c050d792b5705/crates/hinoki/src/pcs/beep/mod.rs#L1027-L1388

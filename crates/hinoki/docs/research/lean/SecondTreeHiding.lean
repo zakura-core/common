@@ -688,7 +688,9 @@ theorem closedRowPadLift (x : ℕ → K) (binary : ∀ a : K, a + a = 0)
   intro b suffix i
   rw [padLiftPrefix firstWeight sumOne pivot target b i.val i.isLt, if_neg (not_lt.mpr suffix)]
 
-private theorem padLiftLanePolynomial (x : ℕ → K) (log : ℕ) (wide : 7 ≤ log)
+/-- Expanding the physical pad lift on any supported code width gives
+the same polynomial as expanding the first 88 coefficients. -/
+theorem padLiftLanePolynomial (x : ℕ → K) (log : ℕ) (wide : 7 ≤ log)
     (firstWeight : Fin 16 → K) (sumOne : ∑ j, firstWeight j = 1) (pivot : firstWeight 15 ≠ 0)
     (target : ℕ → ℕ → K) (lane : Fin 16) :
     lanePolynomial x log (fun b => padLift firstWeight target b lane.val) =
