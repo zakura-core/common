@@ -124,12 +124,13 @@
 //!   each of its folds, while its messages still have 16, 8, 4 and 2 lanes;
 //!   a row over the lanes gives other responses.
 //! - **The payment of 5 notes.** An opening at its key's size is compared
-//!   like the others, and has six DEEP points at each fold of the first
-//!   level, five at each of the second, two pins, 35 and 27 rows and 38
-//!   equations at the switch. The policy gives the lane degrees, agreements
-//!   and list bounds of the Lean files for that size and for the size of
-//!   issue 1433, and for the payment of 2 notes six, six, six and five DEEP
-//!   points.
+//!   like the others, and has three DEEP points at each fold of both levels,
+//!   two pins, 35 and 27 rows and 38 equations at the switch. The policy
+//!   gives the lane degrees, agreements and list bounds of the Lean files
+//!   for that size and for the size of issue 1433, and for the payment of 2
+//!   notes three DEEP points at each fold of the first level. The DEEP
+//!   points and the fold work are those of the DKT26 schedule, where the
+//!   files argue six points and one agreement raise.
 //! - **The low-memory prover** passes the comparisons of a small opening.
 //!
 //! # What is not covered
@@ -1268,8 +1269,9 @@ fn payment5(words: usize) -> Policy {
         .unwrap()
 }
 
-/// The numbers the Lean files fix for a size: lane degrees, agreements,
-/// list bounds, DEEP points a fold, pins, queries and work, for each level.
+/// The numbers of a policy at a size, for each level: the lane degrees,
+/// agreements and list bounds that the Lean files fix, and the DEEP points a
+/// fold, pins, queries and work of its schedule.
 struct Size {
     degree: [usize; 2],
     agreement: [usize; 2],
@@ -1301,11 +1303,13 @@ fn size(policy: &Policy) -> Size {
     }
 }
 
-/// The numbers the Lean files have for the payment of 5 notes, at the size
-/// of issue 1433 and at the key's, and for the payment of 2 notes: the
-/// policy gives the same. No opening is proved here.
+/// The lane degrees, agreements and list bounds that the Lean files have for
+/// the payment of 5 notes, at the size of issue 1433 and at the key's, and
+/// for the payment of 2 notes: the policy gives the same. Its DEEP points
+/// and fold work are pinned beside them. They come from the DKT26 schedule
+/// and not from those files. No opening is proved here.
 #[test]
-fn the_payment_policies_have_the_numbers_of_the_lean_files() {
+fn the_payment_policies_have_their_list_bounds_and_schedules() {
     // `Fold15.lean`, `Fold15List2.fixture2` and the second level's files.
     let fixture = size(&payment5(98_975));
     assert_eq!(fixture.degree, [6_384, 399]);
@@ -1341,8 +1345,8 @@ fn the_payment_policies_have_the_numbers_of_the_lean_files() {
 }
 
 /// An opening at the size of the key of the payment of 5 notes, with its
-/// raise: every comparison of the smaller openings, and the counts the Lean
-/// files argue with.
+/// raise: every comparison of the smaller openings, and the counts of its
+/// schedule.
 #[test]
 fn the_prover_computes_the_maps_of_the_model_at_the_payment_key_s_size() {
     let policy = payment5(97_792);

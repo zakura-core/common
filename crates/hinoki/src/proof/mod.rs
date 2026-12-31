@@ -72,12 +72,13 @@ pub struct OpeningProfile<'a> {
     pub query_grinding: usize,
     /// Base-two logarithm of the final table length, or zero for automatic BEEP sizing.
     pub final_log: usize,
-    /// Rows by which each fold of BEEP's first level raises the agreement it
-    /// asks of its output over that of its input, or zero for one agreement
-    /// threshold for the level.
+    /// The least rows by which each fold of BEEP's first level raises the
+    /// agreement it asks of its output over that of its input.
     ///
-    /// With a raise a fold does less proof of work, and the first-level
-    /// queries are counted at the agreement after the last fold. A key is
+    /// With Johnson slacks every level already takes the largest raise that
+    /// costs it no query, and its queries are counted at the agreement after
+    /// the last fold. A value up to that raise leaves the schedule as it is
+    /// and only enters the key digest and the opening's transcript. A key is
     /// not made if the ladder has no Johnson slacks, or if the raise would
     /// take more queries than one threshold does.
     pub fold_raise: usize,
