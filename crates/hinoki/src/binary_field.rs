@@ -1283,7 +1283,8 @@ pub(crate) fn gkr_eval_block(
         target_endian = "little"
     ))]
     if use_opt_aarch64() {
-        // SAFETY: target guarantees little-endian AArch64 NEON + AES/PMULL.
+        // SAFETY: The target guarantees little-endian AArch64 NEON + AES/PMULL.
+        // Each input covers the prefix of length `low.len()`.
         return unsafe { aarch64::gkr_eval_block(low, a0, a1, b0, b1, send_one) };
     }
     let mut endpoint = ProductSum::default();
@@ -1349,7 +1350,8 @@ pub(crate) fn gkr_fold_round_block(
         target_endian = "little"
     ))]
     if use_opt_aarch64() {
-        // SAFETY: target guarantees little-endian AArch64 NEON + AES/PMULL.
+        // SAFETY: The target guarantees little-endian AArch64 NEON + AES/PMULL.
+        // Every input and output covers the prefix of length `low.len()`.
         return unsafe {
             aarch64::gkr_fold_round_block(low, a0, a1, b0, b1, a2, a3, b2, b3, challenge, send_one)
         };
@@ -1410,7 +1412,9 @@ pub(crate) fn evaluate_coset_kernel(
         target_endian = "little"
     ))]
     if use_opt_aarch64() {
-        // SAFETY: target guarantees little-endian AArch64 NEON + AES/PMULL.
+        // SAFETY: The target guarantees little-endian AArch64 NEON + AES/PMULL.
+        // The checks above validate the lane count, shifts, block widths, and
+        // twiddle table lengths for every stage.
         unsafe {
             aarch64::evaluate_coset(values, lanes, shifts, twiddles);
         }
@@ -2123,9 +2127,10 @@ mod tests {
     #[test]
     fn fused_gkr_folding_matches_independent_products() {
         const STRIP: usize = 64;
-        for len in (0..=17).chain([31, 32, 33, STRIP - 1, STRIP, STRIP + 1]) {
+        let lengths = (0..=17).chain([31, 32, 33, STRIP - 1, STRIP, STRIP + 1]);
+        for (len, input_len) in lengths.flat_map(|len| [(len, len), (len, len + 1)]) {
             let values = |column| {
-                (0..len)
+                (0..input_len)
                     .map(|i| {
                         F128(
                             0x9e37_79b9_7f4a_7c15_f39c_c060_5ced_c834_u128
@@ -2136,6 +2141,7 @@ mod tests {
                     .collect::<Vec<_>>()
             };
             let [low, a0, a1, b0, b1, a2, a3, b2, b3] = core::array::from_fn(values);
+            let low = &low[..len];
             for at in [
                 F128::ZERO,
                 F128::ONE,
@@ -2145,7 +2151,9 @@ mod tests {
                 let fold = |lo: &[F128], hi: &[F128]| {
                     lo.iter()
                         .zip(hi)
+                        .take(len)
                         .map(|(&l, &h)| reference_fold(l, h, at))
+                        .chain(lo[len..].iter().copied())
                         .collect::<Vec<_>>()
                 };
                 let [x0, x1, y0, y1] = [
@@ -2171,13 +2179,18 @@ mod tests {
                     }
                     assert_eq!(
                         gkr_fold_round_block(
-                            &low, &mut a0, &mut a1, &mut b0, &mut b1, &a2, &a3, &b2, &b3, at,
+                            low, &mut a0, &mut a1, &mut b0, &mut b1, &a2, &a3, &b2, &b3, at,
                             send_one,
                         ),
                         [endpoint, quadratic],
-                        "len={len}, send_one={send_one}"
+                        "len={len}, input_len={input_len}, send_one={send_one}"
                     );
                     assert_eq!([&a0, &a1, &b0, &b1], [&x0, &x1, &y0, &y1]);
+                    assert_eq!(
+                        gkr_eval_block(low, &a0, &a1, &b0, &b1, send_one),
+                        [endpoint, quadratic],
+                        "len={len}, input_len={input_len}, send_one={send_one}"
+                    );
                 }
             }
         }

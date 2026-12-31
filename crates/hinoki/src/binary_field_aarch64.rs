@@ -1242,7 +1242,7 @@ pub(crate) unsafe fn batch_interleaved(
 // ---------------------------------------------------------------------------
 
 /// # Safety
-/// Caller must ensure `low`, `a0`, `a1`, `b0`, `b1` all have identical lengths.
+/// The slices `a0`, `a1`, `b0`, and `b1` must be at least as long as `low`.
 pub(crate) unsafe fn gkr_eval_block(
     low: &[F128],
     a0: &[F128],
@@ -1251,10 +1251,10 @@ pub(crate) unsafe fn gkr_eval_block(
     b1: &[F128],
     send_one: bool,
 ) -> [F128; 2] {
-    debug_assert_eq!(low.len(), a0.len());
-    debug_assert_eq!(low.len(), a1.len());
-    debug_assert_eq!(low.len(), b0.len());
-    debug_assert_eq!(low.len(), b1.len());
+    debug_assert!(a0.len() >= low.len());
+    debug_assert!(a1.len() >= low.len());
+    debug_assert!(b0.len() >= low.len());
+    debug_assert!(b1.len() >= low.len());
     unsafe {
         let poly = poly_vec();
         let zero = zero_vec();
@@ -1321,7 +1321,8 @@ pub(crate) unsafe fn gkr_eval_block(
 }
 
 /// # Safety
-/// Caller must ensure all nine slices (`low`, `a0..a3`, `b0..b3`) have identical lengths.
+/// Each input and output slice must be at least as long as `low`. The kernel
+/// reads and updates only that prefix.
 #[allow(clippy::too_many_arguments)]
 pub(crate) unsafe fn gkr_fold_round_block(
     low: &[F128],
@@ -1336,14 +1337,14 @@ pub(crate) unsafe fn gkr_fold_round_block(
     challenge: F128,
     send_one: bool,
 ) -> [F128; 2] {
-    debug_assert_eq!(low.len(), a0.len());
-    debug_assert_eq!(low.len(), a1.len());
-    debug_assert_eq!(low.len(), b0.len());
-    debug_assert_eq!(low.len(), b1.len());
-    debug_assert_eq!(low.len(), a2.len());
-    debug_assert_eq!(low.len(), a3.len());
-    debug_assert_eq!(low.len(), b2.len());
-    debug_assert_eq!(low.len(), b3.len());
+    debug_assert!(a0.len() >= low.len());
+    debug_assert!(a1.len() >= low.len());
+    debug_assert!(b0.len() >= low.len());
+    debug_assert!(b1.len() >= low.len());
+    debug_assert!(a2.len() >= low.len());
+    debug_assert!(a3.len() >= low.len());
+    debug_assert!(b2.len() >= low.len());
+    debug_assert!(b3.len() >= low.len());
     unsafe {
         let poly = poly_vec();
         let zero = zero_vec();
@@ -1663,26 +1664,18 @@ unsafe fn coset_one_stage(block: &mut [F128], twiddle: F128, poly: uint64x2_t, z
 }
 
 /// # Safety
-/// Caller must ensure `twiddles.len() <= shifts.len()`, `lanes.checked_mul(1 << twiddles.len()) == Some(values.len())`,
-/// and `twiddles[i].len() >= 1 << (twiddles.len() - 1 - i)` for every stage `i`.
+/// `lanes` must be a power of two and `shifts` must cover every stage. For
+/// each stage `i`, the block width `lanes * 2^(i + 1)` must fit in `usize`
+/// and divide `values.len()`. Each table in `twiddles` must contain at least
+/// one entry per block at its stage.
 pub(crate) unsafe fn evaluate_coset(
     values: &mut [F128],
     lanes: usize,
     shifts: &[F128],
     twiddles: &[Vec<F128>],
 ) {
+    debug_assert!(lanes.is_power_of_two());
     debug_assert!(shifts.len() >= twiddles.len());
-    debug_assert!(
-        twiddles.is_empty()
-            || (twiddles.len() < usize::BITS as usize
-                && lanes.checked_mul(1usize << twiddles.len()) == Some(values.len()))
-    );
-    debug_assert!(
-        twiddles
-            .iter()
-            .enumerate()
-            .all(|(i, t)| t.len() >= (1usize << (twiddles.len() - 1 - i)))
-    );
     unsafe {
         // 4096 * 16 B = 64 KiB fits comfortably inside Apple Silicon L1D (128 KiB P-core / 64 KiB E-core).
         const L1_BLOCK_ELEMS: usize = 4096;
