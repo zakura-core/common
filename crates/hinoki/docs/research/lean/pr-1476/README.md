@@ -49,6 +49,62 @@ Rust tests exercise correspondence on both payment geometries and the
 low-memory path. Universal Rust-to-model and cross-toolchain refinement
 remain open. The policy's fallback path is outside the checked profile.
 
+## Adaptive oracle accounting
+
+The original `openingWithHash` conclusion is conditional on a digest
+bound and an acceptance refinement on the protocol's tapes. With total
+ask budget `T` and uniform mention cap `μ`, it gives
+
+```text
+T / 2^128 + T*(μ + (μ+1)*T) / 2^256
+```
+
+`Dkt26Memo.cleanBoundTriangular` charges a fresh draw against its preceding
+history. Its numerator for the ideal digest oracle is
+`T*μ + (μ+1)*binom(T,2)`. The generic composition theorem
+`Dkt26Sound.openingWithHashBudget` can use this or any other certified
+digest numerator on the same tapes.
+
+`Dkt26Oracle.openingWithCounters` directly composes the digest and
+protocol events on one tape of independent pairs. Its digest, work, and
+challenge limits `D`, `W`, and `C` count fresh keys, including verifier
+requests. Set `P = W+C`. Each digest key names at most `μ` references and
+each protocol key at most `ν`. The bound is
+
+```text
+P / 2^128 + ((μ + ν*P)*D + (μ+1)*binom(D,2)) / 2^256
+```
+
+Protocol keys still add their references to the digest history. The
+separate lemmas `digestBoundByTargets` and `protocolBoundByWeights` take
+certified path bounds for distinct eligible targets or point-specific
+side costs. The typed strategy exposes only the requested coordinate.
+
+`Dkt26Names.extAtProtocolCut` and `wordAtProtocolCut` prove that a root
+named at either protocol side has the same Merkle paths, defined rows,
+and row values before that draw and at the end of a clean run.
+`openingWithNamedRoots` checks `μ = 2` and `ν = 3` for the typed
+interface. The digest cap covers both children of a Merkle node.
+The protocol cap covers two roots and an optional transcript state.
+The full prefix bytes, including sibling values, are part of the name.
+
+`Dkt26Frames.replay` checks the byte input of the streaming transcript
+under the backend's update laws. It covers the single length header
+for a chunked vector and the nonce frame after successful work.
+`sampleUpdate` shows where the sampling header and returned bytes enter
+the state. `workInputUpdate` checks the separate work hasher's byte input.
+These correspond to the operations in the pinned Rust revision's
+[transcript module](https://github.com/zakura-core/common/blob/e479f5f13e38dba432f45d5d596646e6bb794e4e/crates/hinoki/src/transcript/mod.rs)
+and [BLAKE2Xs suite](https://github.com/zakura-core/common/blob/e479f5f13e38dba432f45d5d596646e6bb794e4e/crates/hinoki/src/suite.rs).
+
+Applying the split bound to Rust requires a correspondence between
+the typed keys and the personalized BLAKE2s inputs. This includes
+finalization, XOF root and output blocks, work inputs, and raw calls
+that encode an existing key. It also requires showing that the DKT
+predicates and cut data are fixed for the same attempt across both
+sides, and that accepted Rust openings imply the theorem's error
+event on those tapes. The query limits apply to all admitted traces.
+
 ## Reproduce the checks
 
 Run `sh check.sh` in this directory with elan and Python 3. The script
