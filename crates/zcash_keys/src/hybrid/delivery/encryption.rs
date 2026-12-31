@@ -247,6 +247,22 @@ impl<'a> CompactCandidate<'a> {
         kem: &MlKem1024KeyPair,
         to: &orchard::Address,
     ) -> Option<orchard::Note> {
+        Some(self.trial_decrypt_with_key(prefix, ivk, kem, to)?.0)
+    }
+
+    /// Does the same as [`Self::trial_decrypt`], and also returns the key of the note, from
+    /// which the recipient of a first payment derives the secret of its channel.
+    ///
+    /// The key is as trustworthy as the note. It is derived from the whole payload, the
+    /// commitment and the ephemeral key, so after a change to any of them it no longer decrypts
+    /// the prefix to a note with this commitment.
+    pub fn trial_decrypt_with_key(
+        &self,
+        prefix: &[u8; zcash_note_encryption::COMPACT_NOTE_SIZE],
+        ivk: &PreparedIncomingViewingKey,
+        kem: &MlKem1024KeyPair,
+        to: &orchard::Address,
+    ) -> Option<(orchard::Note, NoteKey)> {
         let key = self.note_key(ivk, kem)?;
         let mut plaintext = *prefix;
         // Note encryption reserves block zero for the Poly1305 key.
@@ -255,7 +271,7 @@ impl<'a> CompactCandidate<'a> {
         cipher.apply_keystream(&mut plaintext);
         let (note, _) = IronwoodDomain::for_rho(self.rho)
             .parse_note_plaintext_without_memo_ivk(ivk, &plaintext)?;
-        (note.recipient() == *to && self.fields.is_of(&note)).then_some(note)
+        (note.recipient() == *to && self.fields.is_of(&note)).then_some((note, key))
     }
 }
 
