@@ -1,8 +1,12 @@
 //! The tags that let a recipient find its outputs without trying to decrypt each one.
+#[cfg(feature = "hybrid-delivery")]
 use orchard::bundle::opaque_payloads::OpaquePayload;
 
+#[cfg(feature = "hybrid-delivery")]
 use super::kemeleon;
-use crate::hybrid::{EK_LEN, PQHybridIronwood, blake2b};
+#[cfg(feature = "hybrid-kem")]
+use crate::hybrid::PQHybridIronwood;
+use crate::hybrid::{EK_LEN, blake2b};
 
 fn discovery_hash(parts: &[&[u8]]) -> [u8; 32] {
     blake2b(b"ZakuraIwDiscTag1", parts)
@@ -10,6 +14,7 @@ fn discovery_hash(parts: &[&[u8]]) -> [u8; 32] {
 
 /// The length of a tag, which ends each payload.
 pub const TAG_LEN: usize = 32;
+#[cfg(feature = "hybrid-delivery")]
 const _: () = assert!(
     kemeleon::COMPACT_LEN + TAG_LEN == orchard::bundle::opaque_payloads::OPAQUE_PAYLOAD_LEN
 );
@@ -22,10 +27,12 @@ pub type Tag = [u8; TAG_LEN];
 pub type Lookup = [u8; LOOKUP_LEN];
 
 /// The discovery tag at the end of a hybrid payload.
+#[cfg(feature = "hybrid-delivery")]
 pub fn tag(payload: &OpaquePayload) -> Tag {
     split(payload).1
 }
 
+#[cfg(feature = "hybrid-delivery")]
 pub fn split(payload: &OpaquePayload) -> (&[u8; kemeleon::COMPACT_LEN], Tag) {
     let (encoded, tag) = (payload.as_bytes().split_first_chunk()).expect("a payload is longer");
     (encoded, tag.try_into().expect("a tag is the rest"))
@@ -41,14 +48,24 @@ pub fn key_digest(genesis: &[u8; 32], ek: &[u8; EK_LEN]) -> [u8; 32] {
     discovery_hash(&[domain, genesis, ek])
 }
 
-/// The tag of a first payment to `to`, which anyone who has the address can compute.
-pub fn first_tag(genesis: &[u8; 32], to: &PQHybridIronwood) -> Tag {
+/// The tag of a first payment from raw 43-byte Ironwood address bytes and 1,568-byte ML-KEM key.
+pub fn first_tag_from_raw(genesis: &[u8; 32], ironwood_raw: &[u8; 43], ek: &[u8; EK_LEN]) -> Tag {
     discovery_hash(&[
         b"zcash/ironwood/discovery/v1/first-contact\0",
         genesis,
-        &to.ironwood().to_raw_address_bytes(),
-        &key_digest(genesis, to.encapsulation_key()),
+        ironwood_raw,
+        &key_digest(genesis, ek),
     ])
+}
+
+/// The tag of a first payment to `to`, which anyone who has the address can compute.
+#[cfg(feature = "hybrid-kem")]
+pub fn first_tag(genesis: &[u8; 32], to: &PQHybridIronwood) -> Tag {
+    first_tag_from_raw(
+        genesis,
+        &to.ironwood().to_raw_address_bytes(),
+        to.encapsulation_key(),
+    )
 }
 
 /// The secret of the channel that a first payment opens. Its recipient learns the key of the note
@@ -109,5 +126,45 @@ impl Sequence {
         tag[..LOOKUP_LEN].copy_from_slice(&self.lookup(genesis, secret, counter));
         tag[LOOKUP_LEN..].copy_from_slice(&bind[..TAG_LEN - LOOKUP_LEN]);
         tag
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hybrid_tags_feature_compiles_and_matches_frozen_vectors() {
+        let v: serde_json::Value =
+            serde_json::from_str(include_str!("../hybrid-delivery-vectors.json")).unwrap();
+        let d32 = |s: &str| -> [u8; 32] { hex::decode(s).unwrap().try_into().unwrap() };
+        let genesis = d32(v["genesis_hash"].as_str().unwrap());
+
+        assert_eq!(
+            channel_secret(&d32(v["output"]["note_key"].as_str().unwrap())),
+            d32(v["output"]["channel_secret"].as_str().unwrap())
+        );
+        for (seq, key) in [(Sequence::Change, "change"), (Sequence::Channel, "channel")] {
+            for case in v["tags"][key].as_array().unwrap() {
+                let secret = d32(case["secret"].as_str().unwrap());
+                let cmx = d32(case["cmx"].as_str().unwrap());
+                let counter = case["counter"].as_u64().unwrap();
+                let expected = d32(case["tag"].as_str().unwrap());
+                let actual = seq.tag(&genesis, &secret, counter, &cmx);
+                assert_eq!(actual, expected);
+                assert_eq!(lookup(&actual), seq.lookup(&genesis, &secret, counter));
+            }
+        }
+        let ek = [0x11; EK_LEN];
+        let kd = key_digest(&genesis, &ek);
+        assert_eq!(
+            first_tag_from_raw(&genesis, &[0x22; 43], &ek),
+            discovery_hash(&[
+                b"zcash/ironwood/discovery/v1/first-contact\0",
+                &genesis,
+                &[0x22; 43],
+                &kd,
+            ])
+        );
     }
 }
