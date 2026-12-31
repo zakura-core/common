@@ -76,7 +76,10 @@ pub(in crate::proof) fn product_weights(point: &[Fp], len: usize) -> Vec<Fp> {
     let (low, high) = point.split_at(arity(len));
     let mut weights = vec![Fp::ZERO; len];
     // Every retained index has zeroes in the high bits.
-    weights[0] = high.iter().fold(Fp::ONE, |w, &x| w * (Fp::ONE - x));
+    weights[0] = high.iter().fold(Fp::ONE, |w, &x| match x.upper_limbs() {
+        Some(u) => w - w.mul_upper_limbs(u),
+        None => w * (Fp::ONE - x),
+    });
     for (i, &x) in low.iter().enumerate() {
         let half = 1 << i;
         let (left, right) = weights[..len.min(2 * half)].split_at_mut(half);
@@ -86,35 +89,67 @@ pub(in crate::proof) fn product_weights(point: &[Fp], len: usize) -> Vec<Fp> {
         if right.len() >= LONG_TABLE && current_num_threads() > 1 {
             const ENTRIES_PER_PIECE: usize = 1 << 10;
             let (paired, alone) = left.split_at_mut(right.len());
-            let low = Fp::ONE - x;
-            maybe_rayon::join(
-                || {
-                    (paired.par_chunks_mut(ENTRIES_PER_PIECE))
-                        .zip(right.par_chunks_mut(ENTRIES_PER_PIECE))
-                        .for_each(|(left, right)| {
-                            for (a, b) in left.iter_mut().zip(right) {
-                                *b = *a * x;
-                                *a -= *b;
+            if let Some(upper) = x.upper_limbs() {
+                maybe_rayon::join(
+                    || {
+                        (paired.par_chunks_mut(ENTRIES_PER_PIECE))
+                            .zip(right.par_chunks_mut(ENTRIES_PER_PIECE))
+                            .for_each(|(left, right)| {
+                                for (a, b) in left.iter_mut().zip(right) {
+                                    *b = a.mul_upper_limbs(upper);
+                                    *a -= *b;
+                                }
+                            })
+                    },
+                    || {
+                        alone.par_chunks_mut(ENTRIES_PER_PIECE).for_each(|left| {
+                            for a in left {
+                                *a -= a.mul_upper_limbs(upper);
                             }
                         })
-                },
-                || {
-                    alone.par_chunks_mut(ENTRIES_PER_PIECE).for_each(|left| {
-                        for a in left {
-                            *a *= low;
-                        }
-                    })
-                },
-            );
+                    },
+                );
+            } else {
+                let low = Fp::ONE - x;
+                maybe_rayon::join(
+                    || {
+                        (paired.par_chunks_mut(ENTRIES_PER_PIECE))
+                            .zip(right.par_chunks_mut(ENTRIES_PER_PIECE))
+                            .for_each(|(left, right)| {
+                                for (a, b) in left.iter_mut().zip(right) {
+                                    *b = *a * x;
+                                    *a -= *b;
+                                }
+                            })
+                    },
+                    || {
+                        alone.par_chunks_mut(ENTRIES_PER_PIECE).for_each(|left| {
+                            for a in left {
+                                *a *= low;
+                            }
+                        })
+                    },
+                );
+            }
             continue;
         }
-        for (a, b) in left.iter_mut().zip(right.iter_mut()) {
-            *b = *a * x;
-            *a -= *b;
-        }
-        // In the last round some left entries have no retained right sibling.
-        for a in &mut left[right.len()..] {
-            *a *= Fp::ONE - x;
+        if let Some(upper) = x.upper_limbs() {
+            for (a, b) in left.iter_mut().zip(right.iter_mut()) {
+                *b = a.mul_upper_limbs(upper);
+                *a -= *b;
+            }
+            for a in &mut left[right.len()..] {
+                *a -= a.mul_upper_limbs(upper);
+            }
+        } else {
+            for (a, b) in left.iter_mut().zip(right.iter_mut()) {
+                *b = *a * x;
+                *a -= *b;
+            }
+            // In the last round some left entries have no retained right sibling.
+            for a in &mut left[right.len()..] {
+                *a *= Fp::ONE - x;
+            }
         }
     }
     weights
@@ -392,7 +427,11 @@ impl Layout {
             let masked = (0..self.degree)
                 .map(|i| exchange.private(coefficients.as_ref().map(|c| c[i])))
                 .collect::<Option<Vec<_>>>()?;
-            let at = exchange.grind()?;
+            let at = if self.degree <= 256 {
+                exchange.grind_upper_limb()?
+            } else {
+                exchange.grind()?
+            };
             claim = claim.scale(at);
             claim.add_scaled(&masked[0], Fp::ONE - at.double());
             let mut power = at.square();

@@ -175,7 +175,7 @@ impl<'a> Exchange<'a> {
         wire: Wire<'a>,
         pads: Option<&'a [Fp]>,
     ) -> Self {
-        transcript.absorb_slice(b"masked Pallas circuit reduction v2");
+        transcript.absorb_slice(b"masked Pallas circuit reduction v2-upper-limb");
         Self {
             transcript,
             wire,
@@ -231,6 +231,29 @@ impl<'a> Exchange<'a> {
             }
         };
         Some(self.challenge())
+    }
+
+    /// Grinds the round work nonce (`WORK_BITS = 10`) and samples a uniform
+    /// 126-bit upper-limb Montgomery challenge `[0, 0, lo, hi & (2^62 - 1)]`
+    /// (Dao, Biswas, Eagen, Milson, Papini, Thaler, ePrint 2026/762, Section 5).
+    ///
+    /// With `WORK_BITS = 10`, any sumcheck round of individual degree `d <= 256`
+    /// has round-by-round soundness error at most `2^-10 * d / 2^126 <= 2^-128`.
+    pub(super) fn grind_upper_limb(&mut self) -> Option<Fp> {
+        match &mut self.wire {
+            Wire::Prove(bytes) => {
+                let nonce = grind(self.transcript);
+                bytes.extend_from_slice(&nonce.to_le_bytes());
+            }
+            Wire::Verify(bytes) => {
+                check_work(self.transcript, u64::from_le_bytes(take(bytes)?))?;
+            }
+        };
+        let mut bytes = [0u8; 16];
+        self.transcript.fill_sampling_bytes(&mut bytes);
+        let lo = u64::from_le_bytes(bytes[..8].try_into().unwrap());
+        let hi = u64::from_le_bytes(bytes[8..].try_into().unwrap());
+        Some(Fp::from_upper_limbs(lo, hi))
     }
 
     pub(super) fn constrain(&mut self, value: Affine) {
