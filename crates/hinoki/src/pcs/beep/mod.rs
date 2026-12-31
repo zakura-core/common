@@ -757,6 +757,10 @@ pub(crate) fn with_fixed_randomness<T>(key: Seed, prove: impl FnOnce() -> T) -> 
 }
 
 fn random_seed() -> Option<Seed> {
+    #[cfg(feature = "hinoki-trace")]
+    if let Some(seed) = crate::trace::seed() {
+        return Some(seed);
+    }
     #[cfg(all(test, feature = "device-key"))]
     if let Some((key, counter)) = FIXED_RANDOMNESS.with(|fixed| fixed.get()) {
         FIXED_RANDOMNESS.with(|fixed| fixed.set(Some((key, counter + 1))));
