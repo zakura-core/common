@@ -1,0 +1,46 @@
+
+omit [IsCharP K 2] in
+/-- The final check after the last fold of the second level, for a
+partial second-tree word.
+
+`MDoomed3` of fold 3 with one lane: no message passes the last batched
+equation with `a` DEFINED agreeing rows. Whatever final message the prover
+sends, the pairs of a passing work word and a draw of 27 rows on which the
+verifier's inner-product check passes and every row OPENS and folds to the
+message's value are at most `2^-129` of all pairs.
+
+`Extracts` for the second tree is used here and only here: a row that
+opens is defined and its folded value is `lin (recv r) (delta r) x 0`
+(`openedValue`), so a row the verifier accepts for `m` is a defined
+agreeing row of `m` (`mLink`), and those are fewer than `a`. A draw that
+touches an undefined row is not accepted, whatever the prover sends. -/
+theorem mFinalAfterLastFold [DecidableEq K] {U : Type} (work : List U) (pass : U → Bool)
+    (word : work.length = 2^64) (gate : (work.filter pass).length ≤ 2^46)
+    (lanes dl : Nat) (geometry : geometry5 N 1 lanes dl)
+    (deep rs : List K) (dr : rs.Nodup) (nr : rs.length = n)
+    (defined : K → Bool) (recv delta : K → Fin 1 → K)
+    (opened : K → (Fin 1 → K) → (Fin 1 → K) → Prop)
+    (extracts : Extracts defined recv delta opened)
+    (w d : Fin N → K) (target : K) (s : List K) (responses diff : Fin 5 → K)
+    (constant square x : K) (gs : List K)
+    (doomed : MDoomed3 N 1 lanes code deep rs defined recv delta w d target 3
+      s responses diff constant square x gs) (m : Fin N → K) :
+    let eq := combine (eqsAt N lanes deep w d target s responses diff constant square x) gs
+    2^129 * ((pairs work (arr rs 27)).filter (fun p => pass p.1 &&
+      (decide (dot m eq.1 (List.finRange N) = eq.2) &&
+        finalB N code (openedB opened) (fun r => lin (recv r) (delta r) x 0) m p.2))).length ≤
+      (pairs work (arr rs 27)).length := by
+  intro eq
+  exact finalGate N code work pass word gate rs dr nr eq.1 eq.2
+    (mHit N 1 code defined recv delta x)
+    (fun u h => mFarOfDoomed3 N code lanes deep rs defined recv delta w d target s
+      responses diff constant square x gs doomed u h)
+    (openedB opened) (fun r => lin (recv r) (delta r) x 0)
+    (fun u r op h => mLink N code lanes dl geometry defined recv delta opened extracts
+      x u r op h) m
+#print axioms erasedLink
+#print axioms mFarOfDoomed3
+#print axioms mLink
+#print axioms mFinalAfterLastFold
+end MaskedFinal
+end Fold152MaskedFinal

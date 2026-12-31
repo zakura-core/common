@@ -1,34 +1,55 @@
 #!/bin/sh
-# Check every Lean file here, at the fixture's size and at the key's.
+# Check every Lean file here.
 #
-#   ./check.sh            lane degree 6304, the 5x5 payment key
-#   ./check.sh 6288       another lane degree of the same geometry
+#   ./check.sh            both sizes: the fixture (lane degree 6384) and
+#                         the 5x5 payment key (6304); then the 2x2 folds
+#   ./check.sh 6304       one size only
 #
-# Needs elan and python3. Lean 4.24.0, Std only, warnings as errors.
+# Needs elan and python3. Lean 4.24.0, Std only, warnings as errors. Each
+# size is built in build/<lane degree>/, in the order of the imports. The
+# whole run takes about ten minutes.
 set -eu
 cd "$(dirname "$0")"
-degree="${1:-6304}"
+here="$(pwd)"
 lean="elan run leanprover/lean4:v4.24.0 lean -DwarningAsError=true"
-work="$(mktemp -d)"
-trap 'rm -rf "$work"' EXIT
 
 # The generator reproduces the checked fixture file byte for byte.
 python3 gen_fold15.py --lane-degree 6384 --words 98975 | cmp - Fold15.lean
+# The key's file is the generator's output.
+python3 gen_fold15.py --lane-degree 6304 | cmp - Fold15Key.lean
 
-check() {
-    # $1: directory holding Fold15.lean for one size. $2: its bound on the
-    # challenges that succeed and $3: its lane degree, which the files below
-    # name as the literals 7175 and 6384.
+first="Fold15Erasures Fold15Rounds Fold15Chain Fold15Switch OracleRounds
+    Fold15Oracle Fold15List2 Fold15Init Fold15Masked Fold15Opening
+    Fold15MaskedOracle Fold15MaskedOpening Fold15Sound OracleSides
+    Fold15Sided MerkleOracle MerkleExtracts"
+second="L2Fold15 L2Fold15Rounds L2Fold15Chain L2Fold15Oracle L2Final
+    L2Reject L2Opening L2Bridge L2Sound"
+joins="L2Sided OpeningHash"
+masked="L2Fold15Erasures L2Fold15Masked L2MaskedFinal L2Fold15MaskedOracle
+    L2MaskedOpening L2MaskedBridge L2MaskedSound"
+
+size() {
+    d1="$1"
+    d2=$((d1 / 16))
+    out="build/$d1"
+    rm -rf "$out"
+    mkdir -p "$out"
+    python3 gen_fold15.py --lane-degree "$d1" > "$out/Fold15.lean"
+    # The bound on the challenges that succeed, which the files name as the
+    # literal 7175, as they name the lane degree as 6384.
+    k="$(python3 gen_fold15.py --lane-degree "$d1" --table | awk '/^k /{print $NF}')"
+    for f in $first; do
+        sed "s/7175/$k/g; s/6384/$d1/g" "$f.lean" > "$out/$f.lean"
+    done
+    python3 second-level/gen_l2.py --lane-degree "$d2" --out "$out" > /dev/null
+    for f in $joins; do
+        sed "s/6384/$d1/g; s/399/$d2/g" "joins/$f.lean" > "$out/$f.lean"
+    done
+    python3 second-level-masked/gen_j1.py --lane-degree "$d2" --out "$out" > /dev/null
     (
-        cd "$1"
-        $lean -o Fold15.olean Fold15.lean > Fold15.log
-        # In the order of their imports.
-        for file in Fold15Erasures Fold15Rounds Fold15Chain Fold15Switch \
-            OracleRounds Fold15Oracle Fold15List2 Fold15Init Fold15Masked \
-            Fold15Opening Fold15MaskedOracle Fold15MaskedOpening Fold15Sound \
-            OracleSides Fold15Sided MerkleOracle MerkleExtracts; do
-            sed "s/7175/$2/g; s/6384/$3/g" "$OLDPWD/$file.lean" > "$file.lean"
-            LEAN_PATH=. $lean -o "$file.olean" "$file.lean" > "$file.log"
+        cd "$out"
+        for f in Fold15 $first $second $joins $masked; do
+            LEAN_PATH=. $lean -o "$f.olean" "$f.lean" > "$f.log"
         done
         if grep -l sorryAx ./*.log; then
             echo "a proof is incomplete" >&2
@@ -40,27 +61,18 @@ check() {
             echo "an axiom beyond the standard three" >&2
             exit 1
         fi
+        if grep -n "sorry\|^axiom" ./*.lean; then
+            echo "sorry or axiom in a source" >&2
+            exit 1
+        fi
     )
+    echo "lane degree $d1 (second level $d2): ok, $(ls "$out"/*.olean | wc -l | tr -d ' ') files"
 }
 
-mkdir "$work/fixture" "$work/key"
-cp Fold15.lean "$work/fixture/Fold15.lean"
-check "$work/fixture" 7175 6384
-echo "fixture (lane degree 6384): ok"
-
-python3 gen_fold15.py --lane-degree "$degree" > "$work/key/Fold15.lean"
-if [ "$degree" = 6304 ]; then
-    cmp "$work/key/Fold15.lean" Fold15Key.lean
+if [ $# -gt 0 ]; then
+    size "$1"
+else
+    size 6384
+    size 6304
+    sh payment-2x2/check.sh
 fi
-successes="$(python3 gen_fold15.py --lane-degree "$degree" --table |
-    awk '/^k /{print $NF}')"
-check "$work/key" "$successes" "$degree"
-echo "key (lane degree $degree, at most $successes challenges succeed): ok"
-
-# The second level and the whole opening, at both sizes, and the 2x2
-# payment key's first-level folds.
-sh second-level/check.sh 6384
-if [ "$degree" != 6384 ]; then
-    sh second-level/check.sh "$degree"
-fi
-sh payment-2x2/check.sh

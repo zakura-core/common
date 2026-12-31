@@ -13,5 +13,5 @@ file for a second-level lane degree `D2` (399 for the fixture, 394 for the
 
 `L2Bridge` and `L2Sound` import the first level's `Fold15Sound`, so they
 must be checked against first-level modules of the matching size
-(`chk.sh` builds them as `check.sh` of the research branch does: the
+(`../check.sh` builds them: the
 generated base, the dependents with 7175 and 6384 replaced).
