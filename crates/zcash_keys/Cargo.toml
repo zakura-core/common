@@ -61,9 +61,11 @@ zcash_address = { workspace = true, features = ["test-dependencies"] }
 zcash_script.workspace = true
 
 [features]
+# Delivery tag, lookup, channel secret, and key digest derivations without KEM/Orchard/UA codec.
+hybrid-tags = ["dep:blake2b_simd"]
 # Experimental delivery is separate from receiver parsing and key derivation.
-hybrid-delivery = ["hybrid-kem", "dep:chacha20", "dep:chacha20poly1305", "dep:rand", "dep:zcash_note_encryption"]
-hybrid-kem = ["backend-halo2", "orchard", "zip32-addresses", "zcash_address/hybrid-kem", "dep:blake2b_simd", "dep:libcrux-ml-kem"]
+hybrid-delivery = ["hybrid-kem", "hybrid-tags", "dep:chacha20", "dep:chacha20poly1305", "dep:rand", "dep:zcash_note_encryption"]
+hybrid-kem = ["hybrid-tags", "backend-halo2", "orchard", "zip32-addresses", "zcash_address/hybrid-kem", "dep:libcrux-ml-kem"]
 backend-halo2 = ["orchard?/backend-halo2"]
 # Wallet key derivation and spending transaction construction, enabled by default.
 wallet = ["dep:zip32", "orchard?/wallet", "sapling?/wallet", "transparent/wallet"]

@@ -2,20 +2,29 @@
 //!
 //! The derivation is specified in `docs/hybrid-delivery.md` of zakura-core/wallet-libraries.
 //! The tests check this module against the vectors of that document.
-#[cfg(feature = "hybrid-delivery")]
+#[cfg(any(feature = "hybrid-delivery", feature = "hybrid-tags"))]
 pub mod delivery;
 
+#[cfg(feature = "hybrid-kem")]
 use crate::keys::UnifiedIncomingViewingKey;
 use blake2b_simd::Params;
+#[cfg(feature = "hybrid-kem")]
 use core::fmt;
+#[cfg(feature = "hybrid-kem")]
 use libcrux_ml_kem::mlkem1024::{self, MlKem1024KeyPair};
+#[cfg(feature = "hybrid-kem")]
 use orchard::keys::{
     DiversifierIndex, FullViewingKey, IncomingViewingKey, PreparedIncomingViewingKey, Scope,
 };
+#[cfg(feature = "hybrid-kem")]
 use secrecy::{ExposeSecret, Secret};
+#[cfg(feature = "hybrid-kem")]
 use zcash_address::unified::hybrid::{self, RECEIVER_LEN as ADDRESS_LEN};
+#[cfg(feature = "hybrid-kem")]
 use zcash_protocol::consensus::NetworkType;
-const EK_LEN: usize = ADDRESS_LEN - hybrid::DATA_OFFSET;
+const EK_LEN: usize = 1568;
+#[cfg(feature = "hybrid-kem")]
+const _: () = assert!(EK_LEN == ADDRESS_LEN - hybrid::DATA_OFFSET);
 
 fn blake2b<const L: usize>(personal: &[u8; 16], parts: &[&[u8]]) -> [u8; L] {
     let mut state = Params::new().hash_length(L).personal(personal).to_state();
@@ -27,9 +36,11 @@ fn blake2b<const L: usize>(personal: &[u8; 16], parts: &[&[u8]]) -> [u8; L] {
 }
 
 /// The scope and the diversifier index of an address.
+#[cfg(feature = "hybrid-kem")]
 pub type AddressIndex = (Scope, DiversifierIndex);
 
 /// What a sender needs to pay a wallet: an Ironwood address and an ML-KEM-1024 public key.
+#[cfg(feature = "hybrid-kem")]
 #[derive(Clone, PartialEq, Eq)]
 pub struct PQHybridIronwood {
     ironwood: orchard::Address,
@@ -37,6 +48,7 @@ pub struct PQHybridIronwood {
     ek: [u8; EK_LEN],
 }
 
+#[cfg(feature = "hybrid-kem")]
 impl fmt::Debug for PQHybridIronwood {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("PQHybridIronwood(..)")
@@ -44,6 +56,7 @@ impl fmt::Debug for PQHybridIronwood {
 }
 
 /// How a Unified Address can be used for hybrid delivery.
+#[cfg(feature = "hybrid-kem")]
 #[derive(Debug, PartialEq, Eq)]
 pub enum HybridReceiver<'a> {
     /// The validated inline receiver.
@@ -55,6 +68,7 @@ pub enum HybridReceiver<'a> {
     Absent,
 }
 
+#[cfg(feature = "hybrid-kem")]
 impl PQHybridIronwood {
     /// Encode this receiver as a shielded-only Revision 2 Unified Address.
     pub fn encode(&self, network: NetworkType) -> alloc::string::String {
@@ -118,11 +132,13 @@ impl PQHybridIronwood {
 /// reveals ordinary payments to its external Ironwood addresses. It contains
 /// no change, outgoing recovery or nullifier key.
 #[derive(Clone)]
+#[cfg(feature = "hybrid-kem")]
 pub struct HybridIncomingViewingKey {
     external: IncomingViewingKey,
     root: Secret<[u8; 32]>,
 }
 
+#[cfg(feature = "hybrid-kem")]
 impl HybridIncomingViewingKey {
     /// Encode the secret item payload for a Revision 2 UIVK.
     pub fn to_bytes(&self) -> [u8; hybrid::IVK_LEN] {
@@ -186,6 +202,7 @@ impl HybridIncomingViewingKey {
     }
 }
 
+#[cfg(feature = "hybrid-kem")]
 fn external_seed(root: &[u8; 32], index: DiversifierIndex) -> [u8; 64] {
     blake2b(b"ZakuraIwDivKemSd", &[root, &[0], index.as_bytes()])
 }
@@ -193,10 +210,12 @@ fn external_seed(root: &[u8; 32], index: DiversifierIndex) -> [u8; 64] {
 /// Views every hybrid payment that an account receives and sends, and can spend none. All of it
 /// comes from the account's full viewing key, so whoever has that has this too.
 #[derive(Clone)]
+#[cfg(feature = "hybrid-kem")]
 pub struct HybridViewingKey {
     payment: FullViewingKey,
 }
 
+#[cfg(feature = "hybrid-kem")]
 impl HybridViewingKey {
     /// Extends the payment full viewing key.
     pub fn new(payment: FullViewingKey) -> Self {
@@ -305,7 +324,7 @@ impl HybridViewingKey {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "hybrid-kem"))]
 mod tests {
     use super::*;
     use crate::address::UnifiedAddress;
