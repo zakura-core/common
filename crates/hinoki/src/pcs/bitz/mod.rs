@@ -564,13 +564,23 @@ pub(super) fn reduce(
     let padded = prover.as_ref().map(|p| p.padded);
     let mut announced = Vec::with_capacity(layout.folds());
     let mut trees = Vec::with_capacity(layout.folds() + 2 * CONGRUENCES);
-    for i in 0..layout.folds() {
+    let bits = layout.fold_bits();
+    let width_bytes = bits.div_ceil(8);
+    let masked_folds = exchange.fixed_width_group(width_bytes, layout.folds(), |i, dst| {
         let start = layout.first_bit + WORD_BITS * i;
-        let bits = layout.fold_bits();
-        let masked = exchange.integer(bits.div_ceil(8), || {
-            folds.as_ref().unwrap()[i % active_columns][i / active_columns]
-                ^ word(padded.unwrap(), start, bits)
-        })?;
+        let masked = folds.as_ref().unwrap()[i % active_columns][i / active_columns]
+            ^ word(padded.unwrap(), start, bits);
+        if masked > low_bits(bits) {
+            return None;
+        }
+        dst.copy_from_slice(&masked.to_le_bytes()[..width_bytes]);
+        Some(())
+    })?;
+    for (i, bytes) in masked_folds.enumerate() {
+        let start = layout.first_bit + WORD_BITS * i;
+        let mut encoded = [0; size_of::<u128>()];
+        encoded[..width_bytes].copy_from_slice(bytes);
+        let masked = u128::from_le_bytes(encoded);
         if masked > low_bits(bits) {
             return None;
         }

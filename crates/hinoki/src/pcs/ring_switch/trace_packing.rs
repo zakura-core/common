@@ -109,8 +109,12 @@ pub(super) fn reduce(
         (values, seeds, blind[0])
     });
     let mut values = [F::ZERO; LANES];
-    for (i, value) in values.iter_mut().enumerate() {
-        *value = exchange.field(|| prover.as_ref().unwrap().0[i])?;
+    let traces = exchange.fixed_width_group(size_of::<F>(), LANES, |i, dst| {
+        dst.copy_from_slice(&prover.as_ref().unwrap().0[i].to_bytes());
+        Some(())
+    })?;
+    for (value, encoded) in values.iter_mut().zip(traces) {
+        *value = F::from_bytes(encoded.try_into().ok()?);
         if !basis.trace_zero(*value) {
             return None;
         }
