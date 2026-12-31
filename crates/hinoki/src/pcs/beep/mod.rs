@@ -843,9 +843,8 @@ impl<'a> Transcript<'a> {
 
     fn fields(&mut self, len: usize, produce: impl FnOnce() -> Vec<F>) -> Option<Vec<F>> {
         let bytes = self.fixed(len, || produce().into_iter().map(F::to_bytes).collect())?;
-        let values: Vec<_> = bytes.iter().copied().map(F::from_bytes).collect();
-        self.challenger.absorb_fields(&values);
-        Some(values)
+        self.challenger.absorb_slice(bytes.as_flattened());
+        Some(bytes.into_iter().map(F::from_bytes).collect())
     }
 
     /// The revealed terminal polynomial fixes one linear combination of
@@ -890,7 +889,7 @@ impl<'a> Transcript<'a> {
                 values
             }
         };
-        self.challenger.absorb_fields(&values);
+        self.challenger.absorb_field_vector(&values);
         Some(values)
     }
 
@@ -899,11 +898,9 @@ impl<'a> Transcript<'a> {
         len: usize,
         produce: impl FnOnce() -> Vec<[u8; N]>,
     ) -> Option<Vec<[u8; N]>> {
-        let hashes = self.fixed(len, produce)?;
-        for root in &hashes {
-            self.challenger.absorb_slice(root);
-        }
-        Some(hashes)
+        let values = self.fixed(len, produce)?;
+        self.challenger.absorb_slice(values.as_flattened());
+        Some(values)
     }
 
     fn work(&mut self, bits: usize, phase: Work) -> Option<()> {
@@ -2424,6 +2421,54 @@ mod tests {
         assert_eq!(distinct_queries(16, 8, 1), 1);
         assert_eq!(distinct_queries(16, 8, 2), 2);
         assert_eq!(distinct_queries(16, 1, 10), 2);
+    }
+
+    #[test]
+    fn wire_vectors_use_one_frame_each() {
+        let fields = [F::from_bits(5), F::from_bits(11)];
+        let hashes = [[19; size_of::<Hash>()], [37; size_of::<Hash>()]];
+        let field_bytes = fields.map(F::to_bytes);
+        let mut reference = Blake2sTranscript::with_domain(OPENING_DOMAIN);
+        reference.absorb_slice(field_bytes.as_flattened());
+        reference.absorb_slice(hashes.as_flattened());
+        reference.absorb_slice(&[]);
+        let expected = reference.field();
+
+        let mut prover = Transcript::new(Wire::Prove(Vec::new()));
+        assert_eq!(
+            prover.fields(fields.len(), || fields.to_vec()).unwrap(),
+            fields
+        );
+        assert_eq!(
+            prover
+                .framed_bytes(hashes.len(), || hashes.to_vec())
+                .unwrap(),
+            hashes
+        );
+        assert!(prover.fields(0, Vec::new).unwrap().is_empty());
+        assert_eq!(prover.challenger.field(), expected);
+        let Wire::Prove(encoded) = prover.wire else {
+            unreachable!()
+        };
+        assert_eq!(
+            encoded,
+            [field_bytes.as_flattened(), hashes.as_flattened()].concat()
+        );
+
+        let mut verifier = Transcript::new(Wire::Verify(&encoded));
+        assert_eq!(
+            verifier.fields(fields.len(), || unreachable!()).unwrap(),
+            fields
+        );
+        assert_eq!(
+            verifier
+                .framed_bytes(hashes.len(), || unreachable!())
+                .unwrap(),
+            hashes
+        );
+        assert!(verifier.fields(0, || unreachable!()).unwrap().is_empty());
+        assert!(matches!(verifier.wire, Wire::Verify([])));
+        assert_eq!(verifier.challenger.field(), expected);
     }
 
     #[test]
