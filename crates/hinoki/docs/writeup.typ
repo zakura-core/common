@@ -875,7 +875,9 @@ in a Remark next to the step it changes (@fig-variants). Each change is small: i
 parameter, a layout or a check, and it keeps the chain of claims of @fig-roadmap. The keys of
 Sections #ref(<sec-instantiation>, supplement: none) and
 #ref(<sec-measurements>, supplement: none) use all of them except @rem-budget. So their numbers, for example the
-query counts and the number of final words sent, are those of the changed protocol.
+query counts and the number of final words sent, are those of the changed protocol. The timings and
+proof sizes of @sec-measurements predate @rem-fixed and @rem-check: those proofs carry the 32-byte
+seed, and their prover ran no public check.
 
 #figure(
   placement: bottom,
@@ -898,6 +900,8 @@ query counts and the number of final words sent, are those of the changed protoc
       [@rem-suffix], [zero suffix: shorter final message, fewer queries], [#pr(1082), #pr(1382)], [all],
       [@rem-unsalted], [no leaf salts in the first Merkle tree], [#pr(1072)], [all],
       [@rem-pads], [3,072 compact pads in place of 2,048], [#pr(1126)], [all],
+      [@rem-fixed], [fixed pad placement in place of a seeded one, and no seed in the proof], [#pr(1431)], [all],
+      [@rem-check], [public check of pad coverage before the prover returns a proof], [#pr(1489)], [all],
       table.hline(stroke: 0.8pt),
     )
   },
@@ -1046,7 +1050,7 @@ application domain, the relation digest, the row exponent and the public cells (
       table.hline(stroke: 0.8pt),
       [*Step*], [*Prover sends*], [*Verifier samples*], [*Claim after*],
       table.hline(stroke: 0.5pt),
-      [1 commit], [root $R_0$, #mk[mixer seed]#[;] binding evaluations $e_1, e_2$], [binding points $z_1, z_2$], [commitment],
+      [1 commit], [root $R_0$; binding evaluations $e_1, e_2$], [binding points $z_1, z_2$], [commitment],
       [2 $bb(F)_p$], [linear part $lambda$; round polynomials; factors $phi_i$; #mk[two operands per product, two sacrifice differences]], [$vb(tau)$; round challenges; projection $theta$; #mk[sacrifice $tau'$]], [@eq-pallas over $bb(F)_p$],
       [3 limbs], [$L_0, ..., L_24$; bit sumcheck rounds (constant and quadratic coefficients)], [$zeta_0, ..., zeta_24$; $vb(r) in #Fq2^n$], [@eq-fp64 over $#Fq2$],
       [4 BitZ], [column folds $mu_(j, c)$; #mk[Pallas bridge quotient], #mk[3 prime and 2 $bb(F)_q$ quotients]#[;] GKR rounds; #mk[two children and two differences per layer]], [#mk[three 64-bit primes]#[;] GKR challenges], [@eq-binary over $#Fb$],
@@ -1631,7 +1635,8 @@ it. Each round, a _fold_, pairs the even and the odd lanes and halves both vecto
   $((1 - X) v^*_a + X v^*_b) dot ((1 - X) M_a + X M_b)$. It has degree 2, and $h(0) + h(1)$ must
   equal the current target, so the prover sends only its constant and quadratic coefficients.
 + The verifier samples a challenge $alpha$. In both the message and the weights, each pair
-  $(a, b)$ becomes $(1 - alpha) a + alpha b$. On the first fold the verifier rejects $alpha = 0$.
+  $(a, b)$ becomes $(1 - alpha) a + alpha b$. On each of the first four folds the verifier rejects
+  $alpha = 0$, which witness masking relies on (@sec-opening-mask).
 + The new target is $h(alpha)$, batched with the DEEP answers interpolated at $alpha$.
 After the fold the claim is again an inner product, between the folded weights and the folded
 message, each half as long.
@@ -1730,18 +1735,19 @@ $vb(M)$ (@fig-pads). The prover builds it in four steps:
 + _Binary mask words._ Steps 4 to 6 (GKR, the gate and opening sumchecks, trace packing) use their
   pads as whole words of $#Fb$, so these pads are appended after the grid: 960 words here. The
   first two steps give 61,776 _data words_.
-+ _Compact pads._ 3,072 fresh random words come first. They hide what BEEP itself reveals in
-  Step 7 (@sec-opening-mask). Putting them first gives each pad the same position in every key,
-  so its lane and its block of the final fold do not depend on the length of the data. Data first
-  would also work, with pad positions that change from key to key.
++ _Compact pads._ 3,072 words come first: fresh random pads, and zeros in the pad positions that
+  the key does not use. The pads hide what BEEP itself reveals in Step 7 (@sec-opening-mask).
+  Putting them first gives each pad the same position in every key, so its lane and its block of
+  the final fold do not depend on the length of the data. Data first would also work, with pad
+  positions that change from key to key.
 + _Zeros and fillers._ Reed–Solomon encoding needs a power-of-two length, here 65,536 words. In
   the basic layout the data ends at the end of this domain, so 512 zero words remain between the
-  pads and the data; @rem-suffix moves them to the end. The mixer works on whole blocks of
+  pads and the data; @rem-suffix moves them to the end. Witness masking works on whole blocks of
   $16 s = 256$ words, where $s$ is the second fold factor of Step 7 (16 in this key, @rem-fold):
   one block folds into one final-message word. The first data word is not at the start of its block, so the 176 words
-  before it are zero data words, the _fillers_. The mixer masks them like data, so that no data
-  word in the block rests on a single pad.
-Finally the mixer adds multiples of the compact pads to the data and the fillers
+  before it are zero data words, the _fillers_. Witness masking covers them like data, so that the
+  block's folded words carry pads.
+Finally, witness masking adds copies of the compact pads to the data and the fillers
 (@sec-opening-mask).
 
 #figure(
@@ -1767,12 +1773,14 @@ Finally the mixer adds multiples of the compact pads to the data and the fillers
     }
     content((W, -0.7), small[#mask[pads of Steps 2--4: 143 Pallas, 46 in $#Fq2$, 105 integer]], anchor: "east")
     cetz.decorations.brace((W, -1.4), (3.5, -1.4), amplitude: 0.15)
-    content((9.55, -1.85), small[mixed with multiples of the compact pads: the 176 fillers and the 61,776 data words])
+    content((9.55, -1.85), small[masked by copies of the compact pads: the 176 fillers and the 61,776 data words])
     content((W / 2, 1.4), small[committed message $tilde(vb(M))$ of the 2×2 Bonsai payment: 65,536 words of $#Fb$])
   }),
   caption: [The masked message, in the order of the code. The binary witness bits start a new
     grid column after the 37 arithmetic columns, and the pads of Steps 2 to 4 follow the last binary
-    bit. All pads are committed in Step 1, and the verifier never sees them in the clear.],
+    bit. The compact pads are 1,280 reserved pads, then groups of 15 homes and one independent pad
+    (@sec-opening-mask). All pads are committed in Step 1, and the verifier never sees them in the
+    clear.],
 ) <fig-pads>
 
 #figure(
@@ -1791,7 +1799,7 @@ Finally the mixer adds multiples of the compact pads to the data and the fillers
       [#mask[pads in $#Fq2$]], [Step 3: constant and quadratic coefficient of each of the $n = 23$ rounds], [the running claim becomes affine in the pads],
       [#mask[integer pads]], [$tilde(L)_k$ (25), $tilde(mu)_(j, c)$ (74), quotients (6)], [identity @eq-xor: extra GKR leaves on pad bits],
       [#mask[binary mask words]], [GKR rounds, Step 5 and opening sumchecks, trace packing], [mask term $U$, seeds $Y_k$ and blinds $r$, $r^2$ in the final claim],
-      [#mask[compact pads]], [codeword columns, binding and DEEP evaluations, final message], [weights extended so that the pads cancel],
+      [#mask[compact pads]], [codeword columns, binding and DEEP evaluations, final message], [the weight at each home is the sum of the weights of its copies, so the pads cancel],
       table.hline(stroke: 0.8pt),
     )
   },
@@ -1928,45 +1936,83 @@ $a^2 = #mask[$r^2$] + sum_k chi_k^2 #mask[$Y_k^2$]$, and the quadratic seed term
 the committed word #mask[$r^2$]. A fresh challenge combines all checks into @eq-packed, extended to
 the seeds and the blinding words #mask[$r$] and #mask[$r^2$].
 
-#para[The mixer.] BEEP reveals linear functions of the committed message: each queried column
-(one value per lane), the binding and DEEP evaluations, and the final message, each of whose words
-combines one block of $16 s$ words. A value that depended on data words alone would leak
-information about them. Here every word after the fillers counts as data, including the pads of
-Steps 2 to 6: they hide earlier messages, so they must not leak either.
+#para[Witness masking.] BEEP discloses linear functions of the committed message: each queried
+column (one value per lane), the binding and DEEP evaluations, and the final message, each of whose
+words combines one block of $16 s$ words. A value that depended on data words alone would leak
+information about them. Here the fillers and every word after them count as data, including the
+pads of Steps 2 to 6: those pads hide earlier messages, so they must not leak either.
 
-_Why a pool of pads?_ The number of revealed values is small, and it does not grow with the data:
+_Why a pool of pads?_ The number of disclosed values is small, and it does not grow with the data:
 1,806 for the largest deployed key (@rem-pads). So a fixed pool of pads can hide all of them,
 provided every data word depends on the pool. The pool is the 3,072 compact pads at the start of
 #mask[$tilde(vb(M))$] (@fig-pads). A fresh pad next to every data word would also work, but it
 would double the message.
 
-_What the mixer does._ It adds to each data word a random nonzero multiple of one pad, and the
-verifier moves the matching weight onto the pad's position:
+_The fixed placement._ Witness masking adds each pad to a fixed set of data words, chosen by
+position alone (@fig-placement). We describe it for $s = 16$, as in the 2×2 Bonsai payment, so a
+block has 256 words. A block is 16 _groups_ of 16 consecutive words. A group holds one word of each
+of the 16 lanes, at the same position, and the first four folds of Step 7 turn it into one word of
+the folded message $vb(g)$. The 3,072 pads fill the first 12 blocks, in three parts:
++ _Reserved pads._ The first 1,280 words are independent pads. They are never copied, so they act
+  as plain randomness. The part of the hiding argument that rests on the structure of the code
+  needs such pads at the front of the message (issue
+  #link("https://github.com/zakura-core/common/issues/1224")[\#1224]).
++ _Homes._ The other 1,792 words form 112 groups. The first 15 words of each group are _homes_:
+  each holds a pad that is also added to some data words. A home that the key does not need holds
+  zero.
++ _Independent pads._ The last word of each of these 112 groups is an independent pad. Its homes
+  repeat pads that occur elsewhere, and this pad keeps the group's folded word covered.
+The data words get their pads by position. In the first 76 occupied blocks, each group of 16 words
+gets a pad of its own, added to all 16 words. In every later block, the whole block of 256 words
+gets one pad. With the zero suffix of @rem-suffix the occupied blocks start right after the pads,
+so the groups cover blocks 12 to 87 and the whole blocks start at block 88. The fillers are masked
+like data. Counting from zero, the $k$-th copied pad lives in home $k mod 15$ of group
+$floor(k slash 15)$ after the reserve. The 2×2 payment uses 1,382 of the 1,680 homes and the 5×5 payment 1,532. The homes
+run out at 138,240 data words. A key with $s = 8$ has blocks of 128 words: its pads fill the first
+24 blocks, its groups cover blocks 24 to 87, and its homes run out at 157,696 data words.
+
+_The weights._ The pad is added as it is, with no multiplier. Let $S_h$ be the set of data words
+that get the pad #mask[$P_h$] that lives at home $h$. Then
 #unnumbered[$
-  tilde(M)_i = M_i + c_i dot mask(P_(pi(i))), quad tilde(v)_i = v_i, quad tilde(v)_(pi) = sum_(i : pi(i) = pi) c_i v_i quad "at each pad position" pi .
+  tilde(M)_i = M_i + mask(P_h) "for" i in S_h, quad tilde(M)_h = mask(P_h), quad tilde(v)_i = v_i, quad tilde(v)_h = sum_(i in S_h) v_i ,
 $]
-Then $ip(tilde(vb(v)), tilde(vb(M))) = ip(vb(v), vb(M)) = t$, because every pad appears twice with
-the same coefficient and the characteristic is 2. Every linear function of #mask[$tilde(vb(M))$] is
-the same function of $vb(M)$ plus a combination of pads, so every revealed value carries pads.
+and the reserved and independent pads get weight zero. Then
+$ip(tilde(vb(v)), tilde(vb(M))) = ip(vb(v), vb(M)) = t$, because each pad appears once at its home
+and once in its copies, with the same total weight, and the characteristic is 2. The verifier
+computes $tilde(vb(v))$ from $vb(v)$ and the key alone.
 
-_Two rules_ keep a revealed value from losing them (@fig-mixer). Call the index of a word modulo
-$16 s$ its _mixer lane_. Since 16 divides $16 s$, the words of one mixer lane lie in one lane of the
-code, at the same position of every block.
-+ In each mixer lane, the pads are distinct and come from other mixer lanes. A queried column or a
-  DEEP answer combines the words of each lane, and a pad used twice in a lane, or a pad of the lane
-  itself, could cancel out of such a combination.
-+ The mixer covers whole blocks of $16 s$ words, since each final-message word combines one block.
-  The first data word is not at the start of its block, so the fillers before it are mixed too.
-  Otherwise that block could hold a single data word, resting on a single pad.
+_Why every disclosed value carries pads._ Every linear function of #mask[$tilde(vb(M))$] is the same
+function of $vb(M)$ plus a combination of pads. The structure puts pads into each kind of disclosed
+value:
++ _Lanes of the first level._ Each lane holds one word of every group. So in the first 76 occupied
+  blocks every word of a lane carries a different pad, and in a later block the 16 words of a lane
+  share the block's pad. A queried column, a binding evaluation or a DEEP answer combines the words
+  of each lane, and with them these pads.
++ _The folded message._ The first four folds weight the 16 words of a group by values that sum to
+  one. So each word of $vb(g)$ is the folded data plus the pad of its group or of its block: every
+  word of $vb(g)$ that holds data holds a pad. The folded word of a home group carries its
+  independent pad: that pad sits in the last lane, whose weight is the product of the four fold
+  challenges, and the verifier rejects a zero among them (Step 7).
++ _The final message._ Each final-message word folds one block, so it carries the block's pad or a
+  combination of its 16 group pads. No two blocks share a pad.
+These are the properties the placement is built for. Each one treats a single kind of disclosed
+value. Whether all the disclosed values of one proof together still carry enough pads depends on
+that proof's challenges and query positions, so the prover checks it before it returns the proof
+(@rem-check). A hiding argument across both BEEP levels that needs no such check is open (issues
+#link("https://github.com/zakura-core/common/issues/1283")[\#1283],
+#link("https://github.com/zakura-core/common/issues/1386")[\#1386]).
 
-_The seed._ The prover draws the _mixer seed_ at random and sends it with $R_0$. The seed fixes
-only the mixing pattern, the choices $pi(i)$ and $c_i$, and the verifier needs it to extend its
-weights. It does not produce the pads: they are fresh randomness that stays secret. There is
-nothing to prove about the seed, since every seed gives a valid mixer. But the binding points
-$z_1, z_2$ hash it, so the prover cannot choose the mixing after seeing them.
+_No seed._ The placement depends only on the key: the number of pads, the block size $16 s$ and the
+number of data words. So the prover sends no seed in Step 1. The binding points hash $R_0$, the
+opening parameters and the number of data words, which already fix the placement, so the prover
+cannot change the placement after seeing them. The pads themselves are fresh randomness that
+stays secret.
 
-_The budget._ Each revealed value uses up some of the randomness of the pads. So preprocessing
-requires the number of revealed values to stay below the number of pads.
+_The budget._ Each disclosed value uses up some of the randomness of the pads. So preprocessing
+requires the number of disclosed values, plus 16 for @rem-unsalted, to be at most the number of
+pads that the key places: the 1,280 reserved pads, the 112 independent pads and one pad for each
+home in use, 2,774 in all for the 2×2 payment. A home that holds zero does not count. The copied
+pads must also fit in the 1,680 homes.
 
 _Salts._ The salts of the Merkle leaves come from a separate secret seed for each tree. The prover
 reveals the salt of a column only when it opens that column.
@@ -1974,52 +2020,71 @@ reveals the salt of a column only when it opens that column.
 #figure(
   cetz.canvas(length: 1cm, {
     import cetz.draw: *
-    let cw = 0.72
-    let rh = 0.34
-    let L = 16
-    let pad-cols = 3
-    let data-cols = 6
-    let ncols = pad-cols + 1 + data-cols
-    for c in range(ncols) {
-      for l in range(L) {
-        let fill = if c < pad-cols { maskred.lighten(88%) } else if c == pad-cols { white } else if c == pad-cols + 1 and l < 5 { luma(200) } else { fp-fill.mix(fb-fill) }
-        rect((c * cw, -l * rh), (c * cw + cw, -l * rh - rh), fill: fill, stroke: 0.2pt + luma(150))
+    let cw = 0.6
+    let rh = 0.3
+    let G = 16
+    let dataf = fp-fill.mix(fb-fill)
+    // The columns drawn, not to scale: two reserved blocks, three blocks of home groups, three
+    // blocks with a pad per group, a gap, two blocks with a pad per block, and the zero suffix.
+    let cols = ("res", "res", "home", "home", "home", "group", "group", "group", "gap", "block", "block", "zero")
+    let ncols = cols.len()
+    let ctr(c, g) = (c * cw + cw / 2, -g * rh - rh / 2)
+    for (c, kind) in cols.enumerate() {
+      if kind == "gap" {
+        content((c * cw + cw / 2, -G * rh / 2), small[$dots.c$])
+        continue
+      }
+      for g in range(G) {
+        let y = -g * rh
+        let fill = if kind == "res" { maskred.lighten(70%) } else if kind == "home" { maskred.lighten(88%) } else if kind == "zero" { white } else if c == 5 and g < 11 { luma(200) } else { dataf }
+        rect((c * cw, y), (c * cw + cw, y - rh), fill: fill, stroke: 0.2pt + luma(150))
+        // The last slot of a home group holds an independent pad.
+        if kind == "home" { rect((c * cw + cw - 0.12, y), (c * cw + cw, y - rh), fill: maskred.lighten(55%), stroke: none) }
+        // Each group of blocks 12 to 87 has a pad of its own.
+        if kind == "group" { circle(ctr(c, g), radius: 0.045, fill: maskred, stroke: none) }
+      }
+      // Each later block has one pad for all its words.
+      if kind == "block" {
+        line((c * cw + cw / 2, -0.12), (c * cw + cw / 2, -G * rh + 0.12), stroke: 1.2pt + maskred.lighten(40%))
       }
     }
-    // Row (mixer lane) labels.
-    for (l, lab) in ((0, [0]), (1, [1]), (2, [2]), (15, [$16 s - 1$])) {
-      content((-0.12, -l * rh - rh / 2), small[#lab], anchor: "east")
+    // Column labels.
+    content((cw, 0.3), tiny[#mask[reserved]])
+    content((3.5 * cw, 0.3), tiny[#mask[homes]])
+    content((6.5 * cw, 0.3), tiny[per group])
+    content((10 * cw, 0.3), tiny[per block])
+    for (x, lab) in ((cw, [0–4]), (3.5 * cw, [5–11]), (6.5 * cw, [12–87]), (10 * cw, [88 on]), (11.5 * cw, [zeros])) {
+      content((x, -G * rh - 0.25), tiny[#lab])
     }
-    content((-0.12, -8 * rh), small[$dots.v$], anchor: "east")
-    content((-1.35, -8 * rh), small[mixer \ lane], anchor: "east")
-    // Column (block) labels.
-    content((pad-cols * cw / 2, 0.3), small[#mask[compact pads]])
-    content(((pad-cols + 0.5) * cw, 0.3), small[zeros])
-    content(((pad-cols + 1 + data-cols / 2) * cw, 0.3), small[fillers, then data])
-    content((ncols * cw / 2, -L * rh - 0.35), small[one column = one block = one final-message word])
-    // Data words drawing pads from other lanes.
-    let ctr(c, l) = (c * cw + cw / 2, -l * rh - rh / 2)
-    for (dc, dl, pc, pl) in ((6, 3, 1, 9), (8, 3, 0, 12), (7, 11, 2, 5)) {
-      circle(ctr(dc, dl), radius: 0.07, fill: ink)
-      circle(ctr(pc, pl), radius: 0.07, fill: maskred)
-      line(ctr(dc, dl), ctr(pc, pl), mark: (end: ">"), stroke: 0.6pt + maskred)
+    content((-0.12, -G * rh - 0.25), tiny[blocks], anchor: "east")
+    content((-0.12, -rh / 2), tiny[group 0], anchor: "east")
+    content((-0.12, -G * rh + rh / 2), tiny[group 15], anchor: "east")
+    content((ncols * cw / 2, -G * rh - 0.7), small[one column = one block = one final-message word])
+    // Copies of home pads into the data.
+    for (hc, hg, dc, dg) in ((2, 12, 5, 14), (3, 6, 7, 8), (4, 1, 9, 3)) {
+      circle((hc * cw + 0.16, -hg * rh - rh / 2), radius: 0.06, fill: maskred, stroke: none)
+      line((hc * cw + 0.16, -hg * rh - rh / 2), ctr(dc, dg), mark: (end: ">"), stroke: 0.6pt + maskred)
     }
-    content((ncols * cw + 0.35, 0.0), block(width: 7.2cm, small[
+    content((ncols * cw + 0.35, 0.0), block(width: 7.6cm, small[
       #set par(leading: 0.85em, justify: false)
-      each data word: #h(0.2em) $tilde(M)_i = M_i + c_i #mask[$P_(pi(i))$]$ \
-      a row is one mixer lane, a column one block \
-      in each lane, the pads are distinct and come \
-      #h(0.8em) from other lanes \
-      the fillers (dark gray) top up the first data block \
-      the public seed fixes $pi(i)$ and $c_i$ \
-      weights at pad positions cancel the pads
+      a column is one block of 256 words, a row \
+      #h(0.8em) one group of 16 words \
+      reserved pads are never copied \
+      a home holds a pad that data words copy; \
+      #h(0.8em) the dark slot is an independent pad \
+      blocks 12–87: each group adds its own pad \
+      #h(0.8em) to its 16 words \
+      later blocks: one pad for all 256 words \
+      the fillers (gray) are masked like data \
+      weight at a home = sum of its copies' weights
     ]), anchor: "north-west")
   }),
-  caption: [The mixer. The message is drawn in blocks of $16 s$ words, one block per column, so
-    that a row is a mixer lane and a column gives one word of the final message. The compact pads
-    fill the first blocks. Each data word adds a nonzero multiple of a pad from another lane, and
-    no lane uses a pad twice.],
-) <fig-mixer>
+  caption: [The fixed placement for $s = 16$, not to scale. The message is drawn in blocks of 256
+    words, one block per column, so that a row is a group of 16 words, which the first four folds
+    turn into one word of $vb(g)$, and a column gives one word of the final message. The first
+    1,280 pads are reserved. Each later pad group holds 15 homes and one independent pad. Every
+    group of blocks 12 to 87, and every later block, adds the pad of one home to all its words.],
+) <fig-placement>
 
 #remark[Zero suffix, #pr(1082), #pr(1382)][The basic layout puts the data in the last blocks of the
   domain, so every lane may have full degree. The implementation moves complete masked blocks next
@@ -2037,9 +2102,9 @@ reveals the salt of a column only when it opens that column.
 
 #remark[No salts in the first tree, #pr(1072)][In the basic protocol the leaves of both Merkle
   trees hash a fresh salt with the column, so the hashes of unopened columns reveal nothing. The
-  implementation drops the salts of the first tree and lets the mixed compact pads hide the unopened
+  implementation drops the salts of the first tree and lets the compact pads hide the unopened
   columns. This saves one salt per first-level query, about 1.2 KB per payment. Preprocessing then
-  reserves 16 more pad words, the size of one first-tree column, on top of the disclosed values. The
+  sets aside 16 more pad words, the size of one first-tree column, on top of the disclosed values. The
   second tree keeps its salts, since the argument does not carry over to it. Hiding for the
   unsalted tree is the first open item of issue
   #link("https://github.com/zakura-core/common/issues/1283")[\#1283].] <rem-unsalted>
@@ -2048,9 +2113,44 @@ reveals the salt of a column only when it opens that column.
   leaves more of the disclosure budget unspent. When #pr(1126) merged, the 10×2 key switch validity
   opening, the one with the least room, disclosed 1,806 values; #pr(1148) brought it to 1,580. The
   pads sit inside each key's power-of-two domain, so the codewords and trees keep their size unless
-  the data and pads cross a power of two.] <rem-pads>
+  the data and pads cross a power of two. The 1,280 reserved pads of @sec-opening-mask need the
+  larger pool: they do not fit in 2,048 (issue
+  #link("https://github.com/zakura-core/common/issues/1224")[\#1224]).] <rem-pads>
 
-// Sections 5 and 6 and the bibliography: reproduced unchanged from the whitepaper.
+#remark[Fixed placement, #pr(1431)][Until #pr(1431) the keys placed the pads with a public seed.
+  The prover drew a 32-byte _masking seed_ at random and sent it after $R_0$, and the binding
+  points and the transcript hashed it. A stream expanded from the seed picked for each data word
+  $i$ a pad #mask[$P_(pi(i))$] and a nonzero multiplier $c_i$. The prover committed to
+  $M_i + c_i #mask[$P_(pi(i))$]$, and the verifier put $sum_(i : pi(i) = pi) c_i v_i$ at each pad
+  position $pi$. The stream was long: 2,408,448 bytes per masking pass for the 5×5 payment, read
+  by the prover and again by the verifier (issues
+  #link("https://github.com/zakura-core/common/issues/1385")[\#1385],
+  #link("https://github.com/zakura-core/common/issues/1386")[\#1386]). The fixed placement drops
+  the seed, the stream and the multipliers, so the proof is 32 bytes shorter. It also keeps the
+  first 1,280 pads out of the copies, which the seeded placement did not (issue
+  #link("https://github.com/zakura-core/common/issues/1224")[\#1224]). A proof made under one
+  placement does not verify under the other.] <rem-fixed>
+
+#remark[Public check, #pr(1489)][The placement fixes which pad each word gets. The linear
+  functions that a proof discloses also depend on its challenges and query positions, and the
+  placement alone does not guarantee that together they keep enough pads for every such choice.
+  So the prover checks each proof before it returns it. At the first level it tests that the
+  disclosed functions are independent on the reserved pads. At the second level it tests
+  independence on the words before the block pads, the first 88 words of each lane of the second
+  code. A message that ends before block 88 has no block pads, and the first test is enough for
+  it. The check also rejects a zero fold challenge or batching weight. It reads only public
+  values: the challenges, the query positions and the opening weights. When it fails, the prover
+  starts the proof again with fresh randomness, and it gives up after 16 attempts. The verifier
+  does not run the check, so the verifier and the proof format do not change. A closely related
+  placement for the signed Recovery keys has a machine-checked zero-knowledge argument for a prover
+  that runs such a check (#link("https://github.com/zcash/pqzcash/pull/100")[zcash/pqzcash\#100], a
+  draft). Issue #link("https://github.com/zakura-core/common/issues/1386")[\#1386] reports a
+  formalization for this placement: under its hypotheses, one checked attempt of the interactive
+  protocol hides the data across both levels, and an attempt fails the check with probability at
+  most 727 per million for the 2×2 payment and 161 per million for the 5×5.] <rem-check>
+
+// Sections 5 and 6 and the bibliography: reproduced from the whitepaper. Only the pad budget
+// of Step 7 follows the fixed placement.
 #pagebreak(weak: true)
 = The instantiation <sec-instantiation>
 #dec28[Signed Recovery in @tab-keys is the spending-key reference circuit. For payments the input
@@ -2162,7 +2262,8 @@ $])
   256 words. The compact pads add 12 blocks. The prover sends 254 of the 256 final words. The
   verifier restores the last two as zeros. With 37 and 28 distinct rows queried, BEEP discloses
   1,372 field values. Preprocessing reserves another 16 words for one closed row of the unsalted
-  tree. The total must fit within the 3,072 compact pads.]
+  tree. The total must fit within the pads that the key places, 2,774 of the 3,072 here
+  (@sec-opening-mask).]
 
 #pagebreak(weak: true)
 = Measurements and status <sec-measurements>
