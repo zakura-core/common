@@ -93,6 +93,10 @@ under the backend's update laws. It covers the single length header
 for a chunked vector and the nonce frame after successful work.
 `sampleUpdate` shows where the sampling header and returned bytes enter
 the state. `workInputUpdate` checks the separate work hasher's byte input.
+`domainAndFramesInjective` proves that the complete input determines its
+domain label, frame markers, and payloads for lengths that fit in a u64.
+`digestNamesPrefix` transfers that result to the transcript digest used
+to seed work when the transcript entries are in a clean joint history.
 These correspond to the operations in the pinned Rust revision's
 [transcript module](https://github.com/zakura-core/common/blob/e479f5f13e38dba432f45d5d596646e6bb794e4e/crates/hinoki/src/transcript/mod.rs)
 and [BLAKE2Xs suite](https://github.com/zakura-core/common/blob/e479f5f13e38dba432f45d5d596646e6bb794e4e/crates/hinoki/src/suite.rs).

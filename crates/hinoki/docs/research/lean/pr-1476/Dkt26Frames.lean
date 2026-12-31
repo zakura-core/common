@@ -13,9 +13,91 @@ abbrev Bytes := List UInt8
 def littleEndian (width n : Nat) : Bytes :=
   (List.range width).map fun i => UInt8.ofNat (n / 256 ^ i)
 
+private theorem littleEndian_succ (width n : Nat) :
+    littleEndian (width + 1) n = UInt8.ofNat n :: littleEndian width (n / 256) := by
+  have digits : (fun i => UInt8.ofNat (n / 256 ^ Nat.succ i)) =
+      (fun i => UInt8.ofNat (n / 256 / 256 ^ i)) := by
+    funext i
+    rw [Nat.div_div_eq_div_mul, Nat.pow_succ, Nat.mul_comm 256]
+  simp only [littleEndian, List.range_succ_eq_map, List.map_cons, List.map_map,
+    Nat.pow_zero, Nat.div_one, Function.comp_def, digits]
+
+private theorem littleEndian_inj {width a b : Nat} (ha : a < 256 ^ width)
+    (hb : b < 256 ^ width) (eq : littleEndian width a = littleEndian width b) : a = b := by
+  induction width generalizing a b with
+  | zero =>
+    simp only [Nat.pow_zero] at ha hb
+    omega
+  | succ width ih =>
+    rw [littleEndian_succ, littleEndian_succ] at eq
+    have ⟨byte, rest⟩ := List.cons.inj eq
+    have modEq := congrArg UInt8.toNat byte
+    simp only [UInt8.toNat_ofNat'] at modEq
+    have divLt {n : Nat} (bound : n < 256 ^ (width + 1)) : n / 256 < 256 ^ width :=
+      (Nat.div_lt_iff_lt_mul (by decide)).mpr (Nat.pow_succ 256 width ▸ bound)
+    have divEq := ih (divLt ha) (divLt hb) rest
+    calc
+      a = a % 256 + 256 * (a / 256) := (Nat.mod_add_div a 256).symm
+      _ = b % 256 + 256 * (b / 256) := by rw [modEq, divEq]
+      _ = b := Nat.mod_add_div b 256
+
 def domainBytes (label : Bytes) : Bytes := littleEndian 8 label.length ++ label
 
 def header (marker : UInt8) (len : Nat) : Bytes := marker :: littleEndian 8 len
+
+abbrev Frame := UInt8 × Bytes
+
+def frameBytes (f : Frame) : Bytes := header f.1 f.2.length ++ f.2
+
+/-- A sequence of length-framed inputs determines its markers and payloads. -/
+theorem framesInjective {xs ys : List Frame}
+    (fitsX : ∀ f ∈ xs, f.2.length < 256 ^ 8) (fitsY : ∀ f ∈ ys, f.2.length < 256 ^ 8)
+    (eq : xs.flatMap frameBytes = ys.flatMap frameBytes) : xs = ys := by
+  induction xs generalizing ys with
+  | nil =>
+    cases ys with
+    | nil => rfl
+    | cons y ys => simp [frameBytes, header] at eq
+  | cons x xs ih =>
+    cases ys with
+    | nil => simp [frameBytes, header] at eq
+    | cons y ys =>
+      simp only [List.flatMap_cons, frameBytes, header, List.cons_append, List.append_assoc] at eq
+      have ⟨marker, rest⟩ := List.cons.inj eq
+      have ⟨lengthBytes, payloads⟩ := List.append_inj rest (by simp [littleEndian])
+      have lengthEq := littleEndian_inj (fitsX x List.mem_cons_self)
+        (fitsY y List.mem_cons_self) lengthBytes
+      have ⟨payload, tail⟩ := List.append_inj payloads lengthEq
+      simp only [List.cons.injEq]
+      exact ⟨Prod.ext marker payload, ih (fun f h => fitsX f (List.mem_cons_of_mem _ h))
+        (fun f h => fitsY f (List.mem_cons_of_mem _ h)) tail⟩
+
+/-- Decode the domain label and frame boundaries from a complete framed input. -/
+theorem domainAndFramesInjective {a b : Bytes} {xs ys : List Frame}
+    (fitsA : a.length < 256 ^ 8) (fitsB : b.length < 256 ^ 8)
+    (fitsX : ∀ f ∈ xs, f.2.length < 256 ^ 8) (fitsY : ∀ f ∈ ys, f.2.length < 256 ^ 8)
+    (eq : domainBytes a ++ xs.flatMap frameBytes = domainBytes b ++ ys.flatMap frameBytes) :
+    a = b ∧ xs = ys := by
+  simp only [domainBytes, List.append_assoc] at eq
+  have ⟨lengthBytes, rest⟩ := List.append_inj eq (by simp [littleEndian])
+  have ⟨label, frames⟩ := List.append_inj rest (littleEndian_inj fitsA fitsB lengthBytes)
+  exact ⟨label, framesInjective fitsX fitsY frames⟩
+
+open Dkt26Names Dkt26Oracle MerkleOracle in
+/-- Within a clean joint history, a finalized transcript digest identifies its
+recorded domain and frames. This is the transcript digest used to seed work. -/
+theorem digestNamesPrefix {P A H : Type} [DecidableEq H] (mentionsP : P → List H)
+    (m : Memo P (DigestInput H) A H)
+    (clean : anyStep (digestStep mentionsP DigestInput.mentions) m = false)
+    {a b : Bytes} {xs ys : List Frame} (d : H)
+    (fitsA : a.length < 256 ^ 8) (fitsB : b.length < 256 ^ 8)
+    (fitsX : ∀ f ∈ xs, f.2.length < 256 ^ 8) (fitsY : ∀ f ∈ ys, f.2.length < 256 ^ 8)
+    (left : (DigestInput.transcript (domainBytes a ++ xs.flatMap frameBytes), d) ∈ digestMemo m)
+    (right : (DigestInput.transcript (domainBytes b ++ ys.flatMap frameBytes), d) ∈ digestMemo m) :
+    a = b ∧ xs = ys := by
+  have identity := cleanInj DigestInput.mentions (digestMemo m)
+    (digestMemoClean mentionsP DigestInput.mentions m clean) _ _ d left right
+  exact domainAndFramesInjective fitsA fitsB fitsX fitsY (DigestInput.transcript.inj identity)
 
 def absorbBytes (bytes : Bytes) : Bytes := header 0 bytes.length ++ bytes
 
@@ -34,10 +116,18 @@ def Event.bytes : Event → Bytes
   | .sample bytes => sampleBytes bytes
   | .acceptedWork nonce => absorbBytes (littleEndian 8 nonce.toNat)
 
+def Event.frame : Event → Frame
+  | .absorb chunks => (0, chunks.flatten)
+  | .sample bytes => (1, bytes)
+  | .acceptedWork nonce => (0, littleEndian 8 nonce.toNat)
+
+theorem Event.bytes_eq_frame (e : Event) : e.bytes = frameBytes e.frame := by
+  cases e <;> rfl
+
 /-- Include the domain and the entire framed input in a typed prefix name. -/
 def prefixName {H : Type} (label : Bytes) (events : List Event)
     (firstRoot secondRoot state : Option H) : Dkt26Names.Prefix H :=
-  ⟨domainBytes label ++ events.flatMap Event.bytes, firstRoot, secondRoot, state⟩
+  ⟨domainBytes label ++ (events.map Event.frame).flatMap frameBytes, firstRoot, secondRoot, state⟩
 
 variable {S : Type} (update : S → Bytes → S)
 
@@ -85,7 +175,7 @@ theorem prefixUpdate {H : Type} (start : S) (label : Bytes) (events : List Event
     events.foldl (Event.apply update) (update start (domainBytes label)) =
       update start (prefixName label events firstRoot secondRoot state).bytes := by
   rw [replay update empty append, append]
-  rfl
+  simp only [prefixName, List.flatMap_map, ← Event.bytes_eq_frame]
 
 variable {H : Type}
 
@@ -113,6 +203,8 @@ theorem workInputUpdate (start : S) (label digest : Bytes) (bits : UInt32) (nonc
   simp only [append, workBytes, domainBytes]
 
 #print axioms replay
+#print axioms domainAndFramesInjective
+#print axioms digestNamesPrefix
 #print axioms prefixUpdate
 #print axioms sampleUpdate
 #print axioms workInputUpdate
