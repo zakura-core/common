@@ -796,6 +796,74 @@ enum Wire<'a> {
     Verify(&'a [u8]),
 }
 
+impl Wire<'_> {
+    fn fixed<const N: usize>(
+        &mut self,
+        count: usize,
+        produce: impl FnOnce() -> Vec<[u8; N]>,
+    ) -> Option<Vec<[u8; N]>> {
+        match self {
+            Wire::Prove(bytes) => {
+                let values = produce();
+                assert_eq!(values.len(), count);
+                for value in &values {
+                    bytes.extend_from_slice(value);
+                }
+                Some(values)
+            }
+            Wire::Verify(bytes) => {
+                let (prefix, rest) = bytes.split_at_checked(count.checked_mul(N)?)?;
+                *bytes = rest;
+                Some(prefix.as_chunks::<N>().0.to_vec())
+            }
+        }
+    }
+
+    /// The revealed terminal polynomial fixes one linear combination of
+    /// each queried row. Omit one lane with nonzero weight on the wire and
+    /// reconstruct it on receipt before checking the Merkle opening.
+    fn final_rows(
+        &mut self,
+        count: usize,
+        fold_basis: &[F],
+        produce: impl FnOnce() -> Vec<F>,
+        expected: impl Fn(usize) -> F,
+    ) -> Option<Vec<F>> {
+        let width = fold_basis.len();
+        let omitted = fold_basis.iter().position(|&weight| weight != F::ZERO)?;
+        match self {
+            Wire::Prove(bytes) => {
+                let values = produce();
+                for row in values.chunks_exact(width) {
+                    for (lane, value) in row.iter().enumerate() {
+                        if lane != omitted {
+                            bytes.extend_from_slice(&value.to_bytes());
+                        }
+                    }
+                }
+                Some(values)
+            }
+            Wire::Verify(bytes) => {
+                let (encoded, rest) =
+                    bytes.split_at_checked(count * (width - 1) * size_of::<F>())?;
+                *bytes = rest;
+                let inverse = fold_basis[omitted].inverse();
+                let mut fields = encoded.as_chunks().0.iter();
+                let mut values = vec![F::ZERO; count * width];
+                for (i, row) in values.chunks_exact_mut(width).enumerate() {
+                    for (lane, value) in row.iter_mut().enumerate() {
+                        if lane != omitted {
+                            *value = F::from_bytes(*fields.next()?);
+                        }
+                    }
+                    row[omitted] = (expected(i) + dot(row, fold_basis)) * inverse;
+                }
+                Some(values)
+            }
+        }
+    }
+}
+
 struct Transcript<'a> {
     challenger: Blake2sTranscript,
     wire: Wire<'a>,
@@ -819,78 +887,12 @@ impl<'a> Transcript<'a> {
         }
     }
 
-    fn fixed<const N: usize>(
-        &mut self,
-        count: usize,
-        produce: impl FnOnce() -> Vec<[u8; N]>,
-    ) -> Option<Vec<[u8; N]>> {
-        match &mut self.wire {
-            Wire::Prove(bytes) => {
-                let values = produce();
-                assert_eq!(values.len(), count);
-                for value in &values {
-                    bytes.extend_from_slice(value);
-                }
-                Some(values)
-            }
-            Wire::Verify(bytes) => {
-                let (prefix, rest) = bytes.split_at_checked(count.checked_mul(N)?)?;
-                *bytes = rest;
-                Some(prefix.as_chunks::<N>().0.to_vec())
-            }
-        }
-    }
-
     fn fields(&mut self, len: usize, produce: impl FnOnce() -> Vec<F>) -> Option<Vec<F>> {
-        let bytes = self.fixed(len, || produce().into_iter().map(F::to_bytes).collect())?;
+        let bytes = self
+            .wire
+            .fixed(len, || produce().into_iter().map(F::to_bytes).collect())?;
         self.challenger.absorb_slice(bytes.as_flattened());
         Some(bytes.into_iter().map(F::from_bytes).collect())
-    }
-
-    /// The revealed terminal polynomial fixes one linear combination of
-    /// each queried row. Omit one lane with nonzero weight on the wire and
-    /// absorb the full reconstructed row in both transcript directions.
-    fn final_rows(
-        &mut self,
-        count: usize,
-        fold_basis: &[F],
-        produce: impl FnOnce() -> Vec<F>,
-        expected: impl Fn(usize) -> F,
-    ) -> Option<Vec<F>> {
-        let width = fold_basis.len();
-        let omitted = fold_basis.iter().position(|&weight| weight != F::ZERO)?;
-        let values = match &mut self.wire {
-            Wire::Prove(bytes) => {
-                let values = produce();
-                for row in values.chunks_exact(width) {
-                    for (lane, value) in row.iter().enumerate() {
-                        if lane != omitted {
-                            bytes.extend_from_slice(&value.to_bytes());
-                        }
-                    }
-                }
-                values
-            }
-            Wire::Verify(bytes) => {
-                let (encoded, rest) =
-                    bytes.split_at_checked(count * (width - 1) * size_of::<F>())?;
-                *bytes = rest;
-                let inverse = fold_basis[omitted].inverse();
-                let mut fields = encoded.as_chunks().0.iter();
-                let mut values = vec![F::ZERO; count * width];
-                for (i, row) in values.chunks_exact_mut(width).enumerate() {
-                    for (lane, value) in row.iter_mut().enumerate() {
-                        if lane != omitted {
-                            *value = F::from_bytes(*fields.next()?);
-                        }
-                    }
-                    row[omitted] = (expected(i) + dot(row, fold_basis)) * inverse;
-                }
-                values
-            }
-        };
-        self.challenger.absorb_field_vector(&values);
-        Some(values)
     }
 
     fn framed_bytes<const N: usize>(
@@ -898,7 +900,7 @@ impl<'a> Transcript<'a> {
         len: usize,
         produce: impl FnOnce() -> Vec<[u8; N]>,
     ) -> Option<Vec<[u8; N]>> {
-        let values = self.fixed(len, produce)?;
+        let values = self.wire.fixed(len, produce)?;
         self.challenger.absorb_slice(values.as_flattened());
         Some(values)
     }
@@ -1483,23 +1485,33 @@ fn prove_or_verify(
         let fold_basis = equality_table(&fold_point);
         let query_values = || witness.as_ref().unwrap().oracle().rows(&indices);
         let opened = if let Some(message) = &final_message {
-            transcript.final_rows(security.queries, &fold_basis, query_values, |j| {
-                dot(message, &basis.at(log, F::from_bits(indices[j] as u128)))
-            })?
+            transcript
+                .wire
+                .final_rows(security.queries, &fold_basis, query_values, |j| {
+                    dot(message, &basis.at(log, F::from_bits(indices[j] as u128)))
+                })?
         } else {
             transcript.fields(security.queries * width, query_values)?
         };
         let hash_count = commitment::sibling_count(&indices, security.positions);
-        let siblings = transcript.framed_bytes(hash_count, || {
+        let siblings = transcript.wire.fixed(hash_count, || {
             witness.as_ref().unwrap().oracle().open(&indices)
         })?;
-        let salts = if salted(level) {
-            transcript.framed_bytes(indices.len(), || {
+        let has_salts = salted(level);
+        let salts = if has_salts {
+            transcript.wire.fixed(indices.len(), || {
                 witness.as_ref().unwrap().oracle().salts(&indices)
             })?
         } else {
             Vec::new()
         };
+        // Only a nonterminal opening feeds into the next batch challenges.
+        if final_message.is_none() {
+            transcript.challenger.absorb_slice(siblings.as_flattened());
+            if has_salts {
+                transcript.challenger.absorb_slice(salts.as_flattened());
+            }
+        }
         let leaf_hashes: Vec<_> = opened
             .chunks_exact(width)
             .enumerate()
@@ -2472,27 +2484,26 @@ mod tests {
     }
 
     #[test]
-    fn final_rows_reconstruct_the_same_transcript() {
+    fn final_rows_round_trip_through_the_wire() {
         let weights = [F::ZERO, F::from_bits(11), F::from_bits(3), F::ONE];
         let values: Vec<_> = (1..=8).map(F::from_bits).collect();
         let expected = |i: usize| dot(&values[i * 4..(i + 1) * 4], &weights);
-        let mut prover = Transcript::new(Wire::Prove(Vec::new()));
+        let mut prover = Wire::Prove(Vec::new());
         assert_eq!(
             prover.final_rows(2, &weights, || values.clone(), expected),
             Some(values.clone())
         );
-        let Wire::Prove(encoded) = prover.wire else {
+        let Wire::Prove(encoded) = prover else {
             unreachable!()
         };
         assert_eq!(encoded.len(), 6 * size_of::<F>());
-        let mut verifier = Transcript::new(Wire::Verify(&encoded));
+        let mut verifier = Wire::Verify(&encoded);
         assert_eq!(
             verifier.final_rows(2, &weights, || unreachable!(), expected),
             Some(values.clone())
         );
-        assert!(matches!(verifier.wire, Wire::Verify([])));
-        assert_eq!(prover.challenger.field(), verifier.challenger.field());
-        let mut truncated = Transcript::new(Wire::Verify(&encoded[..encoded.len() - 1]));
+        assert!(matches!(verifier, Wire::Verify([])));
+        let mut truncated = Wire::Verify(&encoded[..encoded.len() - 1]);
         assert!(
             truncated
                 .final_rows(2, &weights, || unreachable!(), expected)
