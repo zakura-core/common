@@ -152,7 +152,7 @@ pub(in crate::circuit::binary_circuit) fn step_header(
 }
 
 /// The first word of a step as it is for a step without factors.
-pub(super) fn without_factors(header: u32) -> u32 {
+pub(in crate::circuit::binary_circuit) fn without_factors(header: u32) -> u32 {
     header & !PRODUCT
 }
 
@@ -1465,7 +1465,7 @@ impl Plan {
             (block, register)
         } else {
             let (owner, register) = block.imports[register - imports];
-            (&self.blocks[owner], register)
+            (&self.blocks[owner as usize], register as usize)
         };
         let base = 1 + block.slots.len();
         if register < base {
@@ -1863,7 +1863,7 @@ impl Plan {
         imports.fill(0);
         for (lane, &i) in batch.iter().enumerate() {
             for (output, &(owner, register)) in imports.iter_mut().zip(&self.blocks[i].imports) {
-                let bit = self.witness_import(owner, register, bits, derived);
+                let bit = self.witness_import(owner as usize, register as usize, bits, derived);
                 *output |= u64::from(bit) << lane;
             }
         }
@@ -1961,7 +1961,8 @@ impl Plan {
                 packed.reserve(settled + block.derived.len());
                 packed.copy(0, bits, block.slots.start, slots);
                 for (import, &(owner, register)) in block.imports.iter().enumerate() {
-                    let value = self.witness_import(owner, register, bits, &derived);
+                    let value =
+                        self.witness_import(owner as usize, register as usize, bits, &derived);
                     packed.set(slots + words.imports[import] as usize, value);
                 }
                 for (index, &slot) in words.outside.iter().enumerate() {
@@ -1989,12 +1990,9 @@ impl Plan {
             work.push(true);
             work.resize(block.imports_start(), false);
             bits.store_over_zeros(block.slots.start, &mut work[1..1 + block.slots.len()]);
-            work.extend(
-                block
-                    .imports
-                    .iter()
-                    .map(|&(owner, register)| self.witness_import(owner, register, bits, &derived)),
-            );
+            work.extend(block.imports.iter().map(|&(owner, register)| {
+                self.witness_import(owner as usize, register as usize, bits, &derived)
+            }));
 
             let mut gate = block.gate;
             let mut product = at.product + at.lane;
@@ -2518,7 +2516,8 @@ impl<'a> Evaluation<'a> {
     }
 
     #[inline]
-    fn import(&self, (owner, register): (usize, usize)) -> bool {
+    fn import(&self, (owner, register): (u32, u32)) -> bool {
+        let (owner, register) = (owner as usize, register as usize);
         let made = self.made[owner].get().expect("the job waited for it");
         made.register(register, self.plan.blocks[owner].slots.len())
     }

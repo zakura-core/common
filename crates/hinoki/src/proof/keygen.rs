@@ -153,19 +153,8 @@ impl KeygenOptions {
             };
             let field = || {
                 let data = assembled()?;
-                // The workers have the binary circuit, and then what the
-                // key needs of it alone. Until that is made the key may
-                // wait for them longer than for this thread, which then
-                // asks nothing more of them.
-                let workers_are_free = || one || part.get().is_some();
                 let shape = instance_shape.clone();
-                let field = FieldSide::compile_beside(
-                    &data,
-                    shape,
-                    bindings,
-                    Some(self),
-                    &workers_are_free,
-                );
+                let field = FieldSide::compile(&data, shape, bindings, Some(self));
                 // A failure here is found again below, after the errors that
                 // `compile` reports first.
                 let mut field = field.ok();
@@ -315,11 +304,15 @@ impl HinokiKey {
                 || relation.binary.prepare_evaluation(),
             ),
         };
-        let (layouts, (digest, prepared)) = crate::multicore::join(layouts, digest);
+        // Which cells are advice reads the relation alone too, and is made
+        // beside the other two.
+        let advice =
+            || AdviceSelection::new(relation.rows, relation.advice_len, relation.advice_cells());
+        let layouts = || crate::multicore::join(layouts, advice);
+        let ((layouts, advice_selection), (digest, prepared)) =
+            crate::multicore::join(layouts, digest);
         let (shape, pallas, bits, opening, binary_masks, beep) = layouts?;
         prepared?;
-        let advice_selection =
-            AdviceSelection::new(relation.rows, relation.advice_len, relation.advice_cells());
         Ok(Self {
             relation,
             advice_selection,

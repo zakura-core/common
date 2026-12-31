@@ -569,6 +569,9 @@ impl DeviceKey {
     /// `std` anywhere in the program, since the proof's device and seeds are
     /// the thread's or the program's state. Fails too when `device` doesn't
     /// lend back a schedule frame the key left out.
+    ///
+    /// Advice from a reloaded copy of this key can also be used. Fails if
+    /// the advice is missing any cell read by the witness program.
     #[cfg(feature = "device-prover")]
     pub fn prove_with_device(
         &self,
@@ -581,7 +584,7 @@ impl DeviceKey {
         let _mode = LowMemory::enter_device(device, self.seed_key(&values, instance, inputs))
             .ok_or("a device proof is already running")?;
         self.key.prove_with_advice(instance, inputs, move |cell| {
-            values[selection.rank(cell).expect("compiled advice read")]
+            selection.rank(cell).map(|rank| values[rank])
         })
     }
 

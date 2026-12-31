@@ -19,6 +19,10 @@ mod evaluation;
 pub(crate) use evaluation::Bits;
 // Only `std` builds hold circuits as blocks.
 #[cfg(feature = "std")]
+mod input_bits;
+#[cfg(feature = "std")]
+pub use input_bits::InputBits;
+#[cfg(feature = "std")]
 pub(crate) mod projection;
 #[cfg(feature = "std")]
 pub(crate) mod repeated_blocks;
@@ -2819,6 +2823,7 @@ impl BinaryCircuitBuilder {
     /// Without any calls the verifier retains its ordinary forward evaluation.
     /// A block of 2^31 wires or more makes [`Self::build`] return an error.
     pub fn projection_boundary(&mut self) {
+        self.log_step(repeated_parts::BOUNDARY);
         // A block that does not fit stays open, so `build` fails on it too.
         let _ = self.end_block();
     }
@@ -2872,6 +2877,10 @@ impl BinaryCircuitBuilder {
             .then(|| projection::Tail::compile(&mut self.circuit, self.blocks.end))
             .flatten();
         self.end_block()?;
+        // A block names each block that it imports from in 32 bits.
+        if u32::try_from(self.blocks.blocks().len()).is_err() {
+            return Err("too many binary blocks");
+        }
         let mut plan = self.blocks.finish();
         plan.block_digest = self.block_digest;
         if self.alignment != Alignment::Off && !self.nested {

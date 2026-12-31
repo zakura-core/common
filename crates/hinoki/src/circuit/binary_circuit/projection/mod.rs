@@ -16,11 +16,11 @@ mod witness_batches;
 pub(super) use aligned::parallel::Tail;
 pub(crate) use aligned::slots::{BytePatterns, SlotOrder};
 pub(crate) use aligned::{RegionWeights, TemporaryWeights};
-pub(super) use blocks::step_header;
 pub(crate) use blocks::{ProductRuns, RunCursor};
+pub(super) use blocks::{step_header, without_factors};
 #[cfg(test)]
 pub(super) use compile::WITHOUT_PARTS;
-pub(super) use compile::{Compiler, locate, locate_near, without_parts};
+pub(super) use compile::{Compiler, locate_near, without_parts};
 pub use compile::{is_off_the_pool, off_the_pool};
 pub(crate) use execute::ProjectedSlots;
 
@@ -97,13 +97,25 @@ pub(super) struct Block {
     gate: usize,
     product: usize,
     // Each entry names the block and local register receiving this weight.
-    pub(super) imports: Vec<(usize, usize)>,
+    pub(super) imports: Vec<Import>,
     shape: Arc<blocks::Shape>,
     gates: Program,
     definitions: Program,
     hidden_start: usize,
     hidden_len: usize,
     layered: Arc<[u32]>,
+}
+
+/// A block and a local register of it, as a block keeps what it imports.
+///
+/// Both fit: a register is an operand of a step, which is 32 bits or fewer,
+/// and the builder refuses a circuit of more blocks than 32 bits count.
+pub(super) type Import = (u32, u32);
+
+/// A block and a local register of it as an [`Import`].
+#[inline]
+pub(super) fn import((owner, register): (usize, usize)) -> Import {
+    (owner as u32, register as u32)
 }
 
 // Repeated hash blocks share whole sequences of checked instruction pages.
@@ -121,10 +133,11 @@ impl Plan {
     // would arrive after that block has finished. The compiler only creates
     // backward imports. Check this once, while the circuit is built.
     fn new(blocks: Vec<Block>, end: Boundary) -> Self {
+        assert!(u32::try_from(blocks.len()).is_ok(), "too many blocks");
         for (source, block) in blocks.iter().enumerate() {
             for &(owner, _) in &block.imports {
                 assert!(
-                    owner < source,
+                    (owner as usize) < source,
                     "projection block {source} imports from block {owner}, which is not earlier"
                 );
             }
@@ -193,6 +206,7 @@ mod tests {
     use super::*;
 
     fn block(slots: Range<usize>, derived: Range<usize>, imports: Vec<(usize, usize)>) -> Block {
+        let imports = imports.into_iter().map(import).collect();
         Block {
             slots,
             derived,

@@ -26,7 +26,7 @@ use std::collections::HashMap;
 use super::{
     Affine, AffineBuilder, BinaryCircuit, BinaryCircuitBuilder, BinaryWire, FormBuild, Gate,
     PackedWireOffset, TemporaryProduct, Wire, Wires,
-    projection::{Boundary, step_header},
+    projection::{Boundary, step_header, without_factors},
     repeated_blocks::BlockBody,
     span::Span,
 };
@@ -198,6 +198,12 @@ pub(in crate::circuit::binary_circuit) struct Template {
     pub(in crate::circuit::binary_circuit) products: Vec<u32>,
     /// How many words the steps of the gates have.
     pub(in crate::circuit::binary_circuit) gate_words: usize,
+    /// The step of each derived wire as it is without factors, one after
+    /// another: the words that `derived` names, under a header that says
+    /// the step has no factors.
+    pub(in crate::circuit::binary_circuit) derived_words: Vec<u64>,
+    /// Where the step of each derived wire starts in `derived_words`.
+    pub(in crate::circuit::binary_circuit) derived_starts: Vec<u32>,
 }
 
 impl Template {
@@ -357,6 +363,16 @@ impl Template {
                     }
                 }
             }
+        }
+        // A block first writes the steps of its derived wires without their
+        // factors, so those are kept one after another as well.
+        for &[start, end] in &steps.derived {
+            (steps.derived_starts).push(u32::try_from(steps.derived_words.len()).ok()?);
+            (steps.derived_words).extend_from_slice(&words[start as usize..end as usize]);
+        }
+        for &[wire, ..] in &steps.temporaries {
+            let header = &mut steps.derived_words[steps.derived_starts[wire as usize] as usize];
+            *header = u64::from(without_factors(*header as u32));
         }
         steps.words = words;
         Some(steps)
@@ -587,6 +603,7 @@ fn written_parts() -> bool {
 pub(super) const DERIVE: u8 = 0;
 pub(super) const TRANSIENT: u8 = 1;
 pub(super) const GATE: u8 = 2;
+pub(super) const BOUNDARY: u8 = 3;
 
 /// Where a part starts, and what it must leave as it was.
 struct Start {
@@ -932,7 +949,7 @@ impl BinaryCircuitBuilder {
                     let linear = form(&circuit.derived[wire - 1])?;
                     Step::Transient(linear, [form(left)?, form(right)?])
                 }
-                _ => {
+                GATE => {
                     let Gate { output, linear } = &circuit.gates[gate];
                     if *output as usize != start.bits + (gate - gates) {
                         return None;
@@ -948,6 +965,8 @@ impl BinaryCircuitBuilder {
                     gate += 1;
                     Step::Gate(linear, factors)
                 }
+                BOUNDARY => return None,
+                _ => unreachable!("a part log contains only recorded step tags"),
             });
         }
         if product != end.tables[3] {
@@ -1788,6 +1807,28 @@ mod tests {
             g.build().unwrap()
         };
         assert_eq!(digest(&circuit(Mode::Repeat)), digest(&circuit(Mode::Off)));
+    }
+
+    #[test]
+    fn a_part_that_ends_a_block_is_built_every_time() {
+        let circuit = |mode| {
+            let mut g = BinaryCircuitBuilder::new().with_block_digest();
+            g.parts.mode = mode;
+            let boundary: BlockBody = |g, _, _, _| {
+                g.projection_boundary();
+                Ok(())
+            };
+
+            g.repeated_part(&[], &[], &mut [], boundary).unwrap();
+            let input = g.input().unwrap();
+            let output = g.assign(input, None).unwrap();
+            g.repeated_part(&[], &[], &mut [], boundary).unwrap();
+            g.assign(output, None).unwrap();
+            g.build().unwrap()
+        };
+        let expected = digest(&circuit(Mode::Off));
+        assert_eq!(digest(&circuit(Mode::Repeat)), expected);
+        assert_eq!(digest(&circuit(Mode::Check)), expected);
     }
 
     /// A sum of two words of 32 bits, by a word addition if there is one.

@@ -118,14 +118,30 @@ pub fn encode_standard(ct: &[u8; RAW_LEN], rng: &mut impl CryptoRng) -> [u8; ENC
     result
 }
 
+// Eight d-bit coefficients occupy exactly d bytes, in little-endian order.
+fn coefficients<const D: usize>(bytes: &[u8]) -> impl Iterator<Item = u32> {
+    let (groups, rest) = bytes.as_chunks::<D>();
+    debug_assert!(rest.is_empty());
+    groups.iter().flat_map(|group| {
+        let mut buf = [0; 16];
+        buf[..D].copy_from_slice(group);
+        let packed = u128::from_le_bytes(buf);
+        (0..8).map(move |i| (packed >> (i * D)) as u32 & ((1 << D) - 1))
+    })
+}
+
 /// Attempt one compact encoding without padding, returning [COMPACT_LEN] bytes on success.
 ///
 /// On `None`, discard both the ciphertext and its shared secret. Encapsulate again
 /// with fresh randomness before retrying.
 pub fn encode_compact(ct: &[u8; RAW_LEN], rng: &mut impl CryptoRng) -> Option<[u8; COMPACT_LEN]> {
-    let residues: Vec<_> = (0..VECTOR_POLYS)
-        .flat_map(|i| sample_polynomial(ct, i, rng))
-        .collect();
+    let mut residues = [0; VECTOR_POLYS * N];
+    for (dst, y) in residues
+        .iter_mut()
+        .zip(coefficients::<{ DU as usize }>(&ct[..RAW_VECTOR_LEN]))
+    {
+        *dst = sample_preimage(DU, y, rng);
+    }
     let mut b = [0; COMPACT_LEN];
     radix::encode(&residues, &mut b[..COMPACT_VECTOR_LEN], 0)?;
     // Keep 11,981 bits, then randomize the three unused bits.
@@ -133,7 +149,7 @@ pub fn encode_compact(ct: &[u8; RAW_LEN], rng: &mut impl CryptoRng) -> Option<[u
         return None;
     }
     b[0] |= rng.random::<u8>() & 224;
-    for y in unpack(DV, &ct[RAW_VECTOR_LEN..]) {
+    for y in coefficients::<{ DV as usize }>(&ct[RAW_VECTOR_LEN..]) {
         if y == 0 && rng.random_range(0..Q.div_ceil(1 << DV)) == 0 {
             return None;
         }
