@@ -51,6 +51,11 @@ impl Blake2sTranscript {
         self.0.update(&absorb_header(message.len())).update(message);
     }
 
+    /// The digest of the absorbed messages and sampling steps so far.
+    pub(super) fn digest(&self) -> [u8; 32] {
+        *self.0.finalize().as_array()
+    }
+
     /// Absorb the canonical field encodings in a single byte-length frame.
     pub(super) fn absorb_field_vector(&mut self, fields: &[F128]) {
         const FIELDS_PER_CHUNK: usize = 32;

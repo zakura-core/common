@@ -140,9 +140,10 @@ of each chunk to the outer hash, then `0x00` and the section's total byte
 length as 8 little-endian bytes.
 
 To pin a verifier, use the [full key digest](../../src/proof/mod.rs), `key_digest()`.
-Under `zcash/halo2-hinoki/key/v2`, hash the application domain's byte length
-as 8 little-endian bytes, the application domain, the 32-byte relation
-digest, the base-two logarithms of the row count and total witness grid
+Under `zcash/halo2-hinoki/key/v3`, hash the outer transcript tag, the Pallas
+reduction tag, and the application domain, each preceded by its byte length
+as 8 little-endian bytes. Then hash the 32-byte relation digest, the
+base-two logarithms of the row count and total witness grid
 size in bits (one byte each), then the six-byte opening frame and
 `data_words` (8 bytes). Append the target and field width (8 bytes each),
 the default Johnson slack log (4 bytes), binding sample count (8 bytes),
@@ -198,7 +199,7 @@ messages in order.
 6. the six-byte opening frame,
 7. the tag `masked binary reduction v1`,
 8. the masking seed, then the two binding evaluations as one message,
-9. the tag `Halo2 BitZ masked BEEP bridge v1`.
+9. the tag `Halo2 BitZ masked BEEP bridge v2`.
 
 The proof's nonce must then pass the 10-bit work check of the next section,
 before the first circuit challenge.
@@ -332,7 +333,7 @@ checks on the committed masks into the shared opening.
 ### BitZ reduction stream
 
 The reduction stream has its own transcript, with the domain
-`Halo2 BitZ reduction v1`. It absorbs the 32-byte context, the Merkle
+`Halo2 BitZ reduction v2`. It absorbs the 32-byte context, the Merkle
 root, the masking seed, the binding evaluations, the two-byte grid frame, and
 the six-byte opening frame. The grid frame holds the base-two logarithms of
 the row and column counts. If the relation has shared point selections
@@ -360,9 +361,10 @@ from indexed lookups, absorb `compact opening work v1`. Always absorb
   transcript as 8 bytes. The circuit and BEEP always use 8-byte nonces.
 
 The prover sends the masked folds for the first coordinate across all
-arithmetic columns, then those for the second. It sends the masked Pallas
-bridge quotient before sampling the primes, then the three prime quotients
-and the two fp64 quotients.
+arithmetic columns, then those for the second. The transcript absorbs the
+fixed-width little-endian values as one length-prefixed frame in wire order.
+The prover sends the masked Pallas bridge quotient before sampling the
+primes, then the three prime quotients and the two fp64 quotients.
 
 For a grid of $2^r$ rows and $2^c$ columns, GKR samples a root block of
 $c + 2$ challenges. One layer joins the two branches of product trees and
@@ -396,7 +398,7 @@ reduces one more layer per dependency depth, deepest first.
 ### Binary gate messages
 
 The ring switch transcript absorbs `masked binary gate sumcheck v1`
-immediately after its header and the BitZ reduction stream.
+immediately after its header and the completed BitZ transcript digest.
 For $g > 1$ gates, a block of $\lceil\log_2 g\rceil$ challenges batches
 them. The following steps repeat for each product layer.
 
@@ -430,9 +432,12 @@ scalar to combine the claims. Neither the seed nor that scalar needs work.
 ### Ring switch messages
 
 The opening stream has the third transcript, with the domain
-`Halo2 BitZ ring switch v1`. It absorbs the same header as the reduction
-transcript, then the whole reduction stream as one message. It uses the same
-challenge blocks, work check, and nonce width.
+`Halo2 BitZ ring switch v2`. It absorbs the same header as the reduction
+transcript, then its final 32-byte BLAKE2s digest as one message. The digest
+binds the reduction messages, sampled values, and canonical 8-byte nonces.
+The verifier derives it after consuming the entire reduction stream. The
+proof still carries that stream. Both transcripts use the same challenge
+blocks, work check, and nonce width.
 
 After the optional binary gate reduction, the opening sumcheck
 runs once per bit address coordinate. Each round sends the masked constant
@@ -441,7 +446,8 @@ $z$ the verifier scales the bit weights by the terminal weight and the
 inherited mask weights by the product of the point's coordinates. It
 appends the opening sumcheck's mask weights.
 
-The prover sends 128 field elements. The verifier checks each trace is zero
+The prover sends 128 field elements, and the transcript absorbs them as one
+length-prefixed frame in wire order. The verifier checks each trace is zero
 before sampling a block of 128 challenges. The prover sends the blinded
 seed combination, then the verifier samples one more scalar. This gives
 the packed claim $\sum_i q_i M_i = t$ over $B$.

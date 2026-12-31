@@ -48,8 +48,8 @@ use self::reductions::{
     sumcheck::{WORK_BITS, arity, eq_table, sample},
 };
 
-// This tag is part of the transcript of existing fp64 proofs.
-const TRANSCRIPT_TAG: &[u8] = b"Halo2 BitZ masked BEEP bridge v1";
+// Bind the opening transcript version to the verifier key identity.
+const TRANSCRIPT_TAG: &[u8] = b"Halo2 BitZ masked BEEP bridge v2";
 
 // A change to the masked Pallas transcript must also change the verifier key
 // identity, including for keys loaded by the device prover.
