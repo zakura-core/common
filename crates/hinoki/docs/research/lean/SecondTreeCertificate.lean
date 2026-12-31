@@ -417,7 +417,8 @@ noncomputable def secondPadRow (x : ℕ → K) (log rate occupied : ℕ)
     (novel x log b).eval (rowOffset x (log + rate) position) •
       foldedPadWord occupied firstWeight (16 * b + lane.val)
 
-private theorem secondPadRowPolynomial (x : ℕ → K) (log rate occupied : ℕ)
+/-- The polynomial description of a row on the original pad coordinates. -/
+theorem secondPadRowPolynomial (x : ℕ → K) (log rate occupied : ℕ)
     (firstWeight : Fin 16 → K) (position : ℕ) (pad : PadWords K) (lane : Fin 16) :
     secondPadRow x log rate occupied firstWeight position pad lane =
       (lanePolynomial x log (fun b =>
@@ -529,6 +530,53 @@ theorem retainedPadLeafRange (x : ℕ → K) (binary : ∀ a : K, a + a = 0)
       change secondPadRow x log rate occupied (weights16 first) closed pad i = direction i
       rw [rowAt closed valid]
       exact closedValue i
+
+/-- With the final folded message fixed, the variations at up to 88
+second-tree rows can be prescribed jointly in the final-fold kernel. -/
+theorem openedPadRowsAtFixedFinal (x : ℕ → K) (binary : ∀ a : K, a + a = 0)
+    (log rate occupied : ℕ) (independent : ∀ i < log + rate, ¬ binarySpan x i (x i))
+    (wide : 7 ≤ log) (fit : 88 ≤ occupied) (first final : ℕ → K)
+    (nonzero : ∀ i < 4, first i ≠ 0) (queries : Finset ℕ) (room : queries.card ≤ 88)
+    (inDomain : ∀ q ∈ queries, q < 2 ^ (log + rate))
+    (target : ℕ → Fin 16 → K)
+    (compatible : ∀ q ∈ queries, foldLinear (weights16 final) (target q) = 0) :
+    ∃ pad : PadWords K, finalPadWords log occupied (weights16 first) (weights16 final) pad = 0 ∧
+      ∀ q ∈ queries, secondPadRow x log rate occupied (weights16 first) q pad = target q := by
+  induction queries using Finset.induction_on with
+  | empty => exact ⟨0, map_zero _, by simp⟩
+  | insert q previous fresh ih =>
+    have smaller : previous.card < 88 := by
+      rw [Finset.card_insert_of_notMem fresh] at room
+      omega
+    have previousDomain (p : ℕ) (hp : p ∈ previous) : p < 2 ^ (log + rate) :=
+      inDomain p (Finset.mem_insert_of_mem hp)
+    obtain ⟨pad, finalZero, previousRows⟩ := ih smaller.le previousDomain
+      (fun p hp => compatible p (Finset.mem_insert_of_mem hp))
+    let changeRow := target q - secondPadRow x log rate occupied (weights16 first) q pad
+    have changeFits : changeRow ∈ LinearMap.ker (foldLinear (weights16 final)) := by
+      rw [LinearMap.mem_ker, show changeRow = target q - _ from rfl, map_sub,
+        compatible q (Finset.mem_insert_self q previous),
+        finalPadRowEval x log rate occupied _ _ q pad finalZero, sub_zero]
+    rw [← retainedPadLeafRange x binary log rate occupied independent wide fit previous smaller
+      previousDomain q (inDomain q (Finset.mem_insert_self q previous)) fresh first final nonzero]
+      at changeFits
+    obtain ⟨⟨correction, fixed⟩, realizes⟩ := changeFits
+    have retainedZero := LinearMap.mem_ker.mp fixed
+    have correctionFinal : finalPadWords log occupied (weights16 first) (weights16 final)
+        correction = 0 := congrArg Prod.snd retainedZero
+    have earlierZero (p : ℕ) (hp : p ∈ previous) :
+        secondPadRow x log rate occupied (weights16 first) p correction = 0 :=
+      congrFun (congrArg Prod.fst retainedZero) (⟨p, hp⟩ : ↥previous)
+    change secondPadRow x log rate occupied (weights16 first) q correction = changeRow at realizes
+    refine ⟨pad + correction, by rw [map_add, finalZero, correctionFinal, add_zero], ?_⟩
+    intro p hp
+    rw [map_add]
+    rcases Finset.mem_insert.mp hp with same | earlier
+    · subst p
+      rw [realizes]
+      dsimp only [changeRow]
+      abel
+    · rw [earlierZero p earlier, add_zero, previousRows p earlier]
 
 private noncomputable def coefficientColumn (firstWeight finalWeight : Fin 16 → K)
     (coeff : Fin 88 → K) : LinearMap.ker (foldLinear finalWeight) →ₗ[K] PadWords K :=
@@ -804,6 +852,7 @@ theorem physicalAugmentedCertificate [DecidableEq K] (x : ℕ → K) (binary : �
 #print axioms foldedPadBind
 #print axioms foldedPadLift
 #print axioms secondPadRowEval
+#print axioms openedPadRowsAtFixedFinal
 #print axioms retainedPadLeafRange
 #print axioms physicalPairedColumns
 #print axioms physicalPairedCertificate

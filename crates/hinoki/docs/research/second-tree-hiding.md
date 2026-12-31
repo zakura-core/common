@@ -46,7 +46,9 @@ still requires the full transcript argument.
   `weights16Pivot` derives the pivot
   from the first four fold challenges, assuming each is nonzero.
   `retainedPadLeafRange` identifies the unopened-row image exactly with
-  the 15-dimensional kernel of the final fold.
+  the 15-dimensional kernel of the final fold. At fixed final message,
+  `openedPadRowsAtFixedFinal` extends this to joint surjectivity onto
+  one such kernel per row for up to 88 distinct second-tree rows.
 - `physicalPairedColumns` constructs the two families of 59 polynomial
   columns on those same pad words. Each column takes a direction in the
   final-fold kernel. `physicalPairedCertificate` proves that one rank
@@ -160,11 +162,50 @@ the local failure probability by 2,814 / 2¹²⁸. `idealBadTapesCard`
 sums the conditional bounds over a uniform ideal tape even when the
 exception set at each step is chosen from the earlier draws.
 
-To use the result for the full tape, the grouped discrete query rows must
-supply the required starting ranks. The polynomial rows in each phase
-must be matched to the dense projection and the remaining sumcheck ranks.
-The distribution and adaptive order of Fiat–Shamir draws still need
-their own argument.
+### Discrete query rows and ideal sampling
+
+[`SecondTreeQueryGrouping.lean`] checks the low-bit decomposition of a
+novel-basis evaluation. Adjacent child positions share all higher
+subspace factors. Their current factors differ by one. When both
+children are queried, `groupedPairKernel` proves that one retained child
+and the carried fold give the same linear constraints as the two
+children. `groupedTapeCarry` specializes the carry to the adjacent
+folds in the dense tape projection. At depth `d` there are at most
+`queries.card / 2^d` carried positions.
+
+On the 16-dimensional space of lanes at one position, any proper subset
+of lanes contributes one rank per lane at fixed final fold if all final
+fold weights are nonzero. The full set contributes 15 ranks.
+`retainedPadOpenLanesRank` transports the proper-subset result to a
+second-tree row outside the retained view when the four final challenges
+avoid zero and one. The joint lift gives 15 ranks per distinct
+second-tree row at fixed final message, within the 88-row budget and
+under the layout and first-fold premises above.
+
+`firstQueryFoldReading` matches the lane dot product used in the
+[switch query batch] to the folded message evaluation at the same
+position. Opening a complete prefix of second-tree rows determines the
+folded first-tree query readings in its corresponding prefix.
+`firstTwoRowFoldedQuery` gives an individual relation for each of
+second-tree positions 0 and 1. Opening row `q` fixes the folded switch
+reading at `16*q + lane` for every lane. The relation also holds on
+the kernel of the retained pad view. These relations concern the
+folded readings. The first-tree openings disclose the full rows.
+
+[`SecondTreeQuerySampling.lean`] models the mask and duplicate
+rejection in the [pinned position sampler]. With independent uniform
+128-bit words and a domain of size `2^log` that fits the machine word,
+the mask gives a uniform position. For a fixed draw cap, any two sets of
+the requested size occur on equally many raw word tapes. Conditional
+on completing within the cap, the accepted set is uniform. The proof
+counts unused suffixes and separates the mask from the finite tape
+model. The pinned Rust loop draws until it has enough positions.
+
+The joint rank of the grouped first-tree constraints on the paired
+pad columns remains open. The field-growth step also needs the phase
+correspondence and the remaining sumcheck ranks. The ideal sampler law
+requires a separate transcript argument to apply to the adaptive
+Fiat–Shamir draws.
 
 ## Conditions for end-to-end zero knowledge
 
@@ -189,8 +230,7 @@ their own argument.
    clear view requires that the hybrid justify this conditioning for
    adaptive queries.
 
-The branch changes only the proof and its notes. The second-tree salt and
-frozen vectors stay in place.
+The branch changes only the proof and its notes.
 
 ## Reproduce
 
@@ -207,11 +247,15 @@ lean +leanprover/lean4:v4.30.0 -DwarningAsError=true --root="$proof_dir" \
   lean +leanprover/lean4:v4.30.0 -DwarningAsError=true --root="$proof_dir" \
     -o "$proof_build/SecondTreeCertificate.olean" "$proof_dir/SecondTreeCertificate.lean" &&
   lean +leanprover/lean4:v4.30.0 -DwarningAsError=true --root="$proof_dir" \
-    "$proof_dir/SecondTreeClearTape.lean" &&
+    -o "$proof_build/SecondTreeClearTape.olean" "$proof_dir/SecondTreeClearTape.lean" &&
   lean +leanprover/lean4:v4.30.0 -DwarningAsError=true --root="$proof_dir" \
     -o "$proof_build/SecondTreeRankGrowth.olean" "$proof_dir/SecondTreeRankGrowth.lean" &&
   lean +leanprover/lean4:v4.30.0 -DwarningAsError=true --root="$proof_dir" \
-    "$proof_dir/SecondTreeBinaryRatios.lean"
+    "$proof_dir/SecondTreeBinaryRatios.lean" &&
+  lean +leanprover/lean4:v4.30.0 -DwarningAsError=true --root="$proof_dir" \
+    "$proof_dir/SecondTreeQueryGrouping.lean" &&
+  lean +leanprover/lean4:v4.30.0 -DwarningAsError=true --root="$proof_dir" \
+    "$proof_dir/SecondTreeQuerySampling.lean"
 ```
 
 The Lean files print the axioms of their proof endpoints. The existing Rust
@@ -243,4 +287,8 @@ python3 crates/hinoki/docs/research/check-fixed-tape-rank.py
 [`SecondTreeClearTape.lean`]: lean/SecondTreeClearTape.lean
 [`SecondTreeRankGrowth.lean`]: lean/SecondTreeRankGrowth.lean
 [`SecondTreeBinaryRatios.lean`]: lean/SecondTreeBinaryRatios.lean
+[`SecondTreeQueryGrouping.lean`]: lean/SecondTreeQueryGrouping.lean
+[`SecondTreeQuerySampling.lean`]: lean/SecondTreeQuerySampling.lean
+[pinned position sampler]: https://github.com/zakura-core/common/blob/c30370ef207b6ea90dc28b92373c050d792b5705/crates/hinoki/src/pcs/beep/mod.rs#L824-L829
+[switch query batch]: https://github.com/zakura-core/common/blob/c30370ef207b6ea90dc28b92373c050d792b5705/crates/hinoki/src/pcs/beep/mod.rs#L1286-L1345
 [existing binary field formalization]: https://github.com/zcash/pqzcash/blob/5ad73a2126a045f1be5a8ffa5cbcca7d996a3bdd/PQZcash/Fields/Binary128.lean

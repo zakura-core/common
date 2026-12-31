@@ -90,6 +90,13 @@ theorem foldedReadEval (tape : ClearTape K) (binary : ∀ a : K, a + a = 0)
   simp only [foldedRead, LinearMap.sum_apply, LinearMap.smul_apply, smul_eq_mul, readWord,
     LinearMap.coe_mk, AddHom.coe_mk]
 
+theorem foldedReadNext (tape : ClearTape K) (binary : ∀ a : K, a + a = 0)
+    (source : ℕ → K) (depth group : ℕ) :
+    tape.foldedRead (depth + 1) group source =
+      bindPair (tape.challenge depth) (tape.foldedRead depth (2 * group) source)
+        (tape.foldedRead depth (2 * group + 1) source) := by
+  simp only [foldedReadEval tape binary, bindLow]
+
 private theorem bindLowSplit (challenge word : ℕ → K) (prefixDepth tail group : ℕ) :
     bindLow challenge word (prefixDepth + tail) group =
       bindLow (fun i => challenge (prefixDepth + i)) (bindLow challenge word prefixDepth)
@@ -134,6 +141,27 @@ noncomputable def clearField (basis : ℕ → K) (tape : ClearTape K) :
           (fun b => tape.foldedRead round.val (2 * b + 1) + tape.foldedRead round.val (2 * b))
       else dotRead log (fun b => weight (2 * b)) (fun b => tape.foldedRead round.val (2 * b))
 
+/-- Fold an opened first-tree row as the Rust switch does. This is the
+same scalar as evaluating the first-folded message at that leaf index. -/
+theorem firstQueryFoldReading (basis : ℕ → K) (tape : ClearTape K)
+    (binary : ∀ a : K, a + a = 0) (source : ℕ → K)
+    (q : Fin tape.firstQueries.length) :
+    (∑ i : Fin 16, weights16 tape.challenge i *
+      clearField basis tape (.inr (.inr (.inl (q, i)))) source) =
+      (lanePolynomial basis (tape.packedLog - 4) (fun b => tape.foldedRead 4 b source)).eval
+        (rowOffset basis (tape.packedLog - 4 + tape.firstRate) (tape.firstQueries.get q).1) := by
+  simp only [clearField, dotRead, LinearMap.sum_apply, LinearMap.smul_apply, smul_eq_mul,
+    readWord, LinearMap.coe_mk, AddHom.coe_mk, lanePolynomial, eval_finsetSum, eval_mul, eval_C,
+    Finset.mul_sum]
+  rw [Finset.sum_comm]
+  apply Finset.sum_congr rfl
+  intro b _
+  rw [foldedReadEval tape binary, bindLowFour binary, Finset.sum_mul]
+  apply Finset.sum_congr rfl
+  intro i _
+  rw [regularRow, Nat.mul_comm b 16]
+  ring
+
 private def maskedPadSource (occupied : ℕ) : PadWords K →ₗ[K] (ℕ → K) :=
   LinearMap.pi fun word => maskedPadWord occupied (word / 16) ⟨word % 16, by omega⟩
 
@@ -169,6 +197,20 @@ opened second-tree rows are already in `retainedPadView`. -/
 noncomputable def remainingPadView (basis : ℕ → K) (tape : ClearTape K) (occupied : ℕ) :
     PadWords K →ₗ[K] (FieldSite tape → K) :=
   (LinearMap.pi (clearField basis tape)).comp (maskedPadSource occupied)
+
+/-- The switch reading as a linear combination of the clear pad fields. -/
+theorem firstQueryPadFoldReading (basis : ℕ → K) (tape : ClearTape K)
+    (binary : ∀ a : K, a + a = 0) (occupied : ℕ) (pad : PadWords K)
+    (q : Fin tape.firstQueries.length) :
+    (∑ i : Fin 16, weights16 tape.challenge i *
+      remainingPadView basis tape occupied pad (.inr (.inr (.inl (q, i))))) =
+      (lanePolynomial basis (tape.packedLog - 4)
+        (fun b => foldedPadWord occupied (weights16 tape.challenge) b pad)).eval
+        (rowOffset basis (tape.packedLog - 4 + tape.firstRate) (tape.firstQueries.get q).1) := by
+  change (∑ i : Fin 16, weights16 tape.challenge i *
+    clearField basis tape (.inr (.inr (.inl (q, i)))) (maskedPadSource occupied pad)) = _
+  rw [firstQueryFoldReading basis tape binary]
+  simp only [foldedReadSwitch tape binary]
 
 /-- The two terminal DEEP fields at each point are the even and odd
 evaluations before the last fold. -/
@@ -377,6 +419,9 @@ theorem clearAugmentedRank [DecidableEq K] (basis : ℕ → K) (binary : ∀ a :
 end ClearTape
 
 #print axioms ClearTape.foldedReadEval
+#print axioms ClearTape.foldedReadNext
+#print axioms ClearTape.firstQueryFoldReading
+#print axioms ClearTape.firstQueryPadFoldReading
 #print axioms ClearTape.foldedReadSwitch
 #print axioms ClearTape.foldedReadFinal
 #print axioms ClearTape.terminalPairEval
