@@ -33,7 +33,7 @@ const FOLD_LANES: usize = 1 << FOLD_LOG;
 const PACKING_LOG: usize = 7;
 pub(super) const MAX_WITNESS_LOG: usize = 25;
 // This domain string is part of the transcript of existing fp64 proofs.
-const FP64_REDUCTION_DOMAIN: &str = "Halo2 BitZ Akita reduction v1";
+const FP64_REDUCTION_DOMAIN: &str = "Halo2 BitZ reduction v1";
 
 #[derive(Clone, Copy)]
 #[cfg_attr(

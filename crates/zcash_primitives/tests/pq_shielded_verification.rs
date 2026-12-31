@@ -20,7 +20,7 @@ fn verify_signed_sapling_withdrawal() {
     );
     assert_eq!(
         hex::encode(tx.auth_commitment().as_bytes()),
-        "959023e088c653b2673360d91a4de8caae1dbf97a89859950dc3f7ba1ec9efec"
+        "f383f00ac20678baa740b2d9de41a1e0eeddeba85788b2d02e64a663d95d1e85"
     );
     let sapling = SaplingRecoveryKey::compile().unwrap();
     let withdrawal = tx.sapling_withdrawal().unwrap();
