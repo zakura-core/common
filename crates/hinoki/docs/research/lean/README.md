@@ -40,7 +40,9 @@ from `Fold15Sound` on will check; the first-level files up to
 | `joins/L2Sided.lean` | `fullSided`: `fullSound` for a work word and challenge asked apart; fifty side asks a verification. |
 | `joins/OpeningHash.lean` | Challenge points and digest points in one model with one budget. `openingHash`: `Fold15Sound.soundMasked` with no `Extracts` hypothesis, the committed word read off the memo when the root was fixed; the bound is `T / 2^128` plus the hash term `T (μ + (μ+1) T) / H`, kept apart. |
 | `joins/FullHash.lean`, `joins/FullSided.lean`, `joins/BeepSound.lean` | Everything at once. `beepOpeningSound`: for roots that fix only some rows at both levels and an adversary that asks work words, challenges and tree hashes as separate oracle points, `T` in all, a claim that is false for the bound message is accepted on at most `T / 2^128 + T (μ + (μ+1) T) / H` of the tapes, with no `Extracts` hypothesis: each tree's word is read off the memo at the cut where its root was fixed. `beepOpeningSound256`: at most `T / 2^127` for 256-bit digests and `T ≤ 2^126`. |
-| `payment-2x2/` | Generated: the 2×2 payment key's first-level folds (2^18 rows, lane degree 3,984, 14 bits with a raise of 64), in two parts because its last fold draws five DEEP samples. Each fold and its three messages; the level is not assembled. |
+| `MerkleStable.lean`, `joins/RootPoints.lean`, `joins/RootInstances.lean` | Points named by what the transcript absorbed, not by a word. In a memo without a coincidence the tree under a named root is the same at every later moment (`extStable`), and a transcript state determines the items absorbed to reach it. `rootSound` and `chainSound`: the bound of `fullHash` when a point's word is read off the memo before it; `chainSound256` for 256-bit digests. One answer a work-gated point. |
+| `Multiproof.lean`, `MultiproofOpened.lean` | The Rust's multiproof check, a level at a time with siblings in its order: an accepted multiproof gives every queried position a single path `MerkleOracle` accepts (`multiSingle`), consumes exactly `sibling_count` siblings (`acceptsCount`), and so its leaves are `Opened` (`multiOpened`). |
+| `payment-2x2/` | The 2×2 payment key's first level (2^18 rows, lane degree 3,984, 14 bits with a raise of 64; six DEEP samples at three folds and five at the last): `opening2x2`, `1/q + 3 (2^-250 + 2/q) + (2^-138 + 2/q)`, and its switch at 37 queries, `switch2x2`. Level and switch are not joined, and nothing further is done at this size. |
 
 The files that import `Fold15` name two of its constants as literals: 7175, the
 bound on the successful challenges, and 6384, the lane degree. `check.sh`
@@ -73,21 +75,23 @@ checks them against both sizes, with the two literals replaced for the key.
 
 ## What is outside
 
-- That a challenge point is determined by the root alone. In the files a
-  point names the partial word it is about, and the win ties the chain's
-  points to the word read off the memo. Removing this needs that the word
-  read off a clean memo under a root is the same at every later cut, and a
-  projection that computes each point's word from its place in the memo.
-- That the transcript determines each point's data: the win asks that the
-  chain follow its own answers; `MerkleOracle.reachUnique` is the lemma
-  that would justify it and is not applied.
+- One statement with every refinement. `beepOpeningSound` has partial
+  rows, split asks and the digest oracle, with points that name a word;
+  `chainSound` has points named by the transcript state, with one answer a
+  work-gated point. `multiOpened` is not yet used in either.
+- The reading of an opening's point out of the absorbed data (`interp` in
+  `RootInstances`) is a parameter: that the Rust verifier is one such
+  reading is the Rust-to-model correspondence.
 - A 256-bit digest gives a birthday bound: the hash term is about
   `3 T^2 / 2^256`, below `T / 2^128` only while `T` is below about 2^126.
-- That BLAKE2s with its personalization tags is the oracle, and the
-  reduction of the multiproof check to single paths.
-- How the outer protocol's earlier reductions use the committed message.
-- Sizes: the fixture and the 5×5 key throughout; the 2×2 key fold by fold
-  only.
+- That BLAKE2s with its personalization tags is the oracle, independent of
+  the challenge and work oracles; that a transcript step is injective and
+  names its start state and any root it absorbs; that a row's place in the
+  tree is its position's bits.
+- The outer protocol's reductions before the opening, and the contexts
+  that chain their transcripts.
+- Sizes: the fixture and the 5×5 key throughout; the 2×2 key's first level
+  and switch only.
 
 `SUBSTITUTIONS.md` lists, for each file, the literals `check.sh` replaces
 for a key's size and the ones it must leave.

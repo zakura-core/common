@@ -21,13 +21,14 @@ python3 gen_fold15.py --lane-degree 6304 | cmp - Fold15Key.lean
 first="Fold15Erasures Fold15Rounds Fold15Chain Fold15Switch OracleRounds
     Fold15Oracle Fold15List2 Fold15Init Fold15Masked Fold15Opening
     Fold15MaskedOracle Fold15MaskedOpening Fold15Sound OracleSides
-    Fold15Sided MerkleOracle MerkleExtracts"
+    Fold15Sided MerkleOracle MerkleExtracts MerkleStable Multiproof
+    MultiproofOpened"
 second="L2Fold15 L2Fold15Rounds L2Fold15Chain L2Fold15Oracle L2Final
     L2Reject L2Opening L2Bridge L2Sound"
 joins="L2Sided OpeningHash"
 masked="L2Fold15Erasures L2Fold15Masked L2MaskedFinal L2Fold15MaskedOracle
     L2MaskedOpening L2MaskedBridge L2MaskedSound"
-last="FullHash FullSided BeepSound"
+last="FullHash FullSided BeepSound RootPoints RootInstances"
 
 size() {
     d1="$1"
