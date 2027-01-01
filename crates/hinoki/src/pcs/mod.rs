@@ -247,19 +247,18 @@ pub(super) struct CommittedWitness {
 
 impl CommittedWitness {
     pub(super) fn new(policy: &Policy, witness: &Packed, mask_layout: BinaryMasks) -> Option<Self> {
-        let (pairs, _) = witness.words.as_chunks::<2>();
-        if pairs
-            .get(mask_layout.witness_words..)?
+        let witness_u64s = 2 * mask_layout.witness_words;
+        if witness
+            .words
+            .get(witness_u64s..)?
             .iter()
-            .any(|&[lo, hi]| (lo | hi) != 0)
+            .any(|&word| word != 0)
         {
             return None;
         }
         let binary_masks = mask_layout.sample()?;
-        let message = policy.prepare_witness_message(
-            &witness.words[..2 * mask_layout.witness_words],
-            &binary_masks,
-        )?;
+        let message =
+            policy.prepare_witness_message(&witness.words[..witness_u64s], &binary_masks)?;
         let oracle = policy.initial_params().commit(&message, None);
         Some(Self {
             message,

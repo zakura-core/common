@@ -1774,7 +1774,7 @@ impl Relation {
         y
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-check"))]
     pub(crate) fn witness_from_advice(
         &self,
         instance: &[&[Fp]],

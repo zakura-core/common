@@ -1791,10 +1791,7 @@ impl Plan {
             let (deferred_bits, deferred_operands) = self.evaluate_deferred(circuit, input);
             let (stored, operands) = crate::multicore::join(
                 || deferred_bits.into_bits(),
-                || match deferred_operands {
-                    super::super::DeferredOperands::Ready(operands) => operands,
-                    super::super::DeferredOperands::Pending(pending) => pending.place(),
-                },
+                || deferred_operands.into_operands(),
             );
             *bits = stored;
             operands
@@ -2450,7 +2447,7 @@ impl Pairs {
         operands
     }
 
-    /// [`Self::place`] with pieces of `piece` words of a block's pairs.
+    /// [`Self::place_refs`] with pieces of `piece` words of a block's pairs.
     #[cfg(test)]
     fn place_by(pairs: &[Self], len: usize, piece: usize) -> Operands {
         let groups: Vec<&Self> = pairs.iter().filter(|pairs| pairs.len != 0).collect();
@@ -3087,6 +3084,143 @@ mod tests {
             let placed = Pairs::place_by(&pairs, set.len, piece);
             assert_eq!(placed, set, "pieces of {piece}");
         }
+    }
+
+    /// Independent single-block chains share one wave and contiguous lanes,
+    /// exercising `JobPairs::Packed` across `lanes <= 32`, `lanes > 32`, and
+    /// multi-batch `first_lane = 64`.
+    #[cfg(feature = "multicore")]
+    #[test]
+    fn contiguous_packed_batches_preserve_witness_and_operands() {
+        for chains in [17, 35, 67, 130] {
+            let mut builder = BinaryCircuitBuilder::new().require_aligned_projection();
+            let seed = builder.input().unwrap();
+            let mut outputs = Vec::new();
+            for _ in 0..chains {
+                let mut value = seed.clone();
+                builder.projection_boundary();
+                for _ in 0..65 {
+                    let a = builder.input().unwrap();
+                    let b = builder.input().unwrap();
+                    let temporary = builder.transient(a.clone(), [value.clone(), b]).unwrap();
+                    value = builder.assign(value, Some([a, temporary])).unwrap();
+                }
+                outputs.push(value);
+            }
+            builder.projection_boundary();
+            for value in outputs {
+                builder.assign(value, None).unwrap();
+            }
+            let circuit = builder.build().unwrap();
+            let plan = circuit.projection.as_ref().unwrap();
+            let words = plan.words(&circuit.additions);
+            let jobs = plan.witness_jobs(&circuit.additions, words).unwrap();
+            let mut state = 0x55aa_1234_9876_fedcu64 ^ chains as u64;
+            for _ in 0..3 {
+                let inputs: Vec<_> = (0..circuit.input_count())
+                    .map(|_| {
+                        state ^= state << 13;
+                        state ^= state >> 7;
+                        state ^= state << 17;
+                        state & 1 != 0
+                    })
+                    .collect();
+                let mut expected = circuit.input_bits(&inputs).unwrap();
+                let expected_operands = plan.evaluate_blocks(&circuit, &mut expected, &[]);
+                let input = circuit.input_bits(&inputs).unwrap();
+                let (pending_bits, pending_ops) = plan.evaluate_jobs_deferred(input, words, jobs);
+                assert!(
+                    pending_ops
+                        .pairs
+                        .iter()
+                        .any(|item| matches!(item, JobPairs::Packed(_))),
+                    "chains={chains} must exercise JobPairs::Packed"
+                );
+                if chains >= 128 {
+                    assert!(
+                        pending_ops.pairs.iter().any(|item| matches!(
+                            item,
+                            JobPairs::Packed(p) if p.first_lane == LANES
+                        )),
+                        "chains={chains} must exercise a second packed batch at first_lane=64"
+                    );
+                }
+                let actual = pending_bits.into_bits();
+                let actual_operands = pending_ops.place();
+                assert_eq!(actual.unpack(circuit.bits), expected.unpack(circuit.bits));
+                assert_eq!(actual_operands, expected_operands);
+            }
+        }
+    }
+
+    /// `Pairs::place_all` matches `Operands::set` when mixing `JobPairs::Single`
+    /// and `JobPairs::Packed` at unaligned offsets, `lanes > 32`, and with
+    /// nonzero garbage bits in inactive lanes `>= packed.lanes`.
+    #[cfg(feature = "multicore")]
+    #[test]
+    fn place_all_mixes_single_and_packed_with_unaligned_bases_and_lane_masking() {
+        let mut state = 0x1357_9bdf_2468_ace0u64;
+        let mut next = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        let mut expected = Operands::zeros(1 << 17);
+        let mut items = Vec::new();
+        let mut base = 5;
+
+        // Single-block group at an unaligned base.
+        for lane in [0, 3, 7] {
+            let stride = 8;
+            let mut block = Pairs::new(base, lane, stride);
+            for step in 0..75 {
+                let pair = [next() & 1 != 0, next() & 1 != 0];
+                block.push(pair);
+                expected.set(base + lane + step * stride, pair);
+            }
+            items.push(JobPairs::Single(block.end()));
+        }
+        base += 8 * 75 + 11;
+
+        // Packed batches covering lanes <= 32, lanes > 32, full 64 lanes,
+        // unaligned `base + first_lane`, and a second batch at `first_lane = 64`.
+        for (first_lane, stride, lanes, num_steps, advance) in [
+            (0, 19, 19, 40, true),
+            (13, 64, 45, 53, true),
+            (0, 72, 64, 37, false),
+            (64, 72, 8, 37, true),
+        ] {
+            let mask = u64::MAX >> (LANES - lanes);
+            let mut steps = Vec::with_capacity(num_steps);
+            for step in 0..num_steps {
+                let raw_left = next();
+                let raw_right = next();
+                // Deliberately populate inactive high lanes with 1s to verify masking.
+                let left = raw_left | !mask;
+                let right = raw_right | !mask;
+                steps.push([left, right]);
+                for lane in 0..lanes {
+                    expected.set(
+                        base + step * stride + first_lane + lane,
+                        [(raw_left >> lane) & 1 != 0, (raw_right >> lane) & 1 != 0],
+                    );
+                }
+            }
+            items.push(JobPairs::Packed(PackedPairs {
+                base,
+                first_lane,
+                stride,
+                lanes,
+                steps,
+            }));
+            if advance {
+                base += stride * num_steps + 9;
+            }
+        }
+        assert!(base < expected.len);
+        let placed = Pairs::place_all(&items, expected.len);
+        assert_eq!(placed, expected);
     }
 
     /// The digest reads the words of a shape least significant byte first,

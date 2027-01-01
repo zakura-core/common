@@ -386,24 +386,94 @@ mod tests {
 
     #[test]
     fn mask_witness_matches_mask_across_splits() {
+        let pack = |fields: &[F]| -> Vec<u64> {
+            let mut u64_words = Vec::with_capacity(2 * fields.len());
+            for &w in fields {
+                let bits = w.bits();
+                u64_words.push(bits as u64);
+                u64_words.push((bits >> 64) as u64);
+            }
+            u64_words
+        };
         for (active, final_lanes) in [(0, 128), (17, 128), (4_476, 128), (61_776, 256)] {
             let layout = layout(active, final_lanes);
+            let end = layout.message_end();
+            let start = end - active;
             let data = values(active, 17, 71);
             let weights = values(active, 31, 91);
             let physical = layout.extend_weights(&weights).unwrap();
             for split in [0, active / 3, active.saturating_sub(5), active] {
-                let mut u64_words = Vec::with_capacity(2 * split);
-                for &w in &data[..split] {
-                    let bits = w.bits();
-                    u64_words.push(bits as u64);
-                    u64_words.push((bits >> 64) as u64);
-                }
+                let u64_words = pack(&data[..split]);
                 let masked = layout.mask_witness(&u64_words, &data[split..]).unwrap();
                 assert_eq!(masked.len(), layout.words);
                 assert_eq!(dot(&physical, &masked), dot(&weights, &data));
-                let end = layout.message_end();
+                let mut used_homes = vec![false; PAD_WORDS];
+                for (home, group) in layout.groups() {
+                    used_homes[home] = true;
+                    let pad = masked[home];
+                    for word in group {
+                        let plain = word.checked_sub(start).map_or(F::ZERO, |i| data[i]);
+                        assert_eq!(masked[word], plain + pad, "word {word} split {split}");
+                    }
+                }
+                for (word, used) in used_homes.into_iter().enumerate() {
+                    let free = word < RESERVED_PAD_WORDS || word % GROUP_WORDS == HOME_SLOTS;
+                    if !free && !used {
+                        assert_eq!(masked[word], F::ZERO, "unused home {word}");
+                    }
+                }
                 assert!(masked[end..].iter().all(|&word| word == F::ZERO));
+                #[cfg(feature = "device-key")]
+                {
+                    let seed = [0x5au8; 32];
+                    let via_mask =
+                        super::super::with_fixed_randomness(seed, || layout.mask(&data).unwrap());
+                    let via_witness = super::super::with_fixed_randomness(seed, || {
+                        layout.mask_witness(&u64_words, &data[split..]).unwrap()
+                    });
+                    assert_eq!(via_witness, via_mask);
+                }
             }
         }
+
+        // Rejection paths for `mask_witness`.
+        let l = layout(17, 128);
+        let data = values(l.active, 3, 5);
+        let full_u64 = pack(&data);
+        // Odd u64 slice length.
+        assert!(l.mask_witness(&full_u64[..1], &data).is_none());
+        assert!(l.mask_witness(&full_u64[..3], &data).is_none());
+        // Short total length.
+        assert!(
+            l.mask_witness(&full_u64[..2 * (l.active - 1)], &[])
+                .is_none()
+        );
+        assert!(l.mask_witness(&[], &data[..l.active - 1]).is_none());
+        // `!fits()`: exhausted homes and short domain.
+        let mut overfull = layout(capacity(128), 128);
+        overfull.active += 1;
+        assert!(
+            overfull
+                .mask_witness(&[], &vec![F::ZERO; overfull.active])
+                .is_none()
+        );
+        let mut short_domain = layout(17, 128);
+        short_domain.words = short_domain.message_end() - 1;
+        assert!(short_domain.mask_witness(&full_u64, &[]).is_none());
+        // Trailing words beyond `active` in `pairs` and/or `binary_masks`.
+        let mut extra_u64 = full_u64.clone();
+        extra_u64.extend_from_slice(&[1, 0]);
+        assert!(l.mask_witness(&extra_u64, &[]).is_none());
+        extra_u64[2 * l.active] = 0;
+        extra_u64[2 * l.active + 1] = 1;
+        assert!(l.mask_witness(&extra_u64, &[]).is_none());
+        extra_u64[2 * l.active + 1] = 0;
+        assert!(l.mask_witness(&extra_u64, &[F::ONE]).is_none());
+        assert!(l.mask_witness(&extra_u64, &[F::ZERO]).is_some());
+        let mut extra_masks = data[10..].to_vec();
+        extra_masks.push(F::ONE);
+        assert!(l.mask_witness(&full_u64[..20], &extra_masks).is_none());
+        *extra_masks.last_mut().unwrap() = F::ZERO;
+        assert!(l.mask_witness(&full_u64[..20], &extra_masks).is_some());
     }
 }

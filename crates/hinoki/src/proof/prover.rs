@@ -170,9 +170,12 @@ impl HinokiKey {
             }
             #[cfg(feature = "test-check")]
             DeferredOperands::Pending(pending) => {
-                let (witness, operands) =
-                    crate::multicore::join(|| finish(bits.into_bits()), || pending.place());
-                let (packed, values) = witness?;
+                let mut placed = None;
+                let (packed, values) = maybe_rayon::in_place_scope(|scope| {
+                    scope.spawn(|_| placed = Some(pending.place()));
+                    finish(bits.into_bits())
+                })?;
+                let operands = placed.expect("deferred operands placement completed");
                 Prover::prove_witness(self, instance, (packed, values, operands))
             }
             DeferredOperands::Ready(operands) => {

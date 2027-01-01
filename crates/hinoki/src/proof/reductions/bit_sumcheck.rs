@@ -7,10 +7,12 @@ use ff::PrimeField;
 use pasta_curves::pallas::Base as Fp;
 
 use super::sumcheck::{Sumcheck, SumcheckField, eq_table, eval_round, prove_dot_with, prove_round};
+#[cfg(feature = "multicore")]
+use crate::multicore::prelude::*;
 use crate::{
     circuit::relation::{Packed, WordShape},
     fp64_field::{Fq2, Fq2Products},
-    multicore::{TheBestReduce, prelude::*},
+    multicore::TheBestReduce,
     pcs::MAX_WITNESS_LOG,
     transcript::Blake2sTranscript,
 };

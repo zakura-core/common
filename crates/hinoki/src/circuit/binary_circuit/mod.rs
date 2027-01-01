@@ -490,7 +490,7 @@ pub(crate) enum DeferredOperands {
     Pending(projection::PendingOperands),
 }
 
-#[cfg(all(feature = "multicore", debug_assertions))]
+#[cfg(feature = "multicore")]
 impl DeferredOperands {
     pub(crate) fn into_operands(self) -> Operands {
         match self {
