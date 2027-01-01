@@ -379,8 +379,102 @@ impl Layout {
     }
 }
 
+// Each 20-bit digit multiplies the four 32-bit halves of a mix.
+// A lane sums at most 13 such products, so it stays below 2^56.
+#[cfg(all(
+    target_arch = "x86_64",
+    target_feature = "avx2",
+    feature = "experimental-field"
+))]
+mod avx2 {
+    use super::{COLUMNS, Fq2, LIMB_MASK, LIMBS};
+    use core::arch::x86_64::*;
+
+    const _: () = assert!((LIMBS as u128) * (LIMB_MASK as u128) * (u32::MAX as u128) < 1 << 56);
+
+    pub(super) struct LimbMixes([__m256i; COLUMNS]);
+
+    impl LimbMixes {
+        #[allow(unsafe_code)]
+        pub(super) fn new(mixes: &[Fq2; COLUMNS]) -> Self {
+            Self(mixes.map(|mix| {
+                let [x, y] = mix.coordinates();
+                // SAFETY: This module is only compiled for AVX2 targets.
+                unsafe {
+                    _mm256_setr_epi64x(
+                        x as u32 as i64,
+                        (x >> 32) as i64,
+                        y as u32 as i64,
+                        (y >> 32) as i64,
+                    )
+                }
+            }))
+        }
+
+        #[inline]
+        #[allow(unsafe_code)]
+        fn weights<const N: usize>(&self, digits: &[u32; LIMBS], start: usize) -> [Fq2; N] {
+            let mixes = &self.0[start..start + LIMBS + N - 1];
+            // SAFETY: AVX2 is enabled at compile time. All loads use checked indexing.
+            unsafe {
+                let mut sums = [_mm256_setzero_si256(); N];
+                for (i, &digit) in digits.iter().enumerate() {
+                    let d = _mm256_set1_epi32(digit as i32);
+                    for (j, sum) in sums.iter_mut().enumerate() {
+                        *sum = _mm256_add_epi64(*sum, _mm256_mul_epu32(d, mixes[i + j]));
+                    }
+                }
+                sums.map(|sum| {
+                    // The low sum can exceed 32 bits, so add the shifted high sum.
+                    let combine =
+                        |lo: i64, hi: i64| u128::from(lo as u64) + (u128::from(hi as u64) << 32);
+                    Fq2::from_coordinates([
+                        combine(
+                            _mm256_extract_epi64::<0>(sum),
+                            _mm256_extract_epi64::<1>(sum),
+                        ),
+                        combine(
+                            _mm256_extract_epi64::<2>(sum),
+                            _mm256_extract_epi64::<3>(sum),
+                        ),
+                    ])
+                })
+            }
+        }
+
+        #[inline]
+        pub(super) fn fill_slot(&self, digits: &[u32; LIMBS], out: &mut [Fq2]) {
+            // Adjacent limbs use the same digits with the mixes shifted by one.
+            let (pairs, tail) = out.as_chunks_mut::<2>();
+            for (i, pair) in pairs.iter_mut().enumerate() {
+                *pair = self.weights::<2>(digits, 2 * i);
+            }
+            if let [last] = tail {
+                *last = self.weights::<1>(digits, 2 * pairs.len())[0];
+            }
+        }
+    }
+}
+
+#[cfg(all(
+    target_arch = "x86_64",
+    target_feature = "avx2",
+    feature = "experimental-field"
+))]
+use avx2::LimbMixes;
+
+#[cfg(not(all(
+    target_arch = "x86_64",
+    target_feature = "avx2",
+    feature = "experimental-field"
+)))]
 struct LimbMixes([[u128; 2]; COLUMNS]);
 
+#[cfg(not(all(
+    target_arch = "x86_64",
+    target_feature = "avx2",
+    feature = "experimental-field"
+)))]
 impl LimbMixes {
     fn new(mixes: &[Fq2; COLUMNS]) -> Self {
         Self(mixes.map(Fq2::coordinates))
@@ -393,6 +487,14 @@ impl LimbMixes {
     }
 }
 
+#[cfg(any(
+    test,
+    not(all(
+        target_arch = "x86_64",
+        target_feature = "avx2",
+        feature = "experimental-field"
+    ))
+))]
 #[inline]
 fn limb_weight(digits: &[u32; LIMBS], mixes: &[[u128; 2]; COLUMNS], start: usize) -> Fq2 {
     let mut weighted = [0; 2];
