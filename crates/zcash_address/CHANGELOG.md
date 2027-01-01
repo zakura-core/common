@@ -10,6 +10,24 @@ internal implementation details are not tracked here.
 
 ## [Unreleased]
 
+## [8.0.0-alpha.13] - 2027-01-01
+
+### Added
+
+- With `hybrid-kem`, Unified Addresses can have the provisional prefix `zpir` (`zpirtest`,
+  `zpirregtest`), which asks senders for PIR discovery tags. Such an address holds one hybrid
+  Ironwood receiver and nothing else. Builds without `hybrid-kem` reject it
+  ([#1514](https://github.com/zakura-core/common/pull/1514)).
+- `unified::R2AddressPrefix::PirDiscovery`, and the prefixes as `HRP_UNIFIED_ADDRESS_R2_PIR` in
+  `constants::{mainnet, testnet, regtest}`
+  ([#1514](https://github.com/zakura-core/common/pull/1514)).
+
+### Changed
+
+- Hybrid Ironwood receivers no longer have a flags byte, so they are 1,612 bytes long. Issue all
+  experimental hybrid addresses again, including those that did not ask for discovery tags
+  ([#1514](https://github.com/zakura-core/common/pull/1514)).
+
 ## [8.0.0-alpha.11] - 2026-12-31
 
 ### Added
