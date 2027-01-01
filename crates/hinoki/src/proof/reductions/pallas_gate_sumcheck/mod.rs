@@ -13,7 +13,7 @@ use super::super::Batch;
 
 use super::{
     masked_pallas::{Affine, Exchange},
-    sumcheck::{arity, eq_table, fold},
+    sumcheck::{WORK_BITS, arity, eq_table, fold},
 };
 #[cfg(feature = "multicore")]
 use crate::circuit::relation::scatter_jobs;
@@ -22,6 +22,18 @@ use crate::circuit::relation::{
 };
 #[cfg(feature = "multicore")]
 use crate::multicore::{current_num_threads, prelude::*};
+
+/// Bits in an upper-limb Pallas challenge.
+const UPPER_LIMB_BITS: u32 = 126;
+
+/// Largest round degree that may draw an upper-limb challenge.
+///
+/// A round of degree `d` errs on at most `d / 2^126` of the challenges, and
+/// each attempt costs `2^WORK_BITS` hashes, so the round stays within
+/// `2^-128` only while `d <= 2^(WORK_BITS - 2)`. Deriving the bound from
+/// `WORK_BITS` keeps the two in step: lowering the work narrows the rounds
+/// that take the short challenge, and fewer than two bits fails to build.
+const UPPER_LIMB_MAX_DEGREE: usize = 1 << (UPPER_LIMB_BITS + WORK_BITS - 128);
 
 struct Group {
     // The relation's product run, unless the group holds bit products alone.
@@ -427,7 +439,7 @@ impl Layout {
             let masked = (0..self.degree)
                 .map(|i| exchange.private(coefficients.as_ref().map(|c| c[i])))
                 .collect::<Option<Vec<_>>>()?;
-            let at = if self.degree <= 256 {
+            let at = if self.degree <= UPPER_LIMB_MAX_DEGREE {
                 exchange.grind_upper_limb()?
             } else {
                 exchange.grind()?
