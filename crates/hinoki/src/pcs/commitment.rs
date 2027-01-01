@@ -1,5 +1,9 @@
 //! Interleaved Reed–Solomon encoding on binary subspaces and BLAKE2s-256
 //! multiproofs. A Merkle leaf contains all lanes at a single evaluation point.
+//!
+//! BEEP can batch the hashes of opened rows before verification. On
+//! little-endian AArch64, BLAKE2s batching requires the `neon` target feature,
+//! and the fused coset FFT and tiled row evaluation require `aes` for PMULL.
 
 use alloc::{vec, vec::Vec};
 #[cfg(feature = "std")]
@@ -1527,7 +1531,6 @@ pub(super) fn verify(
         || positions.len() != hashes.len()
         || positions.last().is_some_and(|&pos| pos >= leaves)
         || !positions.windows(2).all(|w| w[0] < w[1])
-        || siblings.len() != sibling_count(positions, leaves)
     {
         return false;
     }
@@ -1547,8 +1550,10 @@ pub(super) fn verify(
             let paired = position & 1 == 0 && active.get(i + 1) == Some(&(position + 1));
             let sibling = if paired {
                 current[i + 1]
+            } else if let Some(&sibling) = siblings.next() {
+                sibling
             } else {
-                *siblings.next().unwrap()
+                return false;
             };
             if position & 1 == 0 {
                 level_children.push(hash);
@@ -1928,22 +1933,25 @@ mod tests {
             .iter()
             .map(|&pos| hash_leaf(&codeword[pos * 4..][..4], None))
             .collect();
+        let verifies = |siblings: &[Hash]| {
+            verify(
+                oracle.root(),
+                code.positions(),
+                &positions,
+                &opened,
+                siblings,
+            )
+        };
         let mut proof = oracle.open(&positions);
-        assert!(verify(
-            oracle.root(),
-            code.positions(),
-            &positions,
-            &opened,
-            &proof
-        ));
+        assert!(verifies(&proof));
+        assert!(!verifies(&proof[..proof.len() - 1]), "missing sibling");
+
+        let mut extra = proof.clone();
+        extra.push(proof[0]);
+        assert!(!verifies(&extra), "extra sibling");
+
         proof[0][0] ^= 1;
-        assert!(!verify(
-            oracle.root(),
-            code.positions(),
-            &positions,
-            &opened,
-            &proof
-        ));
+        assert!(!verifies(&proof), "incorrect sibling");
     }
 
     #[cfg(feature = "multicore")]
