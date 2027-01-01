@@ -733,19 +733,19 @@ jobs:
         if: matrix.part == 'proof bytes'
         run: >-
           cargo +stable test --locked --release -p zakura-halo2-proofs
-          --features fingerprints
+          --features verifier-fingerprint
           --test fingerprint_export
       - name: Test transcript-read serialization
         if: matrix.part == 'proof bytes'
         run: >-
           cargo +stable test --locked --release -p zakura-halo2-proofs
-          --features fingerprints
+          --features verifier-fingerprint
           --lib plonk::fingerprints::verifier::vesta_lean::
       - name: Test Orchard captures and malformed proof encodings
         if: matrix.part == 'circuit fixtures'
         run: >-
           cargo +stable test --locked --release -p zakura-orchard
-          --features fingerprints,circuit-fixtures
+          --features verifier-fingerprint,circuit-fixtures
           --lib circuit::halo2::fingerprints::verifier::
       - name: Regenerate the Add and Mul circuit fixtures
         if: matrix.part == 'circuit fixtures'
@@ -761,7 +761,7 @@ jobs:
           IRONWOOD_ACTION_FIXTURE_OUT: ${{ runner.temp }}/ironwood-circuit-fixtures
         run: >-
           cargo +stable test --locked --release -p zakura-orchard
-          --features fingerprints,circuit-fixtures
+          --features verifier-fingerprint,circuit-fixtures
           --lib circuit::halo2::layout_dump::dump_ironwood_action_fixtures
           -- --exact --ignored
       - name: Compare all ten outputs with the pinned Ironwood fixtures
@@ -831,7 +831,7 @@ jobs:
         run: >-
           cargo +stable test --verbose --release
           -p zakura-orchard
-          --features fingerprints
+          --features verifier-fingerprint
           --lib -- recovery_fingerprint
       # The exports are a function of the stored proofs, their keys and the verifier. A
       # change to a byte of one, or an export that the list does not have, fails here.
@@ -886,7 +886,7 @@ jobs:
       - name: Compile-check fingerprint tooling
         run: >-
           cargo +stable test -p zakura-orchard
-          --features fingerprints
+          --features verifier-fingerprint
           --no-run
           --verbose
       - name: Verify working directory is clean
@@ -913,34 +913,34 @@ jobs:
         if: matrix.part == 'halo2 recorder'
         run: >-
           cargo +stable test --locked --release --lib
-          -p zakura-halo2-proofs --features fingerprints
+          -p zakura-halo2-proofs --features prover-fixture
           plonk::fingerprints::prover::
       - name: Test the public recorder API
         if: matrix.part == 'halo2 recorder'
         run: >-
           cargo +stable test --locked --release --test prover_fingerprint
-          -p zakura-halo2-proofs --features fingerprints
+          -p zakura-halo2-proofs --features prover-fixture
       - name: Check pinned prover proofs and RNG tapes
         if: matrix.part == 'pinned proofs'
         env:
           RAYON_NUM_THREADS: '1'
         run: >-
           cargo +stable test --locked --release --lib
-          -p zakura-orchard --features fingerprints
+          -p zakura-orchard --features prover-fixture
           circuit::halo2::fingerprints::prover::
-      - name: Check pinned proofs with the legacy prover feature
+      - name: Check pinned proofs with both capture features
         if: matrix.part == 'pinned proofs'
         env:
           RAYON_NUM_THREADS: '1'
         run: >-
           cargo +stable test --locked --release --lib
-          -p zakura-orchard --features prover-fingerprint
+          -p zakura-orchard --features prover-fixture,verifier-fingerprint
           circuit::halo2::fingerprints::prover::
       - name: Test captures through the serial prover
         if: matrix.part == 'serial prover'
         run: >-
           cargo +stable test --locked --release --lib
-          -p zakura-orchard --no-default-features --features fingerprints
+          -p zakura-orchard --no-default-features --features prover-fixture
           circuit::halo2::fingerprints::prover::
       - name: Verify working directory is clean
         run: git diff --exit-code
@@ -1053,7 +1053,7 @@ jobs:
           FEATURES: ${{ matrix.features }}
         run: |
           cargo +stable test --verbose --release --no-default-features \
-            -p zakura-hinoki --features "$FEATURES,fingerprints" fingerprint
+            -p zakura-hinoki --features "$FEATURES,verifier-fingerprint" fingerprint
       - name: Check serial Hinoki with a multicore Halo 2 dependency
         if: matrix.os == 'ubuntu-latest' && matrix.threads == 'multicore'
         run: >-

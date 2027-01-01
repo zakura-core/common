@@ -1,6 +1,6 @@
 mod aligned;
 mod binary_circuit;
-#[cfg(feature = "fingerprints")]
+#[cfg(feature = "verifier-fingerprint")]
 mod fingerprint;
 mod indexed_lookup;
 mod known_answers;

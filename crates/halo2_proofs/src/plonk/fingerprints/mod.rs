@@ -1,11 +1,11 @@
 //! Capture and export Halo 2 prover and verifier runs for fixtures.
 //!
-//! Enable the `fingerprints` feature to build both modules.
+//! Enable `prover-fixture` for the prover or `verifier-fingerprint` for the verifier.
 
-#[cfg(feature = "unstable-prover-fingerprint")]
-#[cfg_attr(docsrs, doc(cfg(feature = "unstable-prover-fingerprint")))]
+#[cfg(feature = "prover-fixture")]
+#[cfg_attr(docsrs, doc(cfg(feature = "prover-fixture")))]
 pub mod prover;
 
-#[cfg(feature = "unstable-verifier-fingerprint")]
-#[cfg_attr(docsrs, doc(cfg(feature = "unstable-verifier-fingerprint")))]
+#[cfg(feature = "verifier-fingerprint")]
+#[cfg_attr(docsrs, doc(cfg(feature = "verifier-fingerprint")))]
 pub mod verifier;

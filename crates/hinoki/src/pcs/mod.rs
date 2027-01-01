@@ -19,7 +19,7 @@ use self::{
 };
 use alloc::{vec, vec::Vec};
 
-#[cfg(feature = "fingerprints")]
+#[cfg(feature = "verifier-fingerprint")]
 use crate::fingerprint::{Stage, SumClaim, SumTerm, capture, fixture_point};
 
 use super::{
@@ -126,7 +126,7 @@ impl<'a> SumClaimGf<'a> {
         }
     }
 
-    #[cfg(feature = "fingerprints")]
+    #[cfg(feature = "verifier-fingerprint")]
     fn capture(&self, shape: Shape) -> SumClaim {
         let bytes = |weights: &[F]| weights.iter().map(|w| w.to_bytes()).collect();
         let point = fixture_point(shape.log_bits());
@@ -544,7 +544,7 @@ fn batch<'a>(
 /// The weights of a packed claim, from the descriptor of them that the opening transcript
 /// absorbs: the number of occupied words, the point, the map and the weights of the masks.
 /// `None` for a descriptor that no claim has.
-#[cfg(feature = "fingerprints")]
+#[cfg(feature = "verifier-fingerprint")]
 pub(crate) fn packed_weights(
     occupied: usize,
     point: &[F],

@@ -7,9 +7,9 @@
 mod keygen;
 #[cfg(feature = "std")]
 pub use keygen::KeygenOptions;
-#[cfg(feature = "fingerprints")]
+#[cfg(feature = "verifier-fingerprint")]
 pub(crate) use keygen::{CIRCUIT_DIGEST_DOMAIN, export_relation};
-#[cfg(feature = "fingerprints")]
+#[cfg(feature = "verifier-fingerprint")]
 mod fingerprints;
 mod proof_encoding;
 mod prover;

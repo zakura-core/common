@@ -8,7 +8,7 @@
 //!
 //! Export Lean source for one or two Actions using `ORCHARD_LEAN_SINGLE_PROVER_OUT` or
 //! `ORCHARD_LEAN_MULTI_PROVER_OUT` and the corresponding exact test name:
-//! `cargo test --release -p zakura-orchard --features fingerprints --lib
+//! `cargo test --release -p zakura-orchard --features prover-fixture --lib
 //! circuit::halo2::fingerprints::prover::prover_capture -- --exact` (append `_two_actions`
 //! to the test name for two Actions). Use `RAYON_NUM_THREADS=1` for the pinned
 //! deterministic fixture profile.

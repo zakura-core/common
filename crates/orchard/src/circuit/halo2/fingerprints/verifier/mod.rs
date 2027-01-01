@@ -186,7 +186,7 @@ fn capture_fixture(seed: u8, num_actions: u8, namespace: &str, output_var: &str)
 ///
 /// ```text
 /// ORCHARD_LEAN_SINGLE_FIXTURE_OUT=/path/to/ironwood/Zcash/Snark/Fixtures/SingleAction/Fixture.lean \
-///   cargo test --features fingerprints circuit::halo2::fingerprints::verifier::fingerprint_capture -- --exact
+///   cargo test --features verifier-fingerprint circuit::halo2::fingerprints::verifier::fingerprint_capture -- --exact
 /// ```
 #[test]
 fn fingerprint_capture() {
@@ -202,7 +202,7 @@ fn fingerprint_capture() {
 ///
 /// ```text
 /// ORCHARD_LEAN_MULTI_FIXTURE_OUT=/path/to/ironwood/Zcash/Snark/Fixtures/MultiAction/Fixture.lean \
-///   cargo test --features fingerprints \
+///   cargo test --features verifier-fingerprint \
 ///     circuit::halo2::fingerprints::verifier::fingerprint_capture_two_actions -- --exact
 /// ```
 ///
@@ -223,7 +223,7 @@ fn fingerprint_capture_two_actions() {
 ///
 /// ```text
 /// ORCHARD_LEAN_SINGLE_RANDOM_FIXTURE_OUT=/path/to/ironwood/Zcash/Snark/Fixtures/SingleActionRandom/Fixture.lean \
-///   cargo test --features fingerprints \
+///   cargo test --features verifier-fingerprint \
 ///     circuit::halo2::fingerprints::verifier::fingerprint_capture_random -- --exact
 /// ```
 ///
@@ -244,7 +244,7 @@ fn fingerprint_capture_random() {
 ///
 /// ```text
 /// ORCHARD_LEAN_MULTI_RANDOM_FIXTURE_OUT=/path/to/ironwood/Zcash/Snark/Fixtures/MultiActionRandom/Fixture.lean \
-///   cargo test --features fingerprints \
+///   cargo test --features verifier-fingerprint \
 ///     circuit::halo2::fingerprints::verifier::fingerprint_capture_random_two_actions -- --exact
 /// ```
 ///
@@ -265,7 +265,7 @@ fn fingerprint_capture_random_two_actions() {
 ///
 /// ```text
 /// ORCHARD_LEAN_TRIPLE_RANDOM_FIXTURE_OUT=/path/to/ironwood/Zcash/Snark/Fixtures/TripleActionRandom/Fixture.lean \
-///   cargo test --features fingerprints \
+///   cargo test --features verifier-fingerprint \
 ///     circuit::halo2::fingerprints::verifier::fingerprint_capture_random_three_actions -- --exact
 /// ```
 ///

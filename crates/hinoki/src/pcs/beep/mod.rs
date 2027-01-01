@@ -43,7 +43,7 @@ const BINDING_BYTES: usize = BINDING_SAMPLES * size_of::<F>();
 const BINDING_DOMAIN: &str = "Halo2 BEEP witness binding v2";
 const OPENING_DOMAIN: &str = "Halo2 BEEP opening v2";
 
-#[cfg(feature = "fingerprints")]
+#[cfg(feature = "verifier-fingerprint")]
 use crate::fingerprint::{LevelClaim, OpeningCapture, capture};
 pub(crate) struct Binding {
     pub(crate) values: [u8; BINDING_BYTES],
@@ -282,7 +282,7 @@ impl Policy {
     }
 
     /// The rows a fold of the first level raises its agreement by.
-    #[cfg(any(test, feature = "device-key", feature = "fingerprints"))]
+    #[cfg(any(test, feature = "device-key", feature = "verifier-fingerprint"))]
     pub(crate) fn fold_raise(&self) -> usize {
         self.fold_raise
     }
@@ -308,7 +308,7 @@ impl Policy {
         1 << self.levels[0].lanes_log
     }
 
-    #[cfg(feature = "fingerprints")]
+    #[cfg(feature = "verifier-fingerprint")]
     pub(crate) fn data_words(&self) -> usize {
         self.data_words
     }

@@ -7,7 +7,7 @@ use ff::{Field, FromUniformBytes, PrimeField};
 use pasta_curves::pallas::Base as Fp;
 
 use super::super::proof_encoding::take;
-#[cfg(feature = "fingerprints")]
+#[cfg(feature = "verifier-fingerprint")]
 use crate::fingerprint::capture;
 #[cfg(feature = "multicore")]
 use crate::multicore::prelude::*;
@@ -96,7 +96,7 @@ pub(in crate::proof) fn grind(transcript: &mut Blake2sTranscript) -> u64 {
 }
 
 pub(in crate::proof) fn check_work(transcript: &mut Blake2sTranscript, nonce: u64) -> Option<()> {
-    #[cfg(feature = "fingerprints")]
+    #[cfg(feature = "verifier-fingerprint")]
     let _event = capture::circuit_work_begin();
     let mut seed = [0; 32];
     transcript.fill_sampling_bytes(&mut seed);

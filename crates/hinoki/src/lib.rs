@@ -38,7 +38,7 @@ compile_error!("Without `std` this crate proves on a device: enable `device-prov
 // These observation points are removed before type checking without the feature.
 macro_rules! record_fingerprint {
     ($($record:tt)*) => {
-        #[cfg(feature = "fingerprints")]
+        #[cfg(feature = "verifier-fingerprint")]
         {
             $($record)*
         }
@@ -60,7 +60,7 @@ mod binary_field_aarch64;
 mod binary_field_x86;
 mod circuit;
 mod digest_input;
-#[cfg(feature = "fingerprints")]
+#[cfg(feature = "verifier-fingerprint")]
 pub mod fingerprint;
 mod fp64_field;
 mod instance;

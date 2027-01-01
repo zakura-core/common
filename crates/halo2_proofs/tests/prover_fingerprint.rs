@@ -1,4 +1,4 @@
-#![cfg(feature = "unstable-prover-fingerprint")]
+#![cfg(feature = "prover-fixture")]
 
 use std::{
     fmt,

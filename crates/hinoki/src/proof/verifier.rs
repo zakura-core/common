@@ -1,10 +1,10 @@
 //! Replay the circuit reductions and verify the packed witness opening.
 
-#[cfg(feature = "fingerprints")]
+#[cfg(feature = "verifier-fingerprint")]
 use ff::PrimeField;
 use pasta_curves::pallas::Base as Fp;
 
-#[cfg(feature = "fingerprints")]
+#[cfg(feature = "verifier-fingerprint")]
 use crate::fingerprint::{BitsClaim, PallasClaim, Stage, capture};
 
 use super::{
@@ -48,7 +48,7 @@ impl HinokiVerifier {
 
     /// Runs [`Self::verify`] on this proof and records what the verifier did, as
     /// [`HinokiKey::capture_verifier`] does for the full key. The two record the same run.
-    #[cfg(feature = "fingerprints")]
+    #[cfg(feature = "verifier-fingerprint")]
     pub fn capture_verifier(
         &self,
         instance: &[&[Fp]],

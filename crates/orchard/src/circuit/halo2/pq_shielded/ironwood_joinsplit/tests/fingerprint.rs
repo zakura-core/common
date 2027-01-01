@@ -6,7 +6,7 @@
 //!
 //! ```text
 //! ORCHARD_LEAN_RECOVERY_FIXTURE_OUT=Fixture.lean \
-//!   cargo test --locked --release -p zakura-orchard --lib --features fingerprints \
+//!   cargo test --locked --release -p zakura-orchard --lib --features verifier-fingerprint \
 //!   recovery_fingerprint_capture
 //! ```
 //!
@@ -18,7 +18,7 @@
 //!
 //! ```text
 //! ORCHARD_LEAN_RECOVERY_FIXTURE_DIR=$PWD/fixtures \
-//!   cargo test --locked --release -p zakura-orchard --lib --features fingerprints \
+//!   cargo test --locked --release -p zakura-orchard --lib --features verifier-fingerprint \
 //!   recovery_fingerprint
 //! (cd fixtures && find . -type f | sed 's|^\./||' | LC_ALL=C sort | xargs sha256sum)
 //! ```

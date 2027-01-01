@@ -27,7 +27,7 @@ worker and with the serial prover. Run them locally with:
 
 ```sh
 RAYON_NUM_THREADS=1 cargo test --locked --release -p zakura-orchard \
-  --features fingerprints --lib circuit::halo2::fingerprints::prover::
+  --features prover-fixture --lib circuit::halo2::fingerprints::prover::
 ```
 
 Exporting Lean fixtures never updates these expectations. A mismatch requires

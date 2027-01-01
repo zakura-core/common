@@ -7,7 +7,7 @@ use halo2_proofs::arithmetic::CurveAffine;
 use halo2_proofs::circuit::{Cell, Layouter, SimpleFloorPlanner, Value};
 use halo2_proofs::dev::MockProver;
 use halo2_proofs::pasta::{Eq, EqAffine, Fp};
-#[cfg(feature = "unstable-verifier-fingerprint")]
+#[cfg(feature = "verifier-fingerprint")]
 use halo2_proofs::plonk::fingerprint::{ChallengeRecorder, capture_proof_fingerprint};
 use halo2_proofs::plonk::{
     Advice, Assigned, BatchVerifier, Circuit, Column, ConstraintSystem, Error, Fixed,
@@ -592,7 +592,7 @@ fn plonk_api() {
         // acceptance.
         //
 
-        #[cfg(feature = "unstable-verifier-fingerprint")]
+        #[cfg(feature = "verifier-fingerprint")]
         {
             // Record the Fiat-Shamir challenges alongside the MSM, so an independent (Lean) model can
             // assemble the same fingerprint at identical challenges.

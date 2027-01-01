@@ -1136,7 +1136,7 @@ fn create_proof_with_synthesis<
         prepared_instance_values.push(instance_values?);
     }
 
-    #[cfg(feature = "unstable-prover-fingerprint")]
+    #[cfg(feature = "prover-fixture")]
     super::fingerprints::prover::record_setup(params, pk, instances);
 
     let unusable_rows_start = params.n as usize - (meta.blinding_factors() + 1);
@@ -1250,7 +1250,7 @@ fn create_proof_with_synthesis<
                 .collect::<Vec<_>>()
         };
 
-        #[cfg(feature = "unstable-prover-fingerprint")]
+        #[cfg(feature = "prover-fixture")]
         super::fingerprints::prover::record_witness(&advice_values);
 
         // Consume randomness in circuit order before preparing the

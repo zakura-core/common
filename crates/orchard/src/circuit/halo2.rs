@@ -1676,7 +1676,7 @@ impl Proof {
 
 #[cfg(all(
     test,
-    any(feature = "verifier-fingerprint", feature = "prover-fingerprint")
+    any(feature = "verifier-fingerprint", feature = "prover-fixture")
 ))]
 mod fingerprints;
 
