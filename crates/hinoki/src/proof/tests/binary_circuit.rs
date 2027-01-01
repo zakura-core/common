@@ -364,7 +364,7 @@ fn separated_words_verify_the_pinned_proof() {
     let key = separated_word_key();
     assert_eq!(
         blake2s_simd::Hash::from(key.key_digest()).to_hex().as_str(),
-        "cb9af8a27af5cab92d1699194f50cbfb5b7c9e61c0248df957019065cc1cbc7b"
+        "170b149fe78c77ecd4fbbd8550ed55d00a40a421091f6aa9d99224ed1e5eb96a"
     );
 
     let (cells, [public], inputs) = valid_words();
@@ -1294,13 +1294,13 @@ fn separated_fp64_sizes_only_the_actual_bridge() {
     };
     // Only the arithmetic prefix is sized for the arithmetic opening, so both
     // of these fit the smaller domain.
-    for bits in [1_579_265, 1_594_752] {
+    for bits in [1_579_265, 1_598_720] {
         let key = compile(bits).unwrap();
         assert_eq!(key.opening_columns(), (1, 32));
         assert_eq!(key.packed_words(), 1 << 14);
     }
     // The next bit doubles the domain.
-    let key = compile(1_594_753).unwrap();
+    let key = compile(1_598_721).unwrap();
     assert_eq!(key.opening_columns(), (1, 32));
     assert_eq!(key.packed_words(), 1 << 15);
 }
@@ -1717,7 +1717,7 @@ fn layered_products_verify_the_pinned_proof() {
     let key = layered_key(circuit, true);
     assert_eq!(
         blake2s_simd::Hash::from(key.key_digest()).to_hex().as_str(),
-        "ee630ba5117928906d3be4cdec25e091646074539c01175e0682cfb1334b41df"
+        "f2e424d595b4645f46e7673b48b3ea3a89a83a581308b17b7b61c7741b126bf1"
     );
     let public = [Fp::ZERO];
     let bytes = super::known_answers::check_stored_proof(&key, "layered.proof", &[&public], || {
@@ -1745,8 +1745,8 @@ fn fixed_randomness_proof_matches_reference_build() {
     assert_eq!(
         (bytes.len(), blake3::hash(&bytes).to_hex().as_str()),
         (
-            55_466,
-            "2e13d1316520dfedd9b5cc84797e99ef2133167602cf6ed0fc34b660a25f57dc",
+            55_306,
+            "9e2607ca34fd310177ec62d7b32768bd68e304f75e0daac078d82002836741af",
         )
     );
 }

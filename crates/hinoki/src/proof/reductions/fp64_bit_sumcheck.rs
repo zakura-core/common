@@ -833,6 +833,74 @@ fn streamed_limb_weights_match_individual_bits_across_row_boundaries() {
 }
 
 #[test]
+fn short_limb_weights_match_per_bit_evaluation_across_rows() {
+    let top = u128::from(crate::fp64_field::MODULUS - 1);
+    let mixes = core::array::from_fn(|i| {
+        Fq2::from_coordinates([top - 31 * i as u128, top - 59 * i as u128])
+    });
+    let log = 10;
+    let point: Vec<_> = (0..log)
+        .map(|i| Fq2::from_coordinates([top - 7 * i as u128, i as u128 + 3]))
+        .collect();
+    let eq = eq_table(&point);
+    // At 32 bits per row, the first two slots straddle a row boundary.
+    // The zero slot consumes two intervals. The 255-bit slots have 15-bit
+    // terminal limbs that end at, cross, or end before a row boundary.
+    let slots = [
+        (31, 1, Fp::from(23)),
+        (32, 1, -Fp::from(5)),
+        (33, LIMB_BITS + 1, Fp::SC_ZERO),
+        (65, Fp::NUM_BITS as usize, -Fp::from(3)),
+        (326, Fp::NUM_BITS as usize, -Fp::from(7)),
+        (608, Fp::NUM_BITS as usize, Fp::from_raw([11, 0, 0, 1])),
+    ];
+    let witness_bits = slots
+        .iter()
+        .map(|(bit, width, _)| bit + width)
+        .max()
+        .unwrap();
+    let mut weights = Vec::new();
+    let mut limb_counts = Vec::new();
+    let mut words = Vec::new();
+    let mut expected = Fq2::ZERO;
+    for (bit, width, weight) in slots {
+        weights.push(weight);
+        limb_counts.push(width.div_ceil(LIMB_BITS) as u8);
+        let repr = weight.to_repr();
+        let bytes: &[u8] = repr.as_ref();
+        let mut scalar_digits = [0; LIMBS];
+        for i in 0..Fp::NUM_BITS as usize {
+            let value = u128::from((bytes[i / 8] >> (i % 8)) & 1);
+            scalar_digits[i / LIMB_BITS] |= value << (i % LIMB_BITS);
+        }
+        for (limb, offset) in (0..width).step_by(LIMB_BITS).enumerate() {
+            let limb_bit = bit + offset;
+            let limb_width = (width - offset).min(LIMB_BITS);
+            words.push(
+                Interval::new(WordShape {
+                    bit: limb_bit,
+                    width: limb_width as u8,
+                })
+                .unwrap(),
+            );
+            let mixed = scalar_digits
+                .iter()
+                .enumerate()
+                .fold(Fq2::ZERO, |sum, (i, &digit)| {
+                    sum + mixes[limb + i].scale(digit)
+                });
+            for i in 0..limb_width {
+                expected = expected + (eq[limb_bit + i] * mixed).scale(1 << i);
+            }
+        }
+    }
+
+    let chunks = BitChunks::from_intervals(words, witness_bits, log);
+    let layout = Layout::new(limb_counts, chunks, 48).unwrap();
+    assert_eq!(layout.evaluate_weights(&weights, &mixes, &point), expected);
+}
+
+#[test]
 fn layout_refuses_intervals_the_limbs_leave_over() {
     let words: Vec<_> = [(0, 20), (20, 20), (41, 17)]
         .into_iter()
