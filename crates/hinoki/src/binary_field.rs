@@ -2573,7 +2573,7 @@ mod tests {
                 })
                 .collect();
             let mut got = init.clone();
-            let mut expected = init;
+            let mut expected = init.clone();
             for i in (0..stages).rev() {
                 let bw = lanes << (i + 1);
                 let half = bw / 2;
@@ -2591,6 +2591,164 @@ mod tests {
                 got, expected,
                 "evaluate_coset lanes={lanes} stages={stages}"
             );
+            #[cfg(all(
+                target_arch = "aarch64",
+                target_feature = "aes",
+                target_endian = "little"
+            ))]
+            {
+                let mut dst = vec![F128(0xdead_beef_cafe_babe_0123_4567_89ab_cdef); n];
+                // SAFETY: target guarantees little-endian AArch64 NEON + AES/PMULL.
+                #[allow(unsafe_code)]
+                unsafe {
+                    aarch64::evaluate_coset_from(&init, &mut dst, lanes, &shifts, &twiddles);
+                }
+                assert_eq!(
+                    dst, expected,
+                    "evaluate_coset_from lanes={lanes} stages={stages} short_mode={short_mode}"
+                );
+            }
+        }
+
+        // Dedicated edge-case & randomized coverage for AArch64 fused evaluate_coset_from
+        // (covers all SHORT_HIGH/SHORT_LOW const-generic branches, asymmetric ll/lr,
+        // unrolled + scalar tail loops, zero/impulse/MAX inputs, and dirty dst buffers).
+        #[cfg(all(
+            target_arch = "aarch64",
+            target_feature = "aes",
+            target_endian = "little"
+        ))]
+        {
+            let scalar_coset_fft = |src: &[F128],
+                                    lanes: usize,
+                                    shifts: &[F128],
+                                    twiddles: &[Vec<F128>]|
+             -> Vec<F128> {
+                let mut out = src.to_vec();
+                for i in (0..twiddles.len()).rev() {
+                    let bw = lanes << (i + 1);
+                    let half = bw / 2;
+                    for (k, block) in out.chunks_exact_mut(bw).enumerate() {
+                        let tw = twiddles[i][k] + shifts[i];
+                        let (lo, hi) = block.split_at_mut(half);
+                        for (l, h) in lo.iter_mut().zip(hi) {
+                            *l += reference_mul(*h, tw);
+                            *h += *l;
+                        }
+                    }
+                }
+                out
+            };
+
+            let cases: &[(usize, usize, u8)] = &[
+                (1, 0, 0),
+                (4, 0, 0),
+                (1, 1, 0), // 1-stage tail (half=1), short
+                (1, 1, 1), // 1-stage tail (half=1), wide
+                (2, 1, 0), // 1-stage tail (half=2), short
+                (2, 1, 1), // 1-stage tail (half=2), wide
+                (4, 1, 0), // 1-stage 4-way loop (half=4), short
+                (4, 1, 1), // 1-stage 4-way loop (half=4), wide
+                (1, 2, 0), // 2-stage tail (n=1), <true, true>
+                (1, 2, 1), // 2-stage tail (n=1), <false, false>
+                (1, 2, 2), // 2-stage tail (n=1), <true, false>
+                (1, 2, 3), // 2-stage tail (n=1), <false, true>
+                (1, 2, 4), // 2-stage tail (n=1), short high, ll short & lr wide
+                (1, 2, 5), // 2-stage tail (n=1), wide high, ll wide & lr short
+                (2, 2, 0), // 2-stage 2-way loop (n=2), <true, true>
+                (2, 2, 2), // 2-stage 2-way loop (n=2), <true, false>
+                (2, 2, 3), // 2-stage 2-way loop (n=2), <false, true>
+                (2, 2, 1), // 2-stage 2-way loop (n=2), <false, false>
+                (1, 3, 0), // odd 3-stage, short top
+                (1, 3, 1), // odd 3-stage, wide top
+                (8, 3, 1),
+                (16, 4, 2),
+                (16, 5, 3),
+                (4, 6, 4),
+                (8, 8, 5),
+                (4, 12, 0),
+            ];
+            for &(lanes, stages, mode) in cases {
+                let n = lanes << stages;
+                let mut shifts = vec![F128::ZERO; stages];
+                let mut twiddles: Vec<Vec<F128>> = (0..stages)
+                    .map(|i| vec![F128::ZERO; 1usize << (stages - 1 - i)])
+                    .collect();
+                for i in 0..stages {
+                    let top_i = i + 1 == stages;
+                    let second_i = i + 2 == stages;
+                    let mut make = |short: bool| {
+                        if short {
+                            F128((next() as u64) as u128)
+                        } else {
+                            F128(next() | (1u128 << 64))
+                        }
+                    };
+                    match mode {
+                        0 => {
+                            shifts[i] = make(true);
+                            for t in &mut twiddles[i] {
+                                *t = make(true);
+                            }
+                        }
+                        1 => {
+                            shifts[i] = make(false);
+                            for t in &mut twiddles[i] {
+                                *t = make(false);
+                            }
+                        }
+                        2 => {
+                            shifts[i] = make(top_i);
+                            for t in &mut twiddles[i] {
+                                *t = make(top_i);
+                            }
+                        }
+                        3 => {
+                            shifts[i] = make(!top_i);
+                            for t in &mut twiddles[i] {
+                                *t = make(!top_i);
+                            }
+                        }
+                        4 => {
+                            // short high, ll short, lr wide
+                            shifts[i] = make(true);
+                            for (idx, t) in twiddles[i].iter_mut().enumerate() {
+                                *t = make(!(second_i && idx == 1));
+                            }
+                        }
+                        _ => {
+                            // wide high, ll wide, lr short
+                            shifts[i] = make(!top_i);
+                            for (idx, t) in twiddles[i].iter_mut().enumerate() {
+                                *t = make(!(top_i || (second_i && idx == 0)));
+                            }
+                        }
+                    }
+                }
+
+                // Random input, plus edge-case inputs (zeros, single impulse, all-MAX) for small domains.
+                let mut inputs = vec![(0..n).map(|_| F128(next())).collect::<Vec<_>>()];
+                if n <= 64 {
+                    inputs.push(vec![F128::ZERO; n]);
+                    let mut impulse = vec![F128::ZERO; n];
+                    impulse[n - 1] = F128::ONE;
+                    inputs.push(impulse);
+                    inputs.push(vec![F128(u128::MAX); n]);
+                }
+                for (case_idx, src) in inputs.iter().enumerate() {
+                    let expected = scalar_coset_fft(src, lanes, &shifts, &twiddles);
+                    let mut dst = vec![F128(0xa5a5_5a5a_dead_beef_1357_2468_face_feed); n];
+                    // SAFETY: target guarantees little-endian AArch64 NEON + AES/PMULL.
+                    #[allow(unsafe_code)]
+                    unsafe {
+                        aarch64::evaluate_coset_from(src, &mut dst, lanes, &shifts, &twiddles);
+                    }
+                    assert_eq!(
+                        dst, expected,
+                        "aarch64::evaluate_coset_from lanes={lanes} stages={stages} mode={mode} case={case_idx}"
+                    );
+                }
+            }
         }
 
         // word_images_batch
@@ -2777,6 +2935,28 @@ mod tests {
                     sum ^ reference_product(x, coefficients[lane_count * i + lane].0)
                 });
                 proptest::prop_assert_eq!(value.0, expected);
+            }
+            #[cfg(all(
+                target_arch = "aarch64",
+                target_feature = "aes",
+                target_endian = "little"
+            ))]
+            {
+                let initial: Vec<F128> = (0..lane_count)
+                    .map(|j| F128(scalar.rotate_left((j * 7) as u32) ^ 0x55aa_1234_9876_fedc))
+                    .collect();
+                let mut acc = initial.clone();
+                // SAFETY: target guarantees little-endian AArch64 NEON + AES/PMULL.
+                #[allow(unsafe_code)]
+                unsafe {
+                    aarch64::evaluate_rows_xor(&coefficients, &weights, lane_count, &mut acc);
+                }
+                for (lane, value) in acc.into_iter().enumerate() {
+                    let expected = row.iter().enumerate().fold(initial[lane].0, |sum, (i, &x)| {
+                        sum ^ reference_product(x, coefficients[lane_count * i + lane].0)
+                    });
+                    proptest::prop_assert_eq!(value.0, expected);
+                }
             }
         }
     }

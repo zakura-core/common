@@ -1609,11 +1609,13 @@ fn prove_or_verify(
                 transcript.challenger.absorb_slice(salts.as_flattened());
             }
         }
-        let leaf_hashes: Vec<_> = opened
-            .chunks_exact(width)
-            .enumerate()
-            .map(|(i, row)| commitment::hash_leaf(row, salts.get(i)))
-            .collect();
+        let mut leaf_hashes = vec![[0; size_of::<Hash>()]; indices.len()];
+        commitment::hash_leaves_into(
+            &opened,
+            has_salts.then_some(salts.as_slice()),
+            width,
+            &mut leaf_hashes,
+        );
         if !commitment::verify(root, security.positions, &indices, &leaf_hashes, &siblings) {
             #[cfg(test)]
             model::fail("rows");

@@ -21,7 +21,8 @@ use crate::{
 ))]
 mod batch {
     pub(super) use crate::transcript::blake2s_neon::{
-        BATCH_SIZE, hash_blocks as hash_whole_blocks, hash_padded,
+        BATCH_SIZE_8 as BATCH_SIZE, hash_blocks_8 as hash_whole_blocks,
+        hash_padded_8 as hash_padded, hash_salted_blocks_8 as hash_salted_blocks,
     };
 
     pub(super) fn enabled() -> bool {
@@ -110,51 +111,97 @@ impl Code {
             return self.commit_roots(message, salt_seed);
         }
         let rows_per_coset = 1 << log;
+        let cosets = self.positions() >> log;
         let basis = NovelBasis::new(log);
         let twiddles = basis.twiddles(log);
+        // On AArch64 with PMULL, fusing the initial copy directly into the top
+        // butterfly stage(s) avoids precomputing and streaming multi-MiB
+        // TopStage product tables through L2/L1.
+        #[cfg(all(
+            target_arch = "aarch64",
+            target_feature = "aes",
+            target_endian = "little"
+        ))]
+        let top: Option<TopStage> = None;
+        #[cfg(not(all(
+            target_arch = "aarch64",
+            target_feature = "aes",
+            target_endian = "little"
+        )))]
         let top = TopStage::new(&basis, message, log, self.log_inv_rate);
-        let mut leaves = vec![[0; size_of::<Hash>()]; self.positions()];
-        // A coset is encoded in a block as long as the message. The blocks
-        // are kept for the cosets that follow, so the commitment makes as
-        // many as there are workers encoding at once, not one for each coset.
-        let blocks = Mutex::new(Vec::<Vec<F>>::new());
-        let hash_coset = |(coset, leaves): (usize, &mut [Hash])| {
-            let kept = lock(&blocks).pop();
-            let mut block = kept.unwrap_or_else(|| vec![F::ZERO; message.len()]);
-            let block = &mut block;
-            let first_row = coset * rows_per_coset;
-            let offset = F::from_bits(first_row as u128);
-            if let Some(top) = &top {
-                top.evaluate_coset(&basis, message, coset, block, self.lanes(), &twiddles);
-            } else {
-                block.copy_from_slice(message);
-                basis.evaluate_coset(block, self.lanes(), offset, &twiddles);
-            }
-            let salts = salt_seed.map(|seed| row_salts(&seed, first_row, rows_per_coset));
-            hash_leaves(block, salts.as_deref(), self.lanes(), leaves);
-            lock(&blocks).push(core::mem::take(block));
-        };
+        // Pre-allocate the coset subtree levels so each coset encodes, hashes
+        // its leaves, and builds its subtree while those hashes stay hot in cache.
+        let mut levels: Vec<Vec<Hash>> = (0..=log)
+            .map(|level| vec![[0; size_of::<Hash>()]; self.positions() >> level])
+            .collect();
+        let mut remaining: Vec<&mut [Hash]> = levels.iter_mut().map(Vec::as_mut_slice).collect();
+        let jobs: Vec<(usize, Vec<&mut [Hash]>)> = (0..cosets)
+            .map(|coset| {
+                let slices = remaining
+                    .iter_mut()
+                    .enumerate()
+                    .map(|(level, slice)| {
+                        let len = rows_per_coset >> level;
+                        let (head, tail) = core::mem::take(slice).split_at_mut(len);
+                        *slice = tail;
+                        head
+                    })
+                    .collect();
+                (coset, slices)
+            })
+            .collect();
+        drop(remaining);
+        let inner_par = cosets == 1;
+        let hash_coset =
+            |block: &mut Vec<F>, (coset, mut coset_levels): (usize, Vec<&mut [Hash]>)| {
+                let first_row = coset * rows_per_coset;
+                let offset = F::from_bits(first_row as u128);
+                if let Some(top) = &top {
+                    top.evaluate_coset(&basis, message, coset, block, self.lanes(), &twiddles);
+                } else {
+                    basis.evaluate_coset_from(message, block, self.lanes(), offset, &twiddles);
+                }
+                let salts = salt_seed.map(|seed| row_salts(&seed, first_row, rows_per_coset));
+                hash_leaves_with_mode(
+                    block,
+                    salts.as_deref(),
+                    self.lanes(),
+                    coset_levels[0],
+                    inner_par,
+                );
+                for level in 0..log {
+                    let (parents_slice, children_slice) = {
+                        let (lo, hi) = coset_levels.split_at_mut(level + 1);
+                        (&mut hi[0], &*lo[level])
+                    };
+                    hash_parents_into(children_slice, parents_slice, inner_par);
+                }
+            };
         #[cfg(feature = "multicore")]
-        leaves
-            .par_chunks_mut(rows_per_coset)
-            .enumerate()
-            .for_each(hash_coset);
+        jobs.into_par_iter()
+            .for_each_init(|| vec![F::ZERO; message.len()], hash_coset);
         #[cfg(not(feature = "multicore"))]
-        leaves
-            .chunks_mut(rows_per_coset)
-            .enumerate()
-            .for_each(hash_coset);
-        drop(blocks);
+        {
+            let mut block = vec![F::ZERO; message.len()];
+            for job in jobs {
+                hash_coset(&mut block, job);
+            }
+        }
+        while levels.last().unwrap().len() > 1 {
+            levels.push(hash_parents(levels.last().unwrap()));
+        }
 
-        Oracle::new(
-            self,
-            RowSource::Message {
+        Oracle {
+            code: self,
+            source: RowSource::Message {
                 message: message.to_vec(),
                 salt_seed,
                 top,
             },
-            leaves,
-        )
+            levels,
+            lower: 0,
+            opened: Mutex::new(None),
+        }
     }
 
     /// [`Self::commit`] keeping only the tree above the coset roots.
@@ -190,6 +237,100 @@ impl Code {
         let lanes = self.lanes();
         let log = self.message_log - self.lanes_log;
         let basis = NovelBasis::new(log);
+        // On AArch64 + PMULL without TopStage, evaluate all queried rows by
+        // splitting `message` into `(lo, hi)` and tiling in 256-row strips:
+        // - Computes half as many basis weights (`log - 1` instead of `log`).
+        // - Streams `message` from L2 once per worker instead of once per query.
+        #[cfg(all(
+            target_arch = "aarch64",
+            target_feature = "aes",
+            target_endian = "little"
+        ))]
+        if top.is_none() && log > 0 && !positions.is_empty() {
+            const STRIP_ROWS: usize = 256;
+            let (lo, hi) = message.split_at(message.len() / 2);
+            let rows_half = 1 << (log - 1);
+            let eval_batch = |batch_pos: &[usize], batch_out: &mut [F]| {
+                let q = batch_pos.len();
+                let mut weights = vec![F::ZERO; q * rows_half];
+                let mut top_twiddles = Vec::with_capacity(q);
+                for (qi, &pos) in batch_pos.iter().enumerate() {
+                    let pt = F::from_bits(pos as u128);
+                    top_twiddles.push(basis.subspace(log - 1, pt));
+                    basis.scaled_at_into(
+                        log - 1,
+                        pt,
+                        F::ONE,
+                        &mut weights[qi * rows_half..(qi + 1) * rows_half],
+                    );
+                }
+                batch_out.fill(F::ZERO);
+                let mut hi_out = vec![F::ZERO; q * lanes];
+                let mut r_start = 0;
+                while r_start < rows_half {
+                    let r_len = STRIP_ROWS.min(rows_half - r_start);
+                    let lo_strip = &lo[r_start * lanes..(r_start + r_len) * lanes];
+                    for qi in 0..q {
+                        let w =
+                            &weights[qi * rows_half + r_start..qi * rows_half + r_start + r_len];
+                        // SAFETY: target guarantees little-endian AArch64 NEON + AES/PMULL.
+                        #[allow(unsafe_code)]
+                        unsafe {
+                            crate::binary_field_aarch64::evaluate_rows_xor(
+                                lo_strip,
+                                w,
+                                lanes,
+                                &mut batch_out[qi * lanes..(qi + 1) * lanes],
+                            );
+                        }
+                    }
+                    let hi_strip = &hi[r_start * lanes..(r_start + r_len) * lanes];
+                    for qi in 0..q {
+                        let w =
+                            &weights[qi * rows_half + r_start..qi * rows_half + r_start + r_len];
+                        // SAFETY: target guarantees little-endian AArch64 NEON + AES/PMULL.
+                        #[allow(unsafe_code)]
+                        unsafe {
+                            crate::binary_field_aarch64::evaluate_rows_xor(
+                                hi_strip,
+                                w,
+                                lanes,
+                                &mut hi_out[qi * lanes..(qi + 1) * lanes],
+                            );
+                        }
+                    }
+                    r_start += r_len;
+                }
+                let mut scaled = vec![F::ZERO; lanes];
+                for (qi, &tw) in top_twiddles.iter().enumerate() {
+                    let lo_row = &mut batch_out[qi * lanes..(qi + 1) * lanes];
+                    let hi_row = &hi_out[qi * lanes..(qi + 1) * lanes];
+                    binary_field::mul_scalar_into(hi_row, &mut scaled, tw);
+                    for (dst, &s) in lo_row.iter_mut().zip(&scaled) {
+                        *dst += s;
+                    }
+                }
+            };
+            let mut values = vec![F::ZERO; positions.len() * lanes];
+            let workers = crate::multicore::current_num_threads();
+            let parallel = cfg!(feature = "multicore")
+                && workers > 1
+                && positions.len() >= 4
+                && positions.len().saturating_mul(message.len()) >= (1 << 18);
+            if parallel {
+                #[cfg(feature = "multicore")]
+                {
+                    let chunk_q = positions.len().div_ceil(workers).max(1);
+                    positions
+                        .par_chunks(chunk_q)
+                        .zip(values.par_chunks_mut(chunk_q * lanes))
+                        .for_each(|(p, o)| eval_batch(p, o));
+                }
+            } else {
+                eval_batch(positions, &mut values);
+            }
+            return values;
+        }
         let scratch = || {
             let weights = if crate::binary_field::opt_f_enabled() {
                 vec![F::ZERO; 1 << log]
@@ -401,6 +542,48 @@ impl NovelBasis {
         self.evaluate_stages(values, lanes, offset, twiddles, twiddles.len());
     }
 
+    fn evaluate_coset_from(
+        &self,
+        src: &[F],
+        dst: &mut [F],
+        lanes: usize,
+        offset: F,
+        twiddles: &[Vec<F>],
+    ) {
+        #[cfg(all(
+            target_arch = "aarch64",
+            target_feature = "aes",
+            target_endian = "little"
+        ))]
+        if self.normalizers.len() <= 32 {
+            let mut offset = offset;
+            let mut shifts = [F::ZERO; 32];
+            let n = self.normalizers.len();
+            for ((slot, &norm), &inv) in shifts
+                .iter_mut()
+                .zip(self.normalizers.iter())
+                .zip(&self.inverses)
+            {
+                *slot = offset * inv;
+                offset *= offset + norm;
+            }
+            // SAFETY: target guarantees little-endian AArch64 NEON + AES/PMULL.
+            #[allow(unsafe_code)]
+            unsafe {
+                crate::binary_field_aarch64::evaluate_coset_from(
+                    src,
+                    dst,
+                    lanes,
+                    &shifts[..n],
+                    twiddles,
+                );
+            }
+            return;
+        }
+        dst.copy_from_slice(src);
+        self.evaluate_coset(dst, lanes, offset, twiddles);
+    }
+
     /// The butterflies of the lowest `stages` stages, after those above them.
     fn evaluate_stages(
         &self,
@@ -488,6 +671,15 @@ struct TopStage {
 impl TopStage {
     /// `None` for a code with too few cosets to share the products, or with
     /// a single row in each.
+    #[cfg_attr(
+        all(
+            target_arch = "aarch64",
+            target_feature = "aes",
+            target_endian = "little",
+            not(test)
+        ),
+        allow(dead_code)
+    )]
     fn new(basis: &NovelBasis, message: &[F], log: usize, cosets_log: usize) -> Option<Self> {
         if log == 0 || cosets_log < 2 {
             return None;
@@ -800,6 +992,27 @@ fn row_salts(seed: &Seed, first_row: usize, count: usize) -> Vec<Seed> {
 
 /// Hash each row of `codeword`, with its salt if the tree has them.
 fn hash_leaves(codeword: &[F], salts: Option<&[Seed]>, lanes: usize, leaves: &mut [Hash]) {
+    hash_leaves_with_mode(codeword, salts, lanes, leaves, true);
+}
+
+/// Hash a small batch of rows (such as queried leaves during verification)
+/// sequentially using SIMD batching without spawning worker threads.
+pub(super) fn hash_leaves_into(
+    codeword: &[F],
+    salts: Option<&[Seed]>,
+    lanes: usize,
+    leaves: &mut [Hash],
+) {
+    hash_leaves_with_mode(codeword, salts, lanes, leaves, false);
+}
+
+fn hash_leaves_with_mode(
+    codeword: &[F],
+    salts: Option<&[Seed]>,
+    lanes: usize,
+    leaves: &mut [Hash],
+    parallel: bool,
+) {
     #[cfg(any(
         all(
             target_arch = "aarch64",
@@ -810,29 +1023,52 @@ fn hash_leaves(codeword: &[F], salts: Option<&[Seed]>, lanes: usize, leaves: &mu
     ))]
     if leaves.len() >= batch::BATCH_SIZE && batch::enabled() {
         match (lanes, salts) {
+            (4, None) => {
+                return hash_leaves_batched::<4, { padded_leaf_bytes(0, 4) }>(
+                    codeword, salts, leaves, parallel,
+                );
+            }
+            (8, None) => {
+                return hash_leaves_batched::<8, { padded_leaf_bytes(0, 8) }>(
+                    codeword, salts, leaves, parallel,
+                );
+            }
             (16, None) => {
                 return hash_leaves_batched::<16, { padded_leaf_bytes(0, 16) }>(
-                    codeword, salts, leaves,
+                    codeword, salts, leaves, parallel,
+                );
+            }
+            (4, Some(_)) => {
+                return hash_leaves_batched::<4, { padded_leaf_bytes(size_of::<Seed>(), 4) }>(
+                    codeword, salts, leaves, parallel,
                 );
             }
             (8, Some(_)) => {
                 return hash_leaves_batched::<8, { padded_leaf_bytes(size_of::<Seed>(), 8) }>(
-                    codeword, salts, leaves,
+                    codeword, salts, leaves, parallel,
                 );
             }
             (16, Some(_)) => {
                 return hash_leaves_batched::<16, { padded_leaf_bytes(size_of::<Seed>(), 16) }>(
-                    codeword, salts, leaves,
+                    codeword, salts, leaves, parallel,
                 );
             }
             _ => (),
         }
     }
-    codeword
-        .par_chunks_exact(lanes)
-        .zip(leaves)
-        .enumerate()
-        .for_each(|(i, (row, leaf))| *leaf = hash_leaf(row, salts.map(|salts| &salts[i])));
+    if parallel && leaves.len() >= 256 && crate::multicore::current_num_threads() > 1 {
+        codeword
+            .par_chunks_exact(lanes)
+            .zip(leaves)
+            .enumerate()
+            .for_each(|(i, (row, leaf))| *leaf = hash_leaf(row, salts.map(|salts| &salts[i])));
+    } else {
+        codeword
+            .chunks_exact(lanes)
+            .zip(leaves)
+            .enumerate()
+            .for_each(|(i, (row, leaf))| *leaf = hash_leaf(row, salts.map(|salts| &salts[i])));
+    }
 }
 
 #[cfg(any(
@@ -861,7 +1097,12 @@ fn hash_leaves_batched<const LANES: usize, const PADDED: usize>(
     codeword: &[F],
     salts: Option<&[Seed]>,
     leaves: &mut [Hash],
+    parallel: bool,
 ) {
+    assert_eq!(codeword.len(), leaves.len() * LANES);
+    if let Some(salts) = salts {
+        assert_eq!(salts.len(), leaves.len());
+    }
     let (salt_bytes, personal) = match salts {
         Some(_) => (size_of::<Seed>(), SALTED_LEAF_PERSONAL),
         None => (0, LEAF_PERSONAL),
@@ -877,36 +1118,79 @@ fn hash_leaves_batched<const LANES: usize, const PADDED: usize>(
     // its bytes in memory are the bytes that a leaf hashes.
     let in_place =
         salts.is_none() && (LANES * size_of::<F>()).is_multiple_of(blake2s_simd::BLOCKBYTES);
-    leaves
-        .into_par_iter()
-        .zip(rows)
-        .enumerate()
-        .for_each(|(group, (out, rows))| {
-            if in_place {
-                let input = rows.each_ref().map(|row| F::slice_bytes(row));
-                return batch::hash_whole_blocks(input, personal, out);
+    #[cfg(all(
+        target_arch = "aarch64",
+        target_feature = "neon",
+        target_endian = "little"
+    ))]
+    let salted_in_place =
+        salts.is_some() && (LANES * size_of::<F>()).is_multiple_of(blake2s_simd::BLOCKBYTES);
+    let hash_group = |(group, (out, rows)): (
+        usize,
+        (
+            &mut [Hash; batch::BATCH_SIZE],
+            &[[F; LANES]; batch::BATCH_SIZE],
+        ),
+    )| {
+        if in_place {
+            let input = rows.each_ref().map(|row| F::slice_bytes(row));
+            return batch::hash_whole_blocks(input, personal, out);
+        }
+        #[cfg(all(
+            target_arch = "aarch64",
+            target_feature = "neon",
+            target_endian = "little"
+        ))]
+        if salted_in_place {
+            let group_salts: &[Seed; batch::BATCH_SIZE] = salts.unwrap()
+                [group * batch::BATCH_SIZE..(group + 1) * batch::BATCH_SIZE]
+                .try_into()
+                .unwrap();
+            let input = rows.each_ref().map(|row| F::slice_bytes(row));
+            return batch::hash_salted_blocks(group_salts, input, personal, out);
+        }
+        let input: [[u8; PADDED]; batch::BATCH_SIZE] = core::array::from_fn(|i| {
+            let mut bytes = [0; PADDED];
+            if let Some(salt) = salt(group * batch::BATCH_SIZE + i) {
+                bytes[..salt_bytes].copy_from_slice(salt);
             }
-            let input: [[u8; PADDED]; batch::BATCH_SIZE] = core::array::from_fn(|i| {
-                let mut bytes = [0; PADDED];
-                if let Some(salt) = salt(group * batch::BATCH_SIZE + i) {
-                    bytes[..salt_bytes].copy_from_slice(salt);
-                }
-                for (&field, dst) in rows[i]
-                    .iter()
-                    .zip(bytes[salt_bytes..].as_chunks_mut::<16>().0)
-                {
-                    *dst = field.to_bytes();
-                }
-                bytes
-            });
-            batch::hash_padded(&input, salt_bytes + LANES * size_of::<F>(), personal, out);
+            bytes[salt_bytes..salt_bytes + LANES * size_of::<F>()]
+                .copy_from_slice(F::slice_bytes(&rows[i]));
+            bytes
         });
+        batch::hash_padded(&input, salt_bytes + LANES * size_of::<F>(), personal, out);
+    };
+    const PAR_GROUPS: usize = 32;
+    if parallel && leaves.len() >= 2 * PAR_GROUPS && crate::multicore::current_num_threads() > 1 {
+        #[cfg(feature = "multicore")]
+        leaves
+            .par_chunks_mut(PAR_GROUPS)
+            .zip(rows.par_chunks(PAR_GROUPS))
+            .enumerate()
+            .for_each(|(chunk, (outs, rows))| {
+                let base = chunk * PAR_GROUPS;
+                for (i, item) in outs.iter_mut().zip(rows).enumerate() {
+                    hash_group((base + i, item));
+                }
+            });
+        #[cfg(not(feature = "multicore"))]
+        leaves.iter_mut().zip(rows).enumerate().for_each(hash_group);
+    } else {
+        leaves.iter_mut().zip(rows).enumerate().for_each(hash_group);
+    }
     for (i, (leaf, row)) in leaf_tail.iter_mut().zip(row_tail).enumerate() {
         *leaf = hash_leaf(row, salt(tail_start + i));
     }
 }
 
 fn hash_parents(children: &[Hash]) -> Vec<Hash> {
+    let mut parents = vec![[0; size_of::<Hash>()]; children.len() / 2];
+    hash_parents_into(children, &mut parents, true);
+    parents
+}
+
+fn hash_parents_into(children: &[Hash], parents: &mut [Hash], parallel: bool) {
+    debug_assert_eq!(parents.len(), children.len() / 2);
     #[cfg(any(
         all(
             target_arch = "aarch64",
@@ -918,28 +1202,65 @@ fn hash_parents(children: &[Hash]) -> Vec<Hash> {
     if children.len() >= 2 * batch::BATCH_SIZE && batch::enabled() {
         use blake2s_simd::BLOCKBYTES;
 
-        let mut parents = vec![[0; size_of::<Hash>()]; children.len() / 2];
         let (parents_batch, parents_tail) = parents.as_chunks_mut::<{ batch::BATCH_SIZE }>();
         let (children_batch, children_tail) = children.as_chunks::<{ 2 * batch::BATCH_SIZE }>();
-        parents_batch
-            .into_par_iter()
-            .zip(children_batch)
-            .for_each(|(out, children)| {
-                let blocks = children.as_flattened().as_chunks::<BLOCKBYTES>().0;
-                batch::hash_padded(blocks.try_into().unwrap(), BLOCKBYTES, NODE_PERSONAL, out);
-            });
+        let hash_group = |(out, children): (
+            &mut [Hash; batch::BATCH_SIZE],
+            &[Hash; 2 * batch::BATCH_SIZE],
+        )| {
+            let blocks = children.as_flattened().as_chunks::<BLOCKBYTES>().0;
+            batch::hash_padded(blocks.try_into().unwrap(), BLOCKBYTES, NODE_PERSONAL, out);
+        };
+        const PAR_GROUPS: usize = 32;
+        if parallel
+            && parents_batch.len() >= 2 * PAR_GROUPS
+            && crate::multicore::current_num_threads() > 1
+        {
+            #[cfg(feature = "multicore")]
+            parents_batch
+                .par_chunks_mut(PAR_GROUPS)
+                .zip(children_batch.par_chunks(PAR_GROUPS))
+                .for_each(|(outs, kids)| {
+                    outs.iter_mut().zip(kids).for_each(hash_group);
+                });
+            #[cfg(not(feature = "multicore"))]
+            parents_batch
+                .iter_mut()
+                .zip(children_batch)
+                .for_each(hash_group);
+        } else {
+            parents_batch
+                .iter_mut()
+                .zip(children_batch)
+                .for_each(hash_group);
+        }
         for (parent, pair) in parents_tail
             .iter_mut()
             .zip(children_tail.as_chunks::<2>().0)
         {
             *parent = hash_node(&pair[0], &pair[1]);
         }
-        return parents;
+        return;
     }
-    children
-        .par_chunks_exact(2)
-        .map(|pair| hash_node(&pair[0], &pair[1]))
-        .collect()
+    if parallel && parents.len() >= 512 && crate::multicore::current_num_threads() > 1 {
+        #[cfg(feature = "multicore")]
+        parents
+            .par_chunks_mut(256)
+            .zip(children.par_chunks(512))
+            .for_each(|(outs, kids)| {
+                for (parent, pair) in outs.iter_mut().zip(kids.as_chunks::<2>().0) {
+                    *parent = hash_node(&pair[0], &pair[1]);
+                }
+            });
+        #[cfg(not(feature = "multicore"))]
+        for (parent, pair) in parents.iter_mut().zip(children.as_chunks::<2>().0) {
+            *parent = hash_node(&pair[0], &pair[1]);
+        }
+    } else {
+        for (parent, pair) in parents.iter_mut().zip(children.as_chunks::<2>().0) {
+            *parent = hash_node(&pair[0], &pair[1]);
+        }
+    }
 }
 
 fn hash_node(left: &Hash, right: &Hash) -> Hash {
@@ -1028,6 +1349,7 @@ fn coset_subtree(code: Code, source: &RowSource, coset: usize) -> (Vec<F>, Vec<V
 }
 
 impl Oracle {
+    #[cfg(test)]
     fn new(code: Code, source: RowSource, leaves: Vec<Hash>) -> Self {
         let mut levels = vec![leaves];
         while levels.last().unwrap().len() > 1 {
@@ -1201,6 +1523,7 @@ pub(super) fn verify(
     siblings: &[Hash],
 ) -> bool {
     if positions.is_empty()
+        || !leaves.is_power_of_two()
         || positions.len() != hashes.len()
         || positions.last().is_some_and(|&pos| pos >= leaves)
         || !positions.windows(2).all(|w| w[0] < w[1])
@@ -1208,23 +1531,41 @@ pub(super) fn verify(
     {
         return false;
     }
-    let mut input: alloc::collections::VecDeque<_> = hashes.iter().copied().collect();
+    let height = leaves.ilog2() as usize;
+    let mut active = positions.to_vec();
+    let mut current = hashes.to_vec();
+    let mut next_active = Vec::with_capacity(active.len());
+    let mut level_children = Vec::with_capacity(2 * active.len());
+    let mut next_hashes = Vec::with_capacity(active.len());
     let mut siblings = siblings.iter();
-    walk(positions, leaves.ilog2() as usize, |_, position, paired| {
-        let hash = input.pop_front().unwrap();
-        let sibling = if paired {
-            input.pop_front().unwrap()
-        } else {
-            *siblings.next().unwrap()
-        };
-        let parent = if position & 1 == 0 {
-            hash_node(&hash, &sibling)
-        } else {
-            hash_node(&sibling, &hash)
-        };
-        input.push_back(parent);
-    });
-    input.front() == Some(&root)
+    for _ in 0..height {
+        next_active.clear();
+        level_children.clear();
+        let mut i = 0;
+        while let Some(&position) = active.get(i) {
+            let hash = current[i];
+            let paired = position & 1 == 0 && active.get(i + 1) == Some(&(position + 1));
+            let sibling = if paired {
+                current[i + 1]
+            } else {
+                *siblings.next().unwrap()
+            };
+            if position & 1 == 0 {
+                level_children.push(hash);
+                level_children.push(sibling);
+            } else {
+                level_children.push(sibling);
+                level_children.push(hash);
+            }
+            next_active.push(position / 2);
+            i += 1 + usize::from(paired);
+        }
+        next_hashes.resize(next_active.len(), [0; size_of::<Hash>()]);
+        hash_parents_into(&level_children, &mut next_hashes, false);
+        core::mem::swap(&mut active, &mut next_active);
+        core::mem::swap(&mut current, &mut next_hashes);
+    }
+    current.as_slice() == [root] && siblings.next().is_none()
 }
 
 #[cfg(test)]
@@ -1409,6 +1750,150 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn evaluate_coset_from_matches_reference_fft() {
+        fn reference_coset_fft(
+            basis: &NovelBasis,
+            src: &[F],
+            lanes: usize,
+            offset: F,
+            twiddles: &[Vec<F>],
+        ) -> Vec<F> {
+            let mut out = src.to_vec();
+            let mut shift = offset;
+            let mut shifts = Vec::with_capacity(twiddles.len());
+            for (&norm, &inv) in basis.normalizers.iter().zip(&basis.inverses) {
+                shifts.push(shift * inv);
+                shift *= shift + norm;
+            }
+            for i in (0..twiddles.len()).rev() {
+                let block_words = lanes << (i + 1);
+                let half = block_words / 2;
+                for (k, block) in out.chunks_exact_mut(block_words).enumerate() {
+                    let twiddle = twiddles[i][k] + shifts[i];
+                    let (lo, hi) = block.split_at_mut(half);
+                    for (l, h) in lo.iter_mut().zip(hi) {
+                        *l += *h * twiddle;
+                        *h += *l;
+                    }
+                }
+            }
+            out
+        }
+
+        let mut rng = 0x517c_c1b7_2722_0a95_9e37_79b9_7f4a_7c15u128;
+        let mut next = || {
+            rng ^= rng << 13;
+            rng ^= rng >> 7;
+            rng ^= rng << 17;
+            rng = rng.wrapping_add(0x9e37_79b9_7f4a_7c15_6a09_e667_f3bc_c908);
+            F::from_bits(rng)
+        };
+
+        // Small and medium domain sizes (log = 0..=8, odd and even) across all lane widths.
+        for log in [0, 1, 2, 3, 4, 5, 6, 8] {
+            let basis = NovelBasis::new(log);
+            let twiddles = basis.twiddles(log);
+            let last_short = u128::from(u64::MAX) & !((1u128 << log) - 1);
+            let wide = (1u128 << 127) | (3u128 << log);
+            let offsets = [
+                F::ZERO,
+                F::from_bits(1u128 << log),
+                F::from_bits(3u128 << log),
+                F::from_bits(last_short),
+                F::from_bits(wide),
+                next(),
+                next(),
+            ];
+            let lane_list: &[usize] = if log <= 5 {
+                &[1, 2, 4, 8, 16]
+            } else {
+                &[1, 4, 16]
+            };
+            for &lanes in lane_list {
+                let n = lanes << log;
+                let random_input: Vec<_> = (0..n).map(|_| next()).collect();
+                let mut inputs = vec![random_input];
+                if log <= 3 {
+                    inputs.push(vec![F::ZERO; n]);
+                    let mut impulse = vec![F::ZERO; n];
+                    impulse[0] = F::ONE;
+                    inputs.push(impulse);
+                    let mut last_impulse = vec![F::ZERO; n];
+                    last_impulse[n - 1] = F::from_bits(u128::MAX);
+                    inputs.push(last_impulse);
+                }
+                for (case_idx, input) in inputs.iter().enumerate() {
+                    for &offset in &offsets {
+                        let expected = reference_coset_fft(&basis, input, lanes, offset, &twiddles);
+                        let mut via_inplace = input.clone();
+                        basis.evaluate_coset(&mut via_inplace, lanes, offset, &twiddles);
+                        assert_eq!(
+                            via_inplace, expected,
+                            "evaluate_coset mismatch log={log} lanes={lanes} case={case_idx}"
+                        );
+                        // Pre-fill dst with non-zero sentinel to verify full overwrite.
+                        let mut dst = vec![F::from_bits(0xdead_beef_cafe_babe_0123_4567); n];
+                        basis.evaluate_coset_from(input, &mut dst, lanes, offset, &twiddles);
+                        assert_eq!(
+                            dst, expected,
+                            "evaluate_coset_from mismatch log={log} lanes={lanes} case={case_idx} offset={offset:?}"
+                        );
+                        if log <= 4 && case_idx == 0 {
+                            for (i, row) in dst.chunks_exact(lanes).enumerate() {
+                                let weights = basis.at(log, offset + F::from_bits(i as u128));
+                                for (lane, &value) in row.iter().enumerate() {
+                                    let direct = input[lane..]
+                                        .iter()
+                                        .step_by(lanes)
+                                        .zip(&weights)
+                                        .fold(F::ZERO, |sum, (&c, &w)| sum + c * w);
+                                    assert_eq!(value, direct);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Large domain (log = 12, L1-blocked stages below the fused top two stages).
+        let log = 12;
+        let lanes = 4;
+        let basis = NovelBasis::new(log);
+        let twiddles = basis.twiddles(log);
+        let input: Vec<_> = (0..lanes << log).map(|_| next()).collect();
+        for offset in [
+            F::ZERO,
+            F::from_bits(5u128 << log),
+            F::from_bits((1u128 << 127) | (7u128 << log)),
+            next(),
+        ] {
+            let expected = reference_coset_fft(&basis, &input, lanes, offset, &twiddles);
+            let mut dst = vec![F::from_bits(u128::MAX); input.len()];
+            basis.evaluate_coset_from(&input, &mut dst, lanes, offset, &twiddles);
+            assert_eq!(dst, expected, "large evaluate_coset_from offset={offset:?}");
+        }
+    }
+
+    #[test]
+    fn evaluate_rows_matches_materialized_across_multiple_strips() {
+        // log = 10 -> rows_half = 512 > STRIP_ROWS (256), and 32 queries * 16384 = 524288 >= 1 << 18
+        // exercises both multi-strip tiling and the parallel query threshold on AArch64.
+        let code = Code {
+            message_log: 14,
+            lanes_log: 4,
+            log_inv_rate: 2,
+        };
+        let message: Vec<_> = (0..1 << code.message_log)
+            .map(|i: u128| F::from_bits((i + 1).wrapping_mul(0x9912_ab43_dc67_8fc2_aa52_1829)))
+            .collect();
+        let positions: Vec<usize> = (0..32).map(|i| (i * 127 + 13) % code.positions()).collect();
+        let expected = code.commit_encoded(&message).rows(&positions);
+        let oracle = code.commit(&message, None);
+        assert_eq!(oracle.rows(&positions), expected);
     }
 
     #[test]

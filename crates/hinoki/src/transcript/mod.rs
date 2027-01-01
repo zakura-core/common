@@ -106,7 +106,7 @@ impl Blake2sTranscript {
             target_feature = "neon",
             target_endian = "little"
         ))]
-        if (12..=32).contains(&bits) {
+        if (4..=32).contains(&bits) {
             return blake2s_neon::first_nonce(digest, bits);
         }
         // The AVX2 search declines when the CPU lacks AVX2.
@@ -298,7 +298,7 @@ impl<'a, 'b> ChunkedSection<'a, 'b> {
         target_feature = "neon",
         target_endian = "little"
     ))]
-    const LANES: usize = blake2s_neon::BATCH_SIZE;
+    const LANES: usize = blake2s_neon::BATCH_SIZE_8;
     #[cfg(target_arch = "x86_64")]
     const LANES: usize = blake2s_simd::many::MAX_DEGREE;
     #[cfg(not(any(
@@ -333,12 +333,28 @@ impl<'a, 'b> ChunkedSection<'a, 'b> {
             target_feature = "neon",
             target_endian = "little"
         ))]
-        if let Ok(chunks) = <[&[u8]; blake2s_neon::BATCH_SIZE]>::try_from(chunks)
-            && chunks.iter().all(|chunk| chunk.len() == Self::CHUNK)
-        {
-            let mut out = [[0; 32]; blake2s_neon::BATCH_SIZE];
-            blake2s_neon::hash_blocks(chunks, Self::PERSONAL, &mut out);
-            return out.to_vec();
+        if chunks.iter().all(|chunk| chunk.len() == Self::CHUNK) {
+            if let Ok(chunks) = <[&[u8]; blake2s_neon::BATCH_SIZE_8]>::try_from(chunks) {
+                let mut out = [[0; 32]; blake2s_neon::BATCH_SIZE_8];
+                blake2s_neon::hash_blocks_8(chunks, Self::PERSONAL, &mut out);
+                return out.to_vec();
+            }
+            if chunks.len() >= blake2s_neon::BATCH_SIZE {
+                let mut out = Vec::with_capacity(chunks.len());
+                let mut batch = [[0; 32]; blake2s_neon::BATCH_SIZE];
+                blake2s_neon::hash_blocks(
+                    chunks[..blake2s_neon::BATCH_SIZE].try_into().unwrap(),
+                    Self::PERSONAL,
+                    &mut batch,
+                );
+                out.extend_from_slice(&batch);
+                out.extend(
+                    chunks[blake2s_neon::BATCH_SIZE..]
+                        .iter()
+                        .map(|chunk| *params.hash(chunk).as_array()),
+                );
+                return out;
+            }
         }
         // The library fills the lanes of an x86-64 CPU that reports AVX2 or
         // SSE4.1, and hashes one message at a time on any other.
