@@ -101,7 +101,10 @@ impl KeySwitchValidityKey {
         }
         #[cfg(not(feature = "multicore"))]
         Self::compile_with(|| {
-            binary::paths::<KEY_SWITCH_INPUTS>(BinaryCircuitBuilder::new().with_constant_folding())
+            binary::paths::<KEY_SWITCH_INPUTS>(
+                BinaryCircuitBuilder::new().with_constant_folding(),
+                false,
+            )
         })
     }
 
