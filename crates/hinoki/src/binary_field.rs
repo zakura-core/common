@@ -3204,6 +3204,92 @@ mod tests {
         }
     }
 
+    #[test]
+    fn evaluate_coset_all_stage_counts_match_reference() {
+        let mut st = 0x55aa_1234_9876_fedc_0123_4567_89ab_cdef_u128;
+        let mut next_f = || {
+            st = st
+                .wrapping_mul(0x2545_f491_4f6c_dd1d_0000_0001)
+                .wrapping_add(1);
+            F128(st ^ (st >> 59))
+        };
+        // Cover every 3-/2-/1-stage decomposition (1..=9), both L1-blocked and
+        // outer (> 4096 elems) passes, and both short (< 2^64) and full twiddles.
+        for &(stages, lanes, short_bot) in &[
+            (1usize, 1usize, false),
+            (2, 4, true),
+            (3, 4, true),
+            (3, 4, false),
+            (4, 2, false),
+            (5, 2, true),
+            (6, 2, false),
+            (7, 64, true),  // 8192 elems -> triggers outer 3-stage + L1 2+2
+            (8, 32, false), // 8192 elems -> triggers outer 3-stage + L1 3+2
+            (9, 16, true),  // 8192 elems -> triggers outer 3-stage + L1 3+3
+        ] {
+            let n = lanes << stages;
+            let mut input: Vec<F128> = (0..n).map(|_| next_f()).collect();
+            // Inject extreme bit patterns in the first elements.
+            for (slot, &edge) in input.iter_mut().zip(&[
+                0u128,
+                1,
+                1 << 63,
+                1 << 64,
+                1 << 127,
+                u128::MAX,
+                0x87,
+                u128::MAX ^ 1,
+            ]) {
+                *slot = F128(edge);
+            }
+            let shifts: Vec<F128> = (0..stages)
+                .map(|i| {
+                    let v = next_f();
+                    if short_bot && i == 0 {
+                        F128(v.0 & u64::MAX as u128)
+                    } else {
+                        v
+                    }
+                })
+                .collect();
+            let twiddles: Vec<Vec<F128>> = (0..stages)
+                .map(|i| {
+                    (0..(1 << (stages - 1 - i)))
+                        .map(|_| {
+                            let v = next_f();
+                            if short_bot && i == 0 {
+                                F128(v.0 & u64::MAX as u128)
+                            } else {
+                                v
+                            }
+                        })
+                        .collect()
+                })
+                .collect();
+
+            let mut expected = input.clone();
+            for i in (0..stages).rev() {
+                let block_width = lanes << (i + 1);
+                let half = block_width / 2;
+                for (block, &tw) in expected.chunks_exact_mut(block_width).zip(&twiddles[i]) {
+                    let t = tw + shifts[i];
+                    let (lo, hi) = block.split_at_mut(half);
+                    for (a, b) in lo.iter_mut().zip(hi.iter_mut()) {
+                        *a = F128(a.0 ^ reference_product(b.0, t.0));
+                        *b = F128(b.0 ^ a.0);
+                    }
+                }
+            }
+
+            let mut actual = input;
+            evaluate_coset_kernel(&mut actual, lanes, &shifts, &twiddles);
+            assert_eq!(
+                actual, expected,
+                "evaluate_coset mismatch for stages={stages} lanes={lanes} short_bot={short_bot}"
+            );
+        }
+    }
+
     proptest::proptest! {
         #[test]
         fn batched_rows_match_bitwise_products(
