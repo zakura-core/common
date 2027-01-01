@@ -425,6 +425,10 @@ impl<'a> Exchange<'a> {
     fn check_batched_products(&mut self) -> Option<()> {
         let m = self.layout.products;
         let rho = self.challenge();
+        // At the first m nodes, the two evaluations reveal the operand masks.
+        if rho <= Fp::from((2 * m) as u64) {
+            return None;
+        }
         let l_ab = fp_lagrange_weights(m + 1, rho)?;
         let l_c = fp_lagrange_weights(2 * m + 1, rho)?;
         let a_start = self.layout.a_start();
