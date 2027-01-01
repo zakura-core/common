@@ -11,9 +11,9 @@ these are that bound, with what each rests on.
   `2^-109.5`.
 - **As the non-interactive proof**, against an adversary with `T` hash
   queries: `T / 2^128 + (mu + 1) T^2 / 2^256`, where `mu` is the most
-  digests one hashed point carries. For a Merkle tree alone `mu = 2`. For
-  Hinoki it is about 490, the siblings of the first tree's multiproof, so
-  the bound is `T / 2^128 + T^2 / 2^247`.
+  digests a hashed point must be younger than. For a Merkle tree alone
+  `mu = 2`; with Hinoki's transcripts `mu = 3`, so the bound is
+  `T / 2^128 + T^2 / 2^254`.
 
 ## The schedule
 
@@ -109,52 +109,74 @@ rounds.
 The second is the hash: two asked points with one digest, or an opening
 that is not of the tree as it stood when its root was fixed. It is
 `MerkleOracle.cleanBound`. Each new answer must miss every digest already
-answered and every digest already written inside an asked point, and
-`mu` bounds how many digests one point carries, so after `T` asks there
-are up to `mu + (mu + 1) T` values to miss.
+answered and every digest an asked point mentions, and `mu` bounds how
+many one point mentions, so after `T` asks there are up to
+`mu + (mu + 1) T` values to miss.
 
 ### `mu` for Hinoki
 
-A node of a tree carries two digests, its children, so a tree alone has
-`mu = 2` and the term is about `3 T^2 / 2^256`. A transcript step carries
-every digest it absorbs, and the opening absorbs the sibling hashes of
-the first tree's multiproof as one framed vector before the switch's
-batch challenge (`framed_bytes(hash_count, ...)`; since #1487 the last
-level's openings are no longer absorbed).
+`mu` is not the number of digest-sized strings inside a hashed point. In
+`MerkleOracle`, `mentions` is a function the caller supplies, and the
+argument uses only the values a point must be younger than. Everything
+else a point holds (opened rows, sibling hashes, public inputs, earlier
+challenges fed back) can be left out of `mentions` and costs nothing.
 
-| Multiproof | Queries | Siblings, mean of 4,000 random draws | Most seen | Bound `q (log2 n - floor(log2 q))` |
-| --- | ---: | ---: | ---: | ---: |
-| 5×5 first tree (2^19 rows) | 35 | 455 | 475 | 490 |
-| 2×2 first tree (2^18 rows) | 37 | 441 | 465 | 481 |
-| 5×5 second tree (2^17 rows) | 27 | 307 | 324 | 351 |
-| 2×2 second tree (2^16 rows) | 28 | 289 | 307 | 336 |
+What a point has to mention, by the kind of point:
 
-So `mu` is up to 490 for the 5×5 key, and an adversary may ask such a
-point at every step: each ask is one query and adds up to 490 values for
-later answers to hit. The hash term is then about
-`491 T^2 / 2^256 = T^2 / 2^247.1`.
+| Hashed point | Must mention | Count |
+| --- | --- | ---: |
+| Tree leaf | nothing | 0 |
+| Tree node | its two children | 2 |
+| Output block of a challenge, `(d, index)` | the transcript digest `d` it expands | 1 |
+| Work hash, `(d, bits, nonce)` | the transcript digest `d` | 1 |
+| Proof transcript, any prefix | the commitment root | 1 |
+| Reduction and ring switch transcripts, any prefix | the context, the root, the reduction digest | 3 |
+| BEEP opening transcript, any prefix | the root, the context, the second level's root | 3 |
+| BEEP binding transcript | the root | 1 |
 
-| `T` | Rounds, `T / 2^128` | Hash, `mu = 2` | Hash, `mu = 490` | Bound, `mu = 490` |
-| ---: | ---: | ---: | ---: | ---: |
-| 2^64 | 2^-64 | 2^-126.4 | 2^-119.1 | 2^-64.0 |
-| 2^80 | 2^-48 | 2^-94.4 | 2^-87.1 | 2^-48.0 |
-| 2^100 | 2^-28 | 2^-54.4 | 2^-47.1 | 2^-28.0 |
-| 2^119 | 2^-9 | 2^-16.4 | 2^-9.1 | 2^-8.0 |
-| 2^120 | 2^-8 | 2^-14.4 | 2^-7.1 | 2^-6.5 |
+The reasons: a root has to be mentioned for the moment it is fixed to be
+defined (`extraction`'s `rooted`). A digest `d` has to be mentioned by
+the point that expands it or searches work on it, so that a transcript
+hashed later cannot land on a `d` already expanded. A context and a
+reduction digest are the only things that tie one transcript to the one
+before it, so the later transcript has to be younger than they are. A
+Hinoki transcript is one running BLAKE2s state and a challenge hashes
+the whole prefix, so a prefix carries its own history and needs no
+mention of an earlier state.
 
-The two terms cross at `T = 2^128 / (mu + 1)`: about 2^126.4 for a tree
-alone and 2^119.1 for Hinoki. Below that the bound is at most
-`2 T / 2^128`. The Lean instances on this branch (`joins/BeepSound`,
-`joins/RootInstances`) are stated with `mu = 2` and `T <= 2^126`; for
-the deployed transcript they should be read with `mu = 490` and
-`T <= 2^119`.
+So `mu = 3`, and the hash term is about `4 T^2 / 2^256`:
 
-Absorbing the siblings in several smaller vectors would not help: the
-count that matters is the digests written in all asked points together.
-Not absorbing them at all does: the opened rows are absorbed, and with
-the root and the drawn positions they fix the siblings that verify, so
-nothing later needs them. PR #1511 makes that change; with it `mu` is 2
-and the bound is `T / 2^128 + 3 T^2 / 2^256`, meeting near `T = 2^126.4`.
+| `T` | Rounds, `T / 2^128` | Hash, `mu = 3` | Bound |
+| ---: | ---: | ---: | ---: |
+| 2^64 | 2^-64 | 2^-126.0 | 2^-64.0 |
+| 2^80 | 2^-48 | 2^-94.0 | 2^-48.0 |
+| 2^100 | 2^-28 | 2^-54.0 | 2^-28.0 |
+| 2^120 | 2^-8 | 2^-14.0 | 2^-8.0 |
+| 2^126 | 2^-2 | 2^-2.0 | 2^-1.0 |
+
+The two terms cross at `T = 2^128 / (mu + 1) = 2^126`. The Lean
+instances on this branch (`joins/BeepSound`, `joins/RootInstances`) are
+stated with `mu = 2`, a tree alone; with the transcripts counted they
+should be read with `mu = 3`, which moves the hash term by a factor of
+4/3.
+
+This count is the same whether or not the opening absorbs its sibling
+hashes or its opened rows: neither is in the table. An earlier version
+of this note counted the first tree's siblings (up to 490 for the 5×5
+key) and gave `T^2 / 2^247`. That is the bound for the reading in which
+every digest a point carries is mentioned, which is safe and not
+needed. PR #1511 stops absorbing the siblings; it removes a
+variable-length absorb of data the transcript never needed, and it does
+not change this bound.
+
+**Not checked in Lean:** that `mentions` as tabled is a function of the
+point. It is, if a point parses one way: the personalization and the
+BLAKE2 parameters tell the kinds of point apart, the domain label tells
+the transcripts apart, and every absorb carries a marker and its length.
+The instance columns are framed by length and not by count, but a
+column header is 8 bytes and the root 32, so the root's frame is still
+found. Nor is the step checked that a transcript tied to its parent only
+by a context inherits the parent's state.
 
 ## What it rests on
 
