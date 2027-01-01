@@ -46,6 +46,17 @@ impl HinokiVerifier {
         self.0.verify(instance, proof)
     }
 
+    /// Runs [`Self::verify`] on this proof and records what the verifier did, as
+    /// [`HinokiKey::capture_verifier`] does for the full key. The two record the same run.
+    #[cfg(feature = "verifier-fingerprint")]
+    pub fn capture_verifier(
+        &self,
+        instance: &[&[Fp]],
+        proof: &HinokiProof,
+    ) -> crate::fingerprint::VerifierCapture {
+        self.0.capture_verifier(instance, proof)
+    }
+
     /// Number of packed words in the commitment domain.
     pub fn packed_words(&self) -> usize {
         self.0.packed_words()

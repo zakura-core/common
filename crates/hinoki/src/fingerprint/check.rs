@@ -3,10 +3,17 @@
 use blake2s_simd::{Params, State};
 
 use super::{
-    OpeningCapture, Stage, SumClaim, TranscriptCapture, TranscriptEvent, VerifierCapture,
+    OpeningCapture, Stage, SumClaim, SumTerm, TranscriptCapture, TranscriptEvent, VerifierCapture,
     fixture_point,
 };
 use crate::binary_field::{F128, dot, equality_table};
+
+/// The domain of the ring switch's transcript.
+const RING_SWITCH_DOMAIN: &str = "Halo2 BitZ ring switch v2";
+/// The domain of the transcript of BEEP's opening.
+const OPENING_DOMAIN: &str = "Halo2 BEEP opening v2";
+/// What the ring switch absorbs before it samples the seed of the binding weights.
+const BINDINGS_LABEL: &[u8] = b"Halo2 BitZ binary cell bindings v1";
 
 /// Start a labeled digest using the Common fixture's S1 framing.
 pub(super) fn domain(label: &str) -> State {
@@ -150,6 +157,74 @@ impl TranscriptCapture {
     }
 }
 
+/// One call on a transcript, with the bytes of a message or of a sample.
+#[derive(Clone, Copy)]
+enum Part<'a> {
+    Absorb(&'a [u8]),
+    Sample(&'a [u8]),
+    /// A proof-of-work check. What it fed to the transcript is no part of a claim.
+    Work,
+}
+
+impl TranscriptCapture {
+    /// The calls of a transcript that [`Self::assert_recomputes`] accepts, in order.
+    fn parts(&self) -> Vec<Part<'_>> {
+        let mut rest = &self.stream[..];
+        // A message or a sample follows its frame of nine bytes.
+        let mut framed = |len: usize| {
+            take(&mut rest, 9);
+            take(&mut rest, len)
+        };
+        let parts = self.events.iter().map(|event| match *event {
+            TranscriptEvent::Absorb { len } => Part::Absorb(framed(len)),
+            TranscriptEvent::Sample { len } => Part::Sample(framed(len)),
+            TranscriptEvent::Work { accepted, .. } => {
+                if accepted {
+                    framed(8);
+                }
+                Part::Work
+            }
+            TranscriptEvent::CircuitWork { accepted, .. } => {
+                framed(32);
+                if accepted {
+                    framed(8);
+                }
+                Part::Work
+            }
+        });
+        parts.collect()
+    }
+}
+
+/// The claim that batching makes of the arithmetic claim and the binary one: the first plus
+/// `beta` times the second, in the target, in the weights and in the weights of the masks.
+fn batch(arithmetic: &SumClaim, binary: &SumClaim, beta: F128) -> SumClaim {
+    let field = F128::from_bytes;
+    let sum = |a: [u8; 16], b: [u8; 16]| (field(a) + beta * field(b)).to_bytes();
+    let zero = F128::ZERO.to_bytes();
+    let mask = |weights: &[[u8; 16]], i: usize| weights.get(i).copied().unwrap_or(zero);
+    let masks = arithmetic.mask_weights.len().max(binary.mask_weights.len());
+    let scaled = binary.terms.iter().map(|term| SumTerm {
+        rows: term.rows.clone(),
+        columns: (term.columns.iter())
+            .map(|&column| (beta * field(column)).to_bytes())
+            .collect(),
+    });
+    SumClaim {
+        target: sum(arithmetic.target, binary.target),
+        terms: arithmetic.terms.iter().cloned().chain(scaled).collect(),
+        evaluation: sum(arithmetic.evaluation, binary.evaluation),
+        mask_weights: (0..masks)
+            .map(|i| {
+                sum(
+                    mask(&arithmetic.mask_weights, i),
+                    mask(&binary.mask_weights, i),
+                )
+            })
+            .collect(),
+    }
+}
+
 impl OpeningCapture {
     /// Recompute the Merkle check from the rows, the salts and the digests that the proof adds:
     /// the hash of each leaf, and then the walk from the leaves at `positions` up to the root.
@@ -271,7 +346,9 @@ fn terms_evaluation(claim: &SumClaim) -> [u8; 16] {
 impl VerifierCapture {
     /// Replay the BLAKE2s and BLAKE2Xs operations using the inputs
     /// that the capture records for it, and check that the parts of the capture agree with each
-    /// other. Panics at the first difference.
+    /// other: the Merkle checks with the levels, the stages with the transcripts and the
+    /// claims, and the claims with what the transcripts hold of them. Panics at the first
+    /// difference.
     ///
     /// The exporters call this before they render a capture, so a fixture exists only for a
     /// capture that passes.
@@ -347,6 +424,159 @@ impl VerifierCapture {
             }
         }
         self.assert_stages_agree();
+        self.assert_claims_agree();
+    }
+
+    /// Check the claims against the transcripts, wherever a transcript holds what a claim
+    /// records: the seed of the binding weights, the batching of the binary claim, the
+    /// packed claim with its weights, the roots of the levels and the challenges of their
+    /// folds.
+    ///
+    /// The claim of the Pallas reduction, the terminal claim of the bit sumcheck and the
+    /// running claim of a level are in no transcript. A capture carries them as the verifier
+    /// had them, and only a model that derives them can compare them.
+    fn assert_claims_agree(&self) {
+        let parts = |domain: &str| {
+            let transcript = self.transcripts.iter().find(|t| t.domain == domain);
+            transcript.map(TranscriptCapture::parts).unwrap_or_default()
+        };
+        let (ring_switch, opening) = (parts(RING_SWITCH_DOMAIN), parts(OPENING_DOMAIN));
+        let claims = &self.claims;
+
+        // The ring switch samples the seed of the binding weights after a label of its own,
+        // so a run has the stream exactly if its ring switch got that far.
+        let seed = ring_switch.windows(2).find_map(|pair| match pair {
+            [Part::Absorb(label), Part::Sample(seed)] if *label == BINDINGS_LABEL => Some(*seed),
+            _ => None,
+        });
+        let weights = self.binding_weights.as_ref();
+        assert_eq!(
+            seed,
+            weights.map(|weights| &weights.seed[..]),
+            "the seed of the binding weights is the one that the ring switch sampled for them"
+        );
+        assert!(
+            weights.is_none_or(|weights| weights.output.len().is_multiple_of(16)),
+            "the stream of the binding weights is read a weight at a time"
+        );
+
+        // Batching absorbs the two targets and then samples its challenge.
+        if let Some(binary) = &claims.binary {
+            let (Some(arithmetic), Some(batched)) = (&claims.arithmetic, &claims.batched) else {
+                panic!("a binary claim is batched with the arithmetic claim")
+            };
+            let challenge = ring_switch.windows(3).find_map(|triple| match triple {
+                [
+                    Part::Absorb(first),
+                    Part::Absorb(second),
+                    Part::Sample(challenge),
+                ] if *first == arithmetic.target && *second == binary.target => {
+                    (*challenge).try_into().ok().map(F128::from_bytes)
+                }
+                _ => None,
+            });
+            let beta = challenge.expect("the ring switch absorbs the two targets that it batches");
+            assert!(
+                *batched == batch(arithmetic, binary, beta),
+                "the batched claim is the arithmetic claim plus the binary one, scaled by the \
+                 challenge"
+            );
+        }
+
+        let Some(packed) = &claims.packed else { return };
+        assert!(
+            matches!(ring_switch.last(), Some(Part::Sample(context)) if *context == packed.context),
+            "the packed context is the last sample of the ring switch"
+        );
+        // The opening transcript starts with its header, which ends with the context. Then
+        // come the packed weights, as what determines them, and the target. Nothing but
+        // messages comes before the first proof of work or sample.
+        let messages = opening.iter().map_while(|part| match part {
+            Part::Absorb(message) => Some(*message),
+            _ => None,
+        });
+        let messages: Vec<&[u8]> = messages.collect();
+        let [
+            root,
+            ..,
+            context,
+            occupied,
+            point_len,
+            point,
+            map_len,
+            map,
+            masks_len,
+            masks,
+            target,
+        ] = messages[..]
+        else {
+            panic!("the opening transcript absorbs its header, the packed weights and the target")
+        };
+        assert_eq!(
+            root, packed.root,
+            "the opening transcript starts with the root"
+        );
+        assert_eq!(
+            context, packed.context,
+            "the opening transcript absorbs the context"
+        );
+        assert_eq!(
+            target, packed.target,
+            "the opening transcript absorbs the target"
+        );
+        let number = |bytes: &[u8]| {
+            let number = bytes.try_into().map(u64::from_le_bytes);
+            number.expect("a number in eight bytes") as usize
+        };
+        let fields = |count: &[u8], bytes: &[u8]| -> Vec<F128> {
+            let (fields, rest) = bytes.as_chunks::<16>();
+            assert!(
+                rest.is_empty() && fields.len() == number(count),
+                "field elements behind their number"
+            );
+            fields
+                .iter()
+                .map(|&field| F128::from_bytes(field))
+                .collect()
+        };
+        let weights = crate::pcs::packed_weights(
+            number(occupied),
+            &fields(point_len, point),
+            fields(map_len, map),
+            fields(masks_len, masks),
+        )
+        .expect("what the opening transcript absorbs for the packed weights determines them");
+        assert!(
+            (weights.iter().map(|weight| weight.to_bytes())).eq(packed.weights.iter().copied()),
+            "the packed weights are those that the opening transcript absorbed"
+        );
+
+        // The first level opens the commitment, and the transcript absorbs the root of each
+        // level after it. A fold samples its challenge right after its proof of work.
+        let mut levels = claims.levels.iter();
+        if let Some(first) = levels.next() {
+            assert_eq!(
+                first.root, packed.root,
+                "the first level opens the packed root"
+            );
+        }
+        for level in levels {
+            assert!(
+                (opening.iter())
+                    .any(|part| matches!(part, Part::Absorb(root) if *root == level.root)),
+                "the opening transcript absorbs the root of a later level"
+            );
+        }
+        let mut sampled = opening.windows(2).filter_map(|pair| match pair {
+            [Part::Work, Part::Sample(challenge)] => Some(*challenge),
+            _ => None,
+        });
+        for challenge in claims.levels.iter().flat_map(|level| &level.fold_point) {
+            assert!(
+                sampled.any(|sample| sample == challenge),
+                "the challenges of the folds are samples that follow proofs of work, in order"
+            );
+        }
     }
 
     /// Check that the stages are the verifier's, in its order, and that the transcripts, the

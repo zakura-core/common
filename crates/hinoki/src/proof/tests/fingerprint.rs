@@ -1,5 +1,6 @@
 //! Verifier capture, replay, and export checks.
 
+use super::binary_circuit::{Words, valid_words, word_circuit};
 use super::*;
 use crate::fingerprint::{
     Claims, KEY_FILE_MAGIC, Stage, TranscriptCapture, TranscriptEvent, VerifierCapture, capture,
@@ -16,18 +17,78 @@ const PROFILE: OpeningProfile<'static> = OpeningProfile {
 
 const COLUMN: [Fp; 3] = [Fp::ZERO, Fp::ZERO, Fp::from_raw([3, 0, 0, 0])];
 
-fn proved() -> (HinokiKey, HinokiProof) {
-    let key = keygen(
+fn static_key() -> HinokiKey {
+    keygen(
         &StaticCircuit,
         b"test circuit",
         InstanceShape::unbounded([COLUMN.len()]),
         PROFILE,
     )
-    .unwrap();
+    .unwrap()
+}
+
+fn proved() -> (HinokiKey, HinokiProof) {
+    let key = static_key();
     let proof = key
         .prove_circuit_with_binary(&StaticCircuit, &[&COLUMN], &[])
         .unwrap();
     (key, proof)
+}
+
+/// The key of a circuit with binary gates whose cells are bound to the arithmetic witness.
+/// [`StaticCircuit`] has neither.
+fn words_key() -> HinokiKey {
+    HinokiKey::from_circuit_with_separated_binary(
+        4,
+        &Words::default(),
+        b"test separated words",
+        InstanceShape::unbounded([1]),
+        word_circuit(),
+        PROFILE,
+    )
+    .unwrap()
+}
+
+fn proved_words() -> (HinokiKey, [Fp; 1], HinokiProof) {
+    let key = words_key();
+    let (cells, public, inputs) = valid_words();
+    let proof = key
+        .prove_circuit_with_binary(&cells, &[&public], &inputs)
+        .unwrap();
+    (key, public, proof)
+}
+
+/// Whether the replay refuses this capture once it is changed.
+fn refuses(honest: &VerifierCapture, change: &dyn Fn(&mut VerifierCapture)) -> bool {
+    let mut capture = honest.clone();
+    change(&mut capture);
+    std::panic::catch_unwind(|| capture.assert_recomputes()).is_err()
+}
+
+/// The five sections of a key file: the inputs of the key digest and of the circuit digest,
+/// then the encodings of the Pallas relation, of the binary circuit and of its placement.
+fn key_file_sections(file: &[u8]) -> [&[u8]; 5] {
+    let mut rest = file.strip_prefix(KEY_FILE_MAGIC).expect("the magic");
+    let sections = core::array::from_fn(|_| {
+        let (len, tail) = rest.split_at(8);
+        let (section, tail) = tail.split_at(u64::from_le_bytes(len.try_into().unwrap()) as usize);
+        rest = tail;
+        section
+    });
+    assert!(rest.is_empty());
+    sections
+}
+
+/// A BLAKE2s digest under one of Hinoki's labels.
+fn labeled_digest(label: &str, input: &[u8]) -> [u8; 32] {
+    *blake2s_simd::Params::new()
+        .personal(b"HinokiS1")
+        .to_state()
+        .update(&(label.len() as u64).to_le_bytes())
+        .update(label.as_bytes())
+        .update(input)
+        .finalize()
+        .as_array()
 }
 
 /// The proof with one byte changed so that the verifier rejects it in `stage`. A changed nonce
@@ -364,11 +425,7 @@ fn recomputation_notices_a_changed_capture() {
     let (key, proof) = proved();
     let honest = key.capture_verifier(&[&COLUMN], &proof);
     honest.assert_recomputes();
-    let refuses = |change: &dyn Fn(&mut VerifierCapture)| {
-        let mut capture = honest.clone();
-        change(&mut capture);
-        std::panic::catch_unwind(|| capture.assert_recomputes()).is_err()
-    };
+    let refuses = |change: &dyn Fn(&mut VerifierCapture)| refuses(&honest, change);
     // An absorbed byte, a sampled byte, and a byte of a frame.
     assert!(refuses(&|capture| capture.transcripts[0].stream[9] ^= 1));
     assert!(refuses(&|capture| *capture.transcripts[0]
@@ -401,6 +458,27 @@ fn recomputation_notices_a_changed_capture() {
     })));
     assert!(refuses(&|capture| work(capture, &|event| {
         if let TranscriptEvent::Work { accepted, .. } = event {
+            *accepted = false;
+        }
+    })));
+    // The same of a proof of work of the circuit proof.
+    let circuit_work = |capture: &mut VerifierCapture, change: &dyn Fn(&mut TranscriptEvent)| {
+        let events = capture.transcripts[0].events.iter_mut();
+        let mut works = events.filter(|event| matches!(event, TranscriptEvent::CircuitWork { .. }));
+        change(works.next().expect("a proof of work of the circuit proof"));
+    };
+    assert!(refuses(&|capture| circuit_work(capture, &|event| {
+        if let TranscriptEvent::CircuitWork { hash, .. } = event {
+            hash[31] ^= 1;
+        }
+    })));
+    assert!(refuses(&|capture| circuit_work(capture, &|event| {
+        if let TranscriptEvent::CircuitWork { nonce, .. } = event {
+            *nonce ^= 1;
+        }
+    })));
+    assert!(refuses(&|capture| circuit_work(capture, &|event| {
+        if let TranscriptEvent::CircuitWork { accepted, .. } = event {
             *accepted = false;
         }
     })));
@@ -453,6 +531,54 @@ fn recomputation_notices_a_changed_capture() {
     assert!(refuses(&|capture| {
         capture.claims.arithmetic.as_mut().unwrap().evaluation[0] ^= 1
     }));
+    // A batched claim that is not the arithmetic one, in a run without a binary claim.
+    assert!(refuses(&|capture| {
+        capture.claims.batched.as_mut().unwrap().target[0] ^= 1
+    }));
+    // A packed claim that is not the one in the transcripts: its root, its context, its
+    // target and one of its weights.
+    let packed = |capture: &mut VerifierCapture| capture.claims.packed.take().unwrap();
+    assert!(refuses(&|capture| {
+        let mut packed = packed(capture);
+        packed.root[0] ^= 1;
+        capture.claims.packed = Some(packed);
+    }));
+    assert!(refuses(&|capture| {
+        let mut packed = packed(capture);
+        packed.context[0] ^= 1;
+        capture.claims.packed = Some(packed);
+    }));
+    assert!(refuses(&|capture| {
+        let mut packed = packed(capture);
+        packed.target[0] ^= 1;
+        capture.claims.packed = Some(packed);
+    }));
+    assert!(refuses(&|capture| {
+        let mut packed = packed(capture);
+        packed.weights.last_mut().unwrap()[0] ^= 1;
+        capture.claims.packed = Some(packed);
+    }));
+    assert!(refuses(&|capture| {
+        let mut packed = packed(capture);
+        packed.weights.pop();
+        capture.claims.packed = Some(packed);
+    }));
+    // A challenge of a fold that the opening transcript did not sample, at the first level
+    // and at the last.
+    assert!(refuses(
+        &|capture| capture.claims.levels[0].fold_point[0][0] ^= 1
+    ));
+    assert!(refuses(&|capture| {
+        let level = capture.claims.levels.last_mut().unwrap();
+        level.fold_point.last_mut().unwrap()[0] ^= 1;
+    }));
+    // A stream of binding weights in a run whose ring switch sampled no seed for one.
+    assert!(refuses(&|capture| {
+        capture.binding_weights = Some(crate::fingerprint::ExpansionCapture {
+            seed: [0; 32],
+            output: Vec::new(),
+        })
+    }));
     // A transcript that the verifier already has, and one that it does not have.
     assert!(refuses(&|capture| {
         let again = capture.transcripts[1].clone();
@@ -474,35 +600,157 @@ fn key_file_holds_the_inputs_of_both_digests() {
     let (key, _) = proved();
     let file = key.export_key();
     assert!(file == key.export_key());
-    let mut rest = file.strip_prefix(KEY_FILE_MAGIC).expect("the magic");
-    let mut section = || {
-        let (len, tail) = rest.split_at(8);
-        let (bytes, tail) = tail.split_at(u64::from_le_bytes(len.try_into().unwrap()) as usize);
-        rest = tail;
-        bytes
-    };
-    let (key_input, circuit_input) = (section(), section());
-    assert!(!section().is_empty(), "the field section is present");
-    assert!(section().is_empty() && section().is_empty());
-    assert!(rest.is_empty());
-    let digest = |label: &str, input: &[u8]| {
-        *blake2s_simd::Params::new()
-            .personal(b"HinokiS1")
-            .to_state()
-            .update(&(label.len() as u64).to_le_bytes())
-            .update(label.as_bytes())
-            .update(input)
-            .finalize()
-            .as_array()
-    };
+    let [key_input, circuit_input, fields, binary, placement] = key_file_sections(&file);
+    assert!(!fields.is_empty(), "the field section is present");
+    assert!(binary.is_empty() && placement.is_empty());
     assert_eq!(
-        digest("zcash/halo2-hinoki/key/v3", key_input),
+        labeled_digest("zcash/halo2-hinoki/key/v3", key_input),
         key.key_digest()
     );
     assert_eq!(
-        digest("zcash/halo2-bitz/native-pallas-key/v1", circuit_input),
+        labeled_digest("zcash/halo2-bitz/native-pallas-key/v1", circuit_input),
         key.circuit_digest()
     );
+}
+
+/// The circuit digest takes each long section of a relation as the digests of its chunks. So
+/// the last three sections of a key file are checked against the second, which holds for
+/// each of them a 1 and the digest of each chunk of 64 KiB, then a 0 and the section's
+/// length. This key has all three: its circuit has binary gates and a placement for them.
+#[test]
+fn key_file_sections_are_those_that_the_circuit_input_holds() {
+    let key = words_key();
+    let file = key.export_key();
+    let [key_input, circuit_input, fields, binary, placement] = key_file_sections(&file);
+    assert_eq!(
+        labeled_digest("zcash/halo2-hinoki/key/v3", key_input),
+        key.key_digest()
+    );
+    assert_eq!(
+        labeled_digest("zcash/halo2-bitz/native-pallas-key/v1", circuit_input),
+        key.circuit_digest()
+    );
+    // The key digest takes the circuit digest, so the file is the key's from its head down.
+    let circuit_digest = key.circuit_digest();
+    assert!(
+        key_input
+            .windows(circuit_digest.len())
+            .any(|bytes| bytes == circuit_digest)
+    );
+    for section in [fields, binary, placement] {
+        assert!(!section.is_empty());
+        let mut held = Vec::new();
+        for chunk in section.chunks(1 << 16) {
+            held.push(1);
+            let digest = blake2s_simd::Params::new()
+                .personal(b"HinokiKC")
+                .hash(chunk);
+            held.extend_from_slice(digest.as_bytes());
+        }
+        held.push(0);
+        held.extend_from_slice(&(section.len() as u64).to_le_bytes());
+        assert!(
+            circuit_input.windows(held.len()).any(|bytes| bytes == held),
+            "the circuit input holds the digests of a section's chunks"
+        );
+    }
+}
+
+/// The captures above are of a circuit without binary gates. This one has them, with cells
+/// bound to the arithmetic witness. The run then has a binary claim, which batching adds to
+/// the arithmetic one, and the stream of the binding weights.
+#[test]
+fn capture_of_a_circuit_with_binary_gates() {
+    let (key, public, proof) = proved_words();
+    let instance: &[&[Fp]] = &[&public];
+    assert!(key.verify(instance, &proof));
+    let honest = key.capture_verifier(instance, &proof);
+    assert!(honest.accepted);
+    honest.assert_recomputes();
+    assert!(honest == key.capture_verifier(instance, &proof));
+    let claims = &honest.claims;
+    let (arithmetic, batched) = (claims.arithmetic.as_ref(), claims.batched.as_ref());
+    assert!(claims.binary.is_some());
+    assert!(batched != arithmetic && batched.unwrap().target != arithmetic.unwrap().target);
+    let weights = honest
+        .binding_weights
+        .as_ref()
+        .expect("the binding weights");
+    assert!(!weights.output.is_empty());
+
+    // The fixture carries the seed of the stream, its length and its start.
+    let bytes = proof.to_bytes();
+    let namespace = "PQZcash.Hinoki.Fixtures.Test";
+    let fixture = key.dump_hinoki_lean_fixture_honest(namespace, "words", instance, &bytes);
+    assert!(fixture.contains(&format!(
+        "  bindingWeights := some {{ seed := \"{}\", length := {}, start := \"{}",
+        hex(&weights.seed),
+        weights.output.len(),
+        hex(&weights.output[..16])
+    )));
+
+    let refuses = |change: &dyn Fn(&mut VerifierCapture)| refuses(&honest, change);
+    let weights = |capture: &mut VerifierCapture| capture.binding_weights.take().unwrap();
+    // A byte of the stream, its seed, a weight cut short, and a run without the stream.
+    assert!(refuses(&|capture| {
+        let mut weights = weights(capture);
+        weights.output[0] ^= 1;
+        capture.binding_weights = Some(weights);
+    }));
+    assert!(refuses(&|capture| {
+        let mut weights = weights(capture);
+        weights.seed[0] ^= 1;
+        capture.binding_weights = Some(weights);
+    }));
+    assert!(refuses(&|capture| {
+        let mut weights = weights(capture);
+        weights.output.pop();
+        capture.binding_weights = Some(weights);
+    }));
+    assert!(refuses(&|capture| capture.binding_weights = None));
+    // A batched claim that is not the arithmetic one plus the binary one times the
+    // challenge: in its target, its evaluation and a weight of a mask. Then a binary claim
+    // with another target, and a run without one.
+    assert!(refuses(&|capture| {
+        capture.claims.batched.as_mut().unwrap().target[0] ^= 1
+    }));
+    assert!(refuses(&|capture| {
+        capture.claims.batched.as_mut().unwrap().evaluation[0] ^= 1
+    }));
+    assert!(refuses(&|capture| {
+        let batched = capture.claims.batched.as_mut().unwrap();
+        batched.mask_weights.last_mut().unwrap()[0] ^= 1;
+    }));
+    assert!(refuses(&|capture| {
+        capture.claims.binary.as_mut().unwrap().target[0] ^= 1
+    }));
+    assert!(refuses(&|capture| {
+        capture.claims.binary.as_mut().unwrap().evaluation[0] ^= 1
+    }));
+    assert!(refuses(&|capture| capture.claims.binary = None));
+}
+
+/// A verifier holds the key with its witness program released. Verification reads nothing
+/// of what that releases, so the two keys record the same run, of a proof that they accept
+/// and of one that they reject.
+#[test]
+fn the_verification_only_key_records_the_same_run() {
+    let (key, proof) = proved();
+    let verifier = static_key().into_verifier();
+    assert_eq!(verifier.key_digest(), key.key_digest());
+    let instance: &[&[Fp]] = &[&COLUMN];
+    let last = proof.to_bytes().len() - 1;
+    let tampered = rejected(&key, &proof, last, Stage::Opening);
+    for proof in [&proof, &tampered] {
+        let capture = verifier.capture_verifier(instance, proof);
+        assert_eq!(capture.accepted, verifier.verify(instance, proof));
+        assert!(capture == key.capture_verifier(instance, proof));
+    }
+
+    let (key, public, proof) = proved_words();
+    let verifier = words_key().into_verifier();
+    let capture = verifier.capture_verifier(&[&public], &proof);
+    assert!(capture.accepted && capture == key.capture_verifier(&[&public], &proof));
 }
 
 #[test]

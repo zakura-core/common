@@ -98,6 +98,21 @@ impl PackedWeights {
         &self.coefficients
     }
 
+    /// The weights that a descriptor gives: what [`Self::absorb`] writes of them, read back.
+    /// `None` for a descriptor that no claim has.
+    #[cfg(feature = "verifier-fingerprint")]
+    pub(super) fn from_descriptor(
+        occupied: usize,
+        point: &[F],
+        map: Vec<F>,
+        masks: Vec<F>,
+    ) -> Option<Self> {
+        (map.len() == LANES
+            && point.len() <= super::MAX_WITNESS_LOG
+            && occupied <= 1 << point.len())
+        .then(|| Self::new(PackedPoint::new(point, occupied), map, masks))
+    }
+
     pub(super) fn into_dense(self) -> Vec<F> {
         self.coefficients
     }

@@ -530,6 +530,20 @@ fn batch<'a>(
     arithmetic
 }
 
+/// The weights of a packed claim, from the descriptor of them that the opening transcript
+/// absorbs: the number of occupied words, the point, the map and the weights of the masks.
+/// `None` for a descriptor that no claim has.
+#[cfg(feature = "verifier-fingerprint")]
+pub(crate) fn packed_weights(
+    occupied: usize,
+    point: &[F],
+    map: Vec<F>,
+    masks: Vec<F>,
+) -> Option<Vec<F>> {
+    ring_switch::PackedWeights::from_descriptor(occupied, point, map, masks)
+        .map(ring_switch::PackedWeights::into_dense)
+}
+
 // A compact nonce has sixteen bits. The first nonce with b bits of work
 // exceeds them with probability about exp(-2^(16 - b)), or exp(-32) at
 // eleven bits.

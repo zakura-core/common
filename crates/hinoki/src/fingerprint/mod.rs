@@ -3,6 +3,8 @@
 //! [`HinokiKey::capture_verifier`] records the transcript bytes, proof-of-work and Merkle
 //! checks, and the claims that a run of the verifier passes between stages. The last stage
 //! opens the packed claim with BEEP. A rejecting run stops at its first failed check.
+//! [`HinokiVerifier::capture_verifier`] records the same run from the key that a verifier
+//! holds.
 //!
 //! [`HinokiKey::dump_hinoki_lean_fixture_honest`] and
 //! [`HinokiKey::dump_hinoki_lean_fixture_rejected`] export accepting and rejecting runs for
@@ -13,6 +15,8 @@
 
 use pasta_curves::pallas::Base as Fp;
 
+#[cfg(doc)]
+use super::HinokiVerifier;
 use super::{HinokiKey, HinokiProof, binary_field::F128};
 
 pub(super) mod capture;
