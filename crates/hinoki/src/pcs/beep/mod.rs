@@ -1718,8 +1718,7 @@ fn prove_or_verify(
         // second set for the same rows would be a collision. So no later
         // challenge can depend on them except through the rows, and a
         // prover gains nothing by choosing them late. Leaving them out
-        // keeps a transcript step from carrying hundreds of digests,
-        // each one a value for a later hash output to hit.
+        // removes an absorb whose length depends on the drawn positions.
         let mut leaf_hashes = vec![[0; size_of::<Hash>()]; indices.len()];
         commitment::hash_leaves_into(
             &opened,
