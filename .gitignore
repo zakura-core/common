@@ -1,4 +1,5 @@
 /target
+/artifacts/
 .DS_Store
 .vscode/
 *~
