@@ -10,6 +10,15 @@ internal implementation details are not tracked here.
 
 ## [Unreleased]
 
+## [8.0.0-alpha.12] - 2027-01-01
+
+### Added
+
+- Added the `hybrid-tags` feature exposing `hybrid::delivery::tags` (including
+  `first_tag_from_raw`) without enabling `hybrid-kem`, `zcash_address/hybrid-kem`,
+  `orchard`, `halo2`, or `libcrux-ml-kem`
+  ([#1493](https://github.com/zakura-core/common/pull/1493)).
+
 ## [8.0.0-alpha.11] - 2026-12-31
 
 ### Added
