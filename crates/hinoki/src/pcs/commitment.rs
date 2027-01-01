@@ -107,8 +107,9 @@ impl Code {
     pub(super) fn commit(self, message: &[F], salt_seed: Option<Seed>) -> Oracle {
         assert_eq!(message.len(), 1 << self.message_log);
         let log = self.message_log - self.lanes_log;
+        let active_len = active_prefix_len(message);
         if crate::lowmem::active() && log > 0 {
-            return self.commit_roots(message, salt_seed);
+            return self.commit_roots(message, active_len, salt_seed);
         }
         let rows_per_coset = 1 << log;
         let cosets = self.positions() >> log;
@@ -159,7 +160,14 @@ impl Code {
                 if let Some(top) = &top {
                     top.evaluate_coset(&basis, message, coset, block, self.lanes(), &twiddles);
                 } else {
-                    basis.evaluate_coset_from(message, block, self.lanes(), offset, &twiddles);
+                    basis.evaluate_coset_sparse(
+                        message,
+                        active_len,
+                        block,
+                        self.lanes(),
+                        offset,
+                        &twiddles,
+                    );
                 }
                 let salts = salt_seed.map(|seed| row_salts(&seed, first_row, rows_per_coset));
                 hash_leaves_with_mode(
@@ -195,6 +203,7 @@ impl Code {
             code: self,
             source: RowSource::Message {
                 message: message.to_vec(),
+                active_len,
                 salt_seed,
                 top,
             },
@@ -206,11 +215,12 @@ impl Code {
 
     /// [`Self::commit`] keeping only the tree above the coset roots.
     /// Queried cosets are encoded and hashed again when opened.
-    fn commit_roots(self, message: &[F], salt_seed: Option<Seed>) -> Oracle {
+    fn commit_roots(self, message: &[F], active_len: usize, salt_seed: Option<Seed>) -> Oracle {
         let log = self.message_log - self.lanes_log;
         let cosets = self.positions() >> log;
         let source = RowSource::Message {
             message: message.to_vec(),
+            active_len,
             salt_seed,
             top: None,
         };
@@ -233,8 +243,18 @@ impl Code {
         }
     }
 
-    fn evaluate_rows(self, message: &[F], positions: &[usize], top: Option<&TopStage>) -> Vec<F> {
+    fn evaluate_rows(
+        self,
+        message: &[F],
+        active_len: usize,
+        positions: &[usize],
+        top: Option<&TopStage>,
+    ) -> Vec<F> {
         let lanes = self.lanes();
+        if active_len == 0 || positions.is_empty() {
+            return vec![F::ZERO; positions.len() * lanes];
+        }
+        let active_rows = active_len.div_ceil(lanes);
         let log = self.message_log - self.lanes_log;
         let basis = NovelBasis::new(log);
         // On AArch64 + PMULL without TopStage, evaluate all queried rows by
@@ -246,33 +266,35 @@ impl Code {
             target_feature = "aes",
             target_endian = "little"
         ))]
-        if top.is_none() && log > 0 && !positions.is_empty() {
+        if top.is_none() && log > 0 {
             const STRIP_ROWS: usize = 256;
             let (lo, hi) = message.split_at(message.len() / 2);
             let rows_half = 1 << (log - 1);
+            let lo_rows = active_rows.min(rows_half);
+            let hi_rows = active_rows.saturating_sub(rows_half);
+            // The first 2^k weights only use the lowest k basis coordinates.
+            let weight_rows = lo_rows.next_power_of_two();
+            let weight_log = weight_rows.ilog2() as usize;
             let eval_batch = |batch_pos: &[usize], batch_out: &mut [F]| {
                 let q = batch_pos.len();
-                let mut weights = vec![F::ZERO; q * rows_half];
-                let mut top_twiddles = Vec::with_capacity(q);
+                let mut weights = vec![F::ZERO; q * weight_rows];
                 for (qi, &pos) in batch_pos.iter().enumerate() {
                     let pt = F::from_bits(pos as u128);
-                    top_twiddles.push(basis.subspace(log - 1, pt));
                     basis.scaled_at_into(
-                        log - 1,
+                        weight_log,
                         pt,
                         F::ONE,
-                        &mut weights[qi * rows_half..(qi + 1) * rows_half],
+                        &mut weights[qi * weight_rows..(qi + 1) * weight_rows],
                     );
                 }
                 batch_out.fill(F::ZERO);
-                let mut hi_out = vec![F::ZERO; q * lanes];
-                let mut r_start = 0;
-                while r_start < rows_half {
-                    let r_len = STRIP_ROWS.min(rows_half - r_start);
+                let mut hi_out = vec![F::ZERO; if hi_rows == 0 { 0 } else { q * lanes }];
+                for r_start in (0..lo_rows).step_by(STRIP_ROWS) {
+                    let r_len = STRIP_ROWS.min(lo_rows - r_start);
                     let lo_strip = &lo[r_start * lanes..(r_start + r_len) * lanes];
                     for qi in 0..q {
-                        let w =
-                            &weights[qi * rows_half + r_start..qi * rows_half + r_start + r_len];
+                        let start = qi * weight_rows + r_start;
+                        let w = &weights[start..start + r_len];
                         // SAFETY: target guarantees little-endian AArch64 NEON + AES/PMULL.
                         #[allow(unsafe_code)]
                         unsafe {
@@ -284,28 +306,32 @@ impl Code {
                             );
                         }
                     }
-                    let hi_strip = &hi[r_start * lanes..(r_start + r_len) * lanes];
-                    for qi in 0..q {
-                        let w =
-                            &weights[qi * rows_half + r_start..qi * rows_half + r_start + r_len];
-                        // SAFETY: target guarantees little-endian AArch64 NEON + AES/PMULL.
-                        #[allow(unsafe_code)]
-                        unsafe {
-                            crate::binary_field_aarch64::evaluate_rows_xor(
-                                hi_strip,
-                                w,
-                                lanes,
-                                &mut hi_out[qi * lanes..(qi + 1) * lanes],
-                            );
+                    if r_start < hi_rows {
+                        let hi_len = r_len.min(hi_rows - r_start);
+                        let hi_strip = &hi[r_start * lanes..(r_start + hi_len) * lanes];
+                        for qi in 0..q {
+                            let start = qi * weight_rows + r_start;
+                            let w = &weights[start..start + hi_len];
+                            // SAFETY: this target guarantees NEON and PMULL.
+                            #[allow(unsafe_code)]
+                            unsafe {
+                                crate::binary_field_aarch64::evaluate_rows_xor(
+                                    hi_strip,
+                                    w,
+                                    lanes,
+                                    &mut hi_out[qi * lanes..(qi + 1) * lanes],
+                                );
+                            }
                         }
                     }
-                    r_start += r_len;
                 }
                 let mut scaled = vec![F::ZERO; lanes];
-                for (qi, &tw) in top_twiddles.iter().enumerate() {
-                    let lo_row = &mut batch_out[qi * lanes..(qi + 1) * lanes];
-                    let hi_row = &hi_out[qi * lanes..(qi + 1) * lanes];
-                    binary_field::mul_scalar_into(hi_row, &mut scaled, tw);
+                let rows = batch_out
+                    .chunks_exact_mut(lanes)
+                    .zip(hi_out.chunks_exact(lanes));
+                for ((lo_row, hi_row), &pos) in rows.zip(batch_pos) {
+                    let twiddle = basis.subspace(log - 1, F::from_bits(pos as u128));
+                    binary_field::mul_scalar_into(hi_row, &mut scaled, twiddle);
                     for (dst, &s) in lo_row.iter_mut().zip(&scaled) {
                         *dst += s;
                     }
@@ -342,17 +368,28 @@ impl Code {
         let evaluate = |position: usize,
                         log: usize,
                         coefficients: &[F],
+                        active_rows: usize,
                         output: &mut [F],
                         scratch: &mut [F]| {
+            if active_rows == 0 {
+                output.fill(F::ZERO);
+                return;
+            }
+            let active_coeffs = &coefficients[..active_rows * lanes];
             if crate::binary_field::opt_f_enabled() {
                 let weights = &mut scratch[..1 << log];
                 basis.scaled_at_into(log, F::from_bits(position as u128), F::ONE, weights);
-                binary_field::evaluate_rows_kernel(coefficients, weights, lanes, output);
+                binary_field::evaluate_rows_kernel(
+                    active_coeffs,
+                    &weights[..active_rows],
+                    lanes,
+                    output,
+                );
                 return;
             }
             let weights = basis.at(log, F::from_bits(position as u128));
             let mut sums: Vec<_> = (0..lanes).map(|_| ProductSum::default()).collect();
-            for (words, weight) in coefficients.chunks_exact(lanes).zip(weights) {
+            for (words, weight) in active_coeffs.chunks_exact(lanes).zip(weights) {
                 for (sum, &word) in sums.iter_mut().zip(words) {
                     sum.add(word, weight);
                 }
@@ -367,7 +404,7 @@ impl Code {
                 let rows = queries.iter().zip(output.chunks_exact_mut(lanes));
                 if log == 0 || (queries.len() == 1 && top.is_none()) {
                     for (&(position, _), output) in rows {
-                        evaluate(position, log, message, output, weights);
+                        evaluate(position, log, message, active_rows, output, weights);
                     }
                     return;
                 }
@@ -375,29 +412,48 @@ impl Code {
                 // this coset. Share its contraction across the queried rows.
                 let half = 1 << (log - 1);
                 let (lo, hi) = message.split_at(message.len() / 2);
+                let upper_active = active_len.saturating_sub(lo.len());
                 let mut upper_half = false;
                 if let Some(top) = top {
                     folded.resize(lo.len(), F::ZERO);
                     top.lower(lo, queries[0].0 >> log, folded);
+                } else if upper_active == 0 {
+                    folded.resize(lo.len(), F::ZERO);
+                    folded.copy_from_slice(lo);
                 } else {
                     upper_half = queries[0].0 & half != 0;
                     let at = basis.subspace(log - 1, F::from_bits(queries[0].0 as u128));
                     if binary_field::opt_f_enabled() {
                         folded.resize(lo.len(), F::ZERO);
-                        binary_field::mul_add_scalar_into(lo, hi, folded, at);
+                        binary_field::mul_add_scalar_into(
+                            &lo[..upper_active],
+                            &hi[..upper_active],
+                            &mut folded[..upper_active],
+                            at,
+                        );
+                        folded[upper_active..].copy_from_slice(&lo[upper_active..]);
                     } else {
                         folded.clear();
-                        folded.extend(lo.iter().zip(hi).map(|(&a, &b)| a + b * at));
+                        folded.extend(
+                            lo[..upper_active]
+                                .iter()
+                                .zip(&hi[..upper_active])
+                                .map(|(&a, &b)| a + b * at),
+                        );
+                        folded.extend_from_slice(&lo[upper_active..]);
                     }
                 }
                 for (&(position, _), output) in rows {
                     if (position & half != 0) != upper_half {
-                        for (value, &coefficient) in folded.iter_mut().zip(hi) {
+                        for (value, &coefficient) in
+                            folded[..upper_active].iter_mut().zip(&hi[..upper_active])
+                        {
                             *value += coefficient;
                         }
                         upper_half = !upper_half;
                     }
-                    evaluate(position, log - 1, folded, output, weights);
+                    let folded_rows = active_prefix_len(folded).div_ceil(lanes);
+                    evaluate(position, log - 1, folded, folded_rows, output, weights);
                 }
             };
 
@@ -538,6 +594,41 @@ impl NovelBasis {
             .collect()
     }
 
+    /// Evaluate a message whose tail past `active_len` is identically zero.
+    ///
+    /// When `active_len <= lanes << k` for some `k < twiddles.len()`, every
+    /// butterfly stage in `k..twiddles.len()` has a zero upper half, so its
+    /// effect is simply replicating the `lanes << k` prefix across all
+    /// `2^(twiddles.len() - k)` subblocks before running the lowest `k` stages
+    /// (cf. Diamond, ePrint 2025/1015, Sec. 4.2).
+    fn evaluate_coset_sparse(
+        &self,
+        message: &[F],
+        active_len: usize,
+        values: &mut [F],
+        lanes: usize,
+        offset: F,
+        twiddles: &[Vec<F>],
+    ) {
+        if active_len == 0 {
+            values.fill(F::ZERO);
+            return;
+        }
+        let log = twiddles.len();
+        let active_rows = active_len.div_ceil(lanes);
+        let active_stages = active_rows.next_power_of_two().ilog2() as usize;
+        if active_stages < log {
+            let chunk_len = lanes << active_stages;
+            let src = &message[..chunk_len];
+            for chunk in values.chunks_exact_mut(chunk_len) {
+                chunk.copy_from_slice(src);
+            }
+            self.evaluate_stages(values, lanes, offset, twiddles, active_stages);
+        } else {
+            self.evaluate_coset_from(message, values, lanes, offset, twiddles);
+        }
+    }
+
     fn evaluate_coset(&self, values: &mut [F], lanes: usize, offset: F, twiddles: &[Vec<F>]) {
         self.evaluate_stages(values, lanes, offset, twiddles, twiddles.len());
     }
@@ -659,18 +750,33 @@ impl NovelBasis {
     }
 }
 
+/// Length of the prefix ending at the last non-zero element.
+fn active_prefix_len(values: &[F]) -> usize {
+    values
+        .iter()
+        .rposition(|&value| value != F::ZERO)
+        .map_or(0, |index| index + 1)
+}
+
 /// The highest butterfly stage of every coset of one message. That stage has
 /// a single twiddle, which is linear over GF(2) in the offset of the coset, so
 /// its products for a coset are sums of those for the bits of the coset's
 /// index.
+///
+/// Only the non-zero prefix of the upper half (`upper_active`) is multiplied
+/// and XORed (cf. Diamond, ePrint 2025/1015, Sec. 4.2); if the active message
+/// fits in the lower half (`upper_active == 0`), `TopStage` is skipped so
+/// `evaluate_coset_sparse` can skip all zero top stages directly.
 struct TopStage {
-    /// The upper half of the message times the twiddle of each index bit.
+    /// Length of the non-zero prefix of the message's upper half.
+    upper_active: usize,
+    /// The active prefix of the upper half times the twiddle of each index bit.
     products: Vec<Vec<F>>,
 }
 
 impl TopStage {
-    /// `None` for a code with too few cosets to share the products, or with
-    /// a single row in each.
+    /// `None` for a code with too few cosets to share the products, with
+    /// a single row in each, or whose upper half is identically zero.
     #[cfg_attr(
         all(
             target_arch = "aarch64",
@@ -684,19 +790,28 @@ impl TopStage {
         if log == 0 || cosets_log < 2 {
             return None;
         }
-        let (_, upper) = message.split_at(message.len() / 2);
+        let half = message.len() / 2;
+        let upper = &message[half..];
+        let upper_active = active_prefix_len(upper);
+        if upper_active == 0 {
+            return None;
+        }
+        let upper = &upper[..upper_active];
         // One index bit's products are a slice times a scalar, which the
         // field's kernels batch. The bits go to the workers one each.
         let products = (0..cosets_log)
             .into_par_iter()
             .map(|bit| {
                 let twiddle = basis.subspace(log - 1, F::from_bits(1 << (log + bit)));
-                let mut products = vec![F::ZERO; upper.len()];
+                let mut products = vec![F::ZERO; upper_active];
                 binary_field::mul_scalar_into(upper, &mut products, twiddle);
                 products
             })
             .collect();
-        Some(Self { products })
+        Some(Self {
+            upper_active,
+            products,
+        })
     }
 
     /// Elements that one step of a pass reads from each of its sources, so
@@ -715,10 +830,15 @@ impl TopStage {
     #[inline]
     fn lower_step(&self, lower: &[F], coset: usize, start: usize, low: &mut [F]) {
         low.copy_from_slice(lower);
+        let active_end = (start + low.len()).min(self.upper_active);
+        if start >= active_end {
+            return;
+        }
+        let active_len = active_end - start;
         for (bit, products) in self.products.iter().enumerate() {
             if coset >> bit & 1 != 0 {
-                let products = &products[start..start + low.len()];
-                for (value, &product) in low.iter_mut().zip(products) {
+                let products = &products[start..active_end];
+                for (value, &product) in low[..active_len].iter_mut().zip(products) {
                     *value += product;
                 }
             }
@@ -775,12 +895,25 @@ impl TopStage {
                 quarter + start,
                 b,
             );
-            for (c, (&a, &upper)) in c.iter_mut().zip(a.iter().zip(&upper_c[start..end])) {
+            let active_c = self.upper_active.saturating_sub(start).min(a.len());
+            for (c, (&a, &upper)) in c[..active_c]
+                .iter_mut()
+                .zip(a[..active_c].iter().zip(&upper_c[start..start + active_c]))
+            {
                 *c = a + upper;
             }
-            for (d, (&b, &upper)) in d.iter_mut().zip(b.iter().zip(&upper_d[start..end])) {
+            c[active_c..].copy_from_slice(&a[active_c..]);
+            let active_d = self
+                .upper_active
+                .saturating_sub(quarter + start)
+                .min(b.len());
+            for (d, (&b, &upper)) in d[..active_d]
+                .iter_mut()
+                .zip(b[..active_d].iter().zip(&upper_d[start..start + active_d]))
+            {
                 *d = b + upper;
             }
+            d[active_d..].copy_from_slice(&b[active_d..]);
             // The stage below it.
             let butterflies = |low: &mut [F], high: &mut [F], twiddle: F| {
                 let (low_batches, low_tail) = low.as_chunks_mut::<FFT_BATCH>();
@@ -811,9 +944,15 @@ impl TopStage {
             let start = step * Self::STEP;
             let end = start + low.len();
             self.lower_step(&lower[start..end], coset, start, low);
-            for ((high, &low), &upper) in high.iter_mut().zip(low.iter()).zip(&upper[start..end]) {
+            let active = self.upper_active.saturating_sub(start).min(low.len());
+            for ((high, &low), &upper) in high[..active]
+                .iter_mut()
+                .zip(&low[..active])
+                .zip(&upper[start..start + active])
+            {
                 *high = low + upper;
             }
+            high[active..].copy_from_slice(&low[active..]);
         }
     }
 }
@@ -976,6 +1115,106 @@ fn shared_top_stage_matches_each_coset_transform() {
             let mut block = vec![F::ZERO; message.len()];
             top.evaluate_coset(&basis, &message, coset, &mut block, lanes, &twiddles);
             assert_eq!(block, expected, "coset {coset} of 2^{log} rows");
+        }
+    }
+}
+
+#[test]
+fn sparse_commitment_and_row_evaluation_match_dense() {
+    let mut seed = 0x1357_9bdf_2468_ace0_u128;
+    let mut next = || {
+        seed = seed
+            .wrapping_mul(0x2545_f491_4f6c_dd1d_0000_0001)
+            .wrapping_add(0x9e37_79b9_7f4a_7c15);
+        F::from_bits(seed ^ (seed >> 59))
+    };
+    for (log, lanes_log, cosets_log) in [
+        (0usize, 2usize, 1usize),
+        (1, 1, 1),
+        (4, 2, 0),
+        (4, 2, 3),
+        (9, 1, 2),
+        (10, 1, 2),
+    ] {
+        let lanes: usize = 1 << lanes_log;
+        let total = lanes << log;
+        let quarter = total / 4;
+        let half = total / 2;
+        let basis = NovelBasis::new(log);
+        let twiddles = basis.twiddles(log);
+        let code = Code {
+            message_log: log + lanes_log,
+            lanes_log,
+            log_inv_rate: cosets_log,
+        };
+        for active in [
+            0,
+            1,
+            quarter.saturating_sub(1),
+            quarter,
+            quarter + 1,
+            half.saturating_sub(1),
+            half,
+            half + 1,
+            half + quarter,
+            (half + quarter + 7).min(total),
+            total,
+        ] {
+            let mut message = vec![F::ZERO; total];
+            for slot in &mut message[..active] {
+                *slot = next();
+            }
+            let active_len = active_prefix_len(&message);
+            assert_eq!(active_len, active);
+            let top = TopStage::new(&basis, &message, log, cosets_log);
+            assert_eq!(top.is_some(), log > 0 && cosets_log >= 2 && active > half);
+            for coset in 0..1 << cosets_log {
+                let offset = F::from_bits((coset << log) as u128);
+                let mut expected = message.clone();
+                basis.evaluate_coset(&mut expected, lanes, offset, &twiddles);
+                let mut block = vec![F::from_bits(0xdead_beef); total];
+                if let Some(top) = &top {
+                    top.evaluate_coset(&basis, &message, coset, &mut block, lanes, &twiddles);
+                } else {
+                    basis.evaluate_coset_sparse(
+                        &message, active_len, &mut block, lanes, offset, &twiddles,
+                    );
+                }
+                assert_eq!(block, expected, "log={log} active={active} coset={coset}");
+            }
+            let dense = code.commit_encoded(&message);
+            let oracle = code.commit(&message, None);
+            assert_eq!(
+                oracle.root(),
+                dense.root(),
+                "root log={log} active={active}"
+            );
+            let positions: Vec<usize> = (0..(1 << (log + cosets_log)))
+                .step_by(((1 << log) / 3).max(1))
+                .take(16)
+                .collect();
+            let rows = dense.rows(&positions);
+            let siblings = dense.open(&positions);
+            assert_eq!(
+                oracle.rows(&positions),
+                rows,
+                "rows log={log} active={active}"
+            );
+            assert_eq!(oracle.open(&positions), siblings);
+            if log > 0 {
+                let lowmem = code.commit_roots(&message, active_len, None);
+                assert_eq!(
+                    lowmem.root(),
+                    dense.root(),
+                    "lowmem root log={log} active={active}"
+                );
+                assert_eq!(
+                    lowmem.rows(&positions),
+                    rows,
+                    "lowmem rows log={log} active={active}"
+                );
+                assert_eq!(lowmem.open(&positions), siblings);
+            }
         }
     }
 }
@@ -1299,6 +1538,8 @@ enum RowSource {
     Encoded(Vec<F>),
     Message {
         message: Vec<F>,
+        /// Length of the prefix ending at the last nonzero coefficient.
+        active_len: usize,
         /// The seed of the row salts, if the leaves carry them.
         salt_seed: Option<Seed>,
         /// The products of the highest stage, if the commitment shared them.
@@ -1319,10 +1560,13 @@ pub(super) struct Oracle {
 /// Encode one coset of a commitment again and hash its subtree, returning
 /// the coset's rows and every tree level from its leaves to its root.
 fn coset_subtree(code: Code, source: &RowSource, coset: usize) -> (Vec<F>, Vec<Vec<Hash>>) {
-    let (message, salt_seed) = match source {
+    let (message, active_len, salt_seed) = match source {
         RowSource::Message {
-            message, salt_seed, ..
-        } => (message, salt_seed),
+            message,
+            active_len,
+            salt_seed,
+            ..
+        } => (message, *active_len, salt_seed),
         #[cfg(test)]
         RowSource::Encoded(_) => unreachable!("only `commit` drops tree levels"),
     };
@@ -1331,8 +1575,10 @@ fn coset_subtree(code: Code, source: &RowSource, coset: usize) -> (Vec<F>, Vec<V
     let basis = NovelBasis::new(log);
     let twiddles = basis.twiddles(log);
     let first_row = coset * rows_per_coset;
-    let mut block = message.clone();
-    basis.evaluate_coset(
+    let mut block = vec![F::ZERO; message.len()];
+    basis.evaluate_coset_sparse(
+        message,
+        active_len,
         &mut block,
         code.lanes(),
         F::from_bits(first_row as u128),
@@ -1428,9 +1674,14 @@ impl Oracle {
                     })
                     .collect()
             }
-            RowSource::Message { message, top, .. } => {
-                self.code.evaluate_rows(message, positions, top.as_ref())
-            }
+            RowSource::Message {
+                message,
+                active_len,
+                top,
+                ..
+            } => self
+                .code
+                .evaluate_rows(message, *active_len, positions, top.as_ref()),
         }
     }
 
