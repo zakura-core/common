@@ -6,6 +6,7 @@ use core::ops::{Add, AddAssign, Mul, MulAssign, Sub};
 
 #[cfg(all(
     target_arch = "aarch64",
+    target_feature = "neon",
     target_feature = "aes",
     target_endian = "little"
 ))]
@@ -21,6 +22,7 @@ pub(crate) const fn opt_f_enabled() -> bool {
     }
     #[cfg(all(
         target_arch = "aarch64",
+        target_feature = "neon",
         target_feature = "aes",
         target_endian = "little"
     ))]
@@ -31,6 +33,7 @@ pub(crate) const fn opt_f_enabled() -> bool {
         all(target_arch = "x86_64", feature = "experimental-field"),
         all(
             target_arch = "aarch64",
+            target_feature = "neon",
             target_feature = "aes",
             target_endian = "little"
         )
@@ -40,8 +43,31 @@ pub(crate) const fn opt_f_enabled() -> bool {
     }
 }
 
+#[inline(always)]
+pub(crate) const fn fused_bind_batch_enabled() -> bool {
+    #[cfg(all(
+        target_arch = "aarch64",
+        target_feature = "neon",
+        target_feature = "aes",
+        target_endian = "little"
+    ))]
+    {
+        use_opt_aarch64()
+    }
+    #[cfg(not(all(
+        target_arch = "aarch64",
+        target_feature = "neon",
+        target_feature = "aes",
+        target_endian = "little"
+    )))]
+    {
+        false
+    }
+}
+
 #[cfg(all(
     target_arch = "aarch64",
+    target_feature = "neon",
     target_feature = "aes",
     target_endian = "little"
 ))]
@@ -139,6 +165,7 @@ impl F128 {
         }
         #[cfg(all(
             target_arch = "aarch64",
+            target_feature = "neon",
             target_feature = "aes",
             target_endian = "little"
         ))]
@@ -164,6 +191,7 @@ impl F128 {
         }
         #[cfg(all(
             target_arch = "aarch64",
+            target_feature = "neon",
             target_feature = "aes",
             target_endian = "little"
         ))]
@@ -221,6 +249,7 @@ impl Mul for F128 {
         }
         #[cfg(all(
             target_arch = "aarch64",
+            target_feature = "neon",
             target_feature = "aes",
             target_endian = "little"
         ))]
@@ -239,11 +268,6 @@ impl MulAssign for F128 {
     }
 }
 
-#[cfg(not(all(
-    target_arch = "aarch64",
-    target_feature = "aes",
-    target_endian = "little"
-)))]
 #[inline(always)]
 fn product_parts(left: F128, right: F128) -> [u128; 3] {
     let a = left.0 as u64;
@@ -253,59 +277,10 @@ fn product_parts(left: F128, right: F128) -> [u128; 3] {
     [carryless(a, c), carryless(a ^ b, c ^ d), carryless(b, d)]
 }
 
-#[cfg(not(all(
-    target_arch = "aarch64",
-    target_feature = "aes",
-    target_endian = "little"
-)))]
 #[inline(always)]
 fn reduce_product([low, middle, high]: [u128; 3]) -> u128 {
     let cross = middle ^ low ^ high;
     reduce(low ^ (cross << 64), high ^ (cross >> 64))
-}
-
-// Use both NEON limbs directly for carryless multiplication. In particular,
-// PMULL2 reads the upper limbs without moving them through scalar registers.
-#[cfg(all(
-    target_arch = "aarch64",
-    target_feature = "aes",
-    target_endian = "little"
-))]
-#[inline(always)]
-#[allow(unsafe_code)]
-fn product_parts(left: F128, right: F128) -> [u128; 3] {
-    use core::arch::aarch64::*;
-    use core::mem::transmute;
-
-    // SAFETY: The configured target has NEON and AES/PMULL. These vector
-    // types and u128 have the same size and permit every bit pattern.
-    unsafe {
-        let a: uint64x2_t = transmute(left.0);
-        let b: uint64x2_t = transmute(right.0);
-        // Swapping one operand gives both cross products directly.
-        // This trades one extra PMULL for fewer lane operations.
-        let swapped = vextq_u64::<1>(b, b);
-        let upper_product =
-            |x, y| vmull_high_p64(vreinterpretq_p64_u64(x), vreinterpretq_p64_u64(y));
-        [
-            vmull_p64(vgetq_lane_u64::<0>(a), vgetq_lane_u64::<0>(b)),
-            vmull_p64(vgetq_lane_u64::<0>(a), vgetq_lane_u64::<0>(swapped))
-                ^ upper_product(a, swapped),
-            upper_product(a, b),
-        ]
-    }
-}
-
-#[cfg(all(
-    target_arch = "aarch64",
-    target_feature = "aes",
-    target_endian = "little"
-))]
-#[inline(always)]
-#[allow(unsafe_code)]
-fn reduce_product(parts: [u128; 3]) -> u128 {
-    // SAFETY: The little-endian target guarantees NEON and PMULL.
-    unsafe { aarch64::reduce_schoolbook_128(parts) }
 }
 
 /// Expose independent carryless products before the dependent reductions.
@@ -324,6 +299,7 @@ pub(crate) fn independent_products<const N: usize>(a: [F128; N], b: [F128; N]) -
     }
     #[cfg(all(
         target_arch = "aarch64",
+        target_feature = "neon",
         target_feature = "aes",
         target_endian = "little"
     ))]
@@ -342,6 +318,7 @@ pub(crate) fn independent_products<const N: usize>(a: [F128; N], b: [F128; N]) -
 pub(super) fn low_limb_products<const N: usize>(a: [F128; N], low: u64) -> [F128; N] {
     #[cfg(all(
         target_arch = "aarch64",
+        target_feature = "neon",
         target_feature = "aes",
         target_endian = "little"
     ))]
@@ -352,51 +329,12 @@ pub(super) fn low_limb_products<const N: usize>(a: [F128; N], low: u64) -> [F128
     a.map(|a| F128(low_limb_product(a.0, low)))
 }
 
-#[cfg(not(all(
-    target_arch = "aarch64",
-    target_feature = "aes",
-    target_endian = "little"
-)))]
 #[inline(always)]
 fn low_limb_product(a: u128, low: u64) -> u128 {
     let lower = carryless(a as u64, low);
     let upper = carryless((a >> 64) as u64, low);
     // The spill has at most 63 bits, so its fold stays below X^128.
     lower ^ (upper << 64) ^ carryless((upper >> 64) as u64, 0x87)
-}
-
-#[cfg(all(
-    target_arch = "aarch64",
-    target_feature = "aes",
-    target_endian = "little"
-))]
-#[inline(always)]
-#[allow(unsafe_code)]
-fn low_limb_product(a: u128, low: u64) -> u128 {
-    use core::arch::aarch64::*;
-    use core::mem::transmute;
-
-    // SAFETY: The configured target has NEON and AES/PMULL. These vector
-    // types and u128 have the same size and permit every bit pattern.
-    unsafe {
-        let a: uint64x2_t = transmute(a);
-        let lower: uint64x2_t = transmute(vmull_p64(vgetq_lane_u64::<0>(a), low));
-        let upper: uint64x2_t = transmute(vmull_high_p64(
-            vreinterpretq_p64_u64(a),
-            vreinterpretq_p64_u64(vdupq_n_u64(low)),
-        ));
-        // The spill has at most 63 bits, so its fold stays below X^128.
-        let spill: uint64x2_t = transmute(vmull_high_p64(
-            vreinterpretq_p64_u64(upper),
-            vreinterpretq_p64_u64(vdupq_n_u64(0x87)),
-        ));
-        let shifted = vextq_u64::<1>(vdupq_n_u64(0), upper);
-        #[cfg(target_feature = "sha3")]
-        let product = veor3q_u64(lower, shifted, spill);
-        #[cfg(not(target_feature = "sha3"))]
-        let product = veorq_u64(lower, veorq_u64(shifted, spill));
-        transmute(product)
-    }
 }
 
 /// Accumulate the three parts from the active multiplication backend
@@ -428,6 +366,7 @@ impl ProductSum {
         }
         #[cfg(all(
             target_arch = "aarch64",
+            target_feature = "neon",
             target_feature = "aes",
             target_endian = "little"
         ))]
@@ -465,6 +404,7 @@ impl ProductSum {
         }
         #[cfg(all(
             target_arch = "aarch64",
+            target_feature = "neon",
             target_feature = "aes",
             target_endian = "little"
         ))]
@@ -490,6 +430,7 @@ impl ProductSum {
         }
         #[cfg(all(
             target_arch = "aarch64",
+            target_feature = "neon",
             target_feature = "aes",
             target_endian = "little"
         ))]
@@ -505,6 +446,7 @@ impl ProductSum {
         all(target_arch = "x86_64", feature = "experimental-field"),
         all(
             target_arch = "aarch64",
+            target_feature = "neon",
             target_feature = "aes",
             target_endian = "little"
         )
@@ -710,6 +652,7 @@ pub(crate) fn mul_slices(a: &[F128], b: &[F128], out: &mut [F128]) {
     }
     #[cfg(all(
         target_arch = "aarch64",
+        target_feature = "neon",
         target_feature = "aes",
         target_endian = "little"
     ))]
@@ -747,6 +690,7 @@ pub(crate) fn mul_assign_slice(a: &mut [F128], b: &[F128]) {
     }
     #[cfg(all(
         target_arch = "aarch64",
+        target_feature = "neon",
         target_feature = "aes",
         target_endian = "little"
     ))]
@@ -784,6 +728,7 @@ pub(crate) fn square_slice(src: &[F128], dst: &mut [F128]) {
     }
     #[cfg(all(
         target_arch = "aarch64",
+        target_feature = "neon",
         target_feature = "aes",
         target_endian = "little"
     ))]
@@ -821,6 +766,7 @@ pub(crate) fn mul_scalar_into(src: &[F128], dst: &mut [F128], scalar: F128) {
     }
     #[cfg(all(
         target_arch = "aarch64",
+        target_feature = "neon",
         target_feature = "aes",
         target_endian = "little"
     ))]
@@ -857,6 +803,7 @@ pub(crate) fn mul_scalar_in_place(data: &mut [F128], scalar: F128) {
     }
     #[cfg(all(
         target_arch = "aarch64",
+        target_feature = "neon",
         target_feature = "aes",
         target_endian = "little"
     ))]
@@ -894,6 +841,7 @@ pub(crate) fn mul_and_xor_scalar(lo: &mut [F128], hi: &mut [F128], scalar: F128)
     }
     #[cfg(all(
         target_arch = "aarch64",
+        target_feature = "neon",
         target_feature = "aes",
         target_endian = "little"
     ))]
@@ -934,6 +882,7 @@ pub(crate) fn mul_add_scalar_into(lo: &[F128], hi: &[F128], out: &mut [F128], sc
     }
     #[cfg(all(
         target_arch = "aarch64",
+        target_feature = "neon",
         target_feature = "aes",
         target_endian = "little"
     ))]
@@ -970,6 +919,7 @@ pub(crate) fn bind_pairs_in_place(values: &mut [F128], x: F128) {
     }
     #[cfg(all(
         target_arch = "aarch64",
+        target_feature = "neon",
         target_feature = "aes",
         target_endian = "little"
     ))]
@@ -1007,6 +957,7 @@ pub(crate) fn bind_halves_in_place(lo: &mut [F128], hi: &[F128], x: F128) {
     }
     #[cfg(all(
         target_arch = "aarch64",
+        target_feature = "neon",
         target_feature = "aes",
         target_endian = "little"
     ))]
@@ -1037,6 +988,7 @@ pub(crate) fn sumcheck_dot_round(a: &[F128], b: &[F128]) -> [F128; 2] {
     }
     #[cfg(all(
         target_arch = "aarch64",
+        target_feature = "neon",
         target_feature = "aes",
         target_endian = "little"
     ))]
@@ -1075,6 +1027,7 @@ pub(crate) fn fold_sumcheck_dot_round(
     }
     #[cfg(all(
         target_arch = "aarch64",
+        target_feature = "neon",
         target_feature = "aes",
         target_endian = "little"
     ))]
@@ -1140,6 +1093,7 @@ pub(crate) fn dot_interleaved_pairs(pairs: &[[F128; 2]], weights: &[F128]) -> [F
     }
     #[cfg(all(
         target_arch = "aarch64",
+        target_feature = "neon",
         target_feature = "aes",
         target_endian = "little"
     ))]
@@ -1178,6 +1132,7 @@ pub(crate) fn batch_weights_kernel(weights: &mut [F128], gamma: &[F128], rows: &
     }
     #[cfg(all(
         target_arch = "aarch64",
+        target_feature = "neon",
         target_feature = "aes",
         target_endian = "little"
     ))]
@@ -1231,6 +1186,7 @@ pub(crate) fn batch_interleaved_kernel(
     }
     #[cfg(all(
         target_arch = "aarch64",
+        target_feature = "neon",
         target_feature = "aes",
         target_endian = "little"
     ))]
@@ -1251,6 +1207,140 @@ pub(crate) fn batch_interleaved_kernel(
             *w = sum.sum();
         }
     }
+}
+
+#[inline(never)]
+#[allow(unsafe_code)]
+pub(crate) fn bind_and_batch_weights(
+    weights: &mut [F128],
+    x: F128,
+    gamma: &[F128],
+    rows: &[&[F128]],
+) {
+    let half = weights.len() / 2;
+    assert_eq!(gamma.len(), rows.len() + 1);
+    assert!(rows.iter().all(|row| row.len() == half));
+    #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
+    if use_opt_pclmul128() {
+        bind_pairs_in_place(weights, x);
+        let owned_rows: Vec<Vec<F128>> = rows.iter().map(|row| row.to_vec()).collect();
+        batch_weights_kernel(&mut weights[..half], gamma, &owned_rows);
+        return;
+    }
+    #[cfg(all(
+        target_arch = "aarch64",
+        target_feature = "neon",
+        target_feature = "aes",
+        target_endian = "little"
+    ))]
+    if use_opt_aarch64() {
+        // SAFETY: target guarantees little-endian AArch64 NEON + AES/PMULL,
+        // and the assertions above validate `gamma.len()` and every row length.
+        unsafe {
+            aarch64::bind_and_batch_weights(weights, x, gamma, rows);
+        }
+        return;
+    }
+    let (&weight, coefficients) = gamma.split_first().unwrap();
+    let c_odd = weight * x;
+    let c_even = weight + c_odd;
+    for i in 0..half {
+        let mut sum = ProductSum::default();
+        sum.add(c_even, weights[2 * i]);
+        sum.add(c_odd, weights[2 * i + 1]);
+        for (&coefficient, row) in coefficients.iter().zip(rows) {
+            sum.add(coefficient, row[i]);
+        }
+        weights[i] = sum.sum();
+    }
+}
+
+#[inline(never)]
+#[allow(unsafe_code)]
+pub(crate) fn bind_and_batch_interleaved(
+    weights: &mut [F128],
+    x: F128,
+    gamma0: F128,
+    factors: &[(&[F128], &[F128])],
+    lanes: usize,
+) {
+    let half = weights.len() / 2;
+    assert!(lanes > 0 && weights.len().is_multiple_of(2 * lanes));
+    assert!(
+        factors
+            .iter()
+            .all(|(outer, powers)| outer.len() >= half / lanes && powers.len() >= lanes)
+    );
+    #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
+    if use_opt_pclmul128() {
+        bind_pairs_in_place(weights, x);
+        let owned_factors: Vec<(Vec<F128>, Vec<F128>)> = factors
+            .iter()
+            .map(|(outer, powers)| (outer.to_vec(), powers.to_vec()))
+            .collect();
+        batch_interleaved_kernel(&mut weights[..half], gamma0, &owned_factors, lanes);
+        return;
+    }
+    #[cfg(all(
+        target_arch = "aarch64",
+        target_feature = "neon",
+        target_feature = "aes",
+        target_endian = "little"
+    ))]
+    if use_opt_aarch64() {
+        // SAFETY: target guarantees little-endian AArch64 NEON + AES/PMULL,
+        // and the assertions above validate `lanes`, `weights.len()`, and all factor lengths.
+        unsafe {
+            aarch64::bind_and_batch_interleaved(weights, x, gamma0, factors, lanes);
+        }
+        return;
+    }
+    let c_odd = gamma0 * x;
+    let c_even = gamma0 + c_odd;
+    let rows = half / lanes;
+    for i in 0..rows {
+        let row_base = i * lanes;
+        for j in 0..lanes {
+            let idx = row_base + j;
+            let mut sum = ProductSum::default();
+            sum.add(c_even, weights[2 * idx]);
+            sum.add(c_odd, weights[2 * idx + 1]);
+            for &(outer, powers) in factors {
+                sum.add(outer[i], powers[j]);
+            }
+            weights[idx] = sum.sum();
+        }
+    }
+}
+
+#[allow(unsafe_code)]
+pub(crate) fn deep_eval_and_sumcheck(
+    message: &[F128],
+    weights: &[F128],
+    deep_rows: &[&[F128]],
+    deep_out: &mut [[F128; 2]],
+) -> [F128; 2] {
+    assert_eq!(message.len(), weights.len());
+    assert!(message.len().is_multiple_of(2));
+    assert_eq!(deep_out.len(), deep_rows.len());
+    let pairs_len = message.len() / 2;
+    assert!(deep_rows.iter().all(|row| row.len() == pairs_len));
+    #[cfg(all(
+        target_arch = "aarch64",
+        target_feature = "neon",
+        target_feature = "aes",
+        target_endian = "little"
+    ))]
+    if use_opt_aarch64() {
+        // SAFETY: target guarantees little-endian AArch64 NEON + AES/PMULL,
+        // and the assertions above validate all slice lengths.
+        return unsafe { aarch64::deep_eval_and_sumcheck(message, weights, deep_rows, deep_out) };
+    }
+    let (pairs, _) = message.as_chunks::<2>();
+    for (dst, row) in deep_out.iter_mut().zip(deep_rows) {
+        *dst = dot_interleaved_pairs(pairs, row);
+    }
+    sumcheck_dot_round(message, weights)
 }
 
 #[allow(unsafe_code)]
@@ -1279,6 +1369,7 @@ pub(crate) fn gkr_eval_block(
     }
     #[cfg(all(
         target_arch = "aarch64",
+        target_feature = "neon",
         target_feature = "aes",
         target_endian = "little"
     ))]
@@ -1346,6 +1437,7 @@ pub(crate) fn gkr_fold_round_block(
     }
     #[cfg(all(
         target_arch = "aarch64",
+        target_feature = "neon",
         target_feature = "aes",
         target_endian = "little"
     ))]
@@ -1408,6 +1500,7 @@ pub(crate) fn evaluate_coset_kernel(
     }
     #[cfg(all(
         target_arch = "aarch64",
+        target_feature = "neon",
         target_feature = "aes",
         target_endian = "little"
     ))]
@@ -1485,6 +1578,7 @@ pub(crate) fn evaluate_rows_kernel(
     }
     #[cfg(all(
         target_arch = "aarch64",
+        target_feature = "neon",
         target_feature = "aes",
         target_endian = "little"
     ))]
@@ -1531,6 +1625,7 @@ pub(crate) fn word_images_batch(rows: &[Vec<F128>; 6], exponents: &[u64], out: &
     }
     #[cfg(all(
         target_arch = "aarch64",
+        target_feature = "neon",
         target_feature = "aes",
         target_endian = "little"
     ))]
@@ -1575,6 +1670,7 @@ pub(crate) fn ring_switch_packed_round(
     }
     #[cfg(all(
         target_arch = "aarch64",
+        target_feature = "neon",
         target_feature = "aes",
         target_endian = "little"
     ))]
@@ -1627,6 +1723,7 @@ pub(crate) fn ring_switch_bind_and_packed_round(
     }
     #[cfg(all(
         target_arch = "aarch64",
+        target_feature = "neon",
         target_feature = "aes",
         target_endian = "little"
     ))]
@@ -1701,6 +1798,7 @@ pub(crate) fn gkr_cross_sums_2fold(
     }
     #[cfg(all(
         target_arch = "aarch64",
+        target_feature = "neon",
         target_feature = "aes",
         target_endian = "little"
     ))]
@@ -1780,6 +1878,7 @@ pub(crate) fn eval_blocks_product_strip(
     }
     #[cfg(all(
         target_arch = "aarch64",
+        target_feature = "neon",
         target_feature = "aes",
         target_endian = "little"
     ))]
@@ -1822,6 +1921,7 @@ pub(crate) fn triple_products_4(
     }
     #[cfg(all(
         target_arch = "aarch64",
+        target_feature = "neon",
         target_feature = "aes",
         target_endian = "little"
     ))]
@@ -2267,6 +2367,7 @@ mod tests {
 
     #[cfg(all(
         target_arch = "aarch64",
+        target_feature = "neon",
         target_feature = "aes",
         target_endian = "little"
     ))]
@@ -2914,6 +3015,278 @@ mod tests {
             assert_eq!(gs[k], eg);
             assert_eq!(ls[k], el);
             assert_eq!(rs[k], er);
+        }
+
+        // bind_and_batch_weights (tests 0..20 rows and edge lengths including odd/empty)
+        for &nrows in &[0usize, 1, 2, 3, 4, 16, 17, 20] {
+            let gamma: Vec<F128> = (0..=nrows).map(|_| F128(next())).collect();
+            for &len in &[0usize, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 14, 16, 18, 34, 130] {
+                let half = len / 2;
+                let row_vecs: Vec<Vec<F128>> = (0..nrows)
+                    .map(|_| (0..half).map(|_| F128(next())).collect())
+                    .collect();
+                let row_refs: Vec<&[F128]> = row_vecs.iter().map(Vec::as_slice).collect();
+                let init: Vec<F128> = (0..len).map(|_| F128(next())).collect();
+                for &x in &scalars {
+                    let mut got = init.clone();
+                    bind_and_batch_weights(&mut got, x, &gamma, &row_refs);
+                    for i in 0..half {
+                        let folded = reference_fold(init[2 * i], init[2 * i + 1], x);
+                        let mut expected = reference_mul(gamma[0], folded);
+                        for r in 0..nrows {
+                            expected += reference_mul(gamma[1 + r], row_vecs[r][i]);
+                        }
+                        assert_eq!(
+                            got[i], expected,
+                            "bind_and_batch_weights nrows={nrows} len={len} i={i}"
+                        );
+                    }
+                }
+            }
+        }
+
+        // bind_and_batch_interleaved (tests lane counts, row counts, factor counts)
+        for &lanes in &[1usize, 2, 3, 4, 5, 7, 8, 9, 16] {
+            for &nfactors in &[0usize, 1, 2, 3, 5] {
+                for &chunks in &[0usize, 1, 2, 5] {
+                    let half = chunks * lanes;
+                    let len = 2 * half;
+                    let factor_vecs: Vec<(Vec<F128>, Vec<F128>)> = (0..nfactors)
+                        .map(|_| {
+                            (
+                                (0..chunks).map(|_| F128(next())).collect(),
+                                (0..lanes).map(|_| F128(next())).collect(),
+                            )
+                        })
+                        .collect();
+                    let factor_refs: Vec<(&[F128], &[F128])> = factor_vecs
+                        .iter()
+                        .map(|(o, p)| (o.as_slice(), p.as_slice()))
+                        .collect();
+                    let init: Vec<F128> = (0..len).map(|_| F128(next())).collect();
+                    let gamma0 = F128(next());
+                    for &x in &[F128::ZERO, F128::ONE, full_scalar] {
+                        let mut got = init.clone();
+                        bind_and_batch_interleaved(&mut got, x, gamma0, &factor_refs, lanes);
+                        for i in 0..chunks {
+                            for j in 0..lanes {
+                                let idx = i * lanes + j;
+                                let folded = reference_fold(init[2 * idx], init[2 * idx + 1], x);
+                                let mut expected = reference_mul(gamma0, folded);
+                                for (outer, powers) in &factor_vecs {
+                                    expected += reference_mul(outer[i], powers[j]);
+                                }
+                                assert_eq!(
+                                    got[idx], expected,
+                                    "bind_and_batch_interleaved lanes={lanes} nf={nfactors} c={chunks} idx={idx}"
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // deep_eval_and_sumcheck (tests 0, 1, 2, 3, 4 DEEP rows across even lengths including 0, 2, 4, 6, 10, 66)
+        for &nrows in &[0usize, 1, 2, 3, 4] {
+            for &pairs in &[0usize, 1, 2, 3, 4, 5, 7, 17, 33] {
+                let len = 2 * pairs;
+                let msg: Vec<F128> = (0..len).map(|_| F128(next())).collect();
+                let w: Vec<F128> = (0..len).map(|_| F128(next())).collect();
+                let row_vecs: Vec<Vec<F128>> = (0..nrows)
+                    .map(|_| (0..pairs).map(|_| F128(next())).collect())
+                    .collect();
+                let row_refs: Vec<&[F128]> = row_vecs.iter().map(Vec::as_slice).collect();
+                let mut got_deep = vec![[F128::ZERO; 2]; nrows];
+                let got_sc = deep_eval_and_sumcheck(&msg, &w, &row_refs, &mut got_deep);
+                assert_eq!(
+                    got_sc,
+                    reference_round(&msg, &w),
+                    "deep_eval_and_sumcheck sc nrows={nrows} pairs={pairs}"
+                );
+                for r in 0..nrows {
+                    let mut exp = [F128::ZERO; 2];
+                    for p in 0..pairs {
+                        exp[0] += reference_mul(msg[2 * p], row_vecs[r][p]);
+                        exp[1] += reference_mul(msg[2 * p + 1], row_vecs[r][p]);
+                    }
+                    assert_eq!(
+                        got_deep[r], exp,
+                        "deep_eval_and_sumcheck deep nrows={nrows} pairs={pairs} r={r}"
+                    );
+                }
+            }
+        }
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn fused_beep_kernels_match_reference(
+            pairs in 0usize..35,
+            lanes in 1usize..10,
+            x_bits in proptest::num::u128::ANY,
+            g0_bits in proptest::num::u128::ANY,
+            g1_bits in proptest::num::u128::ANY,
+            g2_bits in proptest::num::u128::ANY,
+            g3_bits in proptest::num::u128::ANY,
+            seed in proptest::num::u64::ANY,
+        ) {
+            let mut st = u128::from(seed) ^ 0x9e37_79b9_7f4a_7c15_1234_5678_9abc_def1;
+            let mut next_f = || {
+                st = st.wrapping_mul(0x2545_f491_4f6c_dd1d_0000_0001).wrapping_add(1);
+                F128(st ^ (st >> 59))
+            };
+            let len = 2 * pairs;
+            let msg: Vec<F128> = (0..len).map(|_| next_f()).collect();
+            let weights: Vec<F128> = (0..len).map(|_| next_f()).collect();
+            let rows: [Vec<F128>; 3] = core::array::from_fn(|_| (0..pairs).map(|_| next_f()).collect());
+            let row_refs = [rows[0].as_slice(), rows[1].as_slice(), rows[2].as_slice()];
+
+            let mut deep_out = [[F128::ZERO; 2]; 3];
+            let sc = deep_eval_and_sumcheck(&msg, &weights, &row_refs, &mut deep_out);
+            let mut exp_c0 = F128::ZERO;
+            let mut exp_c2 = F128::ZERO;
+            let mut exp_deep = [[F128::ZERO; 2]; 3];
+            for p in 0..pairs {
+                let m0 = msg[2 * p];
+                let m1 = msg[2 * p + 1];
+                let w0 = weights[2 * p];
+                let w1 = weights[2 * p + 1];
+                exp_c0 += F128(reference_product(m0.0, w0.0));
+                exp_c2 += F128(reference_product((m0 + m1).0, (w0 + w1).0));
+                for r in 0..3 {
+                    exp_deep[r][0] += F128(reference_product(m0.0, rows[r][p].0));
+                    exp_deep[r][1] += F128(reference_product(m1.0, rows[r][p].0));
+                }
+            }
+            proptest::prop_assert_eq!(sc, [exp_c0, exp_c2]);
+            proptest::prop_assert_eq!(deep_out, exp_deep);
+
+            let x = F128(x_bits);
+            let gamma = [F128(g0_bits), F128(g1_bits), F128(g2_bits), F128(g3_bits)];
+            let mut got_w = weights.clone();
+            bind_and_batch_weights(&mut got_w, x, &gamma, &row_refs);
+            for p in 0..pairs {
+                let folded = weights[2 * p] + F128(reference_product((weights[2 * p] + weights[2 * p + 1]).0, x.0));
+                let mut exp = F128(reference_product(gamma[0].0, folded.0));
+                for r in 0..3 {
+                    exp += F128(reference_product(gamma[1 + r].0, rows[r][p].0));
+                }
+                proptest::prop_assert_eq!(got_w[p], exp);
+            }
+
+            // Exercise `bind_and_batch_interleaved` across arbitrary lane counts and chunk counts.
+            let chunks = pairs / lanes;
+            let inter_half = chunks * lanes;
+            let inter_init: Vec<F128> = (0..2 * inter_half).map(|_| next_f()).collect();
+            let factors: [(Vec<F128>, Vec<F128>); 3] = core::array::from_fn(|_| {
+                (
+                    (0..chunks).map(|_| next_f()).collect(),
+                    (0..lanes).map(|_| next_f()).collect(),
+                )
+            });
+            let factor_refs: [(&[F128], &[F128]); 3] =
+                core::array::from_fn(|k| (factors[k].0.as_slice(), factors[k].1.as_slice()));
+            let mut got_inter = inter_init.clone();
+            bind_and_batch_interleaved(&mut got_inter, x, gamma[0], &factor_refs, lanes);
+            for i in 0..chunks {
+                for j in 0..lanes {
+                    let idx = i * lanes + j;
+                    let folded = inter_init[2 * idx]
+                        + F128(reference_product((inter_init[2 * idx] + inter_init[2 * idx + 1]).0, x.0));
+                    let mut exp = F128(reference_product(gamma[0].0, folded.0));
+                    for (outer, powers) in &factors {
+                        exp += F128(reference_product(outer[i].0, powers[j].0));
+                    }
+                    proptest::prop_assert_eq!(got_inter[idx], exp);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn evaluate_coset_all_stage_counts_match_reference() {
+        let mut st = 0x55aa_1234_9876_fedc_0123_4567_89ab_cdef_u128;
+        let mut next_f = || {
+            st = st
+                .wrapping_mul(0x2545_f491_4f6c_dd1d_0000_0001)
+                .wrapping_add(1);
+            F128(st ^ (st >> 59))
+        };
+        // Cover every 3-/2-/1-stage decomposition (1..=9), both L1-blocked and
+        // outer (> 4096 elems) passes, and both short (< 2^64) and full twiddles.
+        for &(stages, lanes, short_bot) in &[
+            (1usize, 1usize, false),
+            (2, 4, true),
+            (3, 4, true),
+            (3, 4, false),
+            (4, 2, false),
+            (5, 2, true),
+            (6, 2, false),
+            (7, 64, true),  // 8192 elems -> triggers outer 3-stage + L1 2+2
+            (8, 32, false), // 8192 elems -> triggers outer 3-stage + L1 3+2
+            (9, 16, true),  // 8192 elems -> triggers outer 3-stage + L1 3+3
+        ] {
+            let n = lanes << stages;
+            let mut input: Vec<F128> = (0..n).map(|_| next_f()).collect();
+            // Inject extreme bit patterns in the first elements.
+            for (slot, &edge) in input.iter_mut().zip(&[
+                0u128,
+                1,
+                1 << 63,
+                1 << 64,
+                1 << 127,
+                u128::MAX,
+                0x87,
+                u128::MAX ^ 1,
+            ]) {
+                *slot = F128(edge);
+            }
+            let shifts: Vec<F128> = (0..stages)
+                .map(|i| {
+                    let v = next_f();
+                    if short_bot && i == 0 {
+                        F128(v.0 & u64::MAX as u128)
+                    } else {
+                        v
+                    }
+                })
+                .collect();
+            let twiddles: Vec<Vec<F128>> = (0..stages)
+                .map(|i| {
+                    (0..(1 << (stages - 1 - i)))
+                        .map(|_| {
+                            let v = next_f();
+                            if short_bot && i == 0 {
+                                F128(v.0 & u64::MAX as u128)
+                            } else {
+                                v
+                            }
+                        })
+                        .collect()
+                })
+                .collect();
+
+            let mut expected = input.clone();
+            for i in (0..stages).rev() {
+                let block_width = lanes << (i + 1);
+                let half = block_width / 2;
+                for (block, &tw) in expected.chunks_exact_mut(block_width).zip(&twiddles[i]) {
+                    let t = tw + shifts[i];
+                    let (lo, hi) = block.split_at_mut(half);
+                    for (a, b) in lo.iter_mut().zip(hi.iter_mut()) {
+                        *a = F128(a.0 ^ reference_product(b.0, t.0));
+                        *b = F128(b.0 ^ a.0);
+                    }
+                }
+            }
+
+            let mut actual = input;
+            evaluate_coset_kernel(&mut actual, lanes, &shifts, &twiddles);
+            assert_eq!(
+                actual, expected,
+                "evaluate_coset mismatch for stages={stages} lanes={lanes} short_bot={short_bot}"
+            );
         }
     }
 
