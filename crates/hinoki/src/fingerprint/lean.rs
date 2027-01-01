@@ -11,8 +11,13 @@
 //! for the extension of the fp64 field.
 //!
 //! The BEEP transcript contains the structured encoding of the packed weights. The fixture
-//! records the weight count alongside it. For the binding-weight expansion the fixture
-//! carries the seed, length and a prefix.
+//! records their number alongside it, with the evaluation of their multilinear extension at
+//! the fixed point and a few of them, as for a table. For the binding-weight expansion the
+//! fixture carries the seed, length and a prefix.
+//!
+//! A run whose checks all passed also records the bytes of the proof that it left unread,
+//! which the verifier asks to be none, and a run that the end of the proof stopped records
+//! that.
 //!
 //! A row table on a 2^16-row grid takes a megabyte. The fixture carries the evaluation of its
 //! multilinear extension at a fixed point and a few entries. It includes the full table when
@@ -37,8 +42,8 @@ use ff::PrimeField;
 use pasta_curves::pallas::Base as Fp;
 
 use super::{
-    Claims, ExpansionCapture, KeyCapture, OpeningCapture, Stage, SumClaim, TranscriptCapture,
-    TranscriptEvent, VerifierCapture, fixture_point,
+    Claims, ExpansionCapture, KeyCapture, OpeningCapture, PackedClaim, Stage, SumClaim,
+    TranscriptCapture, TranscriptEvent, VerifierCapture, fixture_point,
 };
 use crate::{
     HinokiKey, HinokiProof,
@@ -358,6 +363,34 @@ fn lean_sum_claim(claim: &SumClaim, point: &[F128]) -> String {
     )
 }
 
+/// The packed claim. Its weights are as many as the words of the witness and its masks, which
+/// is no power of two and too many to carry. So the fixture has their number and their
+/// fingerprint: the evaluation of the multilinear extension of the weights, with zeros after
+/// the last of them up to a power of two, at the first coordinates of `point`, and a few of
+/// the weights themselves.
+fn lean_packed(claim: &PackedClaim, point: &[F128]) -> String {
+    let mut values: Vec<_> = (claim.weights.iter())
+        .map(|&weight| F128::from_bytes(weight))
+        .collect();
+    values.resize(values.len().next_power_of_two(), F128::ZERO);
+    let log = values.len().trailing_zeros() as usize;
+    let evaluation = dot(&values, &equality_table(&point[..log]));
+    let samples: Vec<_> = sample_indices(claim.weights.len())
+        .into_iter()
+        .map(|i| format!("({i}, \"{}\")", hex(&claim.weights[i])))
+        .collect();
+    format!(
+        "{{ root := \"{}\", context := \"{}\", weights := {}, evaluation := \"{}\", \
+         samples := [{}], target := \"{}\" }}",
+        hex(&claim.root),
+        hex(&claim.context),
+        claim.weights.len(),
+        hex(&evaluation.to_bytes()),
+        samples.join(", "),
+        hex(&claim.target)
+    )
+}
+
 fn lean_claims(claims: &Claims, point: &[F128]) -> String {
     let levels: Vec<_> = claims
         .levels
@@ -392,13 +425,7 @@ fn lean_claims(claims: &Claims, point: &[F128]) -> String {
         lean_option(&claims.arithmetic, |claim| lean_sum_claim(claim, point)),
         lean_option(&claims.binary, |claim| lean_sum_claim(claim, point)),
         lean_option(&claims.batched, |claim| lean_sum_claim(claim, point)),
-        lean_option(&claims.packed, |claim| format!(
-            "{{ root := \"{}\", context := \"{}\", weights := {}, target := \"{}\" }}",
-            hex(&claim.root),
-            hex(&claim.context),
-            claim.weights.len(),
-            hex(&claim.target)
-        )),
+        lean_option(&claims.packed, |claim| lean_packed(claim, point)),
         levels.join(", "),
     )
 }
@@ -445,7 +472,7 @@ fn render(
         out,
         "  key := {{ domain := \"{}\", circuitDigest := \"{}\", keyDigest := \"{}\", \
          logRows := {}, logBits := {}, beepFrame := \"{}\", packedWords := {}, dataWords := {}, \
-         compactWork := {} }}",
+         compactWork := {}, foldRaise := {} }}",
         hex(&key.domain),
         hex(&key.circuit_digest),
         hex(&key.key_digest),
@@ -454,7 +481,8 @@ fn render(
         hex(&key.beep_frame),
         key.packed_words,
         key.data_words,
-        key.compact_work
+        key.compact_work,
+        key.fold_raise
     )
     .unwrap();
     let columns: Vec<_> = instance
@@ -514,6 +542,9 @@ fn render(
     let point_bytes: Vec<_> = point.iter().map(|x| x.to_bytes()).collect();
     writeln!(out, "  tablePoint := \"{}\"", hex_all(&point_bytes)).unwrap();
     writeln!(out, "  claims := {}", lean_claims(&capture.claims, &point)).unwrap();
+    let unread = lean_option(&capture.unread, usize::to_string);
+    writeln!(out, "  unread := {unread}").unwrap();
+    writeln!(out, "  truncated := {}", capture.truncated).unwrap();
     out.push('\n');
     out.push_str(match mode {
         FixtureMode::Honest => {
@@ -601,6 +632,44 @@ mod tests {
         assert!(rendered.ends_with("entries := none }"));
         assert_eq!(sample_indices(2 * FULL_TABLE), [0, 1, 2, 3, 256, 511]);
         assert_eq!(sample_indices(2), [0, 1]);
+    }
+
+    #[test]
+    fn packed_weights_are_fingerprinted_with_zeros_after_them() {
+        // Five weights, which the extension takes as eight with three zeros. The extension
+        // at `r` is the sum over the weights of weight `i` times the product, over the
+        // coordinates, of `r_j` where bit `j` of `i` is set and of `1 + r_j` where it is not.
+        let weights: Vec<_> = (1..=5u8).map(|i| [i; 16]).collect();
+        let r = fixture_point(3);
+        let expected = (0..5).fold(F128::ZERO, |sum, i| {
+            let basis = r.iter().enumerate().fold(F128::ONE, |product, (j, &r)| {
+                product * if i >> j & 1 == 1 { r } else { F128::ONE + r }
+            });
+            sum + F128::from_bytes(weights[i]) * basis
+        });
+        let claim = PackedClaim {
+            root: [1; 32],
+            context: [2; 32],
+            weights: weights.clone(),
+            target: [3; 16],
+        };
+        assert_eq!(
+            lean_packed(&claim, &fixture_point(7)),
+            format!(
+                "{{ root := \"{}\", context := \"{}\", weights := 5, evaluation := \"{}\", \
+                 samples := [(0, \"{}\"), (1, \"{}\"), (2, \"{}\"), (3, \"{}\"), (4, \"{}\")], \
+                 target := \"{}\" }}",
+                "01".repeat(32),
+                "02".repeat(32),
+                hex(&expected.to_bytes()),
+                hex(&weights[0]),
+                hex(&weights[1]),
+                hex(&weights[2]),
+                hex(&weights[3]),
+                hex(&weights[4]),
+                "03".repeat(16)
+            )
+        );
     }
 
     #[test]

@@ -67,16 +67,45 @@ fn refuses(honest: &VerifierCapture, change: &dyn Fn(&mut VerifierCapture)) -> b
 
 /// The five sections of a key file: the inputs of the key digest and of the circuit digest,
 /// then the encodings of the Pallas relation, of the binary circuit and of its placement.
-fn key_file_sections(file: &[u8]) -> [&[u8]; 5] {
+/// After them, for each of the last three, the parts that it hashes in chunks of its own.
+fn key_file_sections(file: &[u8]) -> ([&[u8]; 5], [Vec<&[u8]>; 3]) {
+    fn bytes<'a>(rest: &mut &'a [u8], len: usize) -> &'a [u8] {
+        let (head, tail) = rest.split_at(len);
+        *rest = tail;
+        head
+    }
+    // A number of eight bytes, and then as many bytes as it says.
+    fn number(rest: &mut &[u8]) -> usize {
+        u64::from_le_bytes(bytes(rest, 8).try_into().unwrap()) as usize
+    }
+    fn counted<'a>(rest: &mut &'a [u8]) -> &'a [u8] {
+        let len = number(rest);
+        bytes(rest, len)
+    }
     let mut rest = file.strip_prefix(KEY_FILE_MAGIC).expect("the magic");
-    let sections = core::array::from_fn(|_| {
-        let (len, tail) = rest.split_at(8);
-        let (section, tail) = tail.split_at(u64::from_le_bytes(len.try_into().unwrap()) as usize);
-        rest = tail;
-        section
+    let sections = core::array::from_fn(|_| counted(&mut rest));
+    let parts = core::array::from_fn(|_| {
+        let count = number(&mut rest);
+        (0..count).map(|_| counted(&mut rest)).collect()
     });
     assert!(rest.is_empty());
-    sections
+    (sections, parts)
+}
+
+/// What a digest takes for bytes that it hashes in chunks: a 1 and the digest of each chunk
+/// of 64 KiB, then a 0 and the length.
+fn chunk_digests(bytes: &[u8]) -> Vec<u8> {
+    let mut held = Vec::new();
+    for chunk in bytes.chunks(1 << 16) {
+        held.push(1);
+        let digest = blake2s_simd::Params::new()
+            .personal(b"HinokiKC")
+            .hash(chunk);
+        held.extend_from_slice(digest.as_bytes());
+    }
+    held.push(0);
+    held.extend_from_slice(&(bytes.len() as u64).to_le_bytes());
+    held
 }
 
 /// A BLAKE2s digest under one of Hinoki's labels.
@@ -120,6 +149,8 @@ fn capture_records_every_hash_of_an_accepting_run() {
     capture.assert_recomputes();
     assert_eq!(capture.stages, Stage::ALL);
     assert_eq!(capture.rejected_in(), None);
+    // The run read the whole proof.
+    assert_eq!((capture.unread, capture.truncated), (Some(0), false));
 
     // A capture is a function of the key, the public inputs and the proof, and it leaves
     // verification as it was.
@@ -379,11 +410,41 @@ fn capture_of_a_run_rejected_for_bytes_left_over() {
     capture.assert_recomputes();
     assert_eq!(capture.rejected_in(), Some(Stage::Opening));
     assert!(capture.openings.iter().all(|opening| opening.accepted));
+    // The capture counts the digest that no check read, and nothing else tells the two
+    // runs apart.
+    assert_eq!((capture.unread, honest.unread), (Some(32), Some(0)));
     assert!(
         VerifierCapture {
             accepted: true,
+            unread: Some(0),
             ..capture
         } == honest
+    );
+}
+
+/// A proof can also hold less than the verifier reads: the decoder allows an opening the
+/// shortest Merkle paths too. The run then stops where the proof ends, with every check
+/// before that passed, and the capture says so.
+#[test]
+fn capture_of_a_run_that_the_end_of_the_proof_stops() {
+    let (key, proof) = proved();
+    let instance: &[&[Fp]] = &[&COLUMN];
+    let honest = key.capture_verifier(instance, &proof);
+    let mut short = proof;
+    let len = short.opening.opening.len();
+    short.opening.opening.truncate(len - 32);
+    let short = HinokiProof::from_bytes(&key, &short.to_bytes())
+        .expect("the decoder allows one digest fewer");
+    assert!(!key.verify(instance, &short));
+    let capture = key.capture_verifier(instance, &short);
+    capture.assert_recomputes();
+    assert_eq!(capture.rejected_in(), Some(Stage::Opening));
+    assert_eq!((capture.unread, capture.truncated), (None, true));
+    // The run is the accepted one up to the read that the proof no longer has.
+    assert!(capture.transcripts == honest.transcripts && capture.claims == honest.claims);
+    assert_eq!(
+        capture.openings,
+        honest.openings[..honest.openings.len() - 1]
     );
 }
 
@@ -572,6 +633,11 @@ fn recomputation_notices_a_changed_capture() {
         let level = capture.claims.levels.last_mut().unwrap();
         level.fold_point.last_mut().unwrap()[0] ^= 1;
     }));
+    // An accepted run that left a byte unread, one that did not count them, and one that
+    // the end of the proof stopped.
+    assert!(refuses(&|capture| capture.unread = Some(1)));
+    assert!(refuses(&|capture| capture.unread = None));
+    assert!(refuses(&|capture| capture.truncated = true));
     // A stream of binding weights in a run whose ring switch sampled no seed for one.
     assert!(refuses(&|capture| {
         capture.binding_weights = Some(crate::fingerprint::ExpansionCapture {
@@ -600,9 +666,12 @@ fn key_file_holds_the_inputs_of_both_digests() {
     let (key, _) = proved();
     let file = key.export_key();
     assert!(file == key.export_key());
-    let [key_input, circuit_input, fields, binary, placement] = key_file_sections(&file);
+    let ([key_input, circuit_input, fields, binary, placement], parts) = key_file_sections(&file);
     assert!(!fields.is_empty(), "the field section is present");
     assert!(binary.is_empty() && placement.is_empty());
+    // This circuit has no binary gates, and the Pallas relation hashes no part of itself in
+    // chunks of its own.
+    assert!(parts.iter().all(Vec::is_empty));
     assert_eq!(
         labeled_digest("zcash/halo2-hinoki/key/v3", key_input),
         key.key_digest()
@@ -616,12 +685,15 @@ fn key_file_holds_the_inputs_of_both_digests() {
 /// The circuit digest takes each long section of a relation as the digests of its chunks. So
 /// the last three sections of a key file are checked against the second, which holds for
 /// each of them a 1 and the digest of each chunk of 64 KiB, then a 0 and the section's
-/// length. This key has all three: its circuit has binary gates and a placement for them.
+/// length. The binary circuit and its placement hash parts of themselves the same way, and
+/// the file ends with those parts, which are checked against their sections. This key has
+/// all of it: its circuit has binary gates and a placement for them.
 #[test]
 fn key_file_sections_are_those_that_the_circuit_input_holds() {
     let key = words_key();
     let file = key.export_key();
-    let [key_input, circuit_input, fields, binary, placement] = key_file_sections(&file);
+    assert!(file == key.export_key());
+    let ([key_input, circuit_input, fields, binary, placement], parts) = key_file_sections(&file);
     assert_eq!(
         labeled_digest("zcash/halo2-hinoki/key/v3", key_input),
         key.key_digest()
@@ -637,23 +709,37 @@ fn key_file_sections_are_those_that_the_circuit_input_holds() {
             .windows(circuit_digest.len())
             .any(|bytes| bytes == circuit_digest)
     );
+    // Where `held` is in `bytes`, from `from` on.
+    let place = |bytes: &[u8], held: &[u8], from: usize| {
+        let places = bytes[from..].windows(held.len());
+        places
+            .clone()
+            .position(|window| window == held)
+            .map(|at| from + at + held.len())
+    };
     for section in [fields, binary, placement] {
         assert!(!section.is_empty());
-        let mut held = Vec::new();
-        for chunk in section.chunks(1 << 16) {
-            held.push(1);
-            let digest = blake2s_simd::Params::new()
-                .personal(b"HinokiKC")
-                .hash(chunk);
-            held.extend_from_slice(digest.as_bytes());
-        }
-        held.push(0);
-        held.extend_from_slice(&(section.len() as u64).to_le_bytes());
         assert!(
-            circuit_input.windows(held.len()).any(|bytes| bytes == held),
+            place(circuit_input, &chunk_digests(section), 0).is_some(),
             "the circuit input holds the digests of a section's chunks"
         );
     }
+    // The gates of the binary circuit and the addresses of its slots are parts, and each
+    // section holds the digests of its parts in their order.
+    let [of_fields, of_binary, of_placement] = &parts;
+    assert!(of_fields.is_empty() && !of_binary.is_empty() && !of_placement.is_empty());
+    for (section, parts) in [(binary, of_binary), (placement, of_placement)] {
+        let mut from = 0;
+        for part in parts {
+            assert!(!part.is_empty());
+            from = place(section, &chunk_digests(part), from)
+                .expect("a section holds the digests of a part's chunks");
+        }
+    }
+    // A part with another byte is not the one that its section holds the digests of.
+    let mut changed = of_binary[0].to_vec();
+    changed[0] ^= 1;
+    assert!(place(binary, &chunk_digests(&changed), 0).is_none());
 }
 
 /// The captures above are of a circuit without binary gates. This one has them, with cells
@@ -803,9 +889,11 @@ fn lean_fixture_is_deterministic_and_proves_its_mode() {
         hex(&arithmetic.unwrap().evaluation)
     )));
     assert!(fixture.contains(&format!(
-        ", compactWork := {} }}\n",
+        ", compactWork := {}, foldRaise := 0 }}\n",
         key.capture_key().compact_work
     )));
+    // The run read the whole proof, and the fixture says so after the claims.
+    assert!(fixture.contains("\n  unread := some 0\n  truncated := false\n\n"));
     // The fixture carries the proof, the public inputs and every byte that was hashed.
     assert!(fixture.contains(&format!("  proof := \"{}\"\n", hex(&bytes))));
     let column: Vec<u8> = COLUMN.iter().flat_map(|value| value.to_repr()).collect();

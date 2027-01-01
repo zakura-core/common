@@ -43,6 +43,14 @@ pub struct VerifierCapture {
     pub binding_weights: Option<ExpansionCapture>,
     /// The claims that the stages handed on. A stage that the run did not reach left none.
     pub claims: Claims,
+    /// The bytes of the proof that were left when every check of the opening had passed, or
+    /// `None` for a run that stopped before that. The verifier accepts only a run that
+    /// leaves none, so this is what tells such a run from an accepted one.
+    pub unread: Option<usize>,
+    /// Whether the run stopped because the opening ended before a value that BEEP went to
+    /// read. The decoder fixes the length of every other part of a proof, and allows the
+    /// opening the shortest and the longest Merkle paths, so only the opening can end early.
+    pub truncated: bool,
 }
 
 impl VerifierCapture {
@@ -319,6 +327,10 @@ pub struct KeyCapture {
     /// reductions then absorb a tag for it in their headers. It is a property of the compiled
     /// relation.
     pub compact_work: bool,
+    /// The rows by which each fold of the opening's first level raises the agreement that it
+    /// asks for, or zero for one threshold. The transcripts of the opening and of the witness
+    /// binding absorb a raise that is not zero, after the frame and the number of data words.
+    pub fold_raise: usize,
 }
 
 /// The context of the stream that gives the point at which captures evaluate weights.

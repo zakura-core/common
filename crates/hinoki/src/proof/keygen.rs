@@ -536,20 +536,31 @@ fn relation_input(
 pub(crate) struct RelationExport {
     pub(crate) input: Vec<u8>,
     pub(crate) sections: [Vec<Vec<u8>>; 3],
+    /// What each section hashes in chunks of its own, in the order in which the section
+    /// has the digests of those chunks.
+    pub(crate) nested: [Vec<Vec<u8>>; 3],
 }
 
 #[cfg(feature = "verifier-fingerprint")]
 pub(crate) fn export_relation(relation: &Relation) -> RelationExport {
-    let fields = record_section(|h| relation_fields(relation, h));
-    let mut binary = Vec::new();
-    let mut placement = Vec::new();
+    // A section as [`record_section`] gives it, with what it hashes in chunks of its own.
+    fn record(
+        write: impl FnOnce(&mut crate::transcript::BufferedHasher<'_>),
+    ) -> (Vec<Vec<u8>>, Vec<Vec<u8>>) {
+        let mut written = crate::transcript::BufferedHasher::recording_sections();
+        write(&mut written);
+        written.into_pieces_and_sections()
+    }
+    let (fields, fields_nested) = record(|h| relation_fields(relation, h));
+    let mut binary = (Vec::new(), Vec::new());
+    let mut placement = (Vec::new(), Vec::new());
     let binary_digests = (relation.binary.bits != 0).then(|| {
-        binary = record_section(|h| relation.binary.absorb_into(h));
+        binary = record(|h| relation.binary.absorb_into(h));
         let placement_digests = relation.separated_binary.as_ref().map(|layout| {
-            placement = record_section(|h| layout.absorb(h));
-            section_digests(&placement)
+            placement = record(|h| layout.absorb(h));
+            section_digests(&placement.0)
         });
-        (section_digests(&binary), placement_digests)
+        (section_digests(&binary.0), placement_digests)
     });
     let mut input = crate::transcript::BufferedHasher::recording();
     relation_input(
@@ -560,7 +571,8 @@ pub(crate) fn export_relation(relation: &Relation) -> RelationExport {
     );
     RelationExport {
         input: input.into_bytes(),
-        sections: [fields, binary, placement],
+        sections: [fields, binary.0, placement.0],
+        nested: [fields_nested, binary.1, placement.1],
     }
 }
 

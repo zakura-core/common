@@ -363,9 +363,9 @@ fn verifies_a_device_proof() {
     assert!(!key().verify(&other.commitment, &case.message, &proof));
 }
 
-/// The verifier's run on the stored device proof, as a Lean fixture, and the key file.
-/// `pq_shielded::fingerprint` says where they go. A device made the proof, and the
-/// verifier is the one that checks every proof of this statement.
+/// The verifier's run on the stored device proof, as a Lean fixture, and the key file,
+/// then two runs that it rejects. `pq_shielded::fingerprint` says where they go. A device
+/// made the proof, and the verifier is the one that checks every proof of this statement.
 #[cfg(feature = "recovery-fingerprint")]
 #[test]
 fn recovery_fingerprint_key_switch_authorization() {
@@ -375,8 +375,69 @@ fn recovery_fingerprint_key_switch_authorization() {
         pinned: KEY_DIGEST,
     };
     let case = Case::vector(0);
-    exports.accepted(&key().key, &case.instance(), DEVICE_PROOF);
-    exports.key_file(&key().key);
+    let columns = case.instance();
+    let hinoki = &key().key;
+    exports.accepted(hinoki, &columns, DEVICE_PROOF);
+    exports.key_file(hinoki);
+
+    // The reductions of this key carry the nonces of their proofs of work in eight bytes,
+    // where those of the Recovery key carry them in two. Each of these runs sets the top
+    // bit of the first nonce of a reduction, which only the eight bytes hold, and stops at
+    // that proof of work.
+    use hinoki::fingerprint::{Stage, TranscriptEvent};
+    assert!(!hinoki.capture_key().compact_work);
+    let proof = HinokiProof::from_bytes(hinoki, DEVICE_PROOF).expect("the stored proof decodes");
+    let honest = hinoki.capture_verifier(&instance_refs(&columns), &proof);
+    let offset = |stage| {
+        proof
+            .stage_offset(hinoki, stage)
+            .expect("the part of a stage")
+    };
+    let reductions = [
+        (
+            "RejectedFp64Reduction",
+            Stage::Fp64Reduction,
+            Stage::RingSwitch,
+            "Halo2 BitZ reduction v2",
+        ),
+        (
+            "RejectedRingSwitch",
+            Stage::RingSwitch,
+            Stage::Opening,
+            "Halo2 BitZ ring switch v2",
+        ),
+    ];
+    for (fixture, stage, next, domain) in reductions {
+        let transcript = honest.transcripts.iter().find(|t| t.domain == domain);
+        let transcript = transcript.expect("the transcript of the stage");
+        let first = |event| matches!(event, &TranscriptEvent::Work { .. });
+        let at = (transcript.events.iter().position(first)).expect("a proof of work");
+        let TranscriptEvent::Work { nonce, .. } = transcript.events[at] else {
+            unreachable!()
+        };
+        // The nonce is in the part of the proof that the stage reads, in eight bytes.
+        let part = &DEVICE_PROOF[offset(stage)..offset(next)];
+        let place = part
+            .windows(size_of::<u64>())
+            .position(|bytes| bytes == nonce.to_le_bytes())
+            .expect("the nonce in the proof");
+        let mut bytes = DEVICE_PROOF.to_vec();
+        bytes[offset(stage) + place + size_of::<u64>() - 1] ^= 1 << 7;
+        let changed = HinokiProof::from_bytes(hinoki, &bytes).expect("the proof decodes");
+        let capture = hinoki.capture_verifier(&instance_refs(&columns), &changed);
+        assert_eq!(capture.rejected_in(), Some(stage));
+        let events = &capture
+            .transcripts
+            .last()
+            .expect("the stage's transcript")
+            .events;
+        assert_eq!(events.len(), at + 1);
+        assert!(matches!(
+            events[at],
+            TranscriptEvent::Work { nonce, accepted: false, .. } if nonce > u64::from(u16::MAX)
+        ));
+        exports.rejected(hinoki, &columns, &bytes, fixture, stage);
+    }
 }
 
 /// The device's shipped key and schedule frames are this statement's. Setting

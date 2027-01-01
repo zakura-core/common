@@ -220,6 +220,7 @@ impl HinokiKey {
             packed_words: self.packed_words(),
             data_words: self.beep.data_words(),
             compact_work: self.relation.compact_opening_work(),
+            fold_raise: self.beep.fold_raise(),
         }
     }
 
