@@ -29,7 +29,7 @@ use std::collections::HashMap;
 use ff::{Field, PrimeField};
 #[cfg(feature = "std")]
 use halo2_proofs::plonk::backend::Assembled;
-use pasta_curves::pallas::Base as Fp;
+use pasta_curves::{deferred::DeferredField, pallas::Base as Fp};
 
 use crate::{
     BinaryCircuit, InstanceShape,
@@ -716,6 +716,18 @@ impl Words for Piece<'_> {
         if let Some(word) = self.word(slot) {
             *word -= value;
         }
+    }
+}
+
+impl Words for &mut [Fp] {
+    #[inline]
+    fn add(&mut self, slot: Var, value: impl FnOnce() -> Fp) {
+        self[slot as usize] += value();
+    }
+
+    #[inline]
+    fn sub(&mut self, slot: Var, value: Fp) {
+        self[slot as usize] -= value;
     }
 }
 
@@ -1613,6 +1625,28 @@ impl Relation {
             Coefficient::NEG_ONE => -value,
             _ => value * self.coefficient(index),
         }
+    }
+
+    /// Sum the weighted equation constants with one reduction for products.
+    pub(crate) fn batch_constant(&self, weights: &[Fp]) -> Fp {
+        let mut constant = Fp::ZERO;
+        let mut products = <Fp as DeferredField>::Accumulator::default();
+        let mut has_products = false;
+        for (equation, &weight) in self.equations.iter().zip(weights) {
+            match equation.constant {
+                Coefficient::ZERO => (),
+                Coefficient::ONE => constant += weight,
+                Coefficient::NEG_ONE => constant -= weight,
+                coefficient => {
+                    Fp::mul_accumulate(&mut products, &weight, &self.coefficient(coefficient));
+                    has_products = true;
+                }
+            }
+        }
+        if has_products {
+            constant += Fp::reduce(products);
+        }
+        constant
     }
 
     /// Evaluate a stored form using the coefficient indices to handle zero,
