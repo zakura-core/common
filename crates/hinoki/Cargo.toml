@@ -62,3 +62,7 @@ test-check = ["std"]
 
 # Schedule independent aligned blocks across workers.
 parallel-projection = ["multicore"]
+
+[[bin]]
+name = "hinoki-self-check"
+required-features = ["experimental-field"]
