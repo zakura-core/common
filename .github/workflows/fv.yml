@@ -1,0 +1,37 @@
+name: Common machine proofs
+
+on:
+  pull_request:
+    paths: ["fv/**", ".github/workflows/fv.yml"]
+  push:
+    branches: [main]
+    paths: ["fv/**", ".github/workflows/fv.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fv-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned Lean toolchain
+        run: |
+          cd "$RUNNER_TEMP"
+          curl --fail --location --retry 3 --proto '=https' --output elan.tar.gz \
+            https://github.com/leanprover/elan/releases/download/v4.2.3/elan-x86_64-unknown-linux-gnu.tar.gz
+          echo 'df0b2b3a439961ffcbb3985214365ffe40f49bc871df04dff268c7d8e21ca8b2  elan.tar.gz' | sha256sum --check
+          tar -xzf elan.tar.gz elan-init
+          ./elan-init -y --no-modify-path --default-toolchain none
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+          "$HOME/.elan/bin/elan" toolchain install "$(cat "$GITHUB_WORKSPACE/fv/lean-toolchain")"
+      - name: Check proofs and linked instruction bytes
+        run: ./fv/scripts/check.sh
