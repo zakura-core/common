@@ -352,6 +352,32 @@ jobs:
       - name: Hinoki / Stable and MSRV checks
         if: ${{ !cancelled() && matrix.group == 'halo2 and Orchard' && needs.changes.outputs.hinoki == 'true' }}
         run: bash .github/scripts/check_rust_group.sh zakura-hinoki true true
+      # The serial recorder depends on both Hinoki and Orchard. Check it
+      # separately so other packages do not enable multicore by unification.
+      - name: Hinoki trace / Stable and MSRV checks
+        if: ${{ !cancelled() && matrix.group == 'halo2 and Orchard' && (needs.changes.outputs.hinoki == 'true' || needs.changes.outputs.orchard == 'true') }}
+        run: |
+          trace_args=(--locked -p zakura-orchard --example hinoki-trace
+            --no-default-features --features hinoki-trace)
+          cargo +stable check "${trace_args[@]}"
+          cargo +stable clippy "${trace_args[@]}" --no-deps -- -D warnings
+          cargo +1.97.0 check "${trace_args[@]}"
+      - name: Hinoki trace / Release key-switch smoke test
+        if: ${{ !cancelled() && matrix.group == 'halo2 and Orchard' && (needs.changes.outputs.hinoki == 'true' || needs.changes.outputs.orchard == 'true') }}
+        run: |
+          umask 077
+          trace_dir=$(mktemp -d "$RUNNER_TEMP/hinoki-trace.XXXXXX")
+          trap 'rm -rf -- "$trace_dir"' EXIT
+          out="$trace_dir/ks-auth"
+          cargo +stable run --locked --release -p zakura-orchard --example hinoki-trace \
+            --no-default-features --features hinoki-trace -- \
+            bundle --circuit ks-auth --case synthetic-01 --tape 1 --compare-sink --out "$out"
+          test -s "$out/run/result"
+          printf '\001' | cmp -s - "$out/run/status"
+          jq -e '.schema == 2 and .command == "bundle" and .circuit == "ks-auth" and
+            .case == 1 and .tape == 1 and .sink_compared == true and
+            .features == ["hinoki-trace", "serial"] and .advice_layout == "witness-reads-v1" and
+            .files["run/result"].bytes > 0' "$out/manifest.json" >/dev/null
       - name: orchard / Stable and MSRV checks
         if: ${{ !cancelled() && matrix.group == 'halo2 and Orchard' && needs.changes.outputs.orchard == 'true' }}
         run: bash .github/scripts/check_rust_group.sh zakura-orchard true false
