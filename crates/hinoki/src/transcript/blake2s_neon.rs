@@ -444,42 +444,31 @@ fn write_digests(words: [Word; 8], out: &mut [Digest; BATCH_SIZE]) {
     }
 }
 
-/// Hash eight equal-length messages padded with zeros to a block boundary.
-pub(crate) fn hash_padded_8<const PADDED: usize>(
-    input: &[[u8; PADDED]; BATCH_SIZE_8],
-    len: usize,
+/// Hash eight messages of exactly one BLAKE2s block each.
+pub(crate) fn hash_one_block_8(
+    input: &[[u8; BLOCKBYTES]; BATCH_SIZE_8],
     personal: &[u8; PERSONALBYTES],
     out: &mut [Digest; BATCH_SIZE_8],
 ) {
-    assert!(len > 0 && len <= u32::MAX as usize && PADDED == len.next_multiple_of(BLOCKBYTES));
     let init = personalized_state(personal);
-    let mut s0 = init;
-    let mut s1 = init;
-    for block in 0..PADDED / BLOCKBYTES {
-        let mut m0 = [splat(0); 16];
-        let mut m1 = [splat(0); 16];
-        for group in 0..4 {
-            let offset = block * BLOCKBYTES + group * VECTOR_BYTES;
-            let t0 = transpose(core::array::from_fn(|i| {
-                // SAFETY: NEON is available and the padded block has VECTOR_BYTES readable bytes.
-                unsafe { vreinterpretq_u32_u8(vld1q_u8(input[i].as_ptr().add(offset))) }
-            }));
-            let t1 = transpose(core::array::from_fn(|i| {
-                // SAFETY: NEON is available and the padded block has VECTOR_BYTES readable bytes.
-                unsafe { vreinterpretq_u32_u8(vld1q_u8(input[4 + i].as_ptr().add(offset))) }
-            }));
-            m0[4 * group..4 * group + 4].copy_from_slice(&t0);
-            m1[4 * group..4 * group + 4].copy_from_slice(&t1);
-        }
-        let bytes = ((block + 1) * BLOCKBYTES).min(len);
-        (s0, s1) = if PADDED == BLOCKBYTES {
-            compress2(&s0, &s1, &m0, &m1, bytes as u32, bytes == len)
-        } else {
-            compress2_loop(&s0, &s1, &m0, &m1, bytes as u32, bytes == len)
-        };
+    let mut m0 = [splat(0); 16];
+    let mut m1 = [splat(0); 16];
+    for group in 0..BLOCKBYTES / VECTOR_BYTES {
+        let offset = group * VECTOR_BYTES;
+        let t0 = transpose(core::array::from_fn(|i| {
+            // SAFETY: NEON is enabled and each block has a vector at offset.
+            unsafe { vreinterpretq_u32_u8(vld1q_u8(input[i].as_ptr().add(offset))) }
+        }));
+        let t1 = transpose(core::array::from_fn(|i| {
+            // SAFETY: NEON is enabled and each block has a vector at offset.
+            unsafe { vreinterpretq_u32_u8(vld1q_u8(input[BATCH_SIZE + i].as_ptr().add(offset))) }
+        }));
+        m0[4 * group..4 * group + 4].copy_from_slice(&t0);
+        m1[4 * group..4 * group + 4].copy_from_slice(&t1);
     }
-    write_digests(s0, (&mut out[..4]).try_into().unwrap());
-    write_digests(s1, (&mut out[4..]).try_into().unwrap());
+    let (s0, s1) = compress2(&init, &init, &m0, &m1, BLOCKBYTES as u32, true);
+    write_digests(s0, (&mut out[..BATCH_SIZE]).try_into().unwrap());
+    write_digests(s1, (&mut out[BATCH_SIZE..]).try_into().unwrap());
 }
 
 /// Hash eight salted messages, each formed by a 32-byte salt followed by a
@@ -1480,32 +1469,24 @@ mod tests {
     fn eight_way_hash_and_xof_match_reference() {
         let mut params = blake2s_simd::Params::new();
         params.personal(PERSONAL);
-        // 1-block (64B) and 5-block (320B) padded messages
-        let in64: [[u8; 64]; 8] =
+        let single: [[u8; BLOCKBYTES]; BATCH_SIZE_8] =
             core::array::from_fn(|i| core::array::from_fn(|j| (i * 37 + j) as u8));
-        let mut out64 = [[0u8; 32]; 8];
-        hash_padded_8(&in64, 64, PERSONAL, &mut out64);
-        for i in 0..8 {
-            assert_eq!(out64[i], *params.hash(&in64[i]).as_array());
+        let mut out_single = [[0; OUTBYTES]; BATCH_SIZE_8];
+        hash_one_block_8(&single, PERSONAL, &mut out_single);
+        for (input, actual) in single.iter().zip(out_single) {
+            assert_eq!(actual, *params.hash(input).as_array());
         }
-        let mut in320 = [[0u8; 320]; 8];
-        let len = 295;
-        for (i, msg) in in320.iter_mut().enumerate() {
-            for (j, b) in msg[..len].iter_mut().enumerate() {
-                *b = (i * 53 + j * 3) as u8;
-            }
-        }
-        let mut out320 = [[0u8; 32]; 8];
-        hash_padded_8(&in320, len, PERSONAL, &mut out320);
-        for i in 0..8 {
-            assert_eq!(out320[i], *params.hash(&in320[i][..len]).as_array());
-        }
-        // Whole blocks
-        let refs: [&[u8]; 8] = core::array::from_fn(|i| &in320[i][..]);
-        let mut out_blocks = [[0u8; 32]; 8];
-        hash_blocks_8(refs, PERSONAL, &mut out_blocks);
-        for i in 0..8 {
-            assert_eq!(out_blocks[i], *params.hash(&in320[i]).as_array());
+
+        let multiple: [[u8; 5 * BLOCKBYTES]; BATCH_SIZE_8] =
+            core::array::from_fn(|i| core::array::from_fn(|j| (i * 53 + j * 3) as u8));
+        let mut out_multiple = [[0; OUTBYTES]; BATCH_SIZE_8];
+        hash_blocks_8(
+            multiple.each_ref().map(|message| message.as_slice()),
+            PERSONAL,
+            &mut out_multiple,
+        );
+        for (input, actual) in multiple.iter().zip(out_multiple) {
+            assert_eq!(actual, *params.hash(input).as_array());
         }
         // BLAKE2Xs 8-way vs 4-way
         let root: Digest = core::array::from_fn(|i| (i * 19 + 7) as u8);
