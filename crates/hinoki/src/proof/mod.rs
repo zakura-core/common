@@ -348,20 +348,31 @@ fn opening_weights(
     terminal: &fp64_bit_sumcheck::Terminal,
     row_tables: bool,
 ) -> ([Vec<u128>; 2], Vec<Fq2>) {
-    let (row, col) = terminal.point.split_at(key.shape.log_rows());
-    let row = if row_tables {
-        eq_table(row)
-    } else {
-        Vec::new()
-    };
+    let (_, col) = terminal.point.split_at(key.shape.log_rows());
     let columns = eq_table(col)
         .into_iter()
         .map(|w| w * terminal.weight)
         .collect();
-    let rows = [
-        row.iter().map(|w| w.coordinates()[0]).collect(),
-        row.iter().map(|w| w.coordinates()[1]).collect(),
-    ];
+    let rows = if row_tables {
+        // The low coordinates vary fastest in the row equality table.
+        // Write the two coordinates directly from its tensor factors.
+        let (low, high) = opening_row_factors(key, terminal);
+        let stride = low.len();
+        let len = stride * high.len();
+        let mut row0 = vec![0; len];
+        let mut row1 = vec![0; len];
+        for (&h, (out0, out1)) in high.iter().zip(
+            row0.chunks_exact_mut(stride)
+                .zip(row1.chunks_exact_mut(stride)),
+        ) {
+            for (&l, (a, b)) in low.iter().zip(out0.iter_mut().zip(out1)) {
+                [*a, *b] = (l * h).coordinates();
+            }
+        }
+        [row0, row1]
+    } else {
+        [Vec::new(), Vec::new()]
+    };
     (rows, columns)
 }
 

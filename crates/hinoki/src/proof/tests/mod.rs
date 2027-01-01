@@ -297,6 +297,50 @@ fn circuit_layout_reports_assigned_advice_locations() {
 }
 
 #[test]
+fn opening_row_weights_match_dense_equality_table() {
+    let profile = OpeningProfile {
+        ladder: "beep-mask-pallas-compact:6-8",
+        row_log: Some(16),
+        recursive_k: 3,
+        query_grinding: 0,
+        final_log: 0,
+        fold_raise: 0,
+    };
+    let key = keygen(
+        &StaticCircuit,
+        b"opening row weights",
+        InstanceShape::unbounded([3]),
+        profile,
+    )
+    .unwrap();
+    let terminal = fp64_bit_sumcheck::Terminal {
+        point: (0..key.shape.log_bits())
+            .map(|i| Fq2::from_coordinates([i as u128 + 2, i as u128 * 3 + 1]))
+            .collect(),
+        weight: Fq2::from_coordinates([5, 7]),
+        value: Fq2::ZERO,
+        round_weights: Vec::new(),
+        bridge_weights: [Fq2::ZERO; bitz::COLUMNS],
+    };
+    let (row, col) = terminal.point.split_at(key.shape.log_rows());
+    let (rows, columns) = opening_weights(&key, &terminal, true);
+    let dense = eq_table(row);
+    let expected_rows: [Vec<u128>; 2] = core::array::from_fn(|coordinate| {
+        dense.iter().map(|w| w.coordinates()[coordinate]).collect()
+    });
+    assert_eq!(rows, expected_rows);
+    let expected_columns: Vec<_> = eq_table(col)
+        .into_iter()
+        .map(|w| w * terminal.weight)
+        .collect();
+    assert_eq!(columns, expected_columns);
+
+    let (rows, columns) = opening_weights(&key, &terminal, false);
+    assert!(rows.iter().all(Vec::is_empty));
+    assert_eq!(columns, expected_columns);
+}
+
+#[test]
 fn direct_circuit_proof_round_trip_and_invalid_input() {
     let circuit = StaticCircuit;
     let column = [Fp::ZERO, Fp::ZERO, Fp::from(3)];
