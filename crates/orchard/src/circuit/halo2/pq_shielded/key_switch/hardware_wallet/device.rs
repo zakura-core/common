@@ -327,7 +327,8 @@ mod tests {
         let key = KeySwitchDeviceKey::decode(KEY).unwrap();
         let prove = |device| {
             key.synthesize(&sk, &extra, &trapdoor, &vector.message)
-                .and_then(|witness| witness.prove(&key, device).map_err(String::from))
+                .map_err(ProveError::Failed)
+                .and_then(|witness| witness.prove(&key, device))
         };
 
         let proof = KeySwitchAuthProof::from_bytes(prove(DEVICE).unwrap());
@@ -353,7 +354,8 @@ mod tests {
         let key = KeySwitchDeviceKey::decode(KEY).unwrap();
         let proof = key
             .synthesize_for_key_switch(&sk, &first, &vector.message)
-            .and_then(|witness| witness.prove(&key, DEVICE).map_err(String::from))
+            .map_err(ProveError::Failed)
+            .and_then(|witness| witness.prove(&key, DEVICE))
             .unwrap();
 
         let secret = TrapdoorSecret::from_bytes(TrapdoorSecret::from_spending_key(&sk).to_bytes());

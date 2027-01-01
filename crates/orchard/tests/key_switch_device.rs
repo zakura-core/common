@@ -26,7 +26,7 @@ use orchard::{
 use orchard::{
     hardware_wallet::{
         KeyCommitmentExtra, KeyCommitmentTrapdoor,
-        device::{Device, KEY, KeySwitchDeviceKey, ProveError},
+        device::{Device, KEY, KeySwitchDeviceKey, ProveError, PublicAbort},
     },
     keys::SpendingKey,
 };
@@ -135,22 +135,24 @@ fn a_device_build_proves_the_pinned_proof() {
         assert!(phone.verify(&commitment, &[MESSAGE_BYTE; _], &pinned));
     }
 
-    // A generator that fails consumes the witness and gives no proof; synthesizing a
-    // fresh witness and retrying with a working generator produces the pinned proof.
-    let key = KeySwitchDeviceKey::decode(KEY).unwrap();
-    let sk = spending_key();
-    let extra = extra();
-    let trapdoor = trapdoor();
     let failing = Device {
         fill_random: |_| false,
         ..FIXED
     };
+    assert!(matches!(prove(failing), Err(ProveError::Failed(_))));
+
+    // A retryable abort consumes the witness. Synthesize a fresh witness before
+    // calling the device prover again.
+    let key = KeySwitchDeviceKey::decode(KEY).unwrap();
+    let sk = spending_key();
+    let extra = extra();
+    let trapdoor = trapdoor();
     let first_witness = key
         .synthesize(&sk, &extra, &trapdoor, &[MESSAGE_BYTE; _])
         .unwrap();
     assert!(matches!(
-        first_witness.prove(&key, failing),
-        Err(ProveError::Failed(_))
+        hinoki::with_zero_opening_coin_once(|| first_witness.prove(&key, FIXED)),
+        Err(ProveError::Retryable(PublicAbort::ZeroCoin))
     ));
     let retry_witness = key
         .synthesize(&sk, &extra, &trapdoor, &[MESSAGE_BYTE; _])

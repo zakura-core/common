@@ -432,6 +432,135 @@ pub(super) fn mul(lhs: &Limbs, rhs: &Limbs, modulus: &Limbs, inv: u64) -> Limbs 
     [o0, o1, o2, o3]
 }
 
+/// Multiplies a canonical Montgomery residue `lhs` by a canonical upper-limb
+/// Montgomery element `[0, 0, upper[0], upper[1]]` (Dao, Biswas, Eagen, Milson,
+/// Papini, Thaler, ePrint 2026/762, Section 5).
+///
+/// Since the lower two limbs of `rhs` are zero, the first two CIOS rounds are
+/// skipped completely, leaving two rounds (`upper[0]` and `upper[1]`) and
+/// halving the instruction count relative to [`mul`].
+#[inline(always)]
+pub(super) fn mul_upper_limbs(lhs: &Limbs, upper: &[u64; 2], modulus: &Limbs, inv: u64) -> Limbs {
+    debug_assert!(
+        is_canonical(lhs, modulus),
+        "aarch64_asm::mul_upper_limbs requires a canonical lhs"
+    );
+    debug_assert!(
+        is_canonical(&[0, 0, upper[0], upper[1]], modulus),
+        "aarch64_asm::mul_upper_limbs requires a canonical upper-limb rhs"
+    );
+    let (o0, o1, o2, o3): (u64, u64, u64, u64);
+    // SAFETY: straight-line register-only arithmetic; no memory access, no
+    // stack use, and outputs depend only on the declared inputs.
+    unsafe {
+        asm!(
+            // Round 0: lhs * upper[0], then cancel the low limb.
+            "mul {r0}, {a0}, {b2}",
+            "mul {r1}, {a1}, {b2}",
+            "mul {r2}, {a2}, {b2}",
+            "mul {r3}, {a3}, {b2}",
+
+            "umulh {t0}, {a0}, {b2}",
+            "umulh {t1}, {a1}, {b2}",
+            "mul {q}, {inv}, {r0}",
+            "umulh {t2}, {a2}, {b2}",
+            "umulh {t3}, {a3}, {b2}",
+            "adds {r1}, {r1}, {t0}",
+            "adcs {r2}, {r2}, {t1}",
+            "mul {t1}, {p1}, {q}",
+            "adcs {r3}, {r3}, {t2}",
+            "adc {r4}, xzr, {t3}",
+            "lsl {t3}, {q}, #62",
+            "subs xzr, {r0}, #1",
+            "umulh {t0}, {p0}, {q}",
+            "adcs {r1}, {r1}, {t1}",
+            "umulh {t1}, {p1}, {q}",
+            "adcs {r2}, {r2}, xzr",
+            "adcs {r3}, {r3}, {t3}",
+            "lsr {t3}, {q}, #2",
+            "adc {r4}, {r4}, xzr",
+
+            // Drop the cancelled low limb while starting lhs * upper[1].
+            "adds {r0}, {r1}, {t0}",
+            "mul {t0}, {a0}, {b3}",
+            "adcs {r1}, {r2}, {t1}",
+            "mul {t1}, {a1}, {b3}",
+            "adcs {r2}, {r3}, xzr",
+            "mul {t2}, {a2}, {b3}",
+            "adcs {r3}, {r4}, {t3}",
+            "mul {t3}, {a3}, {b3}",
+            "adc {r4}, xzr, xzr",
+
+            // Round 1: add lhs * upper[1] and perform the second Montgomery cancellation.
+            "adds {r0}, {r0}, {t0}",
+            "umulh {t0}, {a0}, {b3}",
+            "adcs {r1}, {r1}, {t1}",
+            "umulh {t1}, {a1}, {b3}",
+            "adcs {r2}, {r2}, {t2}",
+            "mul {q}, {inv}, {r0}",
+            "umulh {t2}, {a2}, {b3}",
+            "adcs {r3}, {r3}, {t3}",
+            "umulh {t3}, {a3}, {b3}",
+            "adc {r4}, {r4}, xzr",
+
+            "adds {r1}, {r1}, {t0}",
+            "adcs {r2}, {r2}, {t1}",
+            "mul {t1}, {p1}, {q}",
+            "adcs {r3}, {r3}, {t2}",
+            "adc {r4}, {r4}, {t3}",
+            "lsl {t3}, {q}, #62",
+            "subs xzr, {r0}, #1",
+            "umulh {t0}, {p0}, {q}",
+            "adcs {r1}, {r1}, {t1}",
+            "umulh {t1}, {p1}, {q}",
+            "adcs {r2}, {r2}, xzr",
+            "adcs {r3}, {r3}, {t3}",
+            "lsr {t3}, {q}, #2",
+            "adc {r4}, {r4}, xzr",
+
+            // Shift out the second cancelled limb. Since lhs < p and upper[1] < 2^62,
+            // the candidate is strictly below 2p < 2^256.
+            "adds {r0}, {r1}, {t0}",
+            "adcs {r1}, {r2}, {t1}",
+            "adcs {r2}, {r3}, xzr",
+            "adcs {r3}, {r4}, {t3}",
+
+            // Subtract p = [p0, p1, 0, 2^62] conditionally.
+            "mov {q}, #0x4000000000000000",
+            "subs {t0}, {r0}, {p0}",
+            "sbcs {t1}, {r1}, {p1}",
+            "sbcs {t2}, {r2}, xzr",
+            "sbcs {t3}, {r3}, {q}",
+
+            "csel {r0}, {r0}, {t0}, lo",
+            "csel {r1}, {r1}, {t1}, lo",
+            "csel {r2}, {r2}, {t2}, lo",
+            "csel {r3}, {r3}, {t3}, lo",
+            a0 = in(reg) lhs[0],
+            a1 = in(reg) lhs[1],
+            a2 = in(reg) lhs[2],
+            a3 = in(reg) lhs[3],
+            b2 = in(reg) upper[0],
+            b3 = in(reg) upper[1],
+            p0 = in(reg) modulus[0],
+            p1 = in(reg) modulus[1],
+            inv = in(reg) inv,
+            q = out(reg) _,
+            t0 = out(reg) _,
+            t1 = out(reg) _,
+            t2 = out(reg) _,
+            t3 = out(reg) _,
+            r0 = out(reg) o0,
+            r1 = out(reg) o1,
+            r2 = out(reg) o2,
+            r3 = out(reg) o3,
+            r4 = out(reg) _,
+            options(pure, nomem, nostack),
+        );
+    }
+    [o0, o1, o2, o3]
+}
+
 /// Squares a canonical Montgomery residue for a Pasta modulus (the input's
 /// canonicity is debug-asserted).
 #[inline(always)]

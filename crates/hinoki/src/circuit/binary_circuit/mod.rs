@@ -19,6 +19,10 @@ mod evaluation;
 pub(crate) use evaluation::Bits;
 // Only `std` builds hold circuits as blocks.
 #[cfg(feature = "std")]
+mod input_bits;
+#[cfg(feature = "std")]
+pub use input_bits::InputBits;
+#[cfg(feature = "std")]
 pub(crate) mod projection;
 #[cfg(feature = "std")]
 pub(crate) mod repeated_blocks;
@@ -461,6 +465,41 @@ pub(crate) struct ProductLevel {
     pub(crate) products: Vec<u32>,
 }
 
+/// Evaluated binary witness bits that may still need block slots copied in.
+#[cfg(feature = "multicore")]
+pub(crate) enum DeferredBits {
+    Ready(Bits),
+    Pending(projection::PendingBits),
+}
+
+#[cfg(feature = "multicore")]
+impl DeferredBits {
+    pub(crate) fn into_bits(self) -> Bits {
+        match self {
+            Self::Ready(bits) => bits,
+            Self::Pending(pending) => pending.into_bits(),
+        }
+    }
+}
+
+/// Product operands that may still need to be placed from parallel block
+/// evaluation outputs.
+#[cfg(feature = "multicore")]
+pub(crate) enum DeferredOperands {
+    Ready(Operands),
+    Pending(projection::PendingOperands),
+}
+
+#[cfg(feature = "multicore")]
+impl DeferredOperands {
+    pub(crate) fn into_operands(self) -> Operands {
+        match self {
+            Self::Ready(operands) => operands,
+            Self::Pending(pending) => pending.place(),
+        }
+    }
+}
+
 /// Both operands of each product of a circuit, two bits a product.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Operands {
@@ -507,6 +546,23 @@ impl Operands {
             word |= next << (u64::BITS as usize - shift);
         }
         word
+    }
+
+    /// The left operands of the `count` products from `start`, a bit for
+    /// each in order, and their right operands: at most a word of products.
+    #[inline]
+    pub(crate) fn sides(&self, start: usize, count: usize) -> [u32; 2] {
+        debug_assert!((1..=Self::PAIRS).contains(&count));
+        let word = self.word_at(start);
+        [word, word >> 1].map(|mut side| {
+            // Drop the other side and move the bits together in order.
+            side &= Self::LEFT_MASK;
+            side = (side | (side >> 1)) & 0x3333_3333_3333_3333;
+            side = (side | (side >> 2)) & 0x0f0f_0f0f_0f0f_0f0f;
+            side = (side | (side >> 4)) & 0x00ff_00ff_00ff_00ff;
+            side = (side | (side >> 8)) & 0x0000_ffff_0000_ffff;
+            (side | (side >> 16)) as u32 & (u32::MAX >> (Self::PAIRS - count))
+        })
     }
 
     /// Pack the left bits of a contiguous range in product order.
@@ -954,6 +1010,22 @@ impl BinaryCircuit {
         Ok((bits.unpack(self.bits), operands))
     }
 
+    /// Evaluate the gates as [`Self::evaluate_packed`] does, deferring
+    /// parallel operand placement so the prover can overlap it with witness
+    /// packing and commitment.
+    #[cfg(feature = "multicore")]
+    pub(crate) fn evaluate_packed_deferred(
+        &self,
+        values: &[bool],
+    ) -> Result<(DeferredBits, DeferredOperands), &'static str> {
+        if let Some(plan) = &self.projection {
+            let bits = self.input_bits(values)?;
+            return Ok(plan.evaluate_deferred(self, bits));
+        }
+        let (bits, operands) = self.evaluate_packed(values)?;
+        Ok((DeferredBits::Ready(bits), DeferredOperands::Ready(operands)))
+    }
+
     /// Evaluate the gates, also returning the operands of the ordinary
     /// products and then of the temporary ones. A plan orders each as its
     /// sumcheck does, and the tables in construction order.
@@ -1161,6 +1233,42 @@ impl BinaryCircuit {
 
     /// [`Self::absorb`], to a writer that may be a recording.
     pub(crate) fn absorb_into(&self, hash: &mut crate::transcript::BufferedHasher<'_>) {
+        #[cfg(feature = "hinoki-trace")]
+        if crate::trace::enabled() {
+            use crate::trace::{numbers, record};
+            numbers(
+                "compile/counts",
+                &[
+                    self.bits,
+                    self.inputs.len(),
+                    self.derived_count(),
+                    self.gate_count(),
+                    self.product_count(),
+                    self.temporary_count(),
+                ],
+            );
+            for (path, is_gate) in [("compile/derived", false), ("compile/gates", true)] {
+                let mut sink = crate::transcript::BufferedHasher::recording();
+                let mut section = ChunkedSection::new(&mut sink);
+                section.capture = Some(path);
+                if is_gate {
+                    self.absorb_gates(&mut section);
+                } else {
+                    self.absorb_derived(&mut section);
+                }
+                section.finish();
+            }
+            let mut inputs = Vec::new();
+            for slot in &self.inputs {
+                inputs.extend_from_slice(&slot.to_le_bytes());
+            }
+            record("compile/inputs", &inputs);
+            let mut adds = Vec::new();
+            for a in &self.additions {
+                a.encode(&mut adds);
+            }
+            record("compile/additions", &adds);
+        }
         #[cfg(feature = "std")]
         if let Some(plan) = self.projection.as_ref() {
             plan.absorb_alignment(hash);
@@ -2802,6 +2910,7 @@ impl BinaryCircuitBuilder {
     /// Without any calls the verifier retains its ordinary forward evaluation.
     /// A block of 2^31 wires or more makes [`Self::build`] return an error.
     pub fn projection_boundary(&mut self) {
+        self.log_step(repeated_parts::BOUNDARY);
         // A block that does not fit stays open, so `build` fails on it too.
         let _ = self.end_block();
     }
@@ -2855,6 +2964,10 @@ impl BinaryCircuitBuilder {
             .then(|| projection::Tail::compile(&mut self.circuit, self.blocks.end))
             .flatten();
         self.end_block()?;
+        // A block names each block that it imports from in 32 bits.
+        if u32::try_from(self.blocks.blocks().len()).is_err() {
+            return Err("too many binary blocks");
+        }
         let mut plan = self.blocks.finish();
         plan.block_digest = self.block_digest;
         if self.alignment != Alignment::Off && !self.nested {

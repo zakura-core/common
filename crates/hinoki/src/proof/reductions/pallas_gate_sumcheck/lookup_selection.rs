@@ -5,9 +5,9 @@
 
 use alloc::vec::Vec;
 use ff::Field;
-use pasta_curves::pallas::Base as Fp;
+use pasta_curves::{deferred::DeferredField, pallas::Base as Fp};
 
-use super::{Batch, add_coefficients, eq_table};
+use super::{Batch, Sum, add_coefficients, eq_table, product_weights};
 use crate::circuit::relation::{
     HIGH_BITS, HIGH_SUBSETS, SELECTION_LOG, SIDE_BITS, SIDE_SUBSETS, SplitSelection,
     monomial_coefficients,
@@ -63,15 +63,22 @@ fn indicator_round<F: Field>([a, b]: [F; 2], bit: F) -> [F; 2] {
     ]
 }
 
-fn fold_indicator<F: Field>(
-    factors: &mut [F],
-    addresses: &[[F; 2 * SIDE_BITS]],
-    round: usize,
-    at: F,
-) {
-    let low = F::ONE - at;
-    for (factor, address) in factors.iter_mut().zip(addresses) {
-        *factor *= F::conditional_select(&low, &at, !address[round].is_zero());
+#[inline(always)]
+fn ct_select_if_nonzero<F: Field>(if_zero: F, if_nonzero: F, bit: F) -> F {
+    F::conditional_select(&if_zero, &if_nonzero, !bit.is_zero())
+}
+
+fn fold_indicator_fp(factors: &mut [Fp], addresses: &[[Fp; 2 * SIDE_BITS]], round: usize, at: Fp) {
+    if let Some(upper) = at.upper_limbs() {
+        for (factor, address) in factors.iter_mut().zip(addresses) {
+            let f_at = factor.mul_upper_limbs(upper);
+            *factor = ct_select_if_nonzero(*factor - f_at, f_at, address[round]);
+        }
+    } else {
+        let low = Fp::ONE - at;
+        for (factor, address) in factors.iter_mut().zip(addresses) {
+            *factor *= ct_select_if_nonzero(low, at, address[round]);
+        }
     }
 }
 
@@ -179,12 +186,21 @@ impl Prover {
 
     pub(super) fn fold(&mut self, at: Fp) {
         let [low, middle, high] = &mut self.factors;
+        // The high values start as one for each query and row of the table,
+        // which is long enough for the workers to share.
+        let fold_high = |high: &mut Vec<Fp>| {
+            if high.len() >= super::LONG_TABLE && crate::multicore::current_num_threads() > 1 {
+                *high = super::fold(core::mem::take(high), at);
+            } else {
+                fold_in_place(high, at);
+            }
+        };
         if self.round < SIDE_BITS {
-            fold_indicator(low, &self.addresses, self.round, at);
-            fold_in_place(high, at);
+            fold_indicator_fp(low, &self.addresses, self.round, at);
+            fold_high(high);
         } else if self.round < 2 * SIDE_BITS {
-            fold_indicator(middle, &self.addresses, self.round, at);
-            fold_in_place(high, at);
+            fold_indicator_fp(middle, &self.addresses, self.round, at);
+            fold_high(high);
             if self.round + 1 == SELECTION_LOG {
                 for (coef, &weight) in high.iter_mut().zip(&self.weights) {
                     *coef *= weight;
@@ -206,10 +222,18 @@ impl Prover {
 /// Gives the values of `sumcheck::fold` and keeps the allocation.
 pub(super) fn fold_in_place(values: &mut Vec<Fp>, at: Fp) {
     let keep = values.len().div_ceil(2);
-    for i in 0..keep {
-        let a = values[2 * i];
-        let b = values.get(2 * i + 1).copied().unwrap_or(Fp::ZERO);
-        values[i] = a + at * (b - a);
+    if let Some(upper) = at.upper_limbs() {
+        for i in 0..keep {
+            let a = values[2 * i];
+            let b = values.get(2 * i + 1).copied().unwrap_or(Fp::ZERO);
+            values[i] = a + (b - a).mul_upper_limbs(upper);
+        }
+    } else {
+        for i in 0..keep {
+            let a = values[2 * i];
+            let b = values.get(2 * i + 1).copied().unwrap_or(Fp::ZERO);
+            values[i] = a + at * (b - a);
+        }
     }
     values.truncate(keep);
 }
@@ -224,38 +248,49 @@ pub(super) fn project(
     let (low, rest) = indices.split_at(SIDE_BITS);
     let (middle, _) = rest.split_at(SIDE_BITS);
 
-    let weights_for_monomials = |at: &[Fp]| {
+    let weights_for_monomials = |at: &[Fp], scale: Fp| {
         let mut weights: Vec<_> = eq_table(at).into_iter().map(|weight| [weight]).collect();
         monomial_coefficients(&mut weights, SIDE_BITS);
+        for [weight] in &mut weights {
+            *weight *= scale;
+        }
         weights
     };
-    let low = weights_for_monomials(low);
-    let middle = weights_for_monomials(middle);
+    let low = weights_for_monomials(low, a);
+    let middle = weights_for_monomials(middle, b);
     let selection_weights = eq_table(indices);
-    let mut contracted = [[Fp::ZERO]; HIGH_SUBSETS];
-    let coefficients = mix_coordinates(selection, batch.coordinate_mix);
-    for (form, weight) in coefficients.iter().zip(selection_weights) {
-        for ([sum], &coefficient) in contracted.iter_mut().zip(form) {
-            *sum += weight * coefficient;
+    // Contract the two coordinates before mixing them, once per entry.
+    let mut sums = [[Sum::default(); 2]; HIGH_SUBSETS];
+    for ([x, y], weight) in selection.coefficients.iter().zip(selection_weights) {
+        for (([sum_x, sum_y], x), y) in sums.iter_mut().zip(x).zip(y) {
+            Fp::mul_accumulate(sum_x, &weight, x);
+            Fp::mul_accumulate(sum_y, &weight, y);
         }
     }
+    let mut contracted = sums.map(|[x, y]| {
+        let x = Fp::reduce(x);
+        let y = Fp::reduce(y);
+        [x + batch.coordinate_mix * (y - x)]
+    });
     monomial_coefficients(&mut contracted, HIGH_BITS);
+    for [coefficient] in &mut contracted {
+        *coefficient *= c;
+    }
 
-    for (row, query) in selection.rows.iter().zip(eq_table(queries)) {
+    let queries = product_weights(queries, selection.rows.len());
+    for (row, query) in selection.rows.iter().zip(queries) {
         let mut update = |slot: Option<u32>, weight| {
             if let Some(slot) = slot {
                 batch.words[slot as usize] += weight;
             }
         };
-        let a = a * query;
         for (&slot, &[weight]) in row.low.iter().zip(&low) {
-            update(slot, a * weight);
+            update(slot, query * weight);
         }
-        let b = b * query;
         for (&slot, &[weight]) in row.middle.iter().zip(&middle) {
-            update(slot, b * weight);
+            update(slot, query * weight);
         }
-        let c = c * query * (batch.equations[row.equation] + batch.equations[row.equation + 1]);
+        let c = query * (batch.equations[row.equation] + batch.equations[row.equation + 1]);
         for (&slot, [coefficient]) in row.high.iter().zip(contracted) {
             update(slot, c * coefficient);
         }

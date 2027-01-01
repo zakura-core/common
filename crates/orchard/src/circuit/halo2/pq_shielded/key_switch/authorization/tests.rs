@@ -363,6 +363,22 @@ fn verifies_a_device_proof() {
     assert!(!key().verify(&other.commitment, &case.message, &proof));
 }
 
+/// The verifier's run on the stored device proof, as a Lean fixture, and the key file.
+/// `pq_shielded::fingerprint` says where they go. A device made the proof, and the
+/// verifier is the one that checks every proof of this statement.
+#[cfg(feature = "recovery-fingerprint")]
+#[test]
+fn recovery_fingerprint_key_switch_authorization() {
+    let exports = crate::pq_shielded::fingerprint::Exports {
+        name: "KeySwitchAuthorization",
+        stem: "key_switch_authorization",
+        pinned: KEY_DIGEST,
+    };
+    let case = Case::vector(0);
+    exports.accepted(&key().key, &case.instance(), DEVICE_PROOF);
+    exports.key_file(&key().key);
+}
+
 /// The device's shipped key and schedule frames are this statement's. Setting
 /// `ORCHARD_CIRCUIT_TEST_GENERATE_NEW_PROOF` writes them again.
 #[cfg(feature = "test-device-key")]
@@ -409,23 +425,33 @@ fn decoded_frames(file: &[u8]) -> Vec<Vec<u8>> {
 
 #[test]
 fn prove_with_retries_recovers_from_zero_coin_abort() {
+    use crate::circuit::ProveRetryError;
+
+    // The first attempt hits the guard. A second attempt can finish normally.
+    const ONE_ATTEMPT: usize = 1;
+    const TWO_ATTEMPTS: usize = 2;
+
     let case = Case::vector(0);
-    let (circuit, preimages) = case.witness();
-    let instance = case.instance();
     let auth_key = key();
-    let mut attempts = 0usize;
-    let proof = super::super::super::retry::prove_with_retries(2, || {
-        attempts += 1;
-        if attempts == 1 {
-            Err(hinoki::ProveError::Retryable(hinoki::PublicAbort::ZeroCoin))
-        } else {
-            auth_key
-                .prove_with_preimages(&circuit, &preimages, &instance)
-                .map(|proof| KeySwitchAuthProof(proof.to_bytes()))
-        }
-    })
-    .expect("retry after zero-coin abort should succeed on attempt 2");
-    assert_eq!(attempts, 2);
+    let prove = |max_attempts| {
+        hinoki::with_zero_opening_coin_once(|| {
+            auth_key.prove_with_retries(
+                &case.sk,
+                &case.extra,
+                &case.trapdoor,
+                &case.message,
+                max_attempts,
+            )
+        })
+    };
+    assert!(matches!(
+        prove(ONE_ATTEMPT),
+        Err(ProveRetryError::Exhausted {
+            attempts: ONE_ATTEMPT,
+            last: Some(hinoki::PublicAbort::ZeroCoin),
+        })
+    ));
+    let proof = prove(TWO_ATTEMPTS).expect("the second attempt should produce a proof");
     assert!(auth_key.verify(&case.commitment, &case.message, &proof));
 }
 

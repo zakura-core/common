@@ -188,6 +188,22 @@ impl ClassRuns {
         self.starts.partition_point(|&start| start <= bit) - 1
     }
 
+    /// [`Self::run`] of `bit`, for a caller that last asked for a bit of
+    /// the run `near`. A relation makes most of its slots in the order of
+    /// their bits, so the run is that one or the next far more often than
+    /// not, and neither is searched for.
+    fn run_near(&self, bit: usize, near: usize) -> usize {
+        if self.starts[near] <= bit {
+            if bit < self.starts[near + 1] {
+                return near;
+            }
+            if self.starts.get(near + 2).is_some_and(|&end| bit < end) {
+                return near + 1;
+            }
+        }
+        self.run(bit)
+    }
+
     /// Whether `bits` are in one run. No bits are.
     fn within_one_run(&self, bits: core::ops::Range<usize>) -> bool {
         bits.is_empty() || bits.end <= self.starts[self.run(bits.start) + 1]
@@ -222,7 +238,11 @@ impl ClassRuns {
     /// The address of `bit`, where the bits of each class are numbered in
     /// order from `starts`.
     fn address(&self, bit: usize, starts: [usize; REGIONS]) -> usize {
-        let run = self.run(bit);
+        self.address_in(self.run(bit), bit, starts)
+    }
+
+    /// [`Self::address`] of `bit`, which is in the run `run`.
+    fn address_in(&self, run: usize, bit: usize, starts: [usize; REGIONS]) -> usize {
         let class = usize::from(self.classes[run]);
         starts[class] + self.before[run][class] + (bit - self.starts[run])
     }
@@ -408,6 +428,8 @@ impl SeparatedBinary {
                 blocks.extend_from_slice(&word.to_le_bytes());
             }
             let mut section = crate::transcript::ChunkedSection::new(hasher);
+            #[cfg(feature = "hinoki-trace")]
+            crate::trace::record("compile/address-blocks", &blocks);
             section.update(&[blocks]);
             section.finish();
         }
@@ -615,12 +637,16 @@ impl Compiler {
                 _ => panic!("binary slot outside the two binary regions"),
             }
         }
-        let binary_addresses = BinaryAddresses::from_word_additions(
-            word_additions,
-            bits - offset,
-            binary_start,
-            arithmetic_bits,
-        );
+        // The map is a few megabytes that the key keeps, and nothing of
+        // it is read here. It is made beside moving the slots.
+        let addresses = || {
+            BinaryAddresses::from_word_additions(
+                word_additions,
+                bits - offset,
+                binary_start,
+                arithmetic_bits,
+            )
+        };
         if std::env::var_os("HALO2_FULL_BITZ_TRACE").is_some() {
             eprintln!(
                 "separated binary witness arithmetic_bits={live_arithmetic} arithmetic_padding={} word_addition_bits={} binary_only_bits={}",
@@ -633,17 +659,19 @@ impl Compiler {
         // Where a slot goes depends on the slot alone, and a relation has
         // many, so they are moved on all workers.
         let starts = [0, projection_start, binary_start, arithmetic_bits];
-        let moved = |slot: &mut Slot| {
+        let moved = |near: &mut usize, slot: &mut Slot| {
             if slot.width() == 0 {
                 return Ok(());
             }
             let bits = slot.bit()..slot.bit() + slot.width();
-            let start = classes.address(bits.start, starts);
+            let run = classes.run_near(bits.start, *near);
+            *near = run;
+            let start = classes.address_in(run, bits.start, starts);
             // Every bit must keep its offset. A slot within one run does. A
             // slot that alternates between two adjacent regions could keep
             // its endpoints and swap the rest, so any other is read bit by
             // bit.
-            let moved = !classes.within_one_run(bits.clone())
+            let moved = bits.end > classes.starts[run + 1]
                 && (bits.clone().enumerate())
                     .any(|(offset, bit)| classes.address(bit, starts) != start + offset);
             if moved {
@@ -652,12 +680,17 @@ impl Compiler {
             *slot = Slot::new(start, slot.width());
             Ok(())
         };
-        {
+        let move_slots = || {
             use crate::multicore::prelude::*;
             const PIECE: usize = 1 << 12;
             let pieces: Vec<&mut [Slot]> = slots.chunks_mut(PIECE).collect();
-            (pieces.into_par_iter()).try_for_each(|piece| piece.iter_mut().try_for_each(moved))?;
-        }
+            (pieces.into_par_iter()).try_for_each(|piece| {
+                let mut near = 0;
+                (piece.iter_mut()).try_for_each(|slot| moved(&mut near, slot))
+            })
+        };
+        let (binary_addresses, moved) = crate::multicore::join(addresses, move_slots);
+        moved?;
         let bindings = resolved
             .into_iter()
             .map(|(start, width, value)| BinaryEquality {
@@ -719,6 +752,26 @@ mod tests {
     #[should_panic(expected = "binary slot outside the two binary regions")]
     fn address_map_refuses_an_unknown_region() {
         BinaryAddresses::from_regions(&[BINARY_ONLY as u8, 1], 0, 0);
+    }
+
+    /// The run of a bit is the one a search finds, whichever run a caller
+    /// asked for last, and its address there is its address.
+    #[cfg(feature = "std")]
+    #[test]
+    fn a_run_is_found_from_any_run_before() {
+        let word = vec![50..60, 70..71, 71..80];
+        let bound = vec![3..5, 10..20, 39..40];
+        let runs = ClassRuns::new(100, 40, word, bound);
+        let count = runs.classes.len();
+        assert_eq!(count, 11);
+        let starts = [0, 1000, 2000, 3000];
+        for bit in 0..100 {
+            let run = runs.run(bit);
+            for near in 0..count {
+                assert_eq!(runs.run_near(bit, near), run, "bit {bit} from run {near}");
+            }
+            assert_eq!(runs.address_in(run, bit, starts), runs.address(bit, starts));
+        }
     }
 
     #[test]

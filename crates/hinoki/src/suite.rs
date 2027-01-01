@@ -8,7 +8,10 @@ use blake2s_simd::{OUTBYTES, Params, State};
     target_feature = "neon",
     target_endian = "little"
 ))]
-use crate::transcript::blake2s_neon::{BATCH_SIZE, blake2xs_four as output_batch};
+use crate::transcript::blake2s_neon::{
+    BATCH_SIZE as BATCH_SIZE_4, BATCH_SIZE_8 as BATCH_SIZE, blake2xs_eight as output_batch,
+    blake2xs_four as output_batch_4,
+};
 
 #[cfg(all(
     target_arch = "x86_64",
@@ -104,38 +107,6 @@ impl Reader {
         self.position = position;
     }
 
-    /// [`Self::fill`] with the output blocks shared among the workers. Each
-    /// block depends only on the root and its index, so the bytes are the
-    /// same.
-    #[cfg(feature = "multicore")]
-    pub(super) fn fill_on_workers(&mut self, out: &mut [u8]) {
-        use crate::multicore::prelude::*;
-
-        // Whole output blocks and whole batches of them, and long enough
-        // that a worker's share outweighs handing it over.
-        const CHUNK: usize = 1 << 13;
-        if !self.position.is_multiple_of(OUTBYTES as u64) || out.len() < 2 * CHUNK {
-            return self.fill(out);
-        }
-        assert!(
-            out.len() as u64 <= LIMIT - self.position,
-            "BLAKE2Xs stream exhausted"
-        );
-        let (root, start) = (self.root, self.position);
-        out.par_chunks_mut(CHUNK)
-            .enumerate()
-            .for_each(|(i, chunk)| {
-                let mut reader = Reader {
-                    root,
-                    position: start + (i * CHUNK) as u64,
-                    cached: None,
-                    block: [0; OUTBYTES],
-                };
-                reader.fill(chunk);
-            });
-        self.position += out.len() as u64;
-    }
-
     pub(super) fn fill(&mut self, mut out: &mut [u8]) {
         // Internal sizes come from the compiled layout. Never wrap or reuse a block.
         assert!(
@@ -172,6 +143,23 @@ impl Reader {
                 out = tail;
                 continue;
             }
+            #[cfg(all(
+                target_arch = "aarch64",
+                target_feature = "neon",
+                target_endian = "little"
+            ))]
+            if start == 0 && out.len() >= BATCH_SIZE_4 * OUTBYTES {
+                const BATCH4_BYTES: usize = BATCH_SIZE_4 * OUTBYTES;
+                let (batch, tail) = out.split_at_mut(BATCH4_BYTES);
+                output_batch_4(
+                    &self.root,
+                    index,
+                    batch.as_chunks_mut::<OUTBYTES>().0.try_into().unwrap(),
+                );
+                self.position += BATCH4_BYTES as u64;
+                out = tail;
+                continue;
+            }
             if self.cached != Some(index) {
                 let hash = output_params(index).hash(&self.root);
                 self.block = *hash.as_array();
@@ -182,14 +170,6 @@ impl Reader {
             self.position += len as u64;
             out = &mut out[len..];
         }
-    }
-}
-
-#[cfg(feature = "std")]
-impl std::io::Read for Reader {
-    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        self.fill(buf);
-        Ok(buf.len())
     }
 }
 
@@ -228,28 +208,6 @@ mod tests {
             let mut across = [0; 3];
             stream.fill(&mut across);
             assert_eq!(across, bytes[OUTBYTES - 1..OUTBYTES + 2]);
-        }
-    }
-
-    #[cfg(feature = "multicore")]
-    #[test]
-    fn workers_fill_the_bytes_of_the_stream() {
-        let seed = std::array::from_fn(|i| i as u8);
-        // Short of a chunk, a whole number of chunks, and a part of one over.
-        for len in [100, 1 << 14, (5 << 13) + 77] {
-            for start in [0, 3 * OUTBYTES as u64, 5] {
-                let mut expected = vec![0; len + 9];
-                let mut stream = masks(&seed);
-                stream.set_position(start);
-                stream.fill(&mut expected);
-                let mut bytes = vec![0; len + 9];
-                let mut stream = masks(&seed);
-                stream.set_position(start);
-                stream.fill_on_workers(&mut bytes[..len]);
-                // The stream goes on from where the workers stopped.
-                stream.fill(&mut bytes[len..]);
-                assert_eq!(bytes, expected, "{len} bytes from {start}");
-            }
         }
     }
 

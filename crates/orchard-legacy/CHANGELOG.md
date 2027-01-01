@@ -4,6 +4,13 @@ All notable public API changes to this support crate will be documented here.
 
 ## [Unreleased]
 
+## [8.0.0-alpha.11] - 2026-12-31
+
+### Removed
+
+- Removed the `hinoki-temporary-products` feature. Select `hinoki` instead
+  ([#1419](https://github.com/zakura-core/common/pull/1419)).
+
 ## [8.0.0-alpha.5] - 2026-12-25
 
 ### Added

@@ -1,4 +1,4 @@
-//! Integer row folds and their product encoding in the binary field.
+//! Integer column folds and their product encoding in the binary field.
 
 use crate::LazyLock;
 use alloc::{vec, vec::Vec};
@@ -155,7 +155,7 @@ pub(super) fn split_equality(point: &[F]) -> (Vec<F>, Vec<F>, usize) {
     (equality_table(low), equality_table(high), split)
 }
 
-pub(super) fn row_claim(
+pub(super) fn fold_claim(
     shape: Shape,
     images: Images<'_>,
     point: &[F],

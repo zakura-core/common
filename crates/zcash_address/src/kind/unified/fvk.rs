@@ -86,6 +86,11 @@ impl SealedItem for Fvk {
             DataTypecode::P2sh | DataTypecode::PqTransparent => unreachable!("handled above"),
             DataTypecode::Sapling => data.try_into().map(Fvk::Sapling),
             DataTypecode::Orchard => data.try_into().map(Fvk::Orchard),
+            #[cfg(feature = "hybrid-kem")]
+            DataTypecode::PQHybridIronwood => Ok(Fvk::Unknown {
+                typecode: u32::from(typecode),
+                data,
+            }),
             DataTypecode::Unknown(tc) => Ok(Fvk::Unknown { typecode: tc, data }),
         }
         .map_err(|e| {

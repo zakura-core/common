@@ -153,19 +153,12 @@ impl KeygenOptions {
             };
             let field = || {
                 let data = assembled()?;
-                // The workers have the binary circuit, and then what the
-                // key needs of it alone. Until that is made the key may
-                // wait for them longer than for this thread, which then
-                // asks nothing more of them.
-                let workers_are_free = || one || part.get().is_some();
+                #[cfg(feature = "hinoki-trace")]
+                if crate::trace::enabled() {
+                    crate::trace::assembled(&data, bindings);
+                }
                 let shape = instance_shape.clone();
-                let field = FieldSide::compile_beside(
-                    &data,
-                    shape,
-                    bindings,
-                    Some(self),
-                    &workers_are_free,
-                );
+                let field = FieldSide::compile(&data, shape, bindings, Some(self));
                 // A failure here is found again below, after the errors that
                 // `compile` reports first.
                 let mut field = field.ok();
@@ -315,12 +308,16 @@ impl HinokiKey {
                 || relation.binary.prepare_evaluation(),
             ),
         };
-        let (layouts, (digest, prepared)) = crate::multicore::join(layouts, digest);
+        // Which cells are advice reads the relation alone too, and is made
+        // beside the other two.
+        let advice =
+            || AdviceSelection::new(relation.rows, relation.advice_len, relation.advice_cells());
+        let layouts = || crate::multicore::join(layouts, advice);
+        let ((layouts, advice_selection), (digest, prepared)) =
+            crate::multicore::join(layouts, digest);
         let (shape, pallas, bits, opening, binary_masks, beep) = layouts?;
         prepared?;
-        let advice_selection =
-            AdviceSelection::new(relation.rows, relation.advice_len, relation.advice_cells());
-        Ok(Self {
+        let key = Self {
             relation,
             advice_selection,
             domain,
@@ -331,7 +328,25 @@ impl HinokiKey {
             pallas,
             bits,
             opening,
-        })
+        };
+        #[cfg(feature = "hinoki-trace")]
+        {
+            use crate::trace::{numbers, record};
+            record("key/domain", domain);
+            key.relation.trace_program();
+            record("key/digest", &key.key_digest());
+            record("key/relation", &digest);
+            numbers(
+                "key/grid",
+                &[
+                    shape.log_rows(),
+                    shape.log_bits(),
+                    key.relation.binary_start,
+                ],
+            );
+            key.beep.trace_policy();
+        }
+        Ok(key)
     }
 
     fn witness_shape(bits: usize, profile: OpeningProfile<'_>) -> Result<Shape, &'static str> {
@@ -383,7 +398,9 @@ impl HinokiKey {
             active_words,
             slack_logs,
         )
-        .ok_or_else(|| "invalid BEEP parameters".into())
+        .ok_or("invalid BEEP parameters")?
+        .with_fold_raise(profile.fold_raise)
+        .map_err(Into::into)
     }
 }
 
@@ -393,15 +410,30 @@ fn debug_error(error: impl std::fmt::Debug) -> String {
 
 /// What [`relation_digest`] absorbs for a section that `write` writes: the
 /// digests of its chunks and its length.
-fn chunked_section(write: &(dyn Fn(&mut crate::transcript::BufferedHasher<'_>) + Sync)) -> Vec<u8> {
-    use crate::transcript::{BufferedHasher, ChunkedSection};
-    let mut written = BufferedHasher::recording();
-    write(&mut written);
+fn chunked_section(
+    _path: &str,
+    write: &(dyn Fn(&mut crate::transcript::BufferedHasher<'_>) + Sync),
+) -> Vec<u8> {
+    let written = record_section(write);
     // What was encoded on the workers is hashed where it lies.
-    let written = written.into_pieces();
+    #[cfg(feature = "hinoki-trace")]
+    for piece in &written {
+        crate::trace::record(_path, piece);
+    }
+    section_digests(&written)
+}
+
+fn record_section(write: impl FnOnce(&mut crate::transcript::BufferedHasher<'_>)) -> Vec<Vec<u8>> {
+    let mut written = crate::transcript::BufferedHasher::recording();
+    write(&mut written);
+    written.into_pieces()
+}
+
+fn section_digests(written: &[Vec<u8>]) -> Vec<u8> {
+    use crate::transcript::{BufferedHasher, ChunkedSection};
     let mut digests = BufferedHasher::recording();
     let mut chunks = ChunkedSection::new(&mut digests);
-    chunks.update(&written);
+    chunks.update(written);
     chunks.finish();
     digests.into_bytes()
 }
@@ -409,14 +441,16 @@ fn chunked_section(write: &(dyn Fn(&mut crate::transcript::BufferedHasher<'_>) +
 /// What [`relation_digest`] absorbs for the binary circuit of a relation.
 /// It reads the circuit alone.
 fn binary_section(binary: &BinaryCircuit) -> Vec<u8> {
-    chunked_section(&|h| binary.absorb_into(h))
+    chunked_section("compile/binary", &|h| binary.absorb_into(h))
 }
+
+pub(crate) const CIRCUIT_DIGEST_DOMAIN: &str = "zcash/halo2-bitz/native-pallas-key/v1";
 
 /// The digest of a relation. `binary` is [`binary_section`] of its binary
 /// circuit, if that was made already.
 fn relation_digest(relation: &Relation, binary: Option<Vec<u8>>) -> [u8; 32] {
     use crate::transcript::BufferedHasher;
-    let mut hasher = crate::suite::domain("zcash/halo2-bitz/native-pallas-key/v1");
+    let mut hasher = crate::suite::domain(CIRCUIT_DIGEST_DOMAIN);
     let mut h = BufferedHasher::new(&mut hasher);
     // The field equations, the binary circuit and where its slots go are
     // the three long sections, and none reads what the hasher has absorbed.
@@ -433,16 +467,29 @@ fn relation_digest(relation: &Relation, binary: Option<Vec<u8>>) -> [u8; 32] {
                 || binary.unwrap_or_else(|| binary_section(&relation.binary)),
                 || {
                     let placement = relation.separated_binary.as_ref();
-                    placement.map(|placement| chunked_section(&|h| placement.absorb(h)))
+                    placement.map(|placement| {
+                        chunked_section("compile/placement", &|h| placement.absorb(h))
+                    })
                 },
             )
         })
     };
-    let fields = || chunked_section(&|h| relation_fields(relation, h));
+    let fields = || chunked_section("compile/fields", &|h| relation_fields(relation, h));
     let (binary, fields) = crate::multicore::join(binary, fields);
+    relation_input(relation, &fields, binary, &mut h);
+    drop(h);
+    *hasher.finalize().as_array()
+}
+
+fn relation_input(
+    relation: &Relation,
+    fields: &[u8],
+    binary: Option<(Vec<u8>, Option<Vec<u8>>)>,
+    h: &mut crate::transcript::BufferedHasher<'_>,
+) {
     h.update(b"Pallas relation in chunks v1");
-    h.update(&fields);
-    relation.instance_shape.bind(h.hasher());
+    h.update(fields);
+    relation.instance_shape.bind(h);
     if let Some((binary, placement)) = binary {
         h.update(b"binary circuit placement v2");
         h.update(&(relation.binary_start as u64).to_le_bytes());
@@ -452,28 +499,69 @@ fn relation_digest(relation: &Relation, binary: Option<Vec<u8>>) -> [u8; 32] {
             h.update(&placement);
         }
     }
-    let number = |h: &mut BufferedHasher<'_>, x: usize| {
-        h.update(&(x as u64).to_le_bytes());
-    };
-    if !relation.bit_products.is_empty() {
-        h.update(b"batched Pallas bit products v1");
-        number(&mut h, relation.bit_products.len());
-        for product in &relation.bit_products {
-            number(&mut h, product.equation as usize);
-            for slot in [product.output, product.left, product.right] {
-                h.update(&slot.to_le_bytes());
+    use crate::transcript::BufferedHasher;
+
+    let write_optional = |h: &mut BufferedHasher<'_>| {
+        let number = |h: &mut BufferedHasher<'_>, x: usize| {
+            h.update(&(x as u64).to_le_bytes());
+        };
+        if !relation.bit_products.is_empty() {
+            h.update(b"batched Pallas bit products v1");
+            number(h, relation.bit_products.len());
+            for product in &relation.bit_products {
+                number(h, product.equation as usize);
+                for slot in [product.output, product.left, product.right] {
+                    h.update(&slot.to_le_bytes());
+                }
             }
         }
-    }
-    if !relation.selections.is_empty() {
-        h.update(b"shared Pallas point selection v2");
-        number(&mut h, relation.selections.len());
-        for selection in &relation.selections {
-            selection.absorb(&mut h);
+        if !relation.selections.is_empty() {
+            h.update(b"shared Pallas point selection v2");
+            number(h, relation.selections.len());
+            for selection in &relation.selections {
+                selection.absorb(h);
+            }
         }
+    };
+    write_optional(h);
+    #[cfg(feature = "hinoki-trace")]
+    if crate::trace::enabled() {
+        let mut optional = BufferedHasher::recording();
+        write_optional(&mut optional);
+        crate::trace::record("compile/optional", &optional.into_bytes());
     }
-    drop(h);
-    *hasher.finalize().as_array()
+}
+
+#[cfg(feature = "verifier-fingerprint")]
+pub(crate) struct RelationExport {
+    pub(crate) input: Vec<u8>,
+    pub(crate) sections: [Vec<Vec<u8>>; 3],
+}
+
+#[cfg(feature = "verifier-fingerprint")]
+pub(crate) fn export_relation(relation: &Relation) -> RelationExport {
+    let fields = record_section(|h| relation_fields(relation, h));
+    let mut binary = Vec::new();
+    let mut placement = Vec::new();
+    let binary_digests = (relation.binary.bits != 0).then(|| {
+        binary = record_section(|h| relation.binary.absorb_into(h));
+        let placement_digests = relation.separated_binary.as_ref().map(|layout| {
+            placement = record_section(|h| layout.absorb(h));
+            section_digests(&placement)
+        });
+        (section_digests(&binary), placement_digests)
+    });
+    let mut input = crate::transcript::BufferedHasher::recording();
+    relation_input(
+        relation,
+        &section_digests(&fields),
+        binary_digests,
+        &mut input,
+    );
+    RelationExport {
+        input: input.into_bytes(),
+        sections: [fields, binary, placement],
+    }
 }
 
 /// The first section of [`relation_digest`]: the sizes, the slots, the

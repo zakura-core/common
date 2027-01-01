@@ -10,6 +10,283 @@ internal implementation details are not tracked here.
 
 ## [Unreleased]
 
+## [0.7.2] - 2027-01-01
+
+### Added
+
+- Added the opt-in `hinoki-trace` feature for recording synthetic prover runs
+  with deterministic test entropy. Captures contain private witness data.
+  Use this feature only for synthetic fixtures
+  ([#1483](https://github.com/zakura-core/common/pull/1483)).
+- Added the `verifier-fingerprint` feature and its `fingerprint` module, which
+  record one run of the verifier and export it for the Lean model.
+  `HinokiKey::capture_verifier` and `HinokiVerifier::capture_verifier` record
+  the transcripts, the proof-of-work and Merkle checks, and the claims that the
+  stages hand on.
+  `HinokiKey::dump_hinoki_lean_fixture_honest` and
+  `dump_hinoki_lean_fixture_rejected` render an accepting or a rejecting run as
+  a Lean fixture, `HinokiKey::export_key` writes the inputs of the key's
+  digests, and `HinokiProof::stage_offset` gives where a stage starts to read a
+  proof. Keys, proofs and verification are unchanged
+  ([#1496](https://github.com/zakura-core/common/pull/1496)).
+
+### Changed
+
+- Added AArch64 NEON BLAKE2s grinding, hashing, and XOF alongside batched Merkle verification and fused coset FFTs. Proofs and key digests are unchanged
+  ([#1468](https://github.com/zakura-core/common/pull/1468)).
+- Sped up fp64 limb weight evaluation in the prover and verifier on x86-64
+  with AVX2 and `experimental-field` enabled
+  ([#1497](https://github.com/zakura-core/common/pull/1497)).
+- Eliminated redundant full-witness buffer allocations during proving and overlapped binary operand placement with commitment and arithmetic reductions. Proofs and key digests are unchanged
+  ([#1503](https://github.com/zakura-core/common/pull/1503)).
+- Skipped trailing zero suffixes in commitment additive-NTT encoding (`TopStage`, `evaluate_coset_sparse`) and queried row evaluation (`evaluate_rows`). Proofs, roots, and key digests are unchanged
+  ([#1504](https://github.com/zakura-core/common/pull/1504)).
+- Replaced Karatsuba fixed-scalar multiplication in `binary_field_x86` (`PCLMULQDQ` and AVX2+`VPCLMULQDQ`) with precomputed shifted-scalar (R/F) multiplication. Proofs and key digests are unchanged
+  ([#1505](https://github.com/zakura-core/common/pull/1505)).
+- Reduced allocation and computation when preparing BitZ opening weights by
+  writing the row coordinates directly
+  ([#1515](https://github.com/zakura-core/common/pull/1515)).
+
+## [0.7.1] - 2027-01-01
+
+### Changed
+
+- Derived the BEEP opening schedule once per proof instead of once per use,
+  which shortens verification slightly. Proofs and key digests are unchanged
+  ([#1498](https://github.com/zakura-core/common/pull/1498)).
+
+## [0.7.0] - 2026-12-31
+
+### Added
+
+- Added `BinaryCircuitBuilder::off_the_pool`, which builds a circuit on the
+  calling thread alone, for a part that another thread waits for
+  ([#1285](https://github.com/zakura-core/common/pull/1285)).
+- Added `off_the_pool`, which runs work with every binary circuit builder
+  on the thread kept off the thread pool, and `is_off_the_pool`
+  ([#1317](https://github.com/zakura-core/common/pull/1317)).
+- Added `BinaryCircuitBuilder::add_with_temporary_carries`, which adds two words with carries that are by turns a temporary product and a gate, and `BinaryWire::xor_into`, which writes the XOR of two wires where it is kept. Circuits built with them are unchanged, and hash gadgets with temporary carries are built faster
+  ([#1319](https://github.com/zakura-core/common/pull/1319)).
+- Added `BinaryCircuitBuilder::add_with_carries` and `carries_of_three`, which add words with a gate for each carry, and `derive_each` and `commit_word_operands`, which name the bits of a word in place. Circuits built with them are unchanged, and hash gadgets with standard or word additions are built faster
+  ([#1323](https://github.com/zakura-core/common/pull/1323)).
+- Added `BinaryCircuitBuilder::repeated_block_with_inputs`, which builds a
+  block once and copies it as `repeated_block` does, for a block that makes
+  inputs of the circuit between its gates
+  ([#1373](https://github.com/zakura-core/common/pull/1373)).
+- Added `BinaryCircuitBuilder::input_bits` and `InputBits`, which allocate
+  many input bits at once and make the wires of a part of them when it is
+  read ([#1389](https://github.com/zakura-core/common/pull/1389)).
+- Added `CircuitLayout::from_configured`, which synthesizes a circuit as
+  `CircuitLayout::from_circuit` does, for a caller that has configured the
+  circuit already and hands over the constraint system and the configuration
+  ([#1406](https://github.com/zakura-core/common/pull/1406)).
+- Added `HinokiKey::beep_fold_work`, the proof-of-work bits of a BEEP fold at
+  each level
+  ([#1465](https://github.com/zakura-core/common/pull/1465)).
+
+### Changed
+
+- Leaves of the first Merkle tree no longer carry a random salt. Leaves of the
+  second tree still do. Proofs are about 1.2 KB smaller for the payment and key
+  switch circuits, and slightly faster to make. The proof format changes, so
+  regenerate stored proofs. Keys and key digests are unchanged
+  ([#1072](https://github.com/zakura-core/common/pull/1072)).
+- Reject an opening profile whose disclosed values would leave less than one
+  row of mask pads unused. Building a key with such a profile now fails with
+  `invalid BEEP parameters`
+  ([#1072](https://github.com/zakura-core/common/pull/1072)).
+- Parallelize column combination for large witnesses in multicore proving
+  ([#1245](https://github.com/zakura-core/common/pull/1245)).
+- `PrebuiltBlock::build` builds its block off the thread pool on whatever
+  thread calls it
+  ([#1317](https://github.com/zakura-core/common/pull/1317)).
+- Speed up proving for circuits with aligned temporary products
+  ([#1321](https://github.com/zakura-core/common/pull/1321)).
+- Speed up binary sumcheck operand preparation during proving
+  ([#1322](https://github.com/zakura-core/common/pull/1322)).
+- Speed up binary witness generation for aligned circuits with temporary products
+  ([#1327](https://github.com/zakura-core/common/pull/1327)).
+- Evaluate the binary witness while synthesizing Halo2 advice for large stock
+  proofs when multiple workers are available
+  ([#1332](https://github.com/zakura-core/common/pull/1332)).
+- Use the stored coefficient indices to skip field multiplication by zero, one,
+  and minus one while preparing Pallas sumcheck tables
+  ([#1333](https://github.com/zakura-core/common/pull/1333)).
+- Scan packed binary product operands in the first sumcheck round and fetch
+  field weights only for products that contribute
+  ([#1337](https://github.com/zakura-core/common/pull/1337)).
+- Prepare large Pallas sumcheck factor tables across disjoint product ranges
+  when multiple workers are available
+  ([#1338](https://github.com/zakura-core/common/pull/1338)).
+- Use a separate worker for binary witness evaluation on Linux when the calling
+  thread and Rayon pool leave CPU capacity available
+  ([#1341](https://github.com/zakura-core/common/pull/1341)).
+- Shorten witness preparation for large multicore proofs by assembling the
+  arithmetic witness while the binary circuit evaluates
+  ([#1358](https://github.com/zakura-core/common/pull/1358)).
+- Reduced the cost of hashing BEEP opening weights for both proving and
+  verification. Provers and verifiers must use the same opening statement
+  encoding. Regenerate stored proofs when switching to the compact encoding
+  ([#1382](https://github.com/zakura-core/common/pull/1382)).
+- Sped up the fp64 bit sumcheck of a proof on several workers: its digits,
+  column sums and limb weights are computed on all of them, and each round
+  of its dense tail is one pass over the tables
+  ([#1388](https://github.com/zakura-core/common/pull/1388)).
+- Sped up the GKR reduction of a proof's opening: its row rounds use the
+  vector field kernels on x86-64, and its short rounds no longer wake the
+  worker threads
+  ([#1390](https://github.com/zakura-core/common/pull/1390)).
+- Shortened proving with more than one worker by sharing the remaining
+  single-threaded parts of the BEEP commitment and opening among the workers.
+  Proofs are unchanged
+  ([#1393](https://github.com/zakura-core/common/pull/1393)).
+- Sped up the start of a proof's BitZ reduction on several workers: the
+  integer folds and the prime fingerprints are prepared on all of them
+  ([#1394](https://github.com/zakura-core/common/pull/1394)).
+- Reduced the memory a proof's GKR reduction touches: the tables of its
+  finished layers are filled again by later layers instead of allocated
+  anew, which removes about ten thousand page faults a proof on Linux
+  ([#1395](https://github.com/zakura-core/common/pull/1395)).
+- Shortened the witness commitment by hashing Merkle rows without copying
+  them first, and on x86-64 with `merkle-batches` by hashing leaves and nodes
+  in eight AVX2 lanes. Proofs are unchanged
+  ([#1397](https://github.com/zakura-core/common/pull/1397)).
+- Removed a field product for each value of the largest folded table of a
+  proof's GKR reduction
+  ([#1398](https://github.com/zakura-core/common/pull/1398)).
+- Sped up proving and verifying on several workers: the Pallas gate and
+  lookup reductions now run their sums over the relation on all workers.
+  Proofs are unchanged
+  ([#1405](https://github.com/zakura-core/common/pull/1405)).
+- Sped up proving on several workers: the blocks of a binary circuit are
+  evaluated on all workers, each once the blocks that it reads are done.
+  Proofs are unchanged
+  ([#1408](https://github.com/zakura-core/common/pull/1408)).
+- Replaced the seeded BEEP witness mask with a fixed pad placement. Proofs
+  no longer carry the 32-byte masking seed, so regenerate Hinoki proofs
+  when upgrading. Key digests are unchanged
+  ([#1431](https://github.com/zakura-core/common/pull/1431)).
+- Key generation now refuses an opening whose masked blocks need more than
+  1,680 copied pads, or whose disclosed values exceed the pads that the
+  placement holds
+  ([#1431](https://github.com/zakura-core/common/pull/1431)).
+- Sped up proving: the Pallas gate and lookup reductions reduce each of
+  their sums of products once instead of each product, and no longer work
+  out a round coefficient that is not sent. Proofs are unchanged
+  ([#1435](https://github.com/zakura-core/common/pull/1435)).
+- Sped up the ring switch of a proof, which now sums witness words and
+  weights a byte at a time instead of a bit at a time. Proofs are unchanged
+  ([#1436](https://github.com/zakura-core/common/pull/1436)).
+- Sped up the ring switch of a proof, which now reads the projected binary
+  weights once before its packed rounds, and with one worker binds and sums
+  each later round in one pass. Proofs are unchanged
+  ([#1437](https://github.com/zakura-core/common/pull/1437)).
+- Sped up proving and verifying on one worker: the Pallas gate and lookup
+  reductions weight the last factor of each product with one multiplication
+  fewer, and one worker no longer fills tables that exist for several to
+  share. Proofs are unchanged
+  ([#1438](https://github.com/zakura-core/common/pull/1438)).
+- Made the binary gate sumcheck of a proof faster: the prover keeps the gates
+  of a key's products as runs in place of a table that it built for each
+  proof, and reads a word of packed operands at a time. Proofs and key digests
+  are unchanged
+  ([#1439](https://github.com/zakura-core/common/pull/1439)).
+- Sped up proving and verifying on several workers: a round of the Pallas
+  gate sumcheck asks the workers once for all its tables, and the tables,
+  the lookup selection's folds and the equality tables that were built on
+  the calling thread are shared. Proofs are unchanged
+  ([#1440](https://github.com/zakura-core/common/pull/1440)).
+- Made the binary claim of a proof faster: the prover reads the weights of a
+  group's temporary products as the rows and lanes that they are products of,
+  and no longer makes each weight. Proofs and key digests are unchanged
+  ([#1441](https://github.com/zakura-core/common/pull/1441)).
+- Sped up the ring switch of a proof, which now proves one more round from
+  sums by witness byte and writes its tables for the projected binary
+  columns a round later, at half the size. Proofs are unchanged
+  ([#1442](https://github.com/zakura-core/common/pull/1442)).
+- Made the binary claim of a proof faster: the projection after a layer of
+  temporary products starts from the group templates that the layer's weights
+  were read from. Proofs and key digests are unchanged
+  ([#1443](https://github.com/zakura-core/common/pull/1443)).
+- Sped up proving and verifying on several workers: the weights that the
+  Pallas gate sumcheck's terminal claim adds for the factors of each product
+  are worked out and added a piece of the products to a worker, where every
+  worker read all of them before. Proofs are unchanged
+  ([#1444](https://github.com/zakura-core/common/pull/1444)).
+- Made the binary claim of a proof faster, most of all on Linux: the prover
+  reads the second round of the gate sumcheck from the packed operands and
+  makes its table of right factors at half the size. The evaluator of a block
+  without a program always has its step decoder expanded in its loop, which
+  the witness of a proof on several workers depends on. Proofs and key digests
+  are unchanged
+  ([#1445](https://github.com/zakura-core/common/pull/1445)).
+- Made the bit sumcheck of a proof about a fifth faster: its packed rounds
+  reduce a word's sums once and the products of a share of words together,
+  and the prover folds dense tables a round sooner. Proofs and key digests
+  are unchanged
+  ([#1459](https://github.com/zakura-core/common/pull/1459)).
+- Made the bit sumcheck of a proof about a tenth faster again: its first and
+  dense rounds reduce the products of a share together, and a limb's weight
+  takes one multiplication a digit. Proofs and key digests are unchanged
+  ([#1463](https://github.com/zakura-core/common/pull/1463)).
+- Added the public field `fold_raise` to `OpeningProfile`: the rows by which
+  each fold of BEEP's first level raises the agreement it asks for, which
+  lowers the fold's proof of work. Zero keeps a key as it was. Key generation
+  fails for a raise without Johnson slacks, or one that would take the key
+  more queries. `HinokiKey::into_device` panics for a key with a raise
+  ([#1465](https://github.com/zakura-core/common/pull/1465)).
+- Added AArch64 NEON/PMULL batch kernels behind the existing binary field API with automatic portable fallback. Proofs and key digests are unchanged
+  ([#1467](https://github.com/zakura-core/common/pull/1467)).
+- Reduced BEEP proof generation work by reusing the witness mask layout when
+  building the opening weights
+  ([#1473](https://github.com/zakura-core/common/pull/1473)).
+- Tightened BEEP explicit-slack schedules using the exact finite-field
+  Reed-Solomon Johnson-regime mutual correlated agreement exceptional bound
+  from Dao, Kominers, and Thaler (ePrint 2026/2056, Theorem 4.4 / Corollary
+  6.6) with BEEP Theorem 3.4 Part 2 and automatic lossless per-fold agreement
+  raises at both levels, cutting OOD samples and fold proof-of-work across
+  explicit-slack profiles and binding the schedule under domain tag
+  `beep-dkt26-v1`
+  ([#1476](https://github.com/zakura-core/common/pull/1476)).
+- Sped up the Pallas gate sumcheck by using upper-limb Montgomery challenges.
+  The verifier key digest now binds the protocol tags. Existing key pins and
+  proofs need a coordinated protocol upgrade ([#1477](https://github.com/zakura-core/common/pull/1477)).
+- Absorb BEEP vectors into the opening transcript with one frame per vector
+  to reduce prover and verifier hashing. The framing changes challenges, so
+  provers and verifiers need a coordinated upgrade
+  ([#1480](https://github.com/zakura-core/common/pull/1480)).
+- Renamed two transcript labels to `Halo2 BitZ reduction v1` and
+  `Halo2 BitZ masked BEEP bridge v1`. Key digests change, and proofs made
+  before this change no longer verify. Provers and verifiers need to upgrade
+  together
+  ([#1482](https://github.com/zakura-core/common/pull/1482)).
+- Reduced transcript hashing for BitZ and ring-switch openings. The v2
+  transcripts change proof challenges and key digests, so provers and
+  verifiers need matching versions
+  ([#1485](https://github.com/zakura-core/common/pull/1485)).
+- Reduced hashing when generating and verifying BEEP openings while preserving
+  proof compatibility ([#1487](https://github.com/zakura-core/common/pull/1487)).
+
+### Removed
+
+- Removed the `unstable-temporary-products` feature. Temporary products are
+  always built
+  ([#1419](https://github.com/zakura-core/common/pull/1419)).
+
+### Fixed
+
+- Preserve projection boundaries when reusing binary-circuit parts
+  ([#1318](https://github.com/zakura-core/common/pull/1318)).
+- Build announced projection blocks without waiting on their own cache entries,
+  and count them as used only after a successful copy
+  ([#1318](https://github.com/zakura-core/common/pull/1318)).
+- Build a projection block again when it holds a copied one, so that reusing it
+  does not commit a word operand twice
+  ([#1318](https://github.com/zakura-core/common/pull/1318)).
+- Accept advice from a reloaded copy of a device key and return an error for
+  missing witness advice
+  ([#1318](https://github.com/zakura-core/common/pull/1318)).
+
 ## [0.6.0] - 2026-12-28
 
 ### Added

@@ -51,6 +51,7 @@ zeroize = { version = "1.4", default-features = false }
 zip32 = { version = "0.2.0", default-features = false, optional = true }
 
 [dev-dependencies]
+hinoki = { workspace = true, features = ["device-prover", "test-proof-aborts"] }
 zpq-blake2-144 = { version = "=0.1.0-alpha.1", default-features = false, features = ["sign"] }
 chacha20poly1305.workspace = true
 criterion = "0.5"
@@ -61,6 +62,7 @@ proptest = ">=1.0.0, <1.7.0"
 rand = { version = "0.10", features = ["thread_rng"], default-features = false }
 rand_chacha = "0.10"
 rayon = "1"
+serde_json = "1"
 shardtree = "0.6"
 # Compresses the key switch device key the tests pin and write.
 zstd = "0.13"
@@ -72,6 +74,7 @@ libc = "0.2"
 pprof = { version = "0.15", features = ["criterion", "flamegraph"] }
 
 [features]
+hinoki-trace = ["pq-shielded-proofs", "circuit", "zip32-addresses", "hinoki/hinoki-trace"]
 backend-halo2 = ["dep:orchard-legacy"]
 # Wallet key derivation and spending transaction construction, enabled by default.
 wallet = ["dep:zip32"]
@@ -112,6 +115,9 @@ hardware-wallet = []
 # backend. The Bonsai Lite tests use temporary products. The recovery circuits
 # themselves use the ordinary layout.
 recovery-circuit = ["closed-pool-recovery", "test-dependencies"]
+# Export Lean fixtures and key files from the stored proofs of the pinned Hinoki keys in
+# unit tests.
+recovery-fingerprint = ["recovery-circuit", "hinoki/verifier-fingerprint"]
 closed-pool-verification = ["pq-shielded-proofs", "dep:jubjub", "dep:sapling"]
 closed-pool-recovery = ["closed-pool-verification", "circuit", "sapling/wallet", "dep:zip32"]
 # Transactions need the proof implementation without the generated benchmark fixtures.
@@ -180,3 +186,7 @@ required-features = ["test-dependencies", "std"]
 name = "batch_validation"
 harness = false
 required-features = ["test-dependencies", "circuit", "multicore", "zip32-addresses"]
+
+[[example]]
+name = "hinoki-trace"
+required-features = ["hinoki-trace"]

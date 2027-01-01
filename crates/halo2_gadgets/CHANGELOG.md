@@ -10,6 +10,55 @@ internal implementation details are not tracked here.
 
 ## [Unreleased]
 
+## [8.0.0-alpha.11] - 2026-12-31
+
+### Added
+
+- Added `CanonicalWords::select` to the Hinoki reduction gadget, which selects one of two canonical integers with a bit
+  ([#1329](https://github.com/zakura-core/common/pull/1329)).
+- Added `CapturedHash::bind_temporary`, which binds a captured BLAKE2b hash
+  with temporary carries in its additions
+  ([#1361](https://github.com/zakura-core/common/pull/1361)).
+- Added `PreparedNode` to the unstable Hinoki BLAKE2 gadgets: the gates of
+  `hash_256s_node_at` before its compression, for a caller that builds them as
+  a block of their own
+  ([#1373](https://github.com/zakura-core/common/pull/1373)).
+- Added `hash_256s_path_level` to the unstable Hinoki BLAKE2 gadgets for
+  routing and hashing one authentication path level
+  ([#1387](https://github.com/zakura-core/common/pull/1387)).
+- Added `CompleteCurveConfig::prepare_multiply`, which works out what a
+  multiplication of a fixed generator needs of the generator and keeps it for
+  the multiplications that follow. A caller runs it on another thread, before
+  or beside the synthesis of its circuit
+  ([#1406](https://github.com/zakura-core/common/pull/1406)).
+- Added `CheckedWord::select`, which picks one of two arrays of words with one
+  bit ([#1434](https://github.com/zakura-core/common/pull/1434)).
+
+### Changed
+
+- A BLAKE2b compression built with temporary carries keeps each bit of the
+  word it XORs as one derived wire. It has the same gates and committed bits,
+  but a circuit that uses it has a different description and key digest
+  ([#1339](https://github.com/zakura-core/common/pull/1339)).
+- Changed `CompleteCurveConfig::blind` and `sinsemilla_commit` to add the
+  blinding point by an incomplete addition of two nonidentity points with
+  distinct x-coordinates, where they added completely. A commitment that meets
+  doubling, cancellation or an identity blinding point has no satisfying witness
+  ([#1347](https://github.com/zakura-core/common/pull/1347)).
+- Sped up the witness of the Hinoki reduction chip's range checks. Keys and
+  proofs are unchanged
+  ([#1428](https://github.com/zakura-core/common/pull/1428)).
+
+### Removed
+
+- Made `PreparedNode` and its wire conversion private. Use
+  `hash_256s_path_level` for path levels or `hash_256s_node_at` when both
+  children are available
+  ([#1387](https://github.com/zakura-core/common/pull/1387)).
+- Removed the `unstable-hinoki-temporary-products` feature. `unstable-hinoki`
+  now includes the binary BLAKE2 layout with temporary products
+  ([#1419](https://github.com/zakura-core/common/pull/1419)).
+
 ## [8.0.0-alpha.10] - 2026-12-28
 
 ### Added

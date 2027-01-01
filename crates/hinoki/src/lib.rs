@@ -6,7 +6,9 @@
 //!
 //! On x86-64, binary field multiplication uses PCLMULQDQ when the build
 //! target guarantees it (e.g. `-C target-feature=+pclmulqdq` or a compatible
-//! `target-cpu`). Generic builds use portable multiplication.
+//! `target-cpu`). On little-endian AArch64 targets with `aes` (PMULL), batch
+//! binary field kernels are selected automatically, including in `no_std`
+//! builds. Other targets use portable multiplication.
 //!
 //! Without the default `std` feature the crate builds on `core` and `alloc` with
 //! only the low-memory prover, which `device-prover` enables.
@@ -29,11 +31,20 @@
 )]
 
 extern crate alloc;
+#[cfg(all(not(feature = "std"), any(test, feature = "test-proof-aborts")))]
+extern crate std;
 
 #[cfg(not(any(feature = "std", feature = "device-prover")))]
 compile_error!("Without `std` this crate proves on a device: enable `device-prover`.");
 
 mod binary_field;
+#[cfg(all(
+    target_arch = "aarch64",
+    target_feature = "neon",
+    target_feature = "aes",
+    target_endian = "little"
+))]
+mod binary_field_aarch64;
 #[cfg(all(
     target_arch = "x86_64",
     target_endian = "little",
@@ -41,7 +52,10 @@ mod binary_field;
 ))]
 mod binary_field_x86;
 mod circuit;
+mod digest_input;
 mod error;
+#[cfg(feature = "verifier-fingerprint")]
+pub mod fingerprint;
 mod fp64_field;
 mod instance;
 mod lowmem;
@@ -60,7 +74,7 @@ use std::sync::LazyLock;
 pub use circuit::binary_circuit::BinaryCircuit;
 #[cfg(feature = "std")]
 pub use circuit::binary_circuit::{
-    AlignedProjection, BinaryCircuitBuilder, BinaryWire,
+    AlignedProjection, BinaryCircuitBuilder, BinaryWire, InputBits,
     projection::{is_off_the_pool, off_the_pool},
     repeated_blocks::{BlockBody, PrebuiltBlock, PrebuiltBlocks},
 };
@@ -74,6 +88,11 @@ pub use instance::{InstanceShape, InstanceValue};
 pub use lowmem::DeviceKey;
 #[cfg(feature = "device-prover")]
 pub use lowmem::{Device, DeviceAdvice};
+#[cfg(feature = "test-proof-aborts")]
+pub use pcs::with_zero_opening_coin_once;
 pub use proof::{HinokiKey, HinokiProof, OpeningProfile};
 #[cfg(feature = "std")]
 pub use proof::{HinokiVerifier, KeygenOptions};
+
+#[cfg(feature = "hinoki-trace")]
+pub mod trace;

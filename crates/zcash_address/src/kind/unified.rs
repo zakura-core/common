@@ -15,6 +15,8 @@ use bech32::{Bech32m, Checksum, Hrp, primitives::decode::CheckedHrpstring};
 use zcash_protocol::consensus::NetworkType;
 
 mod f4jumble;
+#[cfg(feature = "hybrid-kem")]
+pub mod hybrid;
 
 pub(crate) mod address;
 pub(crate) mod fvk;
@@ -185,6 +187,9 @@ pub enum DataTypecode {
     /// A post-quantum transparent receiver of output format 0: a scheme byte and a 32-byte
     /// commitment to the script that may spend the output.
     PqTransparent,
+    /// A provisional Ironwood receiver or incoming key. Full viewing keys remain opaque.
+    #[cfg(feature = "hybrid-kem")]
+    PQHybridIronwood,
     /// An unknown data typecode.
     Unknown(u32),
 }
@@ -203,6 +208,12 @@ impl DataTypecode {
     pub fn preference_order(a: &Self, b: &Self) -> cmp::Ordering {
         use DataTypecode::*;
         match (a, b) {
+            #[cfg(feature = "hybrid-kem")]
+            (PQHybridIronwood, PQHybridIronwood) => cmp::Ordering::Equal,
+            #[cfg(feature = "hybrid-kem")]
+            (PQHybridIronwood, _) => cmp::Ordering::Less,
+            #[cfg(feature = "hybrid-kem")]
+            (_, PQHybridIronwood) => cmp::Ordering::Greater,
             (Orchard, Orchard)
             | (Sapling, Sapling)
             | (PqTransparent, PqTransparent)
@@ -240,6 +251,8 @@ impl From<DataTypecode> for u32 {
             DataTypecode::P2sh => 0x01,
             DataTypecode::Sapling => 0x02,
             DataTypecode::Orchard => 0x03,
+            #[cfg(feature = "hybrid-kem")]
+            DataTypecode::PQHybridIronwood => hybrid::TYPECODE,
             DataTypecode::PqTransparent => PQ_FORMAT_0_TYPECODE,
             DataTypecode::Unknown(tc) => tc,
         }
@@ -302,6 +315,9 @@ impl Typecode {
     pub const P2SH: Typecode = Typecode::Data(DataTypecode::P2sh);
     /// Sapling data typecode.
     pub const SAPLING: Typecode = Typecode::Data(DataTypecode::Sapling);
+    /// Provisional hybrid Ironwood address or incoming viewing key item.
+    #[cfg(feature = "hybrid-kem")]
+    pub const PQ_HYBRID_IRONWOOD: Typecode = Typecode::Data(DataTypecode::PQHybridIronwood);
     /// Orchard data typecode.
     pub const ORCHARD: Typecode = Typecode::Data(DataTypecode::Orchard);
 }
@@ -370,7 +386,11 @@ impl TryFrom<u32> for Typecode {
             0x02 => Ok(Typecode::Data(DataTypecode::Sapling)),
             0x03 => Ok(Typecode::Data(DataTypecode::Orchard)),
             PQ_FORMAT_0_TYPECODE => Ok(Typecode::Data(DataTypecode::PqTransparent)),
-            0x05..=0xBF => Ok(Typecode::Data(DataTypecode::Unknown(typecode))),
+            #[cfg(feature = "hybrid-kem")]
+            hybrid::TYPECODE => Ok(Typecode::PQ_HYBRID_IRONWOOD),
+            #[cfg(not(feature = "hybrid-kem"))]
+            0x05 => Ok(Typecode::Data(DataTypecode::Unknown(typecode))),
+            0x06..=0xBF => Ok(Typecode::Data(DataTypecode::Unknown(typecode))),
             tc @ METADATA_TYPECODE_MIN..=METADATA_TYPECODE_MAX => {
                 match tc {
                     0xE0 => Ok(Typecode::Metadata(MetadataTypecode::ExpiryHeight)),
@@ -760,6 +780,8 @@ pub(crate) mod private {
 
         /// Whether this container type is an Address container (as opposed to a viewing key).
         const IS_ADDRESS: bool;
+        #[cfg(feature = "hybrid-kem")]
+        const IS_UIVK: bool = false;
 
         /// Implementations of this method should act as unchecked constructors
         /// of the container type; the caller is guaranteed to check the
@@ -808,6 +830,12 @@ pub(crate) mod private {
             }
         }
 
+        /// The network of a PIR discovery address prefix. Only addresses have one, and only
+        /// a reader with hybrid support knows it.
+        fn pir_discovery_network(_hrp: &str) -> Option<NetworkType> {
+            None
+        }
+
         fn hrp_network(hrp: &str) -> Option<(NetworkType, Revision)> {
             if hrp == Self::MAINNET {
                 Some((NetworkType::Main, Revision::R0))
@@ -828,7 +856,7 @@ pub(crate) mod private {
             } else if hrp == Self::REGTEST_R2_TI {
                 Some((NetworkType::Regtest, Revision::R2))
             } else {
-                None
+                Self::pir_discovery_network(hrp).map(|network| (network, Revision::R2))
             }
         }
 
@@ -926,6 +954,10 @@ pub(crate) mod private {
             let mut result = vec![];
             while cursor.position() < encoded.len().try_into().unwrap() {
                 let (tc_val, data) = read_raw_item(&mut cursor)?;
+                // Whether this is the only item of the container, metadata included.
+                #[cfg(feature = "hybrid-kem")]
+                let sole_item =
+                    result.is_empty() && cursor.position() == u64::try_from(encoded.len()).unwrap();
 
                 match Typecode::try_from(tc_val)? {
                     Typecode::Data(dtc) => {
@@ -937,6 +969,15 @@ pub(crate) mod private {
                             && !Self::IS_ADDRESS
                             && dtc == super::DataTypecode::P2sh
                         {
+                            super::DataTypecode::Unknown(u32::from(dtc))
+                        } else {
+                            dtc
+                        };
+                        // A hybrid Ironwood item is read as one only when it stands alone.
+                        // Beside other items it stays opaque, as it is for a reader built
+                        // without hybrid support, so the other items remain usable.
+                        #[cfg(feature = "hybrid-kem")]
+                        let dtc = if dtc == super::DataTypecode::PQHybridIronwood && !sole_item {
                             super::DataTypecode::Unknown(u32::from(dtc))
                         } else {
                             dtc
@@ -977,6 +1018,32 @@ pub(crate) mod private {
                     )));
                 }
 
+                // The hybrid rules apply to an item that is read as hybrid: the sole item
+                // of an address or incoming viewing key, or a typed receiver that a caller
+                // built. An opaque item with this typecode beside other items is ignored,
+                // as ZIP 316 requires of an unknown item.
+                #[cfg(feature = "hybrid-kem")]
+                if (Self::IS_ADDRESS || Self::IS_UIVK)
+                    && t.typecode_value() == super::hybrid::TYPECODE
+                    && (items.len() == 1
+                        || matches!(
+                            item,
+                            Uitem::Data(d)
+                                if d.typecode() == super::DataTypecode::PQHybridIronwood
+                        ))
+                {
+                    if revision != Revision::R2 {
+                        return Err(ParseError::NotDefinedInRevision {
+                            typecode: t,
+                            revision,
+                        });
+                    }
+                    if items.len() != 1 {
+                        return Err(ParseError::InvalidEncoding(
+                            "Hybrid Ironwood requires a standalone receiver".into(),
+                        ));
+                    }
+                }
                 let t_code = Some(t.typecode_value());
 
                 match item {
@@ -1368,6 +1435,8 @@ pub trait Encoding: private::SealedContainer {
         revision: Revision,
         mut items: Vec<Uitem<Self::Item>>,
     ) -> Result<Self, ParseError> {
+        #[cfg(feature = "hybrid-kem")]
+        let sole_item = items.len() == 1;
         for item in &mut items {
             match item {
                 Uitem::Data(d) => {
@@ -1377,6 +1446,10 @@ pub trait Encoding: private::SealedContainer {
                             // Decoding keeps this item opaque too.
                             Typecode::Data(DataTypecode::P2sh)
                                 if revision == Revision::R0 && !Self::IS_ADDRESS => {}
+                            // Decoding reads a hybrid Ironwood item only when it stands
+                            // alone, and keeps it opaque beside other items.
+                            #[cfg(feature = "hybrid-kem")]
+                            Typecode::Data(DataTypecode::PQHybridIronwood) if !sole_item => {}
                             Typecode::Data(known) => *d = Self::Item::parse(known, d.data())?,
                             Typecode::Metadata(_) => {
                                 return Err(ParseError::InvalidEncoding(format!(
@@ -1634,9 +1707,9 @@ mod tests {
             let decode = |container: &C| {
                 C::decode(&container.encode(&NetworkType::Main)).map(|(_, _, decoded)| decoded)
             };
-            // ZIP 316 defines no item with typecode 0x05, so the item stays opaque. It is
+            // ZIP 316 defines no item with typecode 0x06, so the item stays opaque. It is
             // not transparent, as a Revision 0 container needs.
-            let unknown = opaque(0x05, &[34; 50]);
+            let unknown = opaque(0x06, &[34; 50]);
 
             for revision in [Revision::R0, Revision::R2] {
                 let build = |items: Vec<Uitem<C::Item>>| C::try_from_items(revision, items);
@@ -2004,5 +2077,50 @@ mod tests {
                 other => panic!("typecode {value:#04X} parsed as {other:?}"),
             }
         }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn hybrid_typecode_preserves_opaque_full_keys_and_future_schemes() {
+    let Typecode::Data(tc) = Typecode::try_from(5u32).unwrap() else {
+        panic!()
+    };
+    assert!(matches!(
+        Fvk::parse(tc, &[1]),
+        Ok(Fvk::Unknown { typecode: 5, .. })
+    ));
+    assert!(matches!(
+        Ivk::parse(tc, &[1]),
+        Ok(Ivk::Unknown { typecode: 5, .. })
+    ));
+    #[cfg(not(feature = "hybrid-kem"))]
+    assert!(matches!(
+        Receiver::parse(tc, &[1]),
+        Ok(Receiver::Unknown { typecode: 5, .. })
+    ));
+}
+
+/// A reader without hybrid support must refuse a PIR discovery address, because it would pay the
+/// address without the discovery tag.
+#[cfg(all(test, not(feature = "hybrid-kem")))]
+#[test]
+fn a_discovery_address_needs_hybrid_support() {
+    let hybrid = Uitem::Data(Receiver::Unknown {
+        typecode: 5,
+        data: vec![7; 1612],
+    });
+    let mut ua = Address::try_from_items(Revision::R2, vec![hybrid.clone()]).unwrap();
+    assert!(Address::from_decoded_r2_items(R2AddressPrefix::PirDiscovery, vec![hybrid]).is_err());
+    ua.r2_prefix = Some(R2AddressPrefix::PirDiscovery);
+    for (network, prefix) in [
+        (NetworkType::Main, "zpir"),
+        (NetworkType::Test, "zpirtest"),
+        (NetworkType::Regtest, "zpirregtest"),
+    ] {
+        assert_eq!(
+            Address::decode(&ua.encode(&network)),
+            Err(ParseError::UnknownPrefix(prefix.to_string()))
+        );
     }
 }

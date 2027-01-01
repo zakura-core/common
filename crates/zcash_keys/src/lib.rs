@@ -35,6 +35,8 @@ extern crate std;
 pub mod address;
 pub mod constants;
 pub mod encoding;
+#[cfg(any(feature = "hybrid-kem", feature = "hybrid-tags"))]
+pub mod hybrid;
 
 #[cfg(any(
     feature = "orchard",

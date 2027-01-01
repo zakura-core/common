@@ -9,6 +9,7 @@ use crate::hardware_wallet::{KEY_BYTES, KEY_COMMITMENT_EXTRA_BYTES};
 use crate::keys::{FullViewingKey, Scope, SpendingKey};
 use crate::note::Nullifier;
 use crate::note_encryption::testing::fake_compact_action;
+use crate::pq_shielded::stored;
 use crate::value::NoteValue;
 use rand::{SeedableRng, rngs::StdRng};
 
@@ -86,6 +87,51 @@ fn the_blocks_built_ahead_are_the_blocks_of_the_circuit() {
     assert_eq!(key.key.key_digest(), alone.key.key_digest());
     assert_eq!(ahead.unused(), 0);
     assert!(ahead.built().is_empty());
+}
+
+const PROOF_PATH: &str = "src/circuit_data/circuit_proof_test_case_ironwood_key_switch_orchard.bin";
+/// The stored case of the key: its public columns and a proof of them.
+const CASE: &[u8] = include_bytes!(
+    "../../../../../circuit_data/circuit_proof_test_case_ironwood_key_switch_orchard.bin"
+);
+
+/// The pinned key accepts its stored case. Setting
+/// `ORCHARD_CIRCUIT_TEST_GENERATE_NEW_PROOF` proves the case again and writes it.
+#[test]
+fn the_stored_proof_verifies() {
+    let key = KeySwitchOrchardKey::new().unwrap();
+    let Some(case) = stored::Case::read(CASE) else {
+        let fixture = Fixture::new(FIXTURE_INPUTS);
+        let proof = fixture.prove(&key).unwrap().to_bytes();
+        let columns = fixture.columns();
+        assert!(key.decode_and_verify(&columns, &proof));
+        stored::Case::write(PROOF_PATH, &columns, &proof);
+        return;
+    };
+    assert!(key.decode_and_verify(&case.columns, &case.proof));
+    let mut changed = case.columns.clone();
+    changed[PRIMARY_COLUMN][NULLIFIER_ROW] += Fp::ONE;
+    assert!(!key.decode_and_verify(&changed, &case.proof));
+}
+
+/// The verifier's run on the stored case, as a Lean fixture, and the key file.
+/// `pq_shielded::fingerprint` says where they go.
+#[cfg(feature = "recovery-fingerprint")]
+#[test]
+fn recovery_fingerprint_key_switch_orchard() {
+    let key = KeySwitchOrchardKey::new().unwrap();
+    let exports = crate::pq_shielded::fingerprint::Exports {
+        name: "KeySwitchOrchard",
+        stem: "key_switch_orchard",
+        pinned: include_bytes!(
+            "../../../../../circuit_data/circuit_description_ironwood_key_switch_orchard"
+        ),
+    };
+    let Some(case) = stored::Case::read(CASE) else {
+        return;
+    };
+    exports.accepted(&key.key, &case.columns, &case.proof);
+    exports.key_file(&key.key);
 }
 
 #[test]

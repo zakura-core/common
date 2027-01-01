@@ -13,7 +13,7 @@ use super::{
             tests::{
                 claims::Claim,
                 mutations::follow_cells,
-                wallet::{SIGHASH, Wallet},
+                wallet::{REFUND, SIGHASH, Wallet},
             },
         },
         testing::{
@@ -32,7 +32,7 @@ use crate::{
         ff::{Field, PrimeField},
         halo2_gadgets::utilities::hinoki::blake2b::binary::CapturedHash,
     },
-    hardware_wallet::{KEY_BYTES, KEY_COMMITMENT_EXTRA_BYTES},
+    hardware_wallet::{KEY_BYTES, KEY_COMMITMENT_EXTRA_BYTES, OneTimeKeyId},
     keys::{FullViewingKey, Scope},
 };
 
@@ -84,7 +84,7 @@ impl<'a> Switch<'a> {
             setup,
             shape: shape.clone(),
             edit,
-            circuit: circuit(&claim.fvk, notes),
+            circuit: circuit(&claim.fvk, claim.one_time, notes),
             owner,
             claim,
         }
@@ -122,7 +122,9 @@ impl<'a> Switch<'a> {
     ) -> ReferenceClaim<'b, N, M> {
         ReferenceClaim {
             internal_rivk: &calls[0],
-            notes: &calls[1..calls.len() - 1],
+            one_time_rivk: &calls[1],
+            one_time: self.claim.one_time.is_some(),
+            notes: &calls[2..calls.len() - 1],
             paths: &self.claim.paths,
             scopes,
             instance,
@@ -130,10 +132,14 @@ impl<'a> Switch<'a> {
     }
 }
 
-fn circuit(fvk: &FullViewingKey, notes: ([InputNote; N], [OutputNote; M])) -> KeySwitchValidity {
+fn circuit(
+    fvk: &FullViewingKey,
+    one_time: Option<OneTimeKeyId>,
+    notes: ([InputNote; N], [OutputNote; M]),
+) -> KeySwitchValidity {
     let extra = KeyCommitmentExtra::from_bytes([3; KEY_COMMITMENT_EXTRA_BYTES]);
     let trapdoor = KeyCommitmentTrapdoor::from_bytes([4; KEY_BYTES]);
-    KeySwitchValidity::new(fvk, &extra, &trapdoor, notes)
+    KeySwitchValidity::new(fvk, &extra, &trapdoor, one_time, notes)
 }
 
 impl MutationAdapter<KeySwitchValidity> for &Switch<'_> {
@@ -142,7 +148,7 @@ impl MutationAdapter<KeySwitchValidity> for &Switch<'_> {
             (self.setup.leaves).map(|leaf| leaf.map(|cell| trace.value(cell).expect("a leaf")));
         let claim = || Claim::new(&self.owner, &self.shape, self.edit);
         let notes = follow_cells(claim, trace.instance(), &leaves)?;
-        Some(circuit(&self.claim.fvk, notes))
+        Some(circuit(&self.claim.fvk, self.claim.one_time, notes))
     }
 
     fn instance(&self, trace: &AdviceTrace, instance: &mut [Vec<Fp>]) {
@@ -181,6 +187,7 @@ fn a_key_switch_accepts_only_mutations_that_leave_it_true() {
         seed: 1,
         inputs,
         outputs: vec![3; M],
+        one_time: Some(REFUND),
     };
     let switch = Switch::new(&setup, &shape, Edit::Nothing);
     let report = switch
@@ -214,6 +221,7 @@ fn a_key_switch_accepts_only_mutations_that_leave_it_true() {
             "limb carry",
             "nk",
             "offset signed balance",
+            "one-time key choice",
             "packed word",
             "quotient limb",
             "remainder limb",

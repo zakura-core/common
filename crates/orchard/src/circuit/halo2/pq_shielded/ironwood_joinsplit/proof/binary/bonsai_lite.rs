@@ -15,7 +15,7 @@ use crate::hardware_wallet::{
 };
 use alloc::vec::Vec;
 use core::array::from_fn;
-use hinoki::{BinaryCircuitBuilder as Builder, BinaryWire as Wire};
+use hinoki::{BinaryCircuitBuilder as Builder, BinaryWire as Wire, InputBits};
 
 /// Only the first group of single-node hashes uses the shorter block layout.
 const SHORT_NODES: usize = 64;
@@ -185,11 +185,17 @@ impl Hashes {
         g: &mut Builder,
         pos: &Position,
         digest: &[Wire],
-        signature: &[Wire],
+        signature: InputBits,
         height: usize,
     ) -> Bits {
         let mut roots = Vec::new();
-        for (tree, proof) in signature.chunks_exact((height + 1) * NODE).enumerate() {
+        let mut rest = signature;
+        for tree in 0..signature.len() / ((height + 1) * NODE) {
+            // The wires of a tree are made for the tree alone, in the room
+            // that the tree before it left.
+            let (proof, after) = rest.split_at((height + 1) * NODE);
+            rest = after;
+            let proof = proof.to_vec();
             let mut index = extract(digest, height * tree, height);
             index[height..].clone_from_slice(&number::<32>(tree as u64)[..32 - height]);
             let leaf = self.node(g, pos.address(3, 0, &index), &proof[..NODE]);
@@ -401,20 +407,22 @@ fn compact(g: &mut Builder, digits: &[Wire], rows: &mut [Bits], checks: &mut Bit
     switches
 }
 
-/// Undo the switches of [`compact`] on `rows`, which are a node each.
+/// Undo the switches of [`compact`] on `nodes`, which are the rows one
+/// after another, a node each. Returns `before` and then the rows as they
+/// were: the hash of the rows reads them after its address, and they are
+/// too large to write in one place and move to another.
 ///
 /// The switches are the same in every layer, each with its own flag, so
 /// the gates are a block that is built once and copied.
-fn restore(g: &mut Builder, rows: &mut [Bits], switches: Vec<Switch>) {
-    let nodes = rows.concat();
+fn restore(g: &mut Builder, nodes: &[Wire], switches: Vec<Switch>, before: Bits) -> Bits {
     assert_eq!(nodes.len(), CHAINS * NODE);
     let flags: Bits = switches.into_iter().map(|(_, _, flag)| flag).collect();
-    let mut restored = vec![Wire::constant(false); nodes.len()];
-    g.repeated_block(&[], &[&nodes, &flags], &mut restored, undo_switches)
+    let mut restored = before;
+    let start = restored.len();
+    restored.resize(start + nodes.len(), Wire::constant(false));
+    g.repeated_block(&[], &[nodes, &flags], &mut restored[start..], undo_switches)
         .unwrap();
-    for (row, node) in rows.iter_mut().zip(restored.as_chunks::<NODE>().0) {
-        *row = node.to_vec();
-    }
+    restored
 }
 
 /// Where [`compact`] makes its switches, in its order: the first row of
@@ -519,7 +527,10 @@ fn the_gates_route_the_chains_as_the_witness_does_and_restore_them() {
     let mut tags = vec![vec![]; CHAINS];
     let mut checks = Bits::new();
     let switches = compact(&mut g, &digits, &mut tags, &mut checks);
-    restore(&mut g, &mut rows, switches);
+    let restored = restore(&mut g, &rows.concat(), switches, Bits::new());
+    for (row, node) in rows.iter_mut().zip(restored.as_chunks::<NODE>().0) {
+        *row = node.to_vec();
+    }
     let mut slots = |bits: Vec<Bits>| -> Vec<Vec<usize>> {
         bits.into_iter()
             .map(|row| {
@@ -622,7 +633,11 @@ fn switches_with_any_flags_permute_the_rows_and_restore_undoes_them() {
             .collect()
     };
     let routed = slots(&mut g, &rows);
-    restore(&mut g, &mut rows, switches);
+    let restored = restore(&mut g, &rows.concat(), switches, Bits::new());
+    let rows: Vec<Bits> = (restored.as_chunks::<NODE>().0)
+        .iter()
+        .map(|node| node.to_vec())
+        .collect();
     let restored = slots(&mut g, &rows);
     let circuit = g.build().unwrap();
 
@@ -714,29 +729,36 @@ impl Hashes {
         pos: &Position,
         seed: &[Wire],
         message: &[Wire],
-        sig: &[Wire],
+        sig: InputBits,
         checks: &mut Bits,
     ) -> Bits {
         let addr = pos.address(0, 0, &number(0));
-        let block = [seed, &addr, message, &sig[..32]].concat();
+        let (salt, chains) = sig.split_at(32);
+        let block = [seed, &addr, message, &salt.to_vec()].concat();
         assert_eq!(block.len(), (2 * BYTES + 4 + 22) * 8);
         let digits = temporary::hash_256s(g, WOTS_DOMAIN, &block).unwrap();
-        let (chains, trailing) = sig[32..].as_chunks::<NODE>();
-        assert!(trailing.is_empty());
-        let mut rows: Vec<_> = chains.iter().map(|chain| chain.to_vec()).collect();
+        assert_eq!(chains.len(), CHAINS * NODE);
+        // The rows are written here, one after another, as the gates that
+        // restore them and the hash of them read them: a row is too large
+        // to write in one place and move to another.
+        let mut rows = chains.to_vec();
         // The private witness may supply values in slot order. Derive
         // the original chain addresses and the entire inverse permutation
         // inside the circuit. Every signature element is used exactly once.
         let mut tags = vec![vec![]; CHAINS];
         let switches = compact(g, &digits, &mut tags, checks);
-        for i in 0..hashes() {
+        let hashed = rows.as_chunks_mut::<NODE>().0.iter_mut().take(hashes());
+        for (tag, row) in tags.iter().zip(hashed) {
             let mut address = addr.clone();
-            let start = tags[i].len() - 8;
-            address[17 * 8..18 * 8].clone_from_slice(&tags[i][start..]);
-            rows[i] = self.node(g, address, &rows[i]);
+            let start = tag.len() - 8;
+            address[17 * 8..18 * 8].clone_from_slice(&tag[start..]);
+            let mut node = self.node(g, address, row);
+            row.swap_with_slice(&mut node);
         }
-        restore(g, &mut rows, switches);
-        self.node(g, pos.address(1, 0, &number(0)), &rows.concat())
+        let rows = restore(g, &rows, switches, pos.address(1, 0, &number(0)));
+        let mut root = self.long.finish(g, &rows).unwrap();
+        root.truncate(NODE);
+        root
     }
 }
 
@@ -753,12 +775,14 @@ pub(in super::super) fn signature(
     context: &[u8],
     tx: &[Wire],
     pk: &[Wire],
-    sig: &[Wire],
+    sig: InputBits,
 ) -> Wire {
     let heights = HEIGHTS;
     let (seed, root) = pk.split_at(NODE);
+    // The wires of the signature are made a part at a time, where the part
+    // is read: all of them at once are several megabytes that are used once.
     let (r, rest) = sig.split_at(NODE);
-    let digest = message_digest(g, context, tx, pk, r);
+    let digest = message_digest(g, context, tx, pk, &r.to_vec());
     let (fors_bits, total): (usize, usize) = (TREES * FORS_HEIGHT, heights.iter().sum());
     let mut index = extract(&digest, fors_bits, total);
     let hashes = Hashes {
@@ -784,7 +808,7 @@ pub(in super::super) fn signature(
         let (path, remaining) = tail.split_at(height * NODE);
         rest = remaining;
         let leaf = hashes.compact_wots(g, &pos, seed, &node, wots, &mut checks);
-        node = hashes.path(g, &pos, &pos.leaf, leaf, path, 2);
+        node = hashes.path(g, &pos, &pos.leaf, leaf, &path.to_vec(), 2);
         index = pos.tree;
     }
     assert!(rest.is_empty());
@@ -979,11 +1003,11 @@ fn signature_binds_the_transaction_key_and_signature() {
     let mut g = Builder::new()
         .with_constant_folding()
         .require_aligned_projection();
-    let inputs: Bits = (0..(SIGHASH_BYTES + KEY + SIG_BYTES) * 8)
+    let inputs: Bits = (0..(SIGHASH_BYTES + KEY) * 8)
         .map(|_| g.input().unwrap())
         .collect();
-    let (tx, rest) = inputs.split_at(SIGHASH_BYTES * 8);
-    let (pk, sig) = rest.split_at(KEY * 8);
+    let (tx, pk) = inputs.split_at(SIGHASH_BYTES * 8);
+    let sig = g.input_bits(SIG_BYTES * 8).unwrap();
     let invalid = signature(&mut g, CONTEXT, tx, pk, sig);
     let slot = g.wire_index(&invalid).unwrap();
     let circuit = g.build().unwrap();
@@ -1058,11 +1082,11 @@ fn signature_binds_the_payment_context() {
     let mut g = Builder::new()
         .with_constant_folding()
         .require_aligned_projection();
-    let inputs: Bits = (0..(SIGHASH_BYTES + KEY + SIG_BYTES) * 8)
+    let inputs: Bits = (0..(SIGHASH_BYTES + KEY) * 8)
         .map(|_| g.input().unwrap())
         .collect();
-    let (tx, rest) = inputs.split_at(SIGHASH_BYTES * 8);
-    let (pk, sig) = rest.split_at(KEY * 8);
+    let (tx, pk) = inputs.split_at(SIGHASH_BYTES * 8);
+    let sig = g.input_bits(SIG_BYTES * 8).unwrap();
     let invalid = signature(&mut g, PAYMENT, tx, pk, sig);
     let slot = g.wire_index(&invalid).unwrap();
     let circuit = g.build().unwrap();

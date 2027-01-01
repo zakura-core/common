@@ -67,6 +67,7 @@ pub(crate) const PROFILE: OpeningProfile<'static> = OpeningProfile {
     query_grinding: 18,
     row_log: Some(16),
     final_log: 0,
+    fold_raise: 0,
 };
 
 /// [`PROFILE`] with a second fold of four variables, for the payment and key switch
@@ -75,6 +76,20 @@ pub(crate) const PROFILE: OpeningProfile<'static> = OpeningProfile {
 pub(crate) const WIDE_FOLD_PROFILE: OpeningProfile<'static> = OpeningProfile {
     recursive_k: 4,
     ..PROFILE
+};
+
+/// [`WIDE_FOLD_PROFILE`] for a payment of 5 notes, with each fold of the first
+/// level asking at least 64 more agreeing rows of its output than of its input.
+///
+/// Every key with Johnson slacks takes the largest raise that costs it no
+/// query, at both levels, and at this key's size that is more than 64 rows. So
+/// the 64 rows no longer change the schedule, and a fold's proof of work is
+/// the same with or without them. They still enter the key digest and the
+/// transcript, and the key is not made if a change to the circuit leaves 64
+/// rows costing it a query.
+pub(crate) const RAISED_FOLD_PROFILE: OpeningProfile<'static> = OpeningProfile {
+    fold_raise: 64,
+    ..WIDE_FOLD_PROFILE
 };
 
 /// The compiled Orchard recovery relation for `N` inputs and `N` outputs, including
@@ -192,8 +207,7 @@ impl<const N: usize> RecoveryKey<N> {
                     layout.leaves,
                     layout.roots,
                     &layout.hashes,
-                    0,
-                    PRF_WORD_BUDGET,
+                    binary::Additions::Words(PRF_WORD_BUDGET),
                     None,
                 )?;
                 recipe = Some(made);
@@ -289,6 +303,17 @@ impl<const N: usize> RecoveryKey<N> {
             return None;
         }
         HinokiProof::from_bytes(&self.key, bytes)
+    }
+
+    #[cfg(all(test, feature = "recovery-fingerprint"))]
+    pub(super) fn hinoki_key(&self) -> &HinokiKey {
+        &self.key
+    }
+
+    /// The key as a verifier holds it, with its witness program released.
+    #[cfg(all(test, feature = "recovery-fingerprint"))]
+    pub(super) fn into_hinoki_verifier(self) -> hinoki::HinokiVerifier {
+        self.key.into_verifier()
     }
 
     /// Return the digest of the complete key, which the pinned circuit description stores.
@@ -492,8 +517,7 @@ mod tests {
             layout.leaves,
             layout.roots,
             &layout.hashes,
-            0,
-            PRF_WORD_BUDGET,
+            binary::Additions::Words(PRF_WORD_BUDGET),
             None,
         )
         .unwrap();
@@ -568,8 +592,7 @@ mod tests {
                 leaves,
                 roots,
                 &layout.hashes,
-                0,
-                PRF_WORD_BUDGET,
+                binary::Additions::Words(PRF_WORD_BUDGET),
                 None,
             );
             assert_eq!(result.unwrap_err(), "repeated recovery leaf or root cell");
@@ -676,8 +699,7 @@ mod tests {
                 layout.leaves,
                 layout.roots,
                 hashes,
-                0,
-                PRF_WORD_BUDGET,
+                binary::Additions::Words(PRF_WORD_BUDGET),
                 None,
             )
             .unwrap();

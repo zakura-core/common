@@ -10,6 +10,20 @@ internal implementation details are not tracked here.
 
 ## [Unreleased]
 
+## [8.0.0-alpha.11] - 2026-12-31
+
+### Added
+
+- Added `Fp::from_upper_limbs`, `Fp::upper_limbs`, and `Fp::mul_upper_limbs`
+  for constructing, inspecting, and multiplying by Pallas values with two
+  zero low Montgomery limbs
+  ([#1477](https://github.com/zakura-core/common/pull/1477)).
+
+### Changed
+
+- Reduce peak allocation when multiplying large batches of points by a shared
+  scalar ([#1325](https://github.com/zakura-core/common/pull/1325)).
+
 ## [5.3.0] - 2026-11-06
 
 ### Changed

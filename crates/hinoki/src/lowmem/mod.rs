@@ -142,9 +142,9 @@ pub(crate) fn device() -> Option<Device> {
 }
 
 /// The next seed of this thread's device proof: the device's `random` bytes
-/// and the draw's index, hashed under the proof's seed key. The proof
-/// publishes one of its seeds, so without the hash a generator that repeats
-/// itself would publish the seeds of the masks too.
+/// and the draw's index, hashed under the proof's seed key. Without the hash
+/// a generator that repeats itself would give the pads, the salts and the
+/// masks of a proof one seed, and the same seed to another witness.
 #[cfg(feature = "device-prover")]
 pub(crate) fn device_seed(random: &[u8; 32]) -> [u8; 32] {
     let mut mode = mode();
@@ -190,6 +190,13 @@ impl LowMemory {
             }),
         })
         .map(Self)
+    }
+
+    /// Switches this thread to low-memory proving, for a test of a prover
+    /// path that asks [`active`].
+    #[cfg(test)]
+    pub(crate) fn enter_for_test() -> Self {
+        Self::enter()
     }
 
     /// Switches this thread to stock proving.
@@ -432,9 +439,10 @@ impl HinokiKey {
     ///
     /// # Panics
     ///
-    /// Panics if the circuit's projection is aligned or it has temporary
-    /// products. Alignment reorders the sumchecks for the verifier, and a
-    /// device key keeps only the ordinary order.
+    /// Panics if the circuit's projection is aligned, it has temporary
+    /// products, or its opening raises the agreement of its folds. Alignment
+    /// reorders the sumchecks for the verifier, and a device key keeps only
+    /// the ordinary order and stores no raise.
     pub fn into_device(self) -> DeviceKey {
         let mut key = self;
         let projection = key.relation.binary.projection.as_ref();
@@ -446,6 +454,11 @@ impl HinokiKey {
             key.relation.binary.temporary_count(),
             0,
             "a device key can't use temporary products"
+        );
+        assert_eq!(
+            key.beep.fold_raise(),
+            0,
+            "a device key can't raise the agreement of its folds"
         );
         key.relation.binary.compact();
         DeviceKey { key }
@@ -558,6 +571,9 @@ impl DeviceKey {
     /// `std` anywhere in the program, since the proof's device and seeds are
     /// the thread's or the program's state. Fails too when `device` doesn't
     /// lend back a schedule frame the key left out.
+    ///
+    /// Advice from a reloaded copy of this key can also be used. Fails if
+    /// the advice is missing any cell read by the witness program.
     #[cfg(feature = "device-prover")]
     pub fn prove_with_device(
         &self,
@@ -570,7 +586,7 @@ impl DeviceKey {
         let _mode = LowMemory::enter_device(device, self.seed_key(&values, instance, inputs))
             .ok_or("a device proof is already running")?;
         self.key.prove_with_advice(instance, inputs, move |cell| {
-            values[selection.rank(cell).expect("compiled advice read")]
+            selection.rank(cell).map(|rank| values[rank])
         })
     }
 
@@ -579,7 +595,8 @@ impl DeviceKey {
     /// but differed elsewhere would reveal their masks.
     #[cfg(feature = "device-prover")]
     fn seed_key(&self, advice: &[Fp], instance: &[&[Fp]], inputs: &[bool]) -> [u8; 32] {
-        let mut hasher = crate::suite::domain("zcash/halo2-hinoki/device-seed/v1");
+        // The fixed pad placement changes the BEEP transcript for a given witness.
+        let mut hasher = crate::suite::domain("zcash/halo2-hinoki/device-seed/v2");
         hasher.update(&self.key_digest());
         // The count of columns fixes where the advice and the input bits start.
         hasher.update(&(instance.len() as u64).to_le_bytes());
