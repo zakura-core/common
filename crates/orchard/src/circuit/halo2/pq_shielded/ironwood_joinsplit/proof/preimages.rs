@@ -21,11 +21,12 @@ use crate::keys::{
 use super::super::{
     FIELD_BYTES, InputNote, IronwoodJoinSplit, JoinSplitWitness, KEY_BYTES, OutputNote, key_bytes,
     note::{PREIMAGE_BYTES, qr_preimage, qr_preimage_from_parts},
-    prf_expand::{ASK_DOMAIN, INTERNAL_RIVK_DOMAIN, LEGACY_RIVK_DOMAIN, NK_DOMAIN, PSI_DOMAIN},
+    prf_expand::{
+        ASK_DOMAIN, INTERNAL_RIVK_DOMAIN, KEY_PREIMAGE_BYTES, LEGACY_RIVK_DOMAIN, NK_DOMAIN,
+        PSI_DOMAIN,
+    },
 };
 
-/// The domain separator occupies one byte immediately after a PRF key.
-const DOMAIN_BYTES: usize = 1;
 /// `ask`, `nk`, external `rivk`, and internal `rivk` are shared by all notes.
 const SHARED_KEY_CALLS: usize = 4;
 /// The calls that derive `ask`, `nk` and external `rivk` from `sk`. They come first, and
@@ -33,8 +34,6 @@ const SHARED_KEY_CALLS: usize = 4;
 const SPENDING_KEY_CALLS: usize = SHARED_KEY_CALLS - 1;
 /// Each input and output note derives `psi` and `rcm`.
 const CALLS_PER_NOTE: usize = 2;
-/// The size of the key-only PRF preimages.
-const KEY_PREIMAGE_BYTES: usize = KEY_BYTES + DOMAIN_BYTES;
 /// The internal-rivk PRF additionally absorbs canonical `ak` and `nk`.
 const INTERNAL_PREIMAGE_BYTES: usize = KEY_PREIMAGE_BYTES + 2 * FIELD_BYTES;
 /// The PRF of a one-time `rivk` absorbs what names the key after those.
@@ -77,13 +76,15 @@ pub(crate) fn validity_lengths() -> Vec<usize> {
     lengths
 }
 
-/// The call lengths of a payment of `notes` inputs and outputs: the JoinSplit's, with one
-/// call that derives `rivk_ext` from `qk` after the calls on `sk`, and one that derives a
-/// one-time `rivk` after the internal one.
+/// The payment call that derives external `rivk`, after `ask` and `nk`.
+pub(super) const PAYMENT_EXTERNAL_RIVK_CALL: usize = SPENDING_KEY_CALLS - 1;
+
+/// The payment's external `rivk` input accommodates the longer Bonsai
+/// preimage. A one-time `rivk` follows the internal one.
 pub(super) fn payment_lengths(notes: usize) -> Vec<usize> {
     let mut lengths = lengths(notes, notes);
     lengths.insert(SHARED_KEY_CALLS, ONE_TIME_PREIMAGE_BYTES);
-    lengths.insert(SPENDING_KEY_CALLS, INTERNAL_PREIMAGE_BYTES);
+    lengths[PAYMENT_EXTERNAL_RIVK_CALL] = INTERNAL_PREIMAGE_BYTES;
     lengths
 }
 
@@ -124,20 +125,26 @@ pub(crate) fn capture_validity(
     Ok(preimages)
 }
 
-/// Encode the hash inputs of a payment that `sk` or the Bonsai key of `qk` authorizes, in
-/// the order of its synthesis. The circuit hashes both.
+/// Encode the hash inputs of a payment in synthesis order. The shared
+/// external `rivk` call always receives the `ak` and `nk` bytes. Its
+/// domain separator controls whether it absorbs them.
 pub(super) fn capture_payment<const N: usize>(
     witness: &JoinSplitWitness<N>,
+    by_sk: bool,
     sk: &[u8; KEY_BYTES],
     qk: &[u8; KEY_BYTES],
 ) -> Result<Vec<Vec<u8>>, &'static str> {
     let (inputs, outputs) = witness.notes();
     let [ak, nk, _] = key_bytes(witness.viewing_key());
+    let (key, domain) = if by_sk {
+        (sk, LEGACY_RIVK_DOMAIN)
+    } else {
+        (qk, QK_RIVK_DOMAIN)
+    };
     let mut preimages = vec![
         prf(sk, ASK_DOMAIN, &[]),
         prf(sk, NK_DOMAIN, &[]),
-        prf(sk, LEGACY_RIVK_DOMAIN, &[]),
-        prf(qk, QK_RIVK_DOMAIN, &[&ak, &nk]),
+        prf(key, domain, &[&ak, &nk]),
         internal_rivk(witness.viewing_key()),
         one_time_rivk(witness.viewing_key(), witness.one_time_key()),
     ];

@@ -44,6 +44,21 @@ impl CheckedNibble {
     pub fn cell(&self) -> &Cell {
         &self.0
     }
+
+    /// Select `right` when `choice` is set and `left` when it is clear.
+    #[cfg(feature = "unstable-hinoki")]
+    pub fn select(
+        chip: &crate::utilities::cond_swap::CondSwapChip<pallas::Base>,
+        layouter: &mut impl Layouter<pallas::Base>,
+        choice: &Cell,
+        left: &Self,
+        right: &Self,
+    ) -> Result<Self, Error> {
+        use crate::utilities::cond_swap::CondSwapInstructions;
+
+        chip.mux(layouter, choice.clone(), left.0.clone(), right.0.clone())
+            .map(Self)
+    }
 }
 
 const WORD_BYTES: usize = core::mem::size_of::<u64>();
@@ -85,6 +100,37 @@ const ROUNDS: usize = 12;
 const BLAKE2B_ROTATIONS: [usize; 4] = [32, 24, 16, 63];
 const BLOCK_WORDS: usize = 16;
 const BLOCK_BYTES: usize = BLOCK_WORDS * WORD_BYTES;
+
+/// A suffix of one final BLAKE2b block, present when a bit of its
+/// always-present prefix is set.
+#[cfg(feature = "unstable-hinoki")]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct FinalBlockSuffix {
+    prefix_bytes: usize,
+    selector_bit: usize,
+}
+
+#[cfg(feature = "unstable-hinoki")]
+impl FinalBlockSuffix {
+    /// Specify the prefix length and a bit index within it. Bits are
+    /// numbered least-significant first within each byte.
+    pub const fn new(prefix_bytes: usize, selector_bit: usize) -> Self {
+        Self {
+            prefix_bytes,
+            selector_bit,
+        }
+    }
+
+    fn validate(self, message_bytes: usize) -> Result<(), &'static str> {
+        if self.prefix_bytes >= message_bytes
+            || message_bytes > BLOCK_BYTES
+            || self.selector_bit >= self.prefix_bytes * u8::BITS as usize
+        {
+            return Err("invalid BLAKE2b final-block suffix");
+        }
+        Ok(())
+    }
+}
 /// The number of 64-bit words in a BLAKE2b-512 digest.
 pub const DIGEST_WORDS: usize = IV.len();
 // Fanout 1, depth 1, no key. The low byte selects the digest length.
@@ -666,6 +712,7 @@ impl<'r, 'a> Blake2bHasher<'r, 'a> {
         &mut self,
         capture: BinaryCapture,
         preimage: &[CheckedNibble],
+        suffix: Option<FinalBlockSuffix>,
     ) -> Result<[CheckedWord; DIGEST_WORDS], Error> {
         let bytes = preimage
             .as_chunks::<NIBBLES_PER_BYTE>()
@@ -678,9 +725,19 @@ impl<'r, 'a> Blake2bHasher<'r, 'a> {
             })
             .collect::<Value<Vec<_>>>();
         let digest = bytes.map(|bytes| {
+            let bytes = match suffix {
+                Some(suffix)
+                    if bytes[suffix.selector_bit / u8::BITS as usize]
+                        & (1 << (suffix.selector_bit % u8::BITS as usize))
+                        == 0 =>
+                {
+                    &bytes[..suffix.prefix_bytes]
+                }
+                _ => &bytes,
+            };
             let hash = blake2b_simd::Params::new()
                 .personal(&capture.personalization)
-                .hash(&bytes);
+                .hash(bytes);
             core::array::from_fn::<_, DIGEST_WORDS, _>(|word| {
                 u64::from_le_bytes(
                     hash.as_bytes()[word * WORD_BYTES..][..WORD_BYTES]
@@ -753,7 +810,7 @@ impl<'r, 'a> Blake2bHasher<'r, 'a> {
             if *personalization != capture.personalization {
                 return Err(Error::Synthesis);
             }
-            return self.capture_hash(capture, preimage);
+            return self.capture_hash(capture, preimage, None);
         }
 
         let bytes = preimage.len() / NIBBLES_PER_BYTE;
@@ -779,6 +836,32 @@ impl<'r, 'a> Blake2bHasher<'r, 'a> {
             .map(|word| self.pack_word(word).map(CheckedWord))
             .collect::<Result<Vec<_>, _>>()?;
         Ok(words.try_into().unwrap())
+    }
+
+    /// Capture one final block whose suffix is present when the designated
+    /// prefix bit is set. The witness occupies the full preimage layout in
+    /// either case. Set the same suffix specification with
+    /// [`binary::CapturedHash::set_suffix`] before binding the call.
+    ///
+    /// Returns [`Error::Synthesis`] outside capture mode or when the
+    /// personalization, byte alignment or suffix specification is invalid.
+    #[cfg(feature = "unstable-hinoki")]
+    pub fn hash_with_suffix(
+        &mut self,
+        personalization: &[u8; PERSONALIZATION_BYTES],
+        preimage: &[CheckedNibble],
+        suffix: FinalBlockSuffix,
+    ) -> Result<[CheckedWord; DIGEST_WORDS], Error> {
+        let capture = self.config.binary_capture.ok_or(Error::Synthesis)?;
+        if *personalization != capture.personalization
+            || !preimage.len().is_multiple_of(NIBBLES_PER_BYTE)
+        {
+            return Err(Error::Synthesis);
+        }
+        suffix
+            .validate(preimage.len() / NIBBLES_PER_BYTE)
+            .map_err(|_| Error::Synthesis)?;
+        self.capture_hash(capture, preimage, Some(suffix))
     }
 }
 

@@ -19,14 +19,18 @@
 //! position of its first input among the transaction's. The choice, the signature, its range
 //! and `pk` stay private, since any of them could link a wallet's payments.
 //!
-//! The circuit computes both derivations, whichever the bit chooses, and the prover fills the
-//! other one with constants. The binary circuit hashes `pk`, and checks the signature and its
-//! range ([`super::proof`]). This module binds `qk`, `SigHash`, the position, the choice and
-//! the result to cells.
+//! The circuit selects the external `rivk` preimage before hashing it. It
+//! always derives `ask` and `nk` from the spending-key witness. The binary
+//! circuit hashes `pk`, and checks the signature and its range
+//! ([`super::proof`]). This module binds `qk`, `SigHash`, the position, the
+//! choice and the result to cells.
 
 use crate::backend::ff::Field;
-use crate::backend::halo2_gadgets::utilities::hinoki::reduction::{CanonicalWords, le_words};
 use crate::backend::halo2_gadgets::utilities::hinoki::rigidity::Witness;
+use crate::backend::halo2_gadgets::utilities::hinoki::{
+    blake2b::{Blake2bHasher, CheckedNibble, FinalBlockSuffix},
+    reduction::le_words,
+};
 use crate::backend::halo2_proofs::{
     circuit::{Layouter, SimpleFloorPlanner, Value},
     plonk::{Circuit, ConstraintSystem, Error},
@@ -35,12 +39,14 @@ use crate::backend::halo2_proofs::{
 use super::{
     Config, FIELD_BYTES, FIELD_WORDS, Fp, InputNote, KEY_BYTES, KeyWords, OutputNote,
     SIGHASH_WORDS, Scalar, join_split, key_bytes,
-    keys::{legacy_key_limbs, rivk_digest, spend_validating_key_x},
+    keys::{spend_validating_key_x, spending_key_digests},
+    prf_expand::{KEY_PREIMAGE_BYTES, LEGACY_RIVK_DOMAIN},
     viewing_keys,
 };
 use crate::{
     hardware_wallet::{OneTimeKeyId, QK_RIVK_DOMAIN},
     keys::FullViewingKey,
+    note::PRF_EXPAND_PERSONALIZATION,
 };
 
 /// Region of the cells that the binary circuit binds: the words of `qk`, the public words
@@ -52,6 +58,16 @@ pub(super) const CELLS: usize = FIELD_WORDS + SIGHASH_WORDS + 3;
 /// The row of the position of the first input, below the words of `SigHash` in their
 /// column.
 const FIRST_INPUT_ROW: usize = SIGHASH_WORDS;
+
+/// A bit of the PRF domain separator that is set only for the Bonsai
+/// preimage, whose suffix contains `ak` and `nk`.
+const RIVK_SUFFIX_DOMAIN_BIT: u32 = (QK_RIVK_DOMAIN & !LEGACY_RIVK_DOMAIN).trailing_zeros();
+const _: () = assert!(RIVK_SUFFIX_DOMAIN_BIT < u8::BITS);
+/// Selects the external `rivk` byte count from the constrained domain.
+pub(super) const RIVK_SUFFIX: FinalBlockSuffix = FinalBlockSuffix::new(
+    KEY_PREIMAGE_BYTES,
+    KEY_BYTES * u8::BITS as usize + RIVK_SUFFIX_DOMAIN_BIT as usize,
+);
 
 /// The payment circuit with `N` inputs and `N` outputs, with its private inputs.
 pub(super) struct BonsaiPayment<const N: usize> {
@@ -159,37 +175,47 @@ impl<const N: usize> Circuit<Fp> for BonsaiPayment<N> {
             },
         )?;
 
-        // The keys that `sk` derives, and the `rivk_ext` that `qk` derives.
-        let [hash, randomness_hash] = [&config.input_hashes[0], &config.input_hashes[1]];
-        let from_sk = legacy_key_limbs(
-            hash,
-            randomness_hash,
-            reduction,
-            layouter.namespace(|| "keys from sk"),
-            self.sk,
+        let hash = &config.input_hashes[0];
+        let from_sk =
+            spending_key_digests(hash, &mut layouter.namespace(|| "keys from sk"), self.sk)?;
+        let (bonsai_prefix, legacy_domain, suffix) = layouter.assign_region(
+            || "external rivk inputs",
+            |mut region| {
+                let mut hasher = Blake2bHasher::new(hash, &mut region)?;
+                let mut bonsai_prefix = hasher.encode_words(qk.iter())?;
+                bonsai_prefix.extend(hasher.constant_byte(QK_RIVK_DOMAIN));
+                let legacy_domain = hasher.constant_byte(LEGACY_RIVK_DOMAIN);
+                let suffix = hasher.encode_words(ak.iter().chain(nk.iter()))?;
+                Ok((bonsai_prefix, legacy_domain, suffix))
+            },
         )?;
-        let from_qk = rivk_digest(
-            hash,
-            layouter.namespace(|| "rivk_ext from qk"),
-            QK_RIVK_DOMAIN,
-            &qk,
-            &ak,
-            &nk,
-            &[],
+        let mut legacy_prefix = from_sk.key;
+        legacy_prefix.extend(legacy_domain);
+        let mux = config.payment.mux_chip();
+        let mut preimage = bonsai_prefix
+            .iter()
+            .zip(legacy_prefix.iter())
+            .map(|(bonsai, legacy)| {
+                CheckedNibble::select(&mux, &mut layouter, &by_sk, bonsai, legacy)
+            })
+            .collect::<Result<alloc::vec::Vec<_>, _>>()?;
+        preimage.extend(suffix);
+        let digest = layouter.assign_region(
+            || "external rivk PRF",
+            |mut region| {
+                Blake2bHasher::new(hash, &mut region)?.hash_with_suffix(
+                    PRF_EXPAND_PERSONALIZATION,
+                    &preimage,
+                    RIVK_SUFFIX,
+                )
+            },
         )?;
-        let from_qk = reduction
-            .reduce::<Scalar>(layouter.namespace(|| "rivk_ext from qk mod Fq"), &from_qk)?;
-        let rivk = CanonicalWords::select(
-            &config.payment.mux_chip(),
-            layouter.namespace(|| "select rivk_ext"),
-            &by_sk,
-            &from_qk,
-            &from_sk.external_rivk,
-        )?;
-        let ak_from_sk =
-            spend_validating_key_x(&config.curve, reduction, &mut layouter, &from_sk.ask)?;
+        let ask = reduction.reduce::<Scalar>(layouter.namespace(|| "ask mod Fq"), &from_sk.ask)?;
+        let nk_from_sk = reduction.reduce::<Fp>(layouter.namespace(|| "nk mod Fp"), &from_sk.nk)?;
+        let rivk = reduction.reduce::<Scalar>(layouter.namespace(|| "rivk_ext mod Fq"), &digest)?;
+        let ak_from_sk = spend_validating_key_x(&config.curve, reduction, &mut layouter, &ask)?;
         let nk_from_sk =
-            reduction.base_from_words(layouter.namespace(|| "nk from sk"), &from_sk.nk)?;
+            reduction.base_from_words(layouter.namespace(|| "nk from sk"), &nk_from_sk)?;
 
         let keys = KeyWords { ak, nk, rivk };
         let ak = reduction.base_from_words(layouter.namespace(|| "ak"), &keys.ak)?;

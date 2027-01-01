@@ -345,7 +345,7 @@ impl<const N: usize> BonsaiJoinSplitKey<N> {
                 witness.one_time_key(),
                 witness.notes(),
             ),
-            &preimages::capture_payment(witness, &sk, &qk)?,
+            &preimages::capture_payment(witness, by_sk, &sk, &qk)?,
             &signature::witness(authorization, by_sk, &sighash, first_input),
             &public_inputs(&witness.instance(sighash), first_input),
         )
@@ -567,7 +567,7 @@ mod tests {
         let sk = NO_SPENDING_KEY;
         let circuit =
             BonsaiPayment::new(witness.viewing_key(), false, sk, qk, None, witness.notes());
-        let preimages = preimages::capture_payment(&witness, &sk, &qk).unwrap();
+        let preimages = preimages::capture_payment(&witness, false, &sk, &qk).unwrap();
         let signature = signature::witness(&authorization, false, &SIGHASH, 0);
         let columns = public_inputs(&witness.instance(SIGHASH), 0);
         let key = five_note_key();
@@ -587,7 +587,7 @@ mod tests {
         // Calls of one kind have the same length and the same gates, so only the cells
         // that each is bound to tell them apart: two of the calls on `sk`, the two
         // that give a `rivk`, and the `psi` and `rcm` calls of two notes, which follow
-        // the six calls for the keys in turn.
+        // the five calls for the keys in turn.
         let notes = preimages::payment_lengths(0).len();
         for (one, other) in [
             (0, 1),
@@ -1057,7 +1057,7 @@ mod tests {
                     witness.one_time_key(),
                     witness.notes(),
                 ),
-                preimages: preimages::capture_payment(&witness, &sk, &qk).unwrap(),
+                preimages: preimages::capture_payment(&witness, by_sk, &sk, &qk).unwrap(),
                 columns: public_inputs(&witness.instance(SIGHASH), 0),
                 witness,
                 authorization,
@@ -1290,9 +1290,10 @@ mod tests {
         // `rivk_ext`, then those of `ak` and of `nk`.
         const WORD_NIBBLES: usize = 16;
         const KEY_NIBBLES: usize = 4 * WORD_NIBBLES;
-        // The three digests that `sk` gives, and their reductions, come before that hash's. A
-        // digest has 8 words, and a reduction has a quotient of 5 and a remainder of 4.
-        const AFTER_SK: usize = 3;
+        // The `ask` and `nk` digests and reductions come before the
+        // external `rivk`. A digest has 8 words, and a reduction has a
+        // quotient of 5 and a remainder of 4.
+        const AFTER_SK: usize = preimages::PAYMENT_EXTERNAL_RIVK_CALL;
 
         let key = two_note_key();
         let refuses = |honest: Honest, by_sk, replaced: &[(&str, usize)]| {

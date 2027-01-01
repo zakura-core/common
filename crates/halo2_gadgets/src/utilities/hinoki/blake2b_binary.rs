@@ -15,8 +15,8 @@ use crate::utilities::hinoki::binary_arx::{
 pub use super::message_bits;
 use super::{
     BLAKE2B_ROTATIONS, BLOCK_BYTES, BLOCK_WORDS, BinaryCapture, COUNTER_WORD, DIGEST_WORDS,
-    MIX_COLUMNS, NIBBLE_BITS, NIBBLES_PER_BYTE, PERSONALIZATION_BYTES, ROUNDS, SIGMA,
-    compression_iv, initial_state,
+    FinalBlockSuffix, MIX_COLUMNS, NIBBLE_BITS, NIBBLES_PER_BYTE, PERSONALIZATION_BYTES, ROUNDS,
+    SIGMA, compression_iv, initial_state,
 };
 
 const WORD_BITS: usize = u64::BITS as usize;
@@ -66,6 +66,7 @@ pub fn hash(
         personalization,
         message,
         CompressionLayout::Standard,
+        None,
     )
 }
 
@@ -75,10 +76,21 @@ fn hash_in(
     personalization: &[u8; PERSONALIZATION_BYTES],
     message: &[BinaryWire],
     layout: CompressionLayout<'_>,
+    suffix: Option<FinalBlockSuffix>,
 ) -> Result<[[BinaryWire; WORD_BITS]; DIGEST_WORDS], &'static str> {
     let initial =
         initial_state(personalization, super::FULL_DIGEST_BYTES).map(constant_word::<WORD_BITS>);
-    let mut h = hash_blocks(circuit, initial, 0, message, layout)?;
+    let mut h = if let Some(suffix) = suffix {
+        let count = message.len() / u8::BITS as usize;
+        suffix.validate(count)?;
+        let mut h = initial;
+        let (block, state, words) =
+            prepare(circuit, &mut h, message, count, true, layout, Some(suffix))?;
+        compress_prepared(circuit, &mut h, &block, &state, words, true, layout)?;
+        h
+    } else {
+        hash_blocks(circuit, initial, 0, message, layout)?
+    };
     // The last compression of a committed layout committed the digest already, and
     // in its own block. Committing it again would put a copy in the block after.
     // One with temporary carries committed it too.
@@ -410,6 +422,7 @@ impl PreparedNode {
             BLAKE2S_CHILD_BITS / u8::BITS as usize,
             true,
             CompressionLayout::Recovery(has_right),
+            None,
         )?;
         debug_assert_eq!(words, BLOCK_WORDS);
         Ok(Self { block, state })
@@ -605,7 +618,7 @@ fn compress<const W: usize>(
     last: bool,
     layout: CompressionLayout<'_>,
 ) -> Result<(), &'static str> {
-    let (block, state, words) = prepare(circuit, h, bits, count, last, layout)?;
+    let (block, state, words) = prepare(circuit, h, bits, count, last, layout, None)?;
     if matches!(layout, CompressionLayout::Recovery(_)) {
         circuit.projection_boundary();
     }
@@ -624,6 +637,7 @@ fn prepare<const W: usize>(
     count: usize,
     last: bool,
     layout: CompressionLayout<'_>,
+    suffix: Option<FinalBlockSuffix>,
 ) -> Result<(Vec<BinaryWire>, Vec<BinaryWire>, usize), &'static str> {
     // The message and the state are each written once, where they stay: a
     // wire is too large to build somewhere else and then move a word, and
@@ -653,6 +667,22 @@ fn prepare<const W: usize>(
     let state: &mut [Word<W>; BLOCK_WORDS] = (state_wires.as_chunks_mut::<W>().0)
         .try_into()
         .expect("the state has sixteen words");
+    if let Some(suffix) = suffix {
+        let include = &bits[suffix.selector_bit];
+        let start = suffix.prefix_bytes * u8::BITS as usize;
+        for bit in &mut block.as_flattened_mut()[start..bits.len()] {
+            *bit = circuit.and(bit, include)?;
+        }
+        // The counter starts at the longer message length. Select the
+        // shorter count in the same branch that clears the suffix.
+        let omit = include.clone().xor(&BinaryWire::constant(true))?;
+        let different = count ^ suffix.prefix_bytes;
+        for (i, bit) in state[DIGEST_WORDS + COUNTER_WORD].iter_mut().enumerate() {
+            if (different as u64) >> i & 1 != 0 {
+                *bit = circuit.assign(bit.clone().xor(&omit)?, None)?;
+            }
+        }
+    }
     let words = match layout {
         CompressionLayout::Recovery(full) => {
             // Ironwood leaves always include rho. Reuse its wires directly when
@@ -870,6 +900,7 @@ pub struct CapturedHash {
     preimage: Vec<CellAddress>,
     digest: [CellAddress; DIGEST_WORDS],
     personalization: [u8; PERSONALIZATION_BYTES],
+    suffix: Option<FinalBlockSuffix>,
 }
 
 impl CapturedHash {
@@ -881,6 +912,15 @@ impl CapturedHash {
     /// The personalization of the hash.
     pub fn personalization(&self) -> &[u8; PERSONALIZATION_BYTES] {
         &self.personalization
+    }
+
+    /// Use the same suffix specification as
+    /// [`super::Blake2bHasher::hash_with_suffix`] did at synthesis.
+    /// Binding the call then uses the selected final-block length.
+    pub fn set_suffix(&mut self, suffix: FinalBlockSuffix) -> Result<(), &'static str> {
+        suffix.validate(self.message_bytes())?;
+        self.suffix = Some(suffix);
+        Ok(())
     }
 
     /// Add this hash to `circuit`, bound to the captured cells.
@@ -904,8 +944,8 @@ impl CapturedHash {
     /// the chaining value of every compression, where [`Self::bind`] commits only the
     /// digest, and ends a block after each compression. The message inputs are in
     /// the block of the first compression. No later block then reads a derived wire
-    /// of these blocks, which a group needs, and hashes of one length and
-    /// personalization have the same blocks.
+    /// of these blocks, which a group needs, and hashes with the same length,
+    /// personalization and suffix specification have the same blocks.
     ///
     /// Call this at a [`BinaryCircuitBuilder::projection_boundary`], and with no
     /// word additions left to spend, since a group holds none. The key digest and
@@ -971,7 +1011,13 @@ impl CapturedHash {
         for (&cell, bits) in self.preimage.iter().zip(message.chunks_exact(NIBBLE_BITS)) {
             circuit.bind_with_context(cell, bits, &self.personalization)?;
         }
-        let digest = hash_in(circuit, &self.personalization, &message, layout)?;
+        let digest = hash_in(
+            circuit,
+            &self.personalization,
+            &message,
+            layout,
+            self.suffix,
+        )?;
         for (&cell, word) in self.digest.iter().zip(&digest) {
             circuit.bind_with_context(cell, word, &self.personalization)?;
         }
@@ -1047,6 +1093,7 @@ impl CapturedHashes {
                     preimage: rows.iter().map(|&row| (inputs, row)).collect(),
                     digest,
                     personalization: self.capture.personalization,
+                    suffix: None,
                 });
             }
             if digests.next().is_some() {
@@ -1110,6 +1157,58 @@ mod capture_tests {
     const LANES: usize = 2;
     /// Three bytes whose six nibbles all differ.
     const MESSAGE: [u8; 3] = [0x21, 0x43, 0x65];
+
+    #[test]
+    fn one_final_block_hashes_the_selected_message_length() {
+        // The key and domain are a shared prefix. Each optional field
+        // element is the same size as the key.
+        const KEY_BYTES: usize = 32;
+        const PREFIX_BYTES: usize = KEY_BYTES + 1;
+        const MESSAGE_BYTES: usize = PREFIX_BYTES + 2 * KEY_BYTES;
+        const DOMAIN_BIT: usize = 1;
+        const LEGACY_DOMAIN: u8 = 0x08;
+        const BONSAI_DOMAIN: u8 = 0x0e;
+        let suffix = FinalBlockSuffix::new(PREFIX_BYTES, KEY_BYTES * 8 + DOMAIN_BIT);
+        for layout in [CompressionLayout::Standard, temporary::FULL] {
+            let mut builder = BinaryCircuitBuilder::new()
+                .with_constant_folding()
+                .with_compression_blocks()
+                .require_aligned_projection();
+            let wires: Vec<_> = (0..MESSAGE_BYTES * 8)
+                .map(|_| builder.input().unwrap())
+                .collect();
+            let digest =
+                hash_in(&mut builder, PERSONALIZATION, &wires, layout, Some(suffix)).unwrap();
+            let digest_slots: Vec<_> = digest
+                .iter()
+                .flatten()
+                .map(|wire| builder.wire_index(wire).unwrap())
+                .collect();
+            let compiled = builder.build().unwrap();
+            assert_eq!(compiled.input_count(), MESSAGE_BYTES * 8);
+            // Use identical nonzero suffix bytes for both children to
+            // check that the short one masks them and sets its own count.
+            for (domain, len) in [
+                (LEGACY_DOMAIN, PREFIX_BYTES),
+                (BONSAI_DOMAIN, MESSAGE_BYTES),
+            ] {
+                let mut bytes = [0xa5; MESSAGE_BYTES];
+                bytes[KEY_BYTES] = domain;
+                let witness = compiled
+                    .evaluate(&message_bits(&bytes).collect::<Vec<_>>())
+                    .unwrap();
+                let digest = blake2b_simd::Params::new()
+                    .personal(PERSONALIZATION)
+                    .hash(&bytes[..len]);
+                assert!(
+                    digest_slots
+                        .iter()
+                        .map(|&i| witness[i])
+                        .eq(message_bits(digest.as_bytes()))
+                );
+            }
+        }
+    }
 
     fn digest_words(message: &[u8]) -> [u64; DIGEST_WORDS] {
         let hash = blake2b_simd::Params::new()
