@@ -7,6 +7,8 @@
 mod keygen;
 #[cfg(feature = "std")]
 pub use keygen::KeygenOptions;
+#[cfg(feature = "verifier-fingerprint")]
+pub(crate) use keygen::{CIRCUIT_DIGEST_DOMAIN, export_relation};
 mod proof_encoding;
 mod prover;
 
@@ -33,9 +35,11 @@ use pasta_curves::pallas::Base as Fp;
 use crate::{
     circuit::{
         binary_circuit::Operands,
-        relation::{Relation, scatter},
+        relation::{Relation, Words, scatter},
     },
+    digest_input::DigestInput,
     fp64_field::Fq2,
+    multicore::current_num_threads,
     pcs::{BinaryMasks, Binding, MaskedCircuit, Opening, PairedProof, Policy, Root, Shape, bitz},
     transcript::Blake2sTranscript,
 };
@@ -48,8 +52,9 @@ use self::reductions::{
     sumcheck::{WORK_BITS, arity, eq_table, sample},
 };
 
-// This tag is part of the transcript of existing fp64 proofs.
-const TRANSCRIPT_TAG: &[u8] = b"Halo2 BitZ masked BEEP bridge v1";
+// Bind the opening transcript version to the verifier key identity.
+const TRANSCRIPT_TAG: &[u8] = b"Halo2 BitZ masked BEEP bridge v2";
+pub(crate) const KEY_DIGEST_DOMAIN: &str = "zcash/halo2-hinoki/key/v3";
 
 // A change to the masked Pallas transcript must also change the verifier key
 // identity, including for keys loaded by the device prover.
@@ -72,12 +77,13 @@ pub struct OpeningProfile<'a> {
     pub query_grinding: usize,
     /// Base-two logarithm of the final table length, or zero for automatic BEEP sizing.
     pub final_log: usize,
-    /// Rows by which each fold of BEEP's first level raises the agreement it
-    /// asks of its output over that of its input, or zero for one agreement
-    /// threshold for the level.
+    /// The least rows by which each fold of BEEP's first level raises the
+    /// agreement it asks of its output over that of its input.
     ///
-    /// With a raise a fold does less proof of work, and the first-level
-    /// queries are counted at the agreement after the last fold. A key is
+    /// With Johnson slacks every level already takes the largest raise that
+    /// costs it no query, and its queries are counted at the agreement after
+    /// the last fold. A value up to that raise leaves the schedule as it is
+    /// and only enters the key digest and the opening's transcript. A key is
     /// not made if the ladder has no Johnson slacks, or if the raise would
     /// take more queries than one threshold does.
     pub fold_raise: usize,
@@ -184,7 +190,12 @@ impl HinokiKey {
     /// witness grid, BEEP opening policy with its occupied message words and
     /// security constants, and the sumcheck proof-of-work threshold.
     pub fn key_digest(&self) -> [u8; 32] {
-        let mut h = crate::suite::domain("zcash/halo2-hinoki/key/v3");
+        let mut h = crate::suite::domain(KEY_DIGEST_DOMAIN);
+        self.key_input(&mut h);
+        *h.finalize().as_array()
+    }
+
+    pub(crate) fn key_input(&self, h: &mut impl DigestInput) {
         h.update(&(TRANSCRIPT_TAG.len() as u64).to_le_bytes());
         h.update(TRANSCRIPT_TAG);
         h.update(&(PALLAS_REDUCTION_TAG.len() as u64).to_le_bytes());
@@ -193,9 +204,24 @@ impl HinokiKey {
         h.update(self.domain);
         h.update(&self.digest);
         h.update(&[self.shape.log_rows() as u8, self.shape.log_bits() as u8]);
-        self.beep.update_key_digest(&mut h);
+        self.beep.update_key_digest(h);
         h.update(&WORK_BITS.to_le_bytes());
-        *h.finalize().as_array()
+    }
+
+    /// The domain, digests and opening parameters recorded in a fixture.
+    #[cfg(feature = "verifier-fingerprint")]
+    pub fn capture_key(&self) -> crate::fingerprint::KeyCapture {
+        crate::fingerprint::KeyCapture {
+            domain: self.domain.to_vec(),
+            circuit_digest: self.circuit_digest(),
+            key_digest: self.key_digest(),
+            log_rows: self.shape.log_rows(),
+            log_bits: self.shape.log_bits(),
+            beep_frame: self.beep.frame(),
+            packed_words: self.packed_words(),
+            data_words: self.beep.data_words(),
+            compact_work: self.relation.compact_opening_work(),
+        }
     }
 
     /// Check the public inputs against the key's instance shape. Each column
@@ -271,20 +297,14 @@ impl HinokiKey {
         let equations = product_weights(&point, relation.equations.len());
         let coordinate_mix = point.first().copied().unwrap_or(Fp::ZERO);
         let mut words = vec![Fp::ZERO; relation.slots.len()];
-        let mut constant = Fp::ZERO;
-        for (equation, &weight) in relation.equations.iter().zip(&equations) {
-            constant += relation.scaled_coefficient(equation.constant, weight);
+        let mut constant = relation.batch_constant(&equations);
+        if current_num_threads() > 1 {
+            scatter(&mut words, |piece| {
+                add_batch_words(relation, &equations, piece)
+            });
+        } else {
+            add_batch_words(relation, &equations, &mut words.as_mut_slice());
         }
-        scatter(&mut words, |piece| {
-            for (equation, &weight) in relation.equations.iter().zip(&equations) {
-                relation.add_scaled_terms_in(piece, &equation.linear, weight);
-            }
-            for product in &relation.bit_products {
-                if let Some(word) = piece.word(product.output) {
-                    *word -= equations[product.equation as usize];
-                }
-            }
-        });
         for &(equation, cell) in &relation.public {
             constant -= equations[equation] * relation.public_cell(instance, cell);
         }
@@ -306,6 +326,15 @@ impl HinokiKey {
     }
 }
 
+fn add_batch_words(relation: &Relation, equations: &[Fp], words: &mut impl Words) {
+    for (equation, &weight) in relation.equations.iter().zip(equations) {
+        relation.add_scaled_terms_in(words, &equation.linear, weight);
+    }
+    for product in &relation.bit_products {
+        words.sub(product.output, equations[product.equation as usize]);
+    }
+}
+
 /// The low and high factors of the opening's row equality table.
 fn opening_row_factors(
     key: &HinokiKey,
@@ -323,20 +352,31 @@ fn opening_weights(
     terminal: &fp64_bit_sumcheck::Terminal,
     row_tables: bool,
 ) -> ([Vec<u128>; 2], Vec<Fq2>) {
-    let (row, col) = terminal.point.split_at(key.shape.log_rows());
-    let row = if row_tables {
-        eq_table(row)
-    } else {
-        Vec::new()
-    };
+    let (_, col) = terminal.point.split_at(key.shape.log_rows());
     let columns = eq_table(col)
         .into_iter()
         .map(|w| w * terminal.weight)
         .collect();
-    let rows = [
-        row.iter().map(|w| w.coordinates()[0]).collect(),
-        row.iter().map(|w| w.coordinates()[1]).collect(),
-    ];
+    let rows = if row_tables {
+        // The low coordinates vary fastest in the row equality table.
+        // Write the two coordinates directly from its tensor factors.
+        let (low, high) = opening_row_factors(key, terminal);
+        let stride = low.len();
+        let len = stride * high.len();
+        let mut row0 = vec![0; len];
+        let mut row1 = vec![0; len];
+        for (&h, (out0, out1)) in high.iter().zip(
+            row0.chunks_exact_mut(stride)
+                .zip(row1.chunks_exact_mut(stride)),
+        ) {
+            for (&l, (a, b)) in low.iter().zip(out0.iter_mut().zip(out1)) {
+                [*a, *b] = (l * h).coordinates();
+            }
+        }
+        [row0, row1]
+    } else {
+        [Vec::new(), Vec::new()]
+    };
     (rows, columns)
 }
 

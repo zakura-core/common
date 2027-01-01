@@ -49,6 +49,9 @@ mod binary_field_aarch64;
 ))]
 mod binary_field_x86;
 mod circuit;
+mod digest_input;
+#[cfg(feature = "verifier-fingerprint")]
+pub mod fingerprint;
 mod fp64_field;
 mod instance;
 mod lowmem;
@@ -83,3 +86,6 @@ pub use lowmem::{Device, DeviceAdvice};
 pub use proof::{HinokiKey, HinokiProof, OpeningProfile};
 #[cfg(feature = "std")]
 pub use proof::{HinokiVerifier, KeygenOptions};
+
+#[cfg(feature = "hinoki-trace")]
+pub mod trace;

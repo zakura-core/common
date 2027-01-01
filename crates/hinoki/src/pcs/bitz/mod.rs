@@ -119,6 +119,10 @@ impl Layout {
         self.active_columns
     }
 
+    pub(crate) fn first_bit(self) -> usize {
+        self.first_bit
+    }
+
     fn fold_bits(self) -> usize {
         u64::BITS as usize + self.shape.log_rows()
     }
@@ -154,10 +158,7 @@ impl Layout {
         gkr::MaskLayout::new(self.shape).with_tree(arity, 1)
     }
 
-    pub(crate) fn pad(self, data: &Packed) -> Option<Padding> {
-        let mut witness = Packed {
-            words: data.words.clone(),
-        };
+    pub(crate) fn pad_in_place(self, witness: &mut Packed) -> Option<PadMasks> {
         let start = self.first_bit / 64;
         let end = 2 * self.end_word();
         let tail = witness.words.get_mut(start..end)?;
@@ -206,16 +207,11 @@ impl Layout {
                 *word = u64::from_le_bytes(*bytes);
             }
         }
-        Some(Padding {
-            witness,
-            rounds,
-            arithmetic,
-        })
+        Some(PadMasks { rounds, arithmetic })
     }
 }
 
-pub(crate) struct Padding {
-    pub(crate) witness: Packed,
+pub(crate) struct PadMasks {
     pub(crate) rounds: Vec<[Fq2; 2]>,
     pub(crate) arithmetic: Vec<Fp>,
 }
@@ -564,13 +560,23 @@ pub(super) fn reduce(
     let padded = prover.as_ref().map(|p| p.padded);
     let mut announced = Vec::with_capacity(layout.folds());
     let mut trees = Vec::with_capacity(layout.folds() + 2 * CONGRUENCES);
-    for i in 0..layout.folds() {
+    let bits = layout.fold_bits();
+    let width_bytes = bits.div_ceil(8);
+    let masked_folds = exchange.fixed_width_group(width_bytes, layout.folds(), |i, dst| {
         let start = layout.first_bit + WORD_BITS * i;
-        let bits = layout.fold_bits();
-        let masked = exchange.integer(bits.div_ceil(8), || {
-            folds.as_ref().unwrap()[i % active_columns][i / active_columns]
-                ^ word(padded.unwrap(), start, bits)
-        })?;
+        let masked = folds.as_ref().unwrap()[i % active_columns][i / active_columns]
+            ^ word(padded.unwrap(), start, bits);
+        if masked > low_bits(bits) {
+            return None;
+        }
+        dst.copy_from_slice(&masked.to_le_bytes()[..width_bytes]);
+        Some(())
+    })?;
+    for (i, bytes) in masked_folds.enumerate() {
+        let start = layout.first_bit + WORD_BITS * i;
+        let mut encoded = [0; size_of::<u128>()];
+        encoded[..width_bytes].copy_from_slice(bytes);
+        let masked = u128::from_le_bytes(encoded);
         if masked > low_bits(bits) {
             return None;
         }
@@ -647,6 +653,29 @@ pub(super) fn reduce(
         }
         None => {
             stored = row_images(powers, claim.rows);
+            #[cfg(feature = "hinoki-trace")]
+            if let Some(p) = &prover {
+                use crate::trace::{fields, numbers};
+                let f = "run/forest";
+                numbers(
+                    f,
+                    &[
+                        shape.log_rows(),
+                        shape.columns_log,
+                        active_columns,
+                        stored.len(),
+                    ],
+                );
+                for rows in &stored {
+                    fields(f, rows);
+                }
+                numbers(f, &[trees.len()]);
+                for tree in &trees {
+                    numbers(f, &[tree.lane, tree.factors.len()]);
+                    let leaves: Vec<_> = tree.factors.iter().map(|&x| x.value(p.padded)).collect();
+                    fields(f, &leaves);
+                }
+            }
             gkr::Images::Stored(&stored)
         }
     };

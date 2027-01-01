@@ -220,13 +220,13 @@ impl Layout {
         &self,
         runs: &[(Range<usize>, Range<usize>)],
         digits: &[[u32; LIMBS]],
-        witness: &Packed,
+        witness: &[u64],
     ) -> [u64; COLUMNS] {
         runs.into_par_iter()
             .map(|(slots, limbs)| {
                 let mut sums = [0; COLUMNS];
                 for ((slot, digit), limb) in self.run_limbs(slots.clone()).zip(limbs.clone()) {
-                    let value = witness.read(self.chunks.interval(limb));
+                    let value = Packed::read_words(witness, self.chunks.interval(limb));
                     let columns = &mut sums[digit..digit + LIMBS];
                     for (&digit, sum) in digits[slot].iter().zip(columns) {
                         *sum += value * u64::from(digit);
@@ -245,7 +245,7 @@ impl Layout {
         &self,
         runs: &[(Range<usize>, Range<usize>)],
         digits: &[[u32; LIMBS]],
-        mixes: &[[u128; 2]; COLUMNS],
+        mixes: &LimbMixes,
     ) -> Vec<Fq2> {
         let mut weights = vec![Fq2::ZERO; self.chunks.intervals().len()];
         let mut rest = weights.as_mut_slice();
@@ -256,9 +256,13 @@ impl Layout {
             rest = tail;
         }
         parts.into_par_iter().for_each(|(slots, part)| {
-            for ((slot, digit), weight) in self.run_limbs(slots).zip(part) {
-                *weight = limb_weight(&digits[slot], mixes, digit);
+            let mut remaining = part;
+            for slot in slots {
+                let (out, rest) = remaining.split_at_mut(usize::from(self.limb_counts[slot]));
+                mixes.fill_slot(&digits[slot], out);
+                remaining = rest;
             }
+            debug_assert!(remaining.is_empty());
         });
         weights
     }
@@ -283,7 +287,7 @@ impl Layout {
     pub(in crate::proof) fn prove(
         &self,
         pallas_weights: &[Fp],
-        witness: &Packed,
+        witness: &[u64],
         column_pads: &[u64],
         masks: &[[Fq2; 2]],
         transcript: &mut Blake2sTranscript,
@@ -294,8 +298,7 @@ impl Layout {
         let mask = (1 << self.column_bits) - 1;
         let columns = core::array::from_fn(|i| clear[i] ^ (column_pads[i] & mask));
         let mixes = self.mixes(&columns, transcript)?;
-        let coordinates = mixes.map(Fq2::coordinates);
-        let weights = self.limb_weights(&runs, &digit_table, &coordinates);
+        let weights = self.limb_weights(&runs, &digit_table, &LimbMixes::new(&mixes));
         let target = combine_columns(&clear, &mixes);
         let (rounds, point, [weight, _]) = self
             .chunks
@@ -337,14 +340,16 @@ impl Layout {
             .windows(LIMB_BITS + 1)
             .map(|w| w[0] - w[LIMB_BITS].scale(1 << LIMB_BITS))
             .collect();
-        let coordinates = mixes.map(Fq2::coordinates);
+        let table = LimbMixes::new(mixes);
+        let mut scratch = [Fq2::ZERO; LIMBS];
         let mut rows = vec![Fq2::ZERO; high.len()];
         let mut words = self.chunks.intervals();
         for (slot, &count) in self.limb_counts.iter().enumerate() {
             let digits = digits(&weights[slot]);
-            for digit in 0..usize::from(count) {
+            let slot_weights = &mut scratch[..usize::from(count)];
+            table.fill_slot(&digits, slot_weights);
+            for &weight in slot_weights.iter() {
                 let word = words.next().expect("one interval per limb");
-                let weight = limb_weight(&digits, &coordinates, digit);
                 let mut bit = word.bit;
                 let mut remaining = usize::from(word.width);
                 if remaining == LIMB_BITS
@@ -374,6 +379,122 @@ impl Layout {
     }
 }
 
+// Each 20-bit digit multiplies the four 32-bit halves of a mix.
+// A lane sums at most 13 such products, so it stays below 2^56.
+#[cfg(all(
+    target_arch = "x86_64",
+    target_feature = "avx2",
+    feature = "experimental-field"
+))]
+mod avx2 {
+    use super::{COLUMNS, Fq2, LIMB_MASK, LIMBS};
+    use core::arch::x86_64::*;
+
+    const _: () = assert!((LIMBS as u128) * (LIMB_MASK as u128) * (u32::MAX as u128) < 1 << 56);
+
+    pub(super) struct LimbMixes([__m256i; COLUMNS]);
+
+    impl LimbMixes {
+        #[allow(unsafe_code)]
+        pub(super) fn new(mixes: &[Fq2; COLUMNS]) -> Self {
+            Self(mixes.map(|mix| {
+                let [x, y] = mix.coordinates();
+                // SAFETY: This module is only compiled for AVX2 targets.
+                unsafe {
+                    _mm256_setr_epi64x(
+                        x as u32 as i64,
+                        (x >> 32) as i64,
+                        y as u32 as i64,
+                        (y >> 32) as i64,
+                    )
+                }
+            }))
+        }
+
+        #[inline]
+        #[allow(unsafe_code)]
+        fn weights<const N: usize>(&self, digits: &[u32; LIMBS], start: usize) -> [Fq2; N] {
+            let mixes = &self.0[start..start + LIMBS + N - 1];
+            // SAFETY: AVX2 is enabled at compile time. All loads use checked indexing.
+            unsafe {
+                let mut sums = [_mm256_setzero_si256(); N];
+                for (i, &digit) in digits.iter().enumerate() {
+                    let d = _mm256_set1_epi32(digit as i32);
+                    for (j, sum) in sums.iter_mut().enumerate() {
+                        *sum = _mm256_add_epi64(*sum, _mm256_mul_epu32(d, mixes[i + j]));
+                    }
+                }
+                sums.map(|sum| {
+                    // The low sum can exceed 32 bits, so add the shifted high sum.
+                    let combine =
+                        |lo: i64, hi: i64| u128::from(lo as u64) + (u128::from(hi as u64) << 32);
+                    Fq2::from_coordinates([
+                        combine(
+                            _mm256_extract_epi64::<0>(sum),
+                            _mm256_extract_epi64::<1>(sum),
+                        ),
+                        combine(
+                            _mm256_extract_epi64::<2>(sum),
+                            _mm256_extract_epi64::<3>(sum),
+                        ),
+                    ])
+                })
+            }
+        }
+
+        #[inline]
+        pub(super) fn fill_slot(&self, digits: &[u32; LIMBS], out: &mut [Fq2]) {
+            // Adjacent limbs use the same digits with the mixes shifted by one.
+            let (pairs, tail) = out.as_chunks_mut::<2>();
+            for (i, pair) in pairs.iter_mut().enumerate() {
+                *pair = self.weights::<2>(digits, 2 * i);
+            }
+            if let [last] = tail {
+                *last = self.weights::<1>(digits, 2 * pairs.len())[0];
+            }
+        }
+    }
+}
+
+#[cfg(all(
+    target_arch = "x86_64",
+    target_feature = "avx2",
+    feature = "experimental-field"
+))]
+use avx2::LimbMixes;
+
+#[cfg(not(all(
+    target_arch = "x86_64",
+    target_feature = "avx2",
+    feature = "experimental-field"
+)))]
+struct LimbMixes([[u128; 2]; COLUMNS]);
+
+#[cfg(not(all(
+    target_arch = "x86_64",
+    target_feature = "avx2",
+    feature = "experimental-field"
+)))]
+impl LimbMixes {
+    fn new(mixes: &[Fq2; COLUMNS]) -> Self {
+        Self(mixes.map(Fq2::coordinates))
+    }
+
+    fn fill_slot(&self, digits: &[u32; LIMBS], out: &mut [Fq2]) {
+        for (start, weight) in out.iter_mut().enumerate() {
+            *weight = limb_weight(digits, &self.0, start);
+        }
+    }
+}
+
+#[cfg(any(
+    test,
+    not(all(
+        target_arch = "x86_64",
+        target_feature = "avx2",
+        feature = "experimental-field"
+    ))
+))]
 #[inline]
 fn limb_weight(digits: &[u32; LIMBS], mixes: &[[u128; 2]; COLUMNS], start: usize) -> Fq2 {
     let mut weighted = [0; 2];
@@ -445,6 +566,32 @@ fn digits(value: &Fp) -> [u32; LIMBS] {
         }));
         (word >> (bit % 8)) & LIMB_MASK as u32
     })
+}
+
+#[test]
+fn slot_weights_match_scalar_limb_weights() {
+    use crate::fp64_field::MODULUS;
+    let mixes = core::array::from_fn(|i| {
+        Fq2::from_coordinates([
+            u128::from(MODULUS - 1 - i as u64),
+            u128::from(MODULUS - 1 - (i as u64).wrapping_mul(0x0123_4567_89ab_cdef)),
+        ])
+    });
+    let table = LimbMixes::new(&mixes);
+    let coordinates = mixes.map(Fq2::coordinates);
+    for digits in [
+        [0; LIMBS],
+        [LIMB_MASK as u32; LIMBS],
+        core::array::from_fn(|i| 1 << i),
+    ] {
+        let expected: [Fq2; LIMBS] =
+            core::array::from_fn(|i| limb_weight(&digits, &coordinates, i));
+        for count in 0..=LIMBS {
+            let mut got = [Fq2::ZERO; LIMBS];
+            table.fill_slot(&digits, &mut got[..count]);
+            assert_eq!(got[..count], expected[..count]);
+        }
+    }
 }
 
 #[test]

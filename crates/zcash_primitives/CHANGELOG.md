@@ -10,6 +10,107 @@ internal implementation details are not tracked here.
 
 ## [Unreleased]
 
+## [8.0.0-alpha.11] - 2026-12-31
+
+### Added
+
+- Bonsai payments can spend and pay legacy and vault coins. Use
+  `Effects::with_transparent` with encrypted JoinSplits and
+  `Transaction::verify_pq_shielded_with_coins` with the spent outputs.
+  `UnsignedTransparent::payment_fee_inputs` estimates the combined Regtest
+  fee before signing ([#1255](https://github.com/zakura-core/common/pull/1255)).
+- Read the operation and participating bundles of a signed transaction with `Transaction::recovery()`. The existing verifier import remains available.
+  ([#1274](https://github.com/zakura-core/common/pull/1274)).
+- Use `JoinSplitShape` to identify supported sizes and `RecoveryFeeInputs` to quote Regtest fees before proving or from a signed transaction.
+  ([#1276](https://github.com/zakura-core/common/pull/1276)).
+- Iterate over Ironwood JoinSplit outputs together with their `rho` and opaque payload, or over all input nullifiers including padding.
+  ([#1277](https://github.com/zakura-core/common/pull/1277)).
+- Ordinary fee estimates can opt into the same PQ coin consolidation
+  discount as Ironwood payments with `FeeRule::with_pq_consolidation_discount`.
+  Standard ZIP 317 quotes are unchanged ([#1300](https://github.com/zakura-core/common/pull/1300)).
+- Read the signed Orchard and Ironwood balances from transaction data and the
+  net value of an unsigned payment's transparent coins before proving
+  ([#1302](https://github.com/zakura-core/common/pull/1302)).
+- Prepare a signed Bonsai payment against its spent coins once and reuse
+  the result for PQ script checks and JoinSplit proof verification
+  ([#1303](https://github.com/zakura-core/common/pull/1303)).
+- Borrow the lock time, ordered legacy and PQ coins, scripts and authorization
+  variant together from a signed v7 transaction
+  ([#1304](https://github.com/zakura-core/common/pull/1304)).
+- Validators can use `transaction::pq::check_transparent_delta` to check a V7 transaction's declared transparent balance against the values of its spent coins and created outputs ([#1331](https://github.com/zakura-core/common/pull/1331)).
+- Nodes can use `Transaction::pq_shielded_heap_bytes` to count heap allocations
+  retained by a signed payment, key switch or Sapling withdrawal
+  ([#1344](https://github.com/zakura-core/common/pull/1344)).
+
+### Changed
+
+- `Operation::Payment` now exposes the legacy and PQ parts. Exhaustive
+  matches on `FeeInputs` must handle `PaymentWithTransparent` for the
+  combined quote ([#1255](https://github.com/zakura-core/common/pull/1255)).
+- `JoinSplit::encrypt` takes the witness by value and returns it as the new
+  `EncryptedWitness`, which proves like the witness it holds and cannot be
+  encrypted again. A second memo for the same output notes would reuse their
+  encryption key and nonce, and it no longer compiles. Pass the witness instead
+  of a reference and prove with the returned one
+  ([#1275](https://github.com/zakura-core/common/pull/1275)).
+- Pass `Vec<EncryptedJoinSplit>` to `Effects::new` instead of separate JoinSplit and payload vectors. `JoinSplit::encrypt` returns the paired data and the single-use witness wrapper for proving, with failures reported as `Error::Encryption`. External builders can use `EncryptedJoinSplit::new`.
+  ([#1280](https://github.com/zakura-core/common/pull/1280)).
+- Use `v7::pq_shielded` to identify, quote and verify a Sapling withdrawal, key switch or Ironwood payment. The Sapling bundle now lives in `v7::sapling_withdrawal`
+  ([#1288](https://github.com/zakura-core/common/pull/1288)).
+- Find Orchard key switch spends in `v7::orchard_key_switch` and select an Ironwood payment or key switch with `JoinSplitKind`. Existing JoinSplit imports still work
+  ([#1289](https://github.com/zakura-core/common/pull/1289)).
+- Select the proof verifier once per PQ shielded operation and check each bundle against its own proof count
+  ([#1290](https://github.com/zakura-core/common/pull/1290)).
+- Use `pq-shielded-verification` for checking proofs or `pq-shielded-transaction` to construct transactions. Both former feature names remain available
+  ([#1292](https://github.com/zakura-core/common/pull/1292)).
+- `ironwood_joinsplit::Error` is non-exhaustive. It has a variant that exists
+  only with the `recovery-transaction` feature, so a match on every variant
+  stopped compiling when another crate in the same build enabled the feature.
+  Match it with a wildcard arm
+  ([#1293](https://github.com/zakura-core/common/pull/1293)).
+- `v7::pq_shielded::Verifier::SaplingWithdrawal` has a new required field,
+  `pre_quantum_spend_limit`, an `orchard::PreQuantumSpendLimit`. The caller
+  supplies the limit that consensus sets, and at zero every Sapling withdrawal
+  has to derive its spending key
+  ([#1296](https://github.com/zakura-core/common/pull/1296)).
+- Transaction verification now checks each Bonsai payment proof at the position of its first Ironwood input
+  ([#1299](https://github.com/zakura-core/common/pull/1299)).
+- Renamed `Verifier::BonsaiPayment` to `Verifier::IronwoodPayment`. The
+  `two` and `five` fields still take the same Bonsai verification keys
+  ([#1305](https://github.com/zakura-core/common/pull/1305)).
+- Ironwood payments that a spending key authorizes now verify, alone or beside ones with a Bonsai signature
+  ([#1329](https://github.com/zakura-core/common/pull/1329)).
+- Decoding a v7 bundle now allocates only the bytes present for scripts and
+  PQ shielded proofs and trims the lists retained by signed transactions
+  ([#1344](https://github.com/zakura-core/common/pull/1344)).
+- NU9 wallets must rebuild and sign payments and key switches that used the
+  previous 1,600-byte payloads ([#1421](https://github.com/zakura-core/common/pull/1421)).
+- Regenerated the signed Sapling withdrawal PQ fixture (`sapling-pq.bin`) and
+  its pinned `auth_commitment` for the updated BEEP schedule while preserving
+  its `txid` and `sighash`
+  ([#1476](https://github.com/zakura-core/common/pull/1476)).
+
+### Removed
+
+- Removed the names that the PQ shielded rename in #1288 replaced without an alias. Use `v7::pq_shielded::{Operation, FeeInputs, Verifier}` in place of `v7::recovery::{Recovery, RecoveryFeeInputs, RecoveryVerifier}`, `Transaction::pq_shielded` in place of `Transaction::recovery`, the `Payment` variant of `Operation` and `FeeInputs` in place of `BonsaiPayment`, `v7::sapling_withdrawal` in place of `v7::sapling_recovery`, `BundleId::SAPLING_WITHDRAWAL` and `BundleId::is_pq_shielded` in place of `SAPLING_RECOVERY` and `is_recovery`, and `BundleRuleError::MixedPqShielded` in place of `MixedRecovery`
+  ([#1298](https://github.com/zakura-core/common/pull/1298)).
+
+### Fixed
+
+- `Transaction::verify_recovery` returns `false` for a recovery bundle whose
+  proofs do not match its JoinSplits and Orchard spends one for one. Reading
+  and authorizing a transaction already made the counts match, so no
+  transaction that a node reads verifies differently
+  ([#1278](https://github.com/zakura-core/common/pull/1278)).
+- Quote 56,000 zatoshis for a Sapling withdrawal on Regtest to match Zakura's relay policy.
+  ([#1287](https://github.com/zakura-core/common/pull/1287)).
+- `Transaction::verify_pq_shielded_with_coins` now returns false when the
+  transparent value pool delta is not the value of the supplied coins less
+  that of the outputs. The proofs of a Bonsai payment sign the delta and the
+  coins as separate values, so a caller that relied on this check alone
+  accepted a payment whose notes held value that no coin paid for
+  ([#1308](https://github.com/zakura-core/common/pull/1308)).
+
 ## [8.0.0-alpha.10] - 2026-12-28
 
 ### Added

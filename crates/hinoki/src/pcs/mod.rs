@@ -19,6 +19,9 @@ use self::{
 };
 use alloc::{vec, vec::Vec};
 
+#[cfg(feature = "verifier-fingerprint")]
+use crate::fingerprint::{Stage, SumClaim, SumTerm, capture, fixture_point};
+
 use super::{
     binary_field::{F128 as F, dot, equality_table},
     circuit::{binary_circuit::Operands, relation::Packed},
@@ -32,8 +35,8 @@ const FOLD_LOG: usize = 2;
 const FOLD_LANES: usize = 1 << FOLD_LOG;
 const PACKING_LOG: usize = 7;
 pub(super) const MAX_WITNESS_LOG: usize = 25;
-// This domain string is part of the transcript of existing fp64 proofs.
-const FP64_REDUCTION_DOMAIN: &str = "Halo2 BitZ reduction v1";
+const FP64_REDUCTION_DOMAIN: &str = "Halo2 BitZ reduction v2";
+const RING_SWITCH_DOMAIN: &str = "Halo2 BitZ ring switch v2";
 
 #[derive(Clone, Copy)]
 #[cfg_attr(
@@ -120,6 +123,36 @@ impl<'a> SumClaimGf<'a> {
             sparse: (0, Vec::new()),
             target,
             mask_weights: Vec::new(),
+        }
+    }
+
+    #[cfg(feature = "verifier-fingerprint")]
+    fn capture(&self, shape: Shape) -> SumClaim {
+        let bytes = |weights: &[F]| weights.iter().map(|w| w.to_bytes()).collect();
+        let point = fixture_point(shape.log_bits());
+        let (row_point, column_point) = point.split_at(shape.log_rows());
+        let (rows, columns) = (equality_table(row_point), equality_table(column_point));
+        let mut evaluation = self.terms.iter().fold(F::ZERO, |sum, (r, c)| {
+            sum + dot(&rows, r) * dot(&columns, c)
+        });
+        if let Some(binary) = &self.binary {
+            evaluation += binary.evaluate(&rows, &columns);
+        }
+        // The host verifier evaluates deferred binary weights; streamed and sparse terms
+        // belong to the device prover.
+        assert!(self.streamed.is_none() && self.sparse.1.is_empty());
+        SumClaim {
+            target: self.target.to_bytes(),
+            terms: self
+                .terms
+                .iter()
+                .map(|(rows, columns)| SumTerm {
+                    rows: bytes(rows),
+                    columns: bytes(columns),
+                })
+                .collect(),
+            evaluation: evaluation.to_bytes(),
+            mask_weights: bytes(&self.mask_weights),
         }
     }
 
@@ -240,35 +273,35 @@ impl BinaryMasks {
 }
 
 pub(super) struct CommittedWitness {
-    message: beep::MaskedMessage,
+    message: Vec<F>,
     oracle: Oracle,
     binary_masks: Vec<F>,
 }
 
 impl CommittedWitness {
     pub(super) fn new(policy: &Policy, witness: &Packed, mask_layout: BinaryMasks) -> Option<Self> {
-        let (pairs, _) = witness.words.as_chunks::<2>();
-        let mut message: Vec<_> = pairs
+        let witness_u64s = 2 * mask_layout.witness_words;
+        if witness
+            .words
+            .get(witness_u64s..)?
             .iter()
-            .map(|&[lo, hi]| F::from_bits(u128::from(lo) | (u128::from(hi) << 64)))
-            .collect();
-        if message
-            .get(mask_layout.witness_words..)?
-            .iter()
-            .any(|&w| w != F::ZERO)
+            .any(|&word| word != 0)
         {
             return None;
         }
         let binary_masks = mask_layout.sample()?;
-        message.truncate(mask_layout.witness_words);
-        message.extend_from_slice(&binary_masks);
-        let message = policy.prepare_message(&message)?;
-        let oracle = policy.initial_params().commit(&message.words, None);
+        let message =
+            policy.prepare_witness_message(&witness.words[..witness_u64s], &binary_masks)?;
+        let oracle = policy.initial_params().commit(&message, None);
         Some(Self {
             message,
             oracle,
             binary_masks,
         })
+    }
+
+    pub(super) fn binary_masks(&self) -> &[F] {
+        &self.binary_masks
     }
 
     pub(super) fn root(&self) -> Root {
@@ -344,14 +377,14 @@ impl Opening<'_> {
         }
     }
 
-    pub(super) fn prove(
+    pub(super) fn prove_reduction(
         &self,
         layout: bitz::Layout,
         claim: &bitz::Claim<'_>,
         witness: &Packed,
         padded: &Packed,
-        committed: CommittedWitness,
-    ) -> Result<PairedProof, &'static str> {
+        masks: &[F],
+    ) -> Result<(SumClaimGf<'static>, [u8; 32], Vec<u8>), &'static str> {
         #[cfg(feature = "std")]
         let trace = std::env::var_os("HALO2_FULL_BITZ_TRACE").is_some();
         let mut reduction = self.exchange(FP64_REDUCTION_DOMAIN, Wire::new());
@@ -364,17 +397,29 @@ impl Opening<'_> {
             Some(bitz::Prover {
                 data: witness,
                 padded,
-                masks: &committed.binary_masks,
+                masks,
             }),
         )
         .ok_or("masked fp64 bridge failed")?;
         #[cfg(feature = "std")]
         reduction.transcript.report_nonce_search("bitz");
+        let reduction_digest = reduction.transcript.digest();
         let reduction = reduction.into_bytes();
-        let mut opening = self.exchange("Halo2 BitZ ring switch v1", Wire::new());
+        Ok((arithmetic, reduction_digest, reduction))
+    }
+
+    pub(super) fn prove_opening(
+        &self,
+        (arithmetic, reduction_digest, reduction): (SumClaimGf<'static>, [u8; 32], Vec<u8>),
+        padded: &Packed,
+        committed: CommittedWitness,
+    ) -> Result<PairedProof, &'static str> {
+        #[cfg(feature = "std")]
+        let trace = std::env::var_os("HALO2_FULL_BITZ_TRACE").is_some();
+        let mut opening = self.exchange(RING_SWITCH_DOMAIN, Wire::new());
         #[cfg(feature = "std")]
         opening.transcript.track_nonce_search(trace);
-        opening.transcript.absorb_slice(&reduction);
+        opening.transcript.absorb_slice(&reduction_digest);
         let binary = self
             .masked_binary_claim(&mut opening, Some(&committed.binary_masks))
             .ok_or("masked binary gate sumcheck failed")?;
@@ -413,21 +458,36 @@ impl Opening<'_> {
         layout: bitz::Layout,
         claim: &bitz::Claim<'_>,
         proof: &PairedProof,
-    ) -> Option<SumClaimGf<'static>> {
+    ) -> Option<(SumClaimGf<'static>, [u8; 32])> {
+        #[cfg(feature = "verifier-fingerprint")]
+        capture::stage(Stage::Fp64Reduction);
         let mut reduction = self.exchange(FP64_REDUCTION_DOMAIN, Wire::Verify(&proof.reduction));
         let arithmetic = bitz::reduce(&mut reduction, layout, claim, None)?;
-        reduction.remaining().is_empty().then_some(arithmetic)
+        // Every reduction message and work nonce has been absorbed. A
+        // verifier can hand off the digest only after consuming the wire.
+        let digest = reduction.completed_verifier_digest()?;
+        #[cfg(feature = "verifier-fingerprint")]
+        capture::claim(|claims| claims.arithmetic = Some(arithmetic.capture(self.shape)));
+        Some((arithmetic, digest))
     }
 
     pub(super) fn verify_opening(
         &self,
-        arithmetic: SumClaimGf<'static>,
+        (arithmetic, reduction_digest): (SumClaimGf<'static>, [u8; 32]),
         proof: &PairedProof,
     ) -> Option<()> {
-        let mut opening = self.exchange("Halo2 BitZ ring switch v1", Wire::Verify(&proof.opening));
-        opening.transcript.absorb_slice(&proof.reduction);
+        #[cfg(feature = "verifier-fingerprint")]
+        capture::stage(Stage::RingSwitch);
+        let mut opening = self.exchange(RING_SWITCH_DOMAIN, Wire::Verify(&proof.opening));
+        opening.transcript.absorb_slice(&reduction_digest);
         let binary = self.masked_binary_claim(&mut opening, None)?;
+        #[cfg(feature = "verifier-fingerprint")]
+        capture::claim(|claims| {
+            claims.binary = binary.as_ref().map(|binary| binary.capture(self.shape))
+        });
         let claim = batch(&mut opening, arithmetic, binary);
+        #[cfg(feature = "verifier-fingerprint")]
+        capture::claim(|claims| claims.batched = Some(claim.capture(self.shape)));
         let (weights, target) =
             ring_switch::reduce_masked(&mut opening, self.shape, claim, self.binary_masks, None)?;
         let claim = PackedClaim {
@@ -437,6 +497,8 @@ impl Opening<'_> {
             weights,
             target,
         };
+        #[cfg(feature = "verifier-fingerprint")]
+        capture::stage(Stage::Opening);
         beep::verify(self.policy, claim, opening.remaining()).then_some(())
     }
 }
@@ -479,6 +541,20 @@ fn batch<'a>(
     arithmetic
 }
 
+/// The weights of a packed claim, from the descriptor of them that the opening transcript
+/// absorbs: the number of occupied words, the point, the map and the weights of the masks.
+/// `None` for a descriptor that no claim has.
+#[cfg(feature = "verifier-fingerprint")]
+pub(crate) fn packed_weights(
+    occupied: usize,
+    point: &[F],
+    map: Vec<F>,
+    masks: Vec<F>,
+) -> Option<Vec<F>> {
+    ring_switch::PackedWeights::from_descriptor(occupied, point, map, masks)
+        .map(ring_switch::PackedWeights::into_dense)
+}
+
 // A compact nonce has sixteen bits. The first nonce with b bits of work
 // exceeds them with probability about exp(-2^(16 - b)), or exp(-32) at
 // eleven bits.
@@ -508,6 +584,37 @@ pub(super) struct Exchange<'a> {
 }
 
 impl Exchange<'_> {
+    /// Exchange consecutive values on the wire and absorb one length frame.
+    fn fixed_width_group(
+        &mut self,
+        width: usize,
+        count: usize,
+        mut encode: impl FnMut(usize, &mut [u8]) -> Option<()>,
+    ) -> Option<core::slice::ChunksExact<'_, u8>> {
+        assert_ne!(width, 0);
+        let len = width.checked_mul(count)?;
+        let bytes = match &mut self.wire {
+            Wire::Prove(proof) => {
+                let start = proof.len();
+                proof.resize(start.checked_add(len)?, 0);
+                for (i, dst) in proof[start..].chunks_exact_mut(width).enumerate() {
+                    if encode(i, dst).is_none() {
+                        proof.truncate(start);
+                        return None;
+                    }
+                }
+                &proof[start..]
+            }
+            Wire::Verify(proof) => {
+                let (bytes, rest) = proof.split_at_checked(len)?;
+                *proof = rest;
+                bytes
+            }
+        };
+        self.transcript.absorb_slice(bytes);
+        Some(bytes.chunks_exact(width))
+    }
+
     fn message<const LEN: usize>(
         &mut self,
         produce: impl FnOnce() -> [u8; LEN],
@@ -618,6 +725,12 @@ impl Exchange<'_> {
         }
     }
 
+    fn completed_verifier_digest(&self) -> Option<[u8; 32]> {
+        self.remaining()
+            .is_empty()
+            .then(|| self.transcript.digest())
+    }
+
     fn context(&mut self) -> [u8; 32] {
         let mut context = [0; 32];
         self.transcript.fill_sampling_bytes(&mut context);
@@ -708,6 +821,59 @@ impl BitLinearMap {
 #[cfg(test)]
 mod opening_tests {
     use super::*;
+
+    #[test]
+    fn reduction_digest_binds_one_ordered_frame_and_the_canonical_nonce() {
+        let domain = FP64_REDUCTION_DOMAIN;
+        let values = [[1, 2], [3, 4], [5, 6]];
+        let flat = values.as_flattened();
+        for compact_work in [false, true] {
+            let mut prover = Exchange {
+                transcript: Blake2sTranscript::with_domain(domain),
+                wire: Wire::new(),
+                compact_work,
+            };
+            let group = prover
+                .fixed_width_group(2, values.len(), |i, dst| {
+                    dst.copy_from_slice(&values[i]);
+                    Some(())
+                })
+                .unwrap();
+            assert!(group.eq(values.iter().map(|value| &value[..])));
+            let mut reference = Blake2sTranscript::with_domain(domain);
+            reference.absorb_slice(flat);
+            assert_eq!(prover.transcript.digest(), reference.digest());
+            let challenge = prover.challenge(1).unwrap();
+            let digest = prover.transcript.digest();
+            let mut wire = prover.into_bytes();
+            assert_eq!(&wire[..flat.len()], flat);
+            let nonce = &wire[flat.len()..];
+            let mut canonical_nonce = [0; size_of::<u64>()];
+            canonical_nonce[..nonce.len()].copy_from_slice(nonce);
+            reference.absorb_slice(&canonical_nonce);
+            assert_eq!(reference.fields(1), challenge);
+            assert_eq!(reference.digest(), digest);
+
+            wire.push(0);
+            for trailing in [false, true] {
+                let bytes = &wire[..wire.len() - usize::from(!trailing)];
+                let mut verifier = Exchange {
+                    transcript: Blake2sTranscript::with_domain(domain),
+                    wire: Wire::Verify(bytes),
+                    compact_work,
+                };
+                let group = verifier
+                    .fixed_width_group(2, values.len(), |_, _| unreachable!())
+                    .unwrap();
+                assert!(group.eq(values.iter().map(|value| &value[..])));
+                assert_eq!(verifier.challenge(1).unwrap(), challenge);
+                assert_eq!(
+                    verifier.completed_verifier_digest(),
+                    (!trailing).then_some(digest)
+                );
+            }
+        }
+    }
 
     #[test]
     fn an_empty_challenge_block_needs_no_work() {

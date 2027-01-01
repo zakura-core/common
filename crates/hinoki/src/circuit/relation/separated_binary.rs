@@ -428,6 +428,8 @@ impl SeparatedBinary {
                 blocks.extend_from_slice(&word.to_le_bytes());
             }
             let mut section = crate::transcript::ChunkedSection::new(hasher);
+            #[cfg(feature = "hinoki-trace")]
+            crate::trace::record("compile/address-blocks", &blocks);
             section.update(&[blocks]);
             section.finish();
         }

@@ -1538,6 +1538,10 @@ impl Plan {
         // All the shapes are given at once, so that every worker has
         // chunks to hash whatever the sizes of the shapes are.
         let pieces: Vec<_> = distinct.iter().flat_map(|shape| shape.bytes()).collect();
+        #[cfg(feature = "hinoki-trace")]
+        for piece in &pieces {
+            crate::trace::record("compile/shapes", piece);
+        }
         let mut section = ChunkedSection::new(hash);
         section.update(&pieces);
         section.finish();
@@ -1781,6 +1785,48 @@ impl Plan {
         circuit: &BinaryCircuit,
         bits: &mut Bits,
     ) -> Operands {
+        #[cfg(feature = "multicore")]
+        {
+            let input = core::mem::replace(bits, Bits::new(0));
+            let (deferred_bits, deferred_operands) = self.evaluate_deferred(circuit, input);
+            let (stored, operands) = crate::multicore::join(
+                || deferred_bits.into_bits(),
+                || deferred_operands.into_operands(),
+            );
+            *bits = stored;
+            operands
+        }
+        #[cfg(not(feature = "multicore"))]
+        {
+            // Builds with debug assertions also evaluate every block a step at
+            // a time, and check that the words agree.
+            #[cfg(debug_assertions)]
+            let expected = {
+                let mut bits = bits.clone();
+                let operands = self.evaluate_blocks(circuit, &mut bits, &[]);
+                (bits.unpack(circuit.bits), operands)
+            };
+            let words = self.words(&circuit.additions);
+            let operands = self.evaluate_blocks(circuit, bits, words);
+            #[cfg(debug_assertions)]
+            assert!(
+                bits.unpack(circuit.bits) == expected.0 && operands == expected.1,
+                "the evaluation programs disagree with the steps"
+            );
+            operands
+        }
+    }
+
+    /// Evaluate the blocks as [`Self::evaluate`] does, returning deferred
+    /// slot-store and operand-placement handles when parallel job evaluation
+    /// ran so the caller can overlap operand placement with slot store,
+    /// witness packing, and commitment.
+    #[cfg(feature = "multicore")]
+    pub(in crate::circuit::binary_circuit) fn evaluate_deferred(
+        &self,
+        circuit: &BinaryCircuit,
+        bits: Bits,
+    ) -> (super::super::DeferredBits, super::super::DeferredOperands) {
         // Builds with debug assertions also evaluate every block a step at
         // a time, and check that the words agree.
         #[cfg(debug_assertions)]
@@ -1791,23 +1837,44 @@ impl Plan {
         };
         let words = self.words(&circuit.additions);
         // The jobs are worth the workers' while in a circuit of some size.
-        #[cfg(feature = "multicore")]
         let schedule = (crate::multicore::current_num_threads() > 1 && circuit.bits >= 1 << 16)
             .then(|| self.witness_jobs(&circuit.additions, words))
             .flatten();
-        #[cfg(feature = "multicore")]
-        let operands = match schedule {
-            Some(schedule) => self.evaluate_jobs(bits, words, schedule),
-            None => self.evaluate_blocks(circuit, bits, words),
+        let (deferred_bits, deferred_operands) = match schedule {
+            Some(schedule) => {
+                let (pending_bits, pending_ops) =
+                    self.evaluate_jobs_deferred(bits, words, schedule);
+                (
+                    super::super::DeferredBits::Pending(pending_bits),
+                    super::super::DeferredOperands::Pending(pending_ops),
+                )
+            }
+            None => {
+                let mut bits = bits;
+                let operands = self.evaluate_blocks(circuit, &mut bits, words);
+                (
+                    super::super::DeferredBits::Ready(bits),
+                    super::super::DeferredOperands::Ready(operands),
+                )
+            }
         };
-        #[cfg(not(feature = "multicore"))]
-        let operands = self.evaluate_blocks(circuit, bits, words);
         #[cfg(debug_assertions)]
-        assert!(
-            bits.unpack(circuit.bits) == expected.0 && operands == expected.1,
-            "the evaluation programs disagree with the steps"
-        );
-        operands
+        {
+            let bits = deferred_bits.into_bits();
+            let operands = deferred_operands.into_operands();
+            assert!(
+                bits.unpack(circuit.bits) == expected.0 && operands == expected.1,
+                "the evaluation programs disagree with the steps"
+            );
+            (
+                super::super::DeferredBits::Ready(bits),
+                super::super::DeferredOperands::Ready(operands),
+            )
+        }
+        #[cfg(not(debug_assertions))]
+        {
+            (deferred_bits, deferred_operands)
+        }
     }
 
     #[inline]
@@ -2063,44 +2130,72 @@ impl Plan {
     /// blocks, which the jobs that wait for it read there, and the operands
     /// of its products, which nothing reads before the last job. The slots
     /// and the operands are put where they belong at the end.
-    #[cfg(feature = "multicore")]
+    #[cfg(all(test, feature = "multicore"))]
     fn evaluate_jobs(
         &self,
         bits: &mut Bits,
         words: &[Option<Arc<Words>>],
         schedule: &super::witness_batches::Jobs,
     ) -> Operands {
+        let input = core::mem::replace(bits, Bits::new(0));
+        let (pending_bits, pending_ops) = self.evaluate_jobs_deferred(input, words, schedule);
+        let (stored, operands) =
+            crate::multicore::join(|| pending_bits.into_bits(), || pending_ops.place());
+        *bits = stored;
+        operands
+    }
+
+    #[cfg(feature = "multicore")]
+    fn evaluate_jobs_deferred(
+        &self,
+        bits: Bits,
+        words: &[Option<Arc<Words>>],
+        schedule: &super::witness_batches::Jobs,
+    ) -> (PendingBits, PendingOperands) {
         use core::sync::atomic::AtomicU32;
-        let jobs = Evaluation {
-            plan: self,
-            bits,
-            words,
-            schedule,
-            waits: schedule
-                .waits()
-                .iter()
-                .map(|&jobs| AtomicU32::new(jobs))
-                .collect(),
-            made: (0..self.blocks.len()).map(|_| OnceLock::new()).collect(),
-            pairs: (0..schedule.jobs()).map(|_| OnceLock::new()).collect(),
+        let (made, pairs) = {
+            let jobs = Evaluation {
+                plan: self,
+                bits: &bits,
+                words,
+                schedule,
+                waits: schedule
+                    .waits()
+                    .iter()
+                    .map(|&jobs| AtomicU32::new(jobs))
+                    .collect(),
+                made: (0..self.blocks.len()).map(|_| OnceLock::new()).collect(),
+                pairs: (0..schedule.jobs()).map(|_| OnceLock::new()).collect(),
+            };
+            crate::multicore::scope(|scope| {
+                for &job in schedule.first() {
+                    jobs.start(scope, job as usize);
+                }
+            });
+            (jobs.made, jobs.pairs)
         };
-        crate::multicore::scope(|scope| {
-            for &job in schedule.first() {
-                jobs.start(scope, job as usize);
-            }
-        });
-        let Evaluation { made, pairs, .. } = jobs;
         let pairs: Vec<_> = (pairs.into_iter())
             .flat_map(|pairs| pairs.into_inner().expect("every job ran"))
             .collect();
-        let slots = || {
-            for (block, made) in self.blocks.iter().zip(&made) {
-                let made = made.get().expect("every job ran");
-                made.store(bits, block.slots.start, block.slots.len());
-            }
-        };
-        let operands = || Pairs::place(&pairs, self.products + self.temporaries);
-        crate::multicore::join(slots, operands).1
+        let blocks: Vec<_> = self
+            .blocks
+            .iter()
+            .zip(made)
+            .map(|(block, made)| {
+                (
+                    block.slots.start,
+                    block.slots.len(),
+                    made.into_inner().expect("every job ran"),
+                )
+            })
+            .collect();
+        (
+            PendingBits { bits, blocks },
+            PendingOperands {
+                pairs,
+                len: self.products + self.temporaries,
+            },
+        )
     }
 
     /// Store a block's form in the tables of `builder`.
@@ -2312,20 +2407,56 @@ impl Pairs {
         self
     }
 
-    /// The operands of `len` products, with every pair where it belongs.
-    ///
-    /// The pairs of a group's blocks take turns in the operands, so the
-    /// words of a group are those of its blocks turned from a word for
-    /// each block into a word for each step. The workers do that for a
-    /// piece of a group each, and the pieces are then put side by side.
-    fn place(pairs: &[Self], len: usize) -> Operands {
-        Self::place_by(pairs, len, 64)
+    /// Place both single-block and contiguous packed-batch operands.
+    fn place_all(pairs: &[JobPairs], len: usize) -> Operands {
+        let singles: Vec<&Self> = pairs
+            .iter()
+            .filter_map(|item| match item {
+                JobPairs::Single(p) if p.len != 0 => Some(p),
+                _ => None,
+            })
+            .collect();
+        let mut operands = if singles.is_empty() {
+            Operands::zeros(len)
+        } else {
+            Self::place_refs(&singles, len, 64)
+        };
+        for item in pairs {
+            if let JobPairs::Packed(packed) = item {
+                let mask = u64::MAX >> (LANES - packed.lanes);
+                for (step, &[left, right]) in packed.steps.iter().enumerate() {
+                    let left = left & mask;
+                    let right = right & mask;
+                    if left | right == 0 {
+                        continue;
+                    }
+                    let pair = packed.base + step * packed.stride + packed.first_lane;
+                    let lo = spread(left) | (spread(right) << 1);
+                    if lo != 0 {
+                        write_operand_word(&mut operands, pair, lo);
+                    }
+                    if packed.lanes > Operands::PAIRS {
+                        let hi = spread(left >> 32) | (spread(right >> 32) << 1);
+                        if hi != 0 {
+                            write_operand_word(&mut operands, pair + Operands::PAIRS, hi);
+                        }
+                    }
+                }
+            }
+        }
+        operands
     }
 
-    /// [`Self::place`] with pieces of `piece` words of a block's pairs.
+    /// [`Self::place_refs`] with pieces of `piece` words of a block's pairs.
+    #[cfg(test)]
     fn place_by(pairs: &[Self], len: usize, piece: usize) -> Operands {
+        let groups: Vec<&Self> = pairs.iter().filter(|pairs| pairs.len != 0).collect();
+        Self::place_refs(&groups, len, piece)
+    }
+
+    fn place_refs(pairs: &[&Self], len: usize, piece: usize) -> Operands {
         use crate::multicore::prelude::*;
-        let mut groups: Vec<&Self> = pairs.iter().filter(|pairs| pairs.len != 0).collect();
+        let mut groups: Vec<&Self> = pairs.to_vec();
         groups.sort_unstable_by_key(|pairs| (pairs.base, pairs.stride, pairs.lane));
         let pieces: Vec<_> = groups
             .chunk_by(|a, b| (a.base, a.stride) == (b.base, b.stride))
@@ -2465,6 +2596,67 @@ impl Made {
     }
 }
 
+#[cfg(feature = "multicore")]
+#[inline]
+fn write_operand_word(operands: &mut Operands, pair: usize, bits: u64) {
+    let (at, shift) = (pair / Operands::PAIRS, 2 * (pair % Operands::PAIRS));
+    operands.words[at] |= bits << shift;
+    if shift != 0 && bits >> (u64::BITS as usize - shift) != 0 {
+        operands.words[at + 1] |= bits >> (u64::BITS as usize - shift);
+    }
+}
+
+/// Product operands recorded by a packed batch of contiguous lanes, kept in
+/// `(step -> lane)` order so neither evaluation nor placement transposes them.
+#[cfg(feature = "multicore")]
+struct PackedPairs {
+    base: usize,
+    first_lane: usize,
+    stride: usize,
+    lanes: usize,
+    steps: Vec<[u64; 2]>,
+}
+
+#[cfg(feature = "multicore")]
+enum JobPairs {
+    Single(Pairs),
+    Packed(PackedPairs),
+}
+
+/// Block outputs waiting to be copied into the circuit's packed `Bits`,
+/// allowing operand placement to start immediately after the job DAG finishes.
+#[cfg(feature = "multicore")]
+pub(crate) struct PendingBits {
+    bits: Bits,
+    blocks: Vec<(usize, usize, Made)>,
+}
+
+#[cfg(feature = "multicore")]
+impl PendingBits {
+    pub(in crate::circuit::binary_circuit) fn into_bits(mut self) -> Bits {
+        for (start, len, made) in self.blocks {
+            made.store(&mut self.bits, start, len);
+        }
+        self.bits
+    }
+}
+
+/// Unevaluated product-operand placement returned by parallel binary
+/// evaluation so the prover can overlap placement with witness packing and
+/// commitment.
+#[cfg(feature = "multicore")]
+pub(crate) struct PendingOperands {
+    pairs: Vec<JobPairs>,
+    len: usize,
+}
+
+#[cfg(feature = "multicore")]
+impl PendingOperands {
+    pub(crate) fn place(self) -> Operands {
+        Pairs::place_all(&self.pairs, self.len)
+    }
+}
+
 /// The evaluation of a circuit's blocks as jobs on all workers.
 #[cfg(feature = "multicore")]
 struct Evaluation<'a> {
@@ -2477,7 +2669,7 @@ struct Evaluation<'a> {
     waits: Vec<core::sync::atomic::AtomicU32>,
     // What is made of each block, and the operands of each job.
     made: Vec<OnceLock<Made>>,
-    pairs: Vec<OnceLock<Vec<Pairs>>>,
+    pairs: Vec<OnceLock<Vec<JobPairs>>>,
 }
 
 #[cfg(feature = "multicore")]
@@ -2499,13 +2691,15 @@ impl<'a> Evaluation<'a> {
     fn run(&self, job: usize) {
         let blocks = self.schedule.blocks(job);
         let pairs = match blocks {
-            &[block] => match &self.words[block] {
-                Some(words) => self.words(block, words),
-                None => self.steps(block),
-            },
+            &[block] => {
+                let raw = match &self.words[block] {
+                    Some(words) => self.words(block, words),
+                    None => self.steps(block),
+                };
+                raw.into_iter().map(|p| JobPairs::Single(p.end())).collect()
+            }
             _ => self.packed(blocks),
         };
-        let pairs = pairs.into_iter().map(Pairs::end).collect();
         let set = self.pairs[job].set(pairs);
         assert!(set.is_ok(), "a job runs once");
     }
@@ -2621,7 +2815,7 @@ impl<'a> Evaluation<'a> {
 
     /// Independent blocks of one shape, as `evaluate_packed_batch` runs
     /// them.
-    fn packed(&self, batch: &[usize]) -> Vec<Pairs> {
+    fn packed(&self, batch: &[usize]) -> Vec<JobPairs> {
         let plan = self.plan;
         let block = &plan.blocks[batch[0]];
         let slots = block.slots.len();
@@ -2687,8 +2881,32 @@ impl<'a> Evaluation<'a> {
         for (&i, slots) in batch.iter().zip(made) {
             self.keep(i, Made::Slots(slots));
         }
-        // A block's pairs are a bit of each step. Turn the steps, a word of
-        // them at a time, into a word for each block.
+        // Contiguous lanes of one group are already in `(step -> lane)` order,
+        // so keep them directly and skip transposing into `Pairs` and back.
+        let first = plan.position(batch[0]);
+        let contiguous = batch.iter().enumerate().all(|(lane, &i)| {
+            let at = plan.position(i);
+            at.product == first.product
+                && at.hidden == first.hidden
+                && at.width == first.width
+                && at.lane == first.lane + lane
+        });
+        if contiguous {
+            let mut pairs = Vec::with_capacity(2);
+            for (kind, steps) in operands.into_iter().enumerate() {
+                if !steps.is_empty() {
+                    pairs.push(JobPairs::Packed(PackedPairs {
+                        base: [first.product, plan.products + first.hidden][kind],
+                        first_lane: first.lane,
+                        stride: first.width,
+                        lanes: batch.len(),
+                        steps,
+                    }));
+                }
+            }
+            return pairs;
+        }
+        // Fallback for non-contiguous batches: turn the steps into per-block pairs.
         let mut pairs = Vec::with_capacity(2 * batch.len());
         for (kind, steps) in operands.iter().enumerate() {
             let first = pairs.len();
@@ -2712,6 +2930,9 @@ impl<'a> Evaluation<'a> {
             }
         }
         pairs
+            .into_iter()
+            .map(|p| JobPairs::Single(p.end()))
+            .collect()
     }
 }
 
@@ -2863,6 +3084,143 @@ mod tests {
             let placed = Pairs::place_by(&pairs, set.len, piece);
             assert_eq!(placed, set, "pieces of {piece}");
         }
+    }
+
+    /// Independent single-block chains share one wave and contiguous lanes,
+    /// exercising `JobPairs::Packed` across `lanes <= 32`, `lanes > 32`, and
+    /// multi-batch `first_lane = 64`.
+    #[cfg(feature = "multicore")]
+    #[test]
+    fn contiguous_packed_batches_preserve_witness_and_operands() {
+        for chains in [17, 35, 67, 130] {
+            let mut builder = BinaryCircuitBuilder::new().require_aligned_projection();
+            let seed = builder.input().unwrap();
+            let mut outputs = Vec::new();
+            for _ in 0..chains {
+                let mut value = seed.clone();
+                builder.projection_boundary();
+                for _ in 0..65 {
+                    let a = builder.input().unwrap();
+                    let b = builder.input().unwrap();
+                    let temporary = builder.transient(a.clone(), [value.clone(), b]).unwrap();
+                    value = builder.assign(value, Some([a, temporary])).unwrap();
+                }
+                outputs.push(value);
+            }
+            builder.projection_boundary();
+            for value in outputs {
+                builder.assign(value, None).unwrap();
+            }
+            let circuit = builder.build().unwrap();
+            let plan = circuit.projection.as_ref().unwrap();
+            let words = plan.words(&circuit.additions);
+            let jobs = plan.witness_jobs(&circuit.additions, words).unwrap();
+            let mut state = 0x55aa_1234_9876_fedcu64 ^ chains as u64;
+            for _ in 0..3 {
+                let inputs: Vec<_> = (0..circuit.input_count())
+                    .map(|_| {
+                        state ^= state << 13;
+                        state ^= state >> 7;
+                        state ^= state << 17;
+                        state & 1 != 0
+                    })
+                    .collect();
+                let mut expected = circuit.input_bits(&inputs).unwrap();
+                let expected_operands = plan.evaluate_blocks(&circuit, &mut expected, &[]);
+                let input = circuit.input_bits(&inputs).unwrap();
+                let (pending_bits, pending_ops) = plan.evaluate_jobs_deferred(input, words, jobs);
+                assert!(
+                    pending_ops
+                        .pairs
+                        .iter()
+                        .any(|item| matches!(item, JobPairs::Packed(_))),
+                    "chains={chains} must exercise JobPairs::Packed"
+                );
+                if chains >= 128 {
+                    assert!(
+                        pending_ops.pairs.iter().any(|item| matches!(
+                            item,
+                            JobPairs::Packed(p) if p.first_lane == LANES
+                        )),
+                        "chains={chains} must exercise a second packed batch at first_lane=64"
+                    );
+                }
+                let actual = pending_bits.into_bits();
+                let actual_operands = pending_ops.place();
+                assert_eq!(actual.unpack(circuit.bits), expected.unpack(circuit.bits));
+                assert_eq!(actual_operands, expected_operands);
+            }
+        }
+    }
+
+    /// `Pairs::place_all` matches `Operands::set` when mixing `JobPairs::Single`
+    /// and `JobPairs::Packed` at unaligned offsets, `lanes > 32`, and with
+    /// nonzero garbage bits in inactive lanes `>= packed.lanes`.
+    #[cfg(feature = "multicore")]
+    #[test]
+    fn place_all_mixes_single_and_packed_with_unaligned_bases_and_lane_masking() {
+        let mut state = 0x1357_9bdf_2468_ace0u64;
+        let mut next = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        let mut expected = Operands::zeros(1 << 17);
+        let mut items = Vec::new();
+        let mut base = 5;
+
+        // Single-block group at an unaligned base.
+        for lane in [0, 3, 7] {
+            let stride = 8;
+            let mut block = Pairs::new(base, lane, stride);
+            for step in 0..75 {
+                let pair = [next() & 1 != 0, next() & 1 != 0];
+                block.push(pair);
+                expected.set(base + lane + step * stride, pair);
+            }
+            items.push(JobPairs::Single(block.end()));
+        }
+        base += 8 * 75 + 11;
+
+        // Packed batches covering lanes <= 32, lanes > 32, full 64 lanes,
+        // unaligned `base + first_lane`, and a second batch at `first_lane = 64`.
+        for (first_lane, stride, lanes, num_steps, advance) in [
+            (0, 19, 19, 40, true),
+            (13, 64, 45, 53, true),
+            (0, 72, 64, 37, false),
+            (64, 72, 8, 37, true),
+        ] {
+            let mask = u64::MAX >> (LANES - lanes);
+            let mut steps = Vec::with_capacity(num_steps);
+            for step in 0..num_steps {
+                let raw_left = next();
+                let raw_right = next();
+                // Deliberately populate inactive high lanes with 1s to verify masking.
+                let left = raw_left | !mask;
+                let right = raw_right | !mask;
+                steps.push([left, right]);
+                for lane in 0..lanes {
+                    expected.set(
+                        base + step * stride + first_lane + lane,
+                        [(raw_left >> lane) & 1 != 0, (raw_right >> lane) & 1 != 0],
+                    );
+                }
+            }
+            items.push(JobPairs::Packed(PackedPairs {
+                base,
+                first_lane,
+                stride,
+                lanes,
+                steps,
+            }));
+            if advance {
+                base += stride * num_steps + 9;
+            }
+        }
+        assert!(base < expected.len);
+        let placed = Pairs::place_all(&items, expected.len);
+        assert_eq!(placed, expected);
     }
 
     /// The digest reads the words of a shape least significant byte first,

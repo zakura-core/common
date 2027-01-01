@@ -188,7 +188,7 @@ jobs:
               crates/hinoki/*)
                 hinoki=true
                 ;;
-              crates/orchard/*|crates/orchard-legacy/*)
+              crates/orchard/*|crates/orchard-legacy/*|.github/fixtures/recovery-verifier.sha256)
                 orchard=true
                 ;;
               crates/pasta_curves/*)
@@ -352,6 +352,32 @@ jobs:
       - name: Hinoki / Stable and MSRV checks
         if: ${{ !cancelled() && matrix.group == 'halo2 and Orchard' && needs.changes.outputs.hinoki == 'true' }}
         run: bash .github/scripts/check_rust_group.sh zakura-hinoki true true
+      # The serial recorder depends on both Hinoki and Orchard. Check it
+      # separately so other packages do not enable multicore by unification.
+      - name: Hinoki trace / Stable and MSRV checks
+        if: ${{ !cancelled() && matrix.group == 'halo2 and Orchard' && (needs.changes.outputs.hinoki == 'true' || needs.changes.outputs.orchard == 'true') }}
+        run: |
+          trace_args=(--locked -p zakura-orchard --example hinoki-trace
+            --no-default-features --features hinoki-trace)
+          cargo +stable check "${trace_args[@]}"
+          cargo +stable clippy "${trace_args[@]}" --no-deps -- -D warnings
+          cargo +1.97.0 check "${trace_args[@]}"
+      - name: Hinoki trace / Release key-switch smoke test
+        if: ${{ !cancelled() && matrix.group == 'halo2 and Orchard' && (needs.changes.outputs.hinoki == 'true' || needs.changes.outputs.orchard == 'true') }}
+        run: |
+          umask 077
+          trace_dir=$(mktemp -d "$RUNNER_TEMP/hinoki-trace.XXXXXX")
+          trap 'rm -rf -- "$trace_dir"' EXIT
+          out="$trace_dir/ks-auth"
+          cargo +stable run --locked --release -p zakura-orchard --example hinoki-trace \
+            --no-default-features --features hinoki-trace -- \
+            bundle --circuit ks-auth --case synthetic-01 --tape 1 --compare-sink --out "$out"
+          test -s "$out/run/result"
+          printf '\001' | cmp -s - "$out/run/status"
+          jq -e '.schema == 2 and .command == "bundle" and .circuit == "ks-auth" and
+            .case == 1 and .tape == 1 and .sink_compared == true and
+            .features == ["hinoki-trace", "serial"] and .advice_layout == "witness-reads-v1" and
+            .files["run/result"].bytes > 0' "$out/manifest.json" >/dev/null
       - name: orchard / Stable and MSRV checks
         if: ${{ !cancelled() && matrix.group == 'halo2 and Orchard' && needs.changes.outputs.orchard == 'true' }}
         run: bash .github/scripts/check_rust_group.sh zakura-orchard true false
@@ -794,6 +820,30 @@ jobs:
           cargo +stable test --verbose --release -p zakura-orchard \
             --features recovery-circuit,test-rigidity,test-device-key \
             --lib -- "${filters[@]}"
+      # The fingerprint drivers capture the stored proof of each pinned key with Hinoki's
+      # capture hooks compiled in. They run apart from the tests above, which verify without
+      # the hooks. Each writes its exports into the directory, under the name of its key.
+      - name: Run the Recovery verifier fingerprint drivers
+        if: matrix.suite == 'ironwood'
+        env:
+          RUST_MIN_STACK: '8388608'
+          ORCHARD_LEAN_RECOVERY_FIXTURE_DIR: ${{ runner.temp }}/recovery-verifier-fixtures
+        run: >-
+          cargo +stable test --verbose --release
+          -p zakura-orchard
+          --features recovery-fingerprint
+          --lib -- recovery_fingerprint
+      # The exports are a function of the stored proofs, their keys and the verifier. A
+      # change to a byte of one, or an export that the list does not have, fails here.
+      - name: Compare the Recovery verifier fixtures with the pinned digests
+        if: matrix.suite == 'ironwood'
+        shell: bash
+        working-directory: ${{ runner.temp }}/recovery-verifier-fixtures
+        run: |
+          pinned="$GITHUB_WORKSPACE/.github/fixtures/recovery-verifier.sha256"
+          sha256sum --check --strict "$pinned"
+          diff <(find . -type f | sed 's|^\./||' | LC_ALL=C sort) \
+            <(grep -v '^#' "$pinned" | cut -c67- | LC_ALL=C sort)
       - name: Exercise the public JoinSplit interface
         if: matrix.suite == 'recovery'
         run: >-
@@ -994,6 +1044,16 @@ jobs:
           fi
           cargo +stable test --verbose --release --no-default-features \
             "${packages[@]}" --features "$FEATURES"
+      # The captures of the verifier are an optional feature that the tests above leave
+      # out, so that they run as a verifier is built. These are the tests of the captures,
+      # which record on the calling thread without `multicore`.
+      - name: Run the verifier fingerprint tests
+        shell: bash
+        env:
+          FEATURES: ${{ matrix.features }}
+        run: |
+          cargo +stable test --verbose --release --no-default-features \
+            -p zakura-hinoki --features "$FEATURES,verifier-fingerprint" fingerprint
       - name: Check serial Hinoki with a multicore Halo 2 dependency
         if: matrix.os == 'ubuntu-latest' && matrix.threads == 'multicore'
         run: >-

@@ -7,10 +7,12 @@ use ff::PrimeField;
 use pasta_curves::pallas::Base as Fp;
 
 use super::sumcheck::{Sumcheck, SumcheckField, eq_table, eval_round, prove_dot_with, prove_round};
+#[cfg(feature = "multicore")]
+use crate::multicore::prelude::*;
 use crate::{
     circuit::relation::{Packed, WordShape},
     fp64_field::{Fq2, Fq2Products},
-    multicore::{TheBestReduce, prelude::*},
+    multicore::TheBestReduce,
     pcs::MAX_WITNESS_LOG,
     transcript::Blake2sTranscript,
 };
@@ -146,14 +148,8 @@ impl BitChunks {
         self.offsets = Vec::new();
     }
 
-    fn first_round<S: PackedField>(&self, coefficients: &[S], witness: &Packed) -> [S; 2] {
+    fn first_round<S: PackedField>(&self, coefficients: &[S], witness: &[u64]) -> [S; 2] {
         const EVEN: u64 = 0x5555_5555_5555_5555;
-        let swapped = Packed {
-            words: (&witness.words)
-                .into_par_iter()
-                .map(|&word| (word & EVEN) << 1 | (word & !EVEN) >> 1)
-                .collect(),
-        };
         // For the quadratic term, each weight at i is multiplied by
         // b_i - b_(i xor 1). Word reads batch these sums on the packed bits.
         // The sums are the constant term, and what the quadratic term adds
@@ -167,11 +163,14 @@ impl BitChunks {
                 let word = interval.word();
                 let (value, adjacent) = if word.width == 1 {
                     (
-                        u64::from(witness.bit(word.bit)),
-                        u64::from(witness.bit(word.bit ^ 1)),
+                        u64::from(Packed::bit_in(witness, word.bit)),
+                        u64::from(Packed::bit_in(witness, word.bit ^ 1)),
                     )
                 } else {
-                    (witness.read(word), swapped.read(word))
+                    (
+                        Packed::read_words(witness, word),
+                        Packed::read_words_swapped(witness, word),
+                    )
                 };
                 let even = if word.bit.is_multiple_of(2) {
                     EVEN
@@ -203,7 +202,7 @@ impl BitChunks {
     fn packed_round<S: PackedField>(
         &self,
         coefficients: &[S],
-        witness: &Packed,
+        witness: &[u64],
         fold: &ChunkFold<S>,
     ) -> [S; 2] {
         let width = fold.width;
@@ -229,10 +228,13 @@ impl BitChunks {
                         S::add_product(&mut sums[1], coefficient, b);
                         continue;
                     }
-                    let bits = witness.read(WordShape {
-                        bit: word.bit & !(pair_width - 1),
-                        width: pair_width as u8,
-                    });
+                    let bits = Packed::read_words(
+                        witness,
+                        WordShape {
+                            bit: word.bit & !(pair_width - 1),
+                            width: pair_width as u8,
+                        },
+                    );
                     let left = fold.value(bits & ((1 << width) - 1));
                     let right = fold.value(bits >> width);
                     let weight = coefficient * fold.interval[word.bit & (width - 1)][1];
@@ -253,10 +255,13 @@ impl BitChunks {
                 let mut quadratic = S::Shifted::default();
                 if aligned_start < aligned_end {
                     let width = aligned_end - aligned_start;
-                    let bits = witness.read(WordShape {
-                        bit: aligned_start,
-                        width: width as u8,
-                    });
+                    let bits = Packed::read_words(
+                        witness,
+                        WordShape {
+                            bit: aligned_start,
+                            width: width as u8,
+                        },
+                    );
                     for (table, byte) in tables[..width.div_ceil(8)].iter().zip(bits.to_le_bytes())
                     {
                         let [a, b] = table[usize::from(byte)];
@@ -302,7 +307,7 @@ impl BitChunks {
         &self,
         chunk: usize,
         coefficients: &[S],
-        witness: &Packed,
+        witness: &[u64],
         fold: &ChunkFold<S>,
         weights: &mut [S],
         values: &mut [S],
@@ -328,11 +333,20 @@ impl BitChunks {
                 }
             }
         }
-        let mask = u64::MAX >> (64 - width);
-        let words = &witness.words[start / 64..end / 64];
-        for (output, &word) in values.chunks_exact_mut(64 / width).zip(words) {
-            for (i, value) in output.iter_mut().enumerate() {
-                *value = fold.value((word >> (i * width)) & mask);
+        // `values` is zero-initialized and `fold.value(0) == S::SC_ZERO`, so
+        // words past `witness.len()` and zero words need no work.
+        let word_start = start / 64;
+        let word_end = (end / 64).min(witness.len());
+        if word_start < word_end {
+            let mask = u64::MAX >> (64 - width);
+            let words = &witness[word_start..word_end];
+            for (output, &word) in values.chunks_exact_mut(64 / width).zip(words) {
+                if word == 0 {
+                    continue;
+                }
+                for (i, value) in output.iter_mut().enumerate() {
+                    *value = fold.value((word >> (i * width)) & mask);
+                }
             }
         }
     }
@@ -340,7 +354,7 @@ impl BitChunks {
     pub(super) fn prove<S: PackedField>(
         &self,
         coefficients: &[S],
-        witness: &Packed,
+        witness: &[u64],
         mut claim: S,
         transcript: &mut Blake2sTranscript,
         masks: &[[S; 2]],
@@ -397,7 +411,7 @@ impl BitChunks {
 fn pair_round<S: PackedField>(
     boundaries: &Option<BoundaryResponses<S>>,
     fold: &ChunkFold<S>,
-    witness: &Packed,
+    witness: &[u64],
     word: WordShape,
     start: usize,
 ) -> ([S; 2], u32) {
@@ -488,12 +502,15 @@ impl<S: PackedField> ChunkFold<S> {
         tables
     }
 
-    fn pair_round(&self, word: WordShape, start: usize, witness: &Packed) -> [S; 2] {
+    fn pair_round(&self, word: WordShape, start: usize, witness: &[u64]) -> [S; 2] {
         let width = self.width;
-        let bits = witness.read(WordShape {
-            bit: start,
-            width: (2 * width) as u8,
-        });
+        let bits = Packed::read_words(
+            witness,
+            WordShape {
+                bit: start,
+                width: (2 * width) as u8,
+            },
+        );
         let a = self.group_weight(word, start);
         let b = self.group_weight(word, start + width);
         let left = self.value(bits & ((1 << width) - 1));
@@ -568,14 +585,17 @@ impl<S: PackedField> BoundaryResponses<S> {
     /// The round coefficients of the pair at `start`, short of the power of
     /// two that a word starting before the pair multiplies them by.
     #[inline(always)]
-    fn round(&self, word: WordShape, start: usize, witness: &Packed) -> [S; 2] {
+    fn round(&self, word: WordShape, start: usize, witness: &[u64]) -> [S; 2] {
         let pair = 2 * self.width;
         let lo = word.bit.saturating_sub(start);
         let hi = (word.bit + usize::from(word.width) - start).min(pair);
-        let bits = witness.read(WordShape {
-            bit: start,
-            width: pair as u8,
-        }) as usize;
+        let bits = Packed::read_words(
+            witness,
+            WordShape {
+                bit: start,
+                width: pair as u8,
+            },
+        ) as usize;
         let patterns = 1 << self.width;
         let offset = (hi * (hi - 1) / 2 + lo) * patterns;
         let [constant, left] = self.entries[offset + (bits & (patterns - 1))];
@@ -796,7 +816,7 @@ mod tests {
             .map(|bit| S::from_word(u64::from(witness.bit(bit))))
             .collect();
         assert_eq!(
-            chunks.first_round(&coefficients, &witness),
+            chunks.first_round(&coefficients, &witness.words),
             dot_round(&weights, &values),
         );
         for (i, &at) in point.iter().enumerate() {
@@ -804,7 +824,7 @@ mod tests {
             values = fold(values, at);
             let fold = ChunkFold::new(&point[..=i]);
             assert_eq!(
-                chunks.packed_round(&coefficients, &witness, &fold),
+                chunks.packed_round(&coefficients, &witness.words, &fold),
                 dot_round(&weights, &values),
             );
         }

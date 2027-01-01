@@ -67,10 +67,9 @@
 //!   `Policy::binding_weights`, and a binding value of `Policy::bind` is its
 //!   inner product with the message. The Lean takes any thirteen nonzero
 //!   constants for `bind`. The Rust's are the basis's own normalizers.
-//! - **The binding points** are `Policy::binding_points(root, seed)`: two
-//!   field elements of a transcript that has absorbed the root, the
-//!   policy's frame, the occupied words and the masking seed, and nothing
-//!   of the statement.
+//! - **The binding points** are `Policy::binding_points(root)`: two field
+//!   elements of a transcript that has absorbed the root, the policy's
+//!   frame, the occupied words and the fold raise if it is enabled.
 //! - **The first batch, `combine es gs` of three equations.** The opening
 //!   draws `gamma` of three weights and replaces the statement's weights by
 //!   `gamma[0]` times them plus `gamma[1 + i]` times binding row `i`, and
@@ -125,12 +124,13 @@
 //!   each of its folds, while its messages still have 16, 8, 4 and 2 lanes;
 //!   a row over the lanes gives other responses.
 //! - **The payment of 5 notes.** An opening at its key's size is compared
-//!   like the others, and has six DEEP points at each fold of the first
-//!   level, five at each of the second, two pins, 35 and 27 rows and 38
-//!   equations at the switch. The policy gives the lane degrees, agreements
-//!   and list bounds of the Lean files for that size and for the size of
-//!   issue 1433, and for the payment of 2 notes six, six, six and five DEEP
-//!   points.
+//!   like the others, and has three DEEP points at each fold of both levels,
+//!   two pins, 35 and 27 rows and 38 equations at the switch. The policy
+//!   gives the lane degrees, agreements and list bounds of the Lean files
+//!   for that size and for the size of issue 1433, and for the payment of 2
+//!   notes three DEEP points at each fold of the first level. The DEEP
+//!   points and the fold work are those of the DKT26 schedule, where the
+//!   files argue six points and one agreement raise.
 //! - **The low-memory prover** passes the comparisons of a small opening.
 //!
 //! # What is not covered
@@ -188,7 +188,6 @@ pub(super) struct Queries {
 /// the binding points and values, and what the prover held after it.
 pub(super) struct Initial {
     pub(super) root: Hash,
-    pub(super) seed: Seed,
     pub(super) points: Vec<F>,
     pub(super) values: Vec<F>,
     pub(super) gamma: Vec<F>,
@@ -248,7 +247,7 @@ pub(super) fn record(event: Event) {
 /// transcript. The prover and the verifier both pass each of them.
 #[derive(Clone, PartialEq)]
 pub(super) enum Step {
-    /// The binding points, read from the root and the masking seed.
+    /// The binding points, read from the root and policy.
     Binding(Vec<F>),
     /// A nonce check of this many bits. The draw after it is gated by it.
     Work(usize),
@@ -513,7 +512,6 @@ pub(super) fn sample(positions: usize, count: usize) -> Vec<usize> {
 struct Opening {
     policy: Policy,
     message: Vec<F>,
-    masking_seed: Seed,
     oracle: commitment::Oracle,
     root: Hash,
     binding: super::Binding,
@@ -527,19 +525,17 @@ impl Opening {
         let mut stream = Stream(seed);
         let words: Vec<_> = (0..policy.data_words).map(|_| stream.random()).collect();
         let weights = PackedWeights::for_test(policy.data_words, || stream.random());
-        let masked = policy.prepare_message(&words).unwrap();
-        let oracle = policy.initial_params().commit(&masked.words, None);
+        let message = policy.prepare_message(&words).unwrap();
+        let oracle = policy.initial_params().commit(&message, None);
         let root: Hash = oracle.root();
-        let binding = policy.bind(root, &masked);
-        let masking_seed = binding.masking_seed;
+        let binding = policy.bind(root, &message);
         let extended = policy
             .mask_layout()
-            .extend_weights(&weights.clone().into_dense(), &masking_seed, None)
+            .extend_weights(&weights.clone().into_dense())
             .unwrap();
         Self {
             policy,
-            message: masked.words,
-            masking_seed,
+            message,
             oracle,
             root,
             binding,
@@ -560,12 +556,13 @@ impl Opening {
 
     fn prove(&self) -> Vec<u8> {
         // Keep the fixture available for repeated proofs of the same claim.
-        let masked = super::MaskedMessage {
-            words: self.message.clone(),
-            masking_seed: self.masking_seed,
-            mask_plan: None,
-        };
-        prove(&self.policy, self.claim(), masked, &self.oracle).unwrap()
+        prove(
+            &self.policy,
+            self.claim(),
+            self.message.clone(),
+            &self.oracle,
+        )
+        .unwrap()
     }
 }
 
@@ -589,25 +586,20 @@ fn check<const ROWS: usize>(policy: Policy, seed: u64) -> Counts {
     let opening = Opening::new(policy, seed);
     let Opening {
         message,
-        masking_seed,
         oracle,
         root,
         binding,
         extended,
         ..
     } = &opening;
-    let (root, masking_seed) = (*root, *masking_seed);
+    let root = *root;
     let params = policy.initial_params();
-    // The binding points are read from the root and the masking seed
-    // before there is a statement, and another root or seed gives others.
-    let binding_points = policy.binding_points(root, &masking_seed);
+    // The binding points are read before there is a statement.
+    let binding_points = policy.binding_points(root);
     assert_eq!(binding_points.len(), super::BINDING_SAMPLES);
     let mut other = root;
     other[0] ^= 1;
-    assert!(policy.binding_points(other, &masking_seed) != binding_points);
-    let mut other = masking_seed;
-    other[31] ^= 1;
-    assert!(policy.binding_points(root, &other) != binding_points);
+    assert!(policy.binding_points(other) != binding_points);
     let ((proof, events), proved) = stepped(|| traced(|| opening.prove()));
     // The verifier draws what the prover drew, in the same order, checks
     // the same work, and rebuilds the rows of the last check. It also
@@ -669,7 +661,7 @@ fn check<const ROWS: usize>(policy: Policy, seed: u64) -> Counts {
         match event {
             Event::Initial(initial) => {
                 assert_eq!(step, 0);
-                assert!(initial.root == root && initial.seed == masking_seed);
+                assert_eq!(initial.root, root);
                 assert!(initial.points == binding_points);
                 assert!(initial.weights == *extended);
                 assert!(initial.after.message == *message);
@@ -1277,8 +1269,9 @@ fn payment5(words: usize) -> Policy {
         .unwrap()
 }
 
-/// The numbers the Lean files fix for a size: lane degrees, agreements,
-/// list bounds, DEEP points a fold, pins, queries and work, for each level.
+/// The numbers of a policy at a size, for each level: the lane degrees,
+/// agreements and list bounds that the Lean files fix, and the DEEP points a
+/// fold, pins, queries and work of its schedule.
 struct Size {
     degree: [usize; 2],
     agreement: [usize; 2],
@@ -1310,11 +1303,13 @@ fn size(policy: &Policy) -> Size {
     }
 }
 
-/// The numbers the Lean files have for the payment of 5 notes, at the size
-/// of issue 1433 and at the key's, and for the payment of 2 notes: the
-/// policy gives the same. No opening is proved here.
+/// The lane degrees, agreements and list bounds that the Lean files have for
+/// the payment of 5 notes, at the size of issue 1433 and at the key's, and
+/// for the payment of 2 notes: the policy gives the same. Its DEEP points
+/// and fold work are pinned beside them. They come from the DKT26 schedule
+/// and not from those files. No opening is proved here.
 #[test]
-fn the_payment_policies_have_the_numbers_of_the_lean_files() {
+fn the_payment_policies_have_their_list_bounds_and_schedules() {
     // `Fold15.lean`, `Fold15List2.fixture2` and the second level's files.
     let fixture = size(&payment5(98_975));
     assert_eq!(fixture.degree, [6_384, 399]);
@@ -1328,38 +1323,35 @@ fn the_payment_policies_have_the_numbers_of_the_lean_files() {
         assert_eq!(key.agreement, [57_523, 7_315]);
         assert_eq!(key.list, [6_233, 454]);
     }
-    for size in [fixture, size(&payment5(97_792))] {
-        // Six DEEP points at every fold of the first level, hence seven
-        // equations a batch, and five at every fold of the second.
-        assert_eq!(size.deep, [[6; 4], [5; 4]]);
+    for (size, expected_work) in [(fixture, [15, 12]), (size(&payment5(97_792)), [14, 12])] {
+        // DKT26 Theorem 4.4 cuts DEEP samples to three at every fold of both levels.
+        assert_eq!(size.deep, [[3; 4], [3; 4]]);
         assert_eq!(size.queries, [35, 27]);
         assert_eq!(size.pins, 2);
-        // 15 bits with the raise of 64 rows, 13 for a batch of the first
-        // level, 17 and 9 at the second.
-        assert_eq!(size.fold_work, [15, 17]);
+        // Automatic lossless per-fold raises tighten both levels' fold work.
+        assert_eq!(size.fold_work, expected_work);
         assert_eq!(size.batch_work, [13, 9]);
     }
 
-    // The payment of 2 notes, whose last first-level fold has five points
-    // (`payment-2x2/` of the Lean files). Its key has no raise.
+    // The payment of 2 notes.
     let two = Policy::new(16, [6, 8], 18, 4, 60_599, Some([14, 10])).unwrap();
     let plain = size(&two);
     assert_eq!(plain.degree[0], 3_984);
     assert_eq!((plain.agreement[0], plain.list[0]), (32_333, 5_702));
-    assert_eq!(plain.deep[0], [6, 6, 6, 5]);
+    assert_eq!(plain.deep[0], [3, 3, 3, 3]);
     assert_eq!(plain.queries, [37, 28]);
-    assert_eq!(plain.fold_work[0], 18);
+    assert_eq!(plain.fold_work[0], 14);
     assert_eq!(size(&two.with_fold_raise(64).unwrap()).fold_work[0], 14);
 }
 
 /// An opening at the size of the key of the payment of 5 notes, with its
-/// raise: every comparison of the smaller openings, and the counts the Lean
-/// files argue with.
+/// raise: every comparison of the smaller openings, and the counts of its
+/// schedule.
 #[test]
 fn the_prover_computes_the_maps_of_the_model_at_the_payment_key_s_size() {
     let policy = payment5(97_792);
     let counts = check::<12>(policy, 14);
-    assert_eq!(counts.deep, [vec![6; 4], vec![5; 4]]);
+    assert_eq!(counts.deep, [vec![3; 4], vec![3; 4]]);
     assert_eq!(counts.rows, [35, 27]);
     assert_eq!(counts.pins, 2);
     // The claim, two pins and 35 rows.

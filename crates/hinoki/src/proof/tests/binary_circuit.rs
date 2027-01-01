@@ -364,7 +364,7 @@ fn separated_words_verify_the_pinned_proof() {
     let key = separated_word_key();
     assert_eq!(
         blake2s_simd::Hash::from(key.key_digest()).to_hex().as_str(),
-        "eabdfe50065947ca5fd2b3a29425001c2c931e04d0d29582622534b18441cea4"
+        "170b149fe78c77ecd4fbbd8550ed55d00a40a421091f6aa9d99224ed1e5eb96a"
     );
 
     let (cells, [public], inputs) = valid_words();
@@ -705,12 +705,11 @@ fn device_proof_draws_randomness_only_from_the_device() {
     assert!(keys.verify(&[&public], &proof.to_bytes()));
 }
 
-// A generator stuck on one output still gives a proof, but the proof doesn't
-// publish that output, which would give away every mask, and another witness
-// gets other seeds.
+// A generator stuck on one output still gives proofs without publishing
+// the generator's output.
 #[cfg(all(feature = "device-key", feature = "device-prover"))]
 #[test]
-fn a_stuck_generator_does_not_expose_the_masks() {
+fn a_stuck_generator_does_not_publish_its_output() {
     const STUCK: u8 = 0xa7;
     let device = Device {
         fill_random: |seed| {
@@ -721,18 +720,17 @@ fn a_stuck_generator_does_not_expose_the_masks() {
     };
     let keys = DeviceKeys::new(separated_word_key);
     FRAMES.with(|frames| frames.replace(keys.frames.clone()));
-    let masking_seeds = [(0xb5, 0x6e), (0xb4, 0x6e)].map(|(x, y)| {
+    for (x, y) in [(0xb5, 0x6e), (0xb4, 0x6e)] {
         let (words, public, inputs) = words_witness_of(x, y);
         let advice = keys.split.synthesize(&words, &[&public]).unwrap();
         let proof = keys
             .split
             .prove_with_device(advice, &[&public], &inputs, device)
-            .unwrap();
-        assert!(keys.verify(&[&public], &proof.to_bytes()));
-        proof.binding.masking_seed
-    });
-    assert!(!masking_seeds.contains(&[STUCK; 32]));
-    assert_ne!(masking_seeds[0], masking_seeds[1]);
+            .unwrap()
+            .to_bytes();
+        assert!(keys.verify(&[&public], &proof));
+        assert!(!proof.windows(32).any(|window| window == [STUCK; 32]));
+    }
 }
 
 // `DeviceKey::from_bytes` reads only bytes of its own format version, for
@@ -1719,7 +1717,7 @@ fn layered_products_verify_the_pinned_proof() {
     let key = layered_key(circuit, true);
     assert_eq!(
         blake2s_simd::Hash::from(key.key_digest()).to_hex().as_str(),
-        "db3b12a3926ad870ceedbab5925e56b87ff1666dede093a2967f8e2de2b86059"
+        "f2e424d595b4645f46e7673b48b3ea3a89a83a581308b17b7b61c7741b126bf1"
     );
     let public = [Fp::ZERO];
     let bytes = super::known_answers::check_stored_proof(&key, "layered.proof", &[&public], || {
@@ -1747,8 +1745,8 @@ fn fixed_randomness_proof_matches_reference_build() {
     assert_eq!(
         (bytes.len(), blake3::hash(&bytes).to_hex().as_str()),
         (
-            54_762,
-            "c0e6d519de6c52d68c38a4c396470874c820c4090375adbd348cd388e0bb4c7f",
+            55_306,
+            "9e2607ca34fd310177ec62d7b32768bd68e304f75e0daac078d82002836741af",
         )
     );
 }

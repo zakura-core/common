@@ -267,3 +267,6 @@ mod scope;
 
 #[cfg(all(test, feature = "circuit-composition"))]
 mod composition_tests;
+
+#[cfg(feature = "hinoki-trace")]
+pub use pq_shielded::{key_switch::trace_ks, trace_js};

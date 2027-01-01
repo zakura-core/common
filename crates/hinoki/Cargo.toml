@@ -3,7 +3,7 @@ name = "zakura-hinoki"
 description = """
 Experimental Hinoki proof system
 """
-version = "0.6.0"
+version = "0.7.2"
 authors.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -36,6 +36,7 @@ zstd = { version = "0.13", optional = true }
 proptest = "1"
 
 [features]
+hinoki-trace = ["std"]
 default = ["multicore", "std"]
 multicore = ["std", "halo2_proofs/multicore", "dep:maybe-rayon", "maybe-rayon/threads"]
 # Without `std` only the device prover is built, on `core` and `alloc`.
@@ -55,6 +56,9 @@ device-key = ["std", "dep:blake3", "dep:zstd", "dep:serde", "dep:postcard", "pas
 # Prove with a low-memory key on a device, which lends the prover its randomness,
 # memory and schedule frames. Without `std` this is the only prover.
 device-prover = ["dep:blake3", "dep:postcard", "dep:serde", "dep:spin", "pasta_curves/serde"]
+
+# Capture verifier runs and export fixtures for the Lean model.
+verifier-fingerprint = ["std", "dep:blake3"]
 
 # Check a witness against the compiled relation without a proof, for the tests of circuits.
 test-check = ["std"]

@@ -1,5 +1,7 @@
 mod aligned;
 mod binary_circuit;
+#[cfg(feature = "verifier-fingerprint")]
+mod fingerprint;
 mod indexed_lookup;
 mod known_answers;
 
@@ -292,6 +294,50 @@ fn circuit_layout_reports_assigned_advice_locations() {
             (0, "static rows".to_owned(), (0, 1)),
         ]
     );
+}
+
+#[test]
+fn opening_row_weights_match_dense_equality_table() {
+    let profile = OpeningProfile {
+        ladder: "beep-mask-pallas-compact:6-8",
+        row_log: Some(16),
+        recursive_k: 3,
+        query_grinding: 0,
+        final_log: 0,
+        fold_raise: 0,
+    };
+    let key = keygen(
+        &StaticCircuit,
+        b"opening row weights",
+        InstanceShape::unbounded([3]),
+        profile,
+    )
+    .unwrap();
+    let terminal = fp64_bit_sumcheck::Terminal {
+        point: (0..key.shape.log_bits())
+            .map(|i| Fq2::from_coordinates([i as u128 + 2, i as u128 * 3 + 1]))
+            .collect(),
+        weight: Fq2::from_coordinates([5, 7]),
+        value: Fq2::ZERO,
+        round_weights: Vec::new(),
+        bridge_weights: [Fq2::ZERO; bitz::COLUMNS],
+    };
+    let (row, col) = terminal.point.split_at(key.shape.log_rows());
+    let (rows, columns) = opening_weights(&key, &terminal, true);
+    let dense = eq_table(row);
+    let expected_rows: [Vec<u128>; 2] = core::array::from_fn(|coordinate| {
+        dense.iter().map(|w| w.coordinates()[coordinate]).collect()
+    });
+    assert_eq!(rows, expected_rows);
+    let expected_columns: Vec<_> = eq_table(col)
+        .into_iter()
+        .map(|w| w * terminal.weight)
+        .collect();
+    assert_eq!(columns, expected_columns);
+
+    let (rows, columns) = opening_weights(&key, &terminal, false);
+    assert!(rows.iter().all(Vec::is_empty));
+    assert_eq!(columns, expected_columns);
 }
 
 #[test]
@@ -644,7 +690,8 @@ fn key_digest_binds_the_domain_and_opening_parameters() {
         assert!(!digests.contains(&other.key_digest()));
         digests.push(other.key_digest());
     }
-    assert!(others[6].beep_fold_work()[0] < others[5].beep_fold_work()[0]);
+    // Automatic lossless raises already minimize fold_work when fold_raise == 0.
+    assert!(others[6].beep_fold_work()[0] <= others[5].beep_fold_work()[0]);
     assert_eq!(others[6].beep_query_counts(), others[5].beep_query_counts());
     let instance: &[&[Fp]] = &[&[Fp::ZERO, Fp::ZERO, Fp::from(3)]];
     let proof = others[6]
@@ -727,7 +774,7 @@ fn decoding_and_verification_check_framed_stream_lengths() {
 }
 
 #[test]
-fn compact_beep_round_trips_and_binds_the_masking_seed() {
+fn compact_beep_round_trips_and_binds_the_root_and_binding_values() {
     let circuit = StaticCircuit;
     let column = [Fp::ZERO, Fp::ZERO, Fp::from(3)];
     let instance: &[&[Fp]] = &[&column];
@@ -757,9 +804,9 @@ fn compact_beep_round_trips_and_binds_the_masking_seed() {
     let proof = HinokiProof::from_bytes(&key, &bytes).unwrap();
     assert_eq!(proof.to_bytes(), bytes);
     assert!(key.verify(instance, &proof));
-    // Change the last root byte and the first masking seed byte independently.
-    let seed_start = proof.root.0.len();
-    for position in [seed_start - 1, seed_start] {
+    // Change the last root byte and the first binding value byte independently.
+    let values_start = proof.root.0.len();
+    for position in [values_start - 1, values_start] {
         let mut tampered = bytes.clone();
         tampered[position] ^= 1;
         let changed = HinokiProof::from_bytes(&key, &tampered).unwrap();
@@ -985,8 +1032,8 @@ fn private_advice_inlining_keeps_the_public_increment_constraint() {
     assert_eq!(
         key.key_digest(),
         [
-            81, 184, 122, 122, 35, 191, 40, 88, 198, 116, 11, 248, 231, 141, 21, 190, 59, 124, 182,
-            40, 197, 170, 98, 167, 62, 241, 240, 172, 170, 88, 234, 210
+            196, 23, 1, 64, 165, 209, 37, 185, 221, 159, 97, 85, 161, 213, 53, 112, 228, 179, 227,
+            62, 231, 67, 161, 228, 245, 168, 193, 66, 39, 6, 212, 225
         ]
     );
     // The private value a = p + 1 disappears. The verifier still checks (p + 1) * p = 6.

@@ -140,9 +140,9 @@ pub(crate) fn device() -> Option<Device> {
 }
 
 /// The next seed of this thread's device proof: the device's `random` bytes
-/// and the draw's index, hashed under the proof's seed key. The proof
-/// publishes one of its seeds, so without the hash a generator that repeats
-/// itself would publish the seeds of the masks too.
+/// and the draw's index, hashed under the proof's seed key. Without the hash
+/// a generator that repeats itself would give the pads, the salts and the
+/// masks of a proof one seed, and the same seed to another witness.
 #[cfg(feature = "device-prover")]
 pub(crate) fn device_seed(random: &[u8; 32]) -> [u8; 32] {
     let mut mode = mode();
@@ -593,7 +593,8 @@ impl DeviceKey {
     /// but differed elsewhere would reveal their masks.
     #[cfg(feature = "device-prover")]
     fn seed_key(&self, advice: &[Fp], instance: &[&[Fp]], inputs: &[bool]) -> [u8; 32] {
-        let mut hasher = crate::suite::domain("zcash/halo2-hinoki/device-seed/v1");
+        // The fixed pad placement changes the BEEP transcript for a given witness.
+        let mut hasher = crate::suite::domain("zcash/halo2-hinoki/device-seed/v2");
         hasher.update(&self.key_digest());
         // The count of columns fixes where the advice and the input bits start.
         hasher.update(&(instance.len() as u64).to_le_bytes());

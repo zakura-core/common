@@ -29,7 +29,7 @@ use std::collections::HashMap;
 use ff::{Field, PrimeField};
 #[cfg(feature = "std")]
 use halo2_proofs::plonk::backend::Assembled;
-use pasta_curves::pallas::Base as Fp;
+use pasta_curves::{deferred::DeferredField, pallas::Base as Fp};
 
 use crate::{
     BinaryCircuit, InstanceShape,
@@ -95,25 +95,61 @@ pub struct Packed {
 }
 
 impl Packed {
+    #[cfg(test)]
     pub fn new(bits: usize) -> Self {
         Self {
             words: vec![0; bits.div_ceil(64)],
         }
     }
 
-    pub(crate) fn bit(&self, index: usize) -> bool {
-        self.words[index / 64] >> (index % 64) & 1 != 0
+    fn with_words(words: usize) -> Self {
+        Self {
+            words: vec![0; words],
+        }
     }
 
-    pub fn read(&self, at: WordShape) -> u64 {
+    #[inline]
+    pub(crate) fn bit_in(words: &[u64], index: usize) -> bool {
+        words[index / 64] >> (index % 64) & 1 != 0
+    }
+
+    pub(crate) fn bit(&self, index: usize) -> bool {
+        Self::bit_in(&self.words, index)
+    }
+
+    #[inline]
+    pub(crate) fn read_words(words: &[u64], at: WordShape) -> u64 {
         let index = at.bit / 64;
         let shift = at.bit % 64;
         let hi = if shift + usize::from(at.width) > 64 {
-            self.words[index + 1] << (64 - shift)
+            words[index + 1] << (64 - shift)
         } else {
             0
         };
-        ((self.words[index] >> shift) | hi) & at.max() as u64
+        ((words[index] >> shift) | hi) & at.max() as u64
+    }
+
+    /// Read `at` as if adjacent bit pairs `(2k, 2k + 1)` in every word were swapped.
+    #[inline]
+    pub(crate) fn read_words_swapped(words: &[u64], at: WordShape) -> u64 {
+        const EVEN: u64 = 0x5555_5555_5555_5555;
+        #[inline(always)]
+        fn swap(word: u64) -> u64 {
+            (word & EVEN) << 1 | (word & !EVEN) >> 1
+        }
+        let index = at.bit / 64;
+        let shift = at.bit % 64;
+        let lo = swap(words[index]);
+        let hi = if shift + usize::from(at.width) > 64 {
+            swap(words[index + 1]) << (64 - shift)
+        } else {
+            0
+        };
+        ((lo >> shift) | hi) & at.max() as u64
+    }
+
+    pub fn read(&self, at: WordShape) -> u64 {
+        Self::read_words(&self.words, at)
     }
 
     fn write(&mut self, at: WordShape, value: u64) -> Result<(), &'static str> {
@@ -683,6 +719,18 @@ impl Words for Piece<'_> {
     }
 }
 
+impl Words for &mut [Fp] {
+    #[inline]
+    fn add(&mut self, slot: Var, value: impl FnOnce() -> Fp) {
+        self[slot as usize] += value();
+    }
+
+    #[inline]
+    fn sub(&mut self, slot: Var, value: Fp) {
+        self[slot as usize] -= value;
+    }
+}
+
 /// What a job of [`scatter_jobs`] adds to the words of slots, kept apart
 /// for each piece of the words.
 #[cfg(feature = "multicore")]
@@ -907,9 +955,9 @@ struct WitnessProgress {
 }
 
 impl WitnessProgress {
-    fn new(relation: &Relation) -> Self {
+    fn new(relation: &Relation, min_words: usize) -> Self {
         Self {
-            packed: Packed::new(relation.bits),
+            packed: Packed::with_words(relation.bits.div_ceil(64).max(min_words)),
             values: vec![Fp::ZERO; relation.slots.len()],
             step: 0,
             var: 0,
@@ -1579,6 +1627,28 @@ impl Relation {
         }
     }
 
+    /// Sum the weighted equation constants with one reduction for products.
+    pub(crate) fn batch_constant(&self, weights: &[Fp]) -> Fp {
+        let mut constant = Fp::ZERO;
+        let mut products = <Fp as DeferredField>::Accumulator::default();
+        let mut has_products = false;
+        for (equation, &weight) in self.equations.iter().zip(weights) {
+            match equation.constant {
+                Coefficient::ZERO => (),
+                Coefficient::ONE => constant += weight,
+                Coefficient::NEG_ONE => constant -= weight,
+                coefficient => {
+                    Fp::mul_accumulate(&mut products, &weight, &self.coefficient(coefficient));
+                    has_products = true;
+                }
+            }
+        }
+        if has_products {
+            constant += Fp::reduce(products);
+        }
+        constant
+    }
+
     /// Evaluate a stored form using the coefficient indices to handle zero,
     /// one and minus one without field multiplication.
     pub(crate) fn evaluate_form(&self, range: &Span, values: &[Fp]) -> Fp {
@@ -1632,12 +1702,17 @@ impl Relation {
         self.binary.forget_evaluation();
     }
 
-    /// Physical advice cells read by the witness program and debug checks.
-    pub(crate) fn advice_cells(&self) -> impl Iterator<Item = usize> + '_ {
-        let reads = self.steps.iter().filter_map(|step| match step.step() {
+    /// Physical cells read by witness instructions, excluding copy diagnostics.
+    pub(crate) fn witness_advice_cells(&self) -> impl Iterator<Item = usize> + '_ {
+        self.steps.iter().filter_map(|step| match step.step() {
             Step::Read(cell) if (cell as usize) < self.advice_len => Some(cell as usize),
             _ => None,
-        });
+        })
+    }
+
+    /// Physical advice cells read by the witness program and debug checks.
+    pub(crate) fn advice_cells(&self) -> impl Iterator<Item = usize> + '_ {
+        let reads = self.witness_advice_cells();
         #[cfg(debug_assertions)]
         let reads = reads.chain(self.copy_checks.iter().flat_map(|&(cell, head)| {
             let head = match head {
@@ -1733,33 +1808,62 @@ impl Relation {
         y
     }
 
+    #[cfg(any(test, feature = "test-check"))]
     pub(crate) fn witness_from_advice(
         &self,
         instance: &[&[Fp]],
         inputs: &[bool],
         advice: impl Fn(usize) -> Option<Fp>,
     ) -> Result<Witness, &'static str> {
+        self.witness_from_advice_sized(instance, inputs, advice, 0)
+    }
+
+    pub(crate) fn witness_from_advice_sized(
+        &self,
+        instance: &[&[Fp]],
+        inputs: &[bool],
+        advice: impl Fn(usize) -> Option<Fp>,
+        min_words: usize,
+    ) -> Result<Witness, &'static str> {
         if !self.accepts_instance(instance) {
             return Err("wrong instance columns");
         }
         let binary = self.binary.evaluate_packed(inputs)?;
-        let progress = WitnessProgress::new(self);
+        let progress = WitnessProgress::new(self, min_words);
         self.finish_witness(instance, binary, advice, progress)
     }
 
     /// Assemble the field witness up to its first read of a binary slot.
     /// The returned closure places the binary witness and resumes assembly.
-    #[cfg(feature = "multicore")]
+    #[cfg(all(test, feature = "multicore"))]
     pub(crate) fn prepare_arithmetic_witness<'a>(
         &'a self,
         instance: &'a [&'a [Fp]],
         advice: impl Fn(usize) -> Option<Fp> + 'a,
     ) -> impl FnOnce((Bits, Operands)) -> Result<Witness, &'static str> + 'a {
-        let mut progress = WitnessProgress::new(self);
+        let finish = self.prepare_arithmetic_witness_sized(instance, advice, 0);
+        move |(bits, operands)| {
+            let (packed, values) = finish(bits)?;
+            Ok((packed, values, operands))
+        }
+    }
+
+    /// Assemble the field witness up to its first read of a binary slot,
+    /// pre-sizing the packed buffer to at least `min_words` words. The
+    /// returned closure takes only the evaluated binary bits so product
+    /// operands can be assembled asynchronously.
+    #[cfg(feature = "multicore")]
+    pub(crate) fn prepare_arithmetic_witness_sized<'a>(
+        &'a self,
+        instance: &'a [&'a [Fp]],
+        advice: impl Fn(usize) -> Option<Fp> + 'a,
+        min_words: usize,
+    ) -> impl FnOnce(Bits) -> Result<(Packed, Vec<Fp>), &'static str> + 'a {
+        let mut progress = WitnessProgress::new(self, min_words);
         let prepared = self.fill_witness::<true>(instance, &advice, &mut progress);
-        move |binary| {
+        move |binary_bits| {
             prepared?;
-            self.finish_witness(instance, binary, advice, progress)
+            self.finish_witness_bits(instance, &binary_bits, advice, progress)
         }
     }
 
@@ -1768,12 +1872,24 @@ impl Relation {
         instance: &[&[Fp]],
         (binary_bits, binary_operands): (Bits, Operands),
         advice: impl Fn(usize) -> Option<Fp>,
-        mut progress: WitnessProgress,
+        progress: WitnessProgress,
     ) -> Result<Witness, &'static str> {
+        let (packed, values) =
+            self.finish_witness_bits(instance, &binary_bits, advice, progress)?;
+        Ok((packed, values, binary_operands))
+    }
+
+    fn finish_witness_bits(
+        &self,
+        instance: &[&[Fp]],
+        binary_bits: &Bits,
+        advice: impl Fn(usize) -> Option<Fp>,
+        mut progress: WitnessProgress,
+    ) -> Result<(Packed, Vec<Fp>), &'static str> {
         let packed = &mut progress.packed;
         let binary_len = self.binary.bit_count();
         if let Some(placement) = &self.separated_binary {
-            placement.pack_witness(&binary_bits, binary_len, packed)?;
+            placement.pack_witness(binary_bits, binary_len, packed)?;
         } else {
             for start in (0..binary_len).step_by(WORD_BITS) {
                 let width = (binary_len - start).min(WORD_BITS);
@@ -1787,7 +1903,7 @@ impl Relation {
             }
         }
         self.fill_witness::<false>(instance, &advice, &mut progress)?;
-        Ok((progress.packed, progress.values, binary_operands))
+        Ok((progress.packed, progress.values))
     }
 
     fn fill_witness<const STOP_AT_BINARY: bool>(
@@ -2906,6 +3022,69 @@ impl Compiler {
             self.relation.witness_tables.push(table);
         }
         Ok(())
+    }
+}
+
+#[cfg(feature = "hinoki-trace")]
+impl Relation {
+    /// Expand the slot program so each instruction names the table entries
+    /// it uses. References to equations and products use digest order.
+    pub(crate) fn trace_program(&self) {
+        if !crate::trace::enabled() {
+            return;
+        }
+        let mut program = Vec::new();
+        for step in &self.steps {
+            match step.step() {
+                Step::Read(cell) => {
+                    program.push(0);
+                    program.extend_from_slice(&cell.to_le_bytes());
+                }
+                Step::Evaluate(i) => {
+                    program.push(1);
+                    let poly = &self.witness_polys[i as usize];
+                    program.extend_from_slice(&poly.equation.to_le_bytes());
+                    let products = &self.witness_products[span(&poly.products)];
+                    program.extend_from_slice(&(products.len() as u64).to_le_bytes());
+                    for product in products {
+                        program.extend_from_slice(&product.product.to_le_bytes());
+                    }
+                }
+                Step::BitProduct(i) => {
+                    program.push(2);
+                    for x in self.witness_bit_operands[i as usize] {
+                        program.extend_from_slice(&x.to_le_bytes());
+                    }
+                }
+                Step::Packed => program.push(3),
+                Step::Select(i) => {
+                    program.push(4);
+                    let sel = &self.witness_selections[i as usize];
+                    program.extend_from_slice(&(sel.inputs.len() as u64).to_le_bytes());
+                    for &input in &sel.inputs {
+                        match input {
+                            Value::Constant(x) => {
+                                program.push(0);
+                                program.extend_from_slice(&x.to_repr());
+                            }
+                            Value::Var(x) => {
+                                program.push(1);
+                                program.extend_from_slice(&x.to_le_bytes());
+                            }
+                        }
+                    }
+                    let table = &self.witness_tables[sel.table as usize];
+                    program.extend_from_slice(&(table.len() as u64).to_le_bytes());
+                    for (row, selector) in table.iter().zip(&sel.selectors) {
+                        for x in row {
+                            program.extend_from_slice(&x.to_repr());
+                        }
+                        program.extend_from_slice(&selector.to_le_bytes());
+                    }
+                }
+            }
+        }
+        crate::trace::record("compile/program", &program);
     }
 }
 

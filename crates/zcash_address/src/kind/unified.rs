@@ -830,6 +830,12 @@ pub(crate) mod private {
             }
         }
 
+        /// The network of a PIR discovery address prefix. Only addresses have one, and only
+        /// a reader with hybrid support knows it.
+        fn pir_discovery_network(_hrp: &str) -> Option<NetworkType> {
+            None
+        }
+
         fn hrp_network(hrp: &str) -> Option<(NetworkType, Revision)> {
             if hrp == Self::MAINNET {
                 Some((NetworkType::Main, Revision::R0))
@@ -850,7 +856,7 @@ pub(crate) mod private {
             } else if hrp == Self::REGTEST_R2_TI {
                 Some((NetworkType::Regtest, Revision::R2))
             } else {
-                None
+                Self::pir_discovery_network(hrp).map(|network| (network, Revision::R2))
             }
         }
 
@@ -2093,4 +2099,28 @@ fn hybrid_typecode_preserves_opaque_full_keys_and_future_schemes() {
         Receiver::parse(tc, &[1]),
         Ok(Receiver::Unknown { typecode: 5, .. })
     ));
+}
+
+/// A reader without hybrid support must refuse a PIR discovery address, because it would pay the
+/// address without the discovery tag.
+#[cfg(all(test, not(feature = "hybrid-kem")))]
+#[test]
+fn a_discovery_address_needs_hybrid_support() {
+    let hybrid = Uitem::Data(Receiver::Unknown {
+        typecode: 5,
+        data: vec![7; 1612],
+    });
+    let mut ua = Address::try_from_items(Revision::R2, vec![hybrid.clone()]).unwrap();
+    assert!(Address::from_decoded_r2_items(R2AddressPrefix::PirDiscovery, vec![hybrid]).is_err());
+    ua.r2_prefix = Some(R2AddressPrefix::PirDiscovery);
+    for (network, prefix) in [
+        (NetworkType::Main, "zpir"),
+        (NetworkType::Test, "zpirtest"),
+        (NetworkType::Regtest, "zpirregtest"),
+    ] {
+        assert_eq!(
+            Address::decode(&ua.encode(&network)),
+            Err(ParseError::UnknownPrefix(prefix.to_string()))
+        );
+    }
 }

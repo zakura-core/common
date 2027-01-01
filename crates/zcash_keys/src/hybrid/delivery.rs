@@ -3,19 +3,22 @@
 //!
 //! The format is specified in `docs/hybrid-delivery.md` of zakura-core/wallet-libraries.
 //! The tests check this module against the vectors of that document.
+#[cfg(feature = "hybrid-delivery")]
 mod encryption;
+#[cfg(feature = "hybrid-delivery")]
 pub mod kemeleon;
 pub mod tags;
+#[cfg(feature = "hybrid-delivery")]
 pub use encryption::{
     Candidate, CompactCandidate, EncryptionError, Memo, NoteKey, Opened, encrypt,
 };
 
-#[cfg(feature = "test-dependencies")]
+#[cfg(all(feature = "hybrid-delivery", feature = "test-dependencies"))]
 pub use encryption::test_outgoing_key;
-#[cfg(feature = "test-dependencies")]
+#[cfg(all(feature = "hybrid-delivery", feature = "test-dependencies"))]
 pub use kemeleon::decode_compact as test_decode;
 
-#[cfg(test)]
+#[cfg(all(test, feature = "hybrid-delivery"))]
 mod tests {
     use super::*;
     use crate::hybrid::{

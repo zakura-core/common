@@ -7,6 +7,8 @@ use ff::{Field, FromUniformBytes, PrimeField};
 use pasta_curves::pallas::Base as Fp;
 
 use super::super::proof_encoding::take;
+#[cfg(feature = "verifier-fingerprint")]
+use crate::fingerprint::capture;
 #[cfg(feature = "multicore")]
 use crate::multicore::prelude::*;
 use crate::{
@@ -41,12 +43,6 @@ pub(in crate::proof) fn eq_table<S: SumcheckField>(point: &[S]) -> Vec<S> {
     table
 }
 
-fn work(transcript: &mut Blake2sTranscript) -> blake2s_simd::State {
-    let mut seed = [0; 32];
-    transcript.fill_sampling_bytes(&mut seed);
-    work_from(&seed)
-}
-
 fn work_from(seed: &[u8; 32]) -> blake2s_simd::State {
     let mut work = crate::suite::domain(crate::transcript::SUMCHECK_WORK_DOMAIN);
     work.update(seed);
@@ -58,7 +54,7 @@ fn valid_work(work: &blake2s_simd::State, nonce: u64) -> bool {
     u32::from_le_bytes(digest.as_bytes()[..4].try_into().unwrap()).leading_zeros() >= WORK_BITS
 }
 
-// The batched searches hash the same message as `work` and return the same
+// The batched searches hash the same message as `work_from` and return the same
 // first nonce. The AVX2 search declines when the CPU lacks AVX2.
 #[cfg(all(feature = "std", target_arch = "x86_64", target_endian = "little"))]
 fn first_nonce(seed: &[u8; 32]) -> Option<u64> {
@@ -100,11 +96,27 @@ pub(in crate::proof) fn grind(transcript: &mut Blake2sTranscript) -> u64 {
 }
 
 pub(in crate::proof) fn check_work(transcript: &mut Blake2sTranscript, nonce: u64) -> Option<()> {
-    if !valid_work(&work(transcript), nonce) {
-        return None;
-    }
-    transcript.absorb_slice(&nonce.to_le_bytes());
-    Some(())
+    #[cfg(feature = "verifier-fingerprint")]
+    let _event = capture::circuit_work_begin();
+    let mut seed = [0; 32];
+    transcript.fill_sampling_bytes(&mut seed);
+    let work = work_from(&seed);
+    let accepted = valid_work(&work, nonce);
+    #[cfg(feature = "verifier-fingerprint")]
+    capture::circuit_work(
+        transcript.capture_handle(),
+        &seed,
+        nonce,
+        || {
+            *work
+                .clone()
+                .update(&nonce.to_le_bytes())
+                .finalize()
+                .as_array()
+        },
+        accepted,
+    );
+    accepted.then(|| transcript.absorb_slice(&nonce.to_le_bytes()))
 }
 
 pub(in crate::proof) trait SumcheckField:

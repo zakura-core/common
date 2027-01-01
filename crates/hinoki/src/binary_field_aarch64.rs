@@ -1743,6 +1743,254 @@ pub(crate) unsafe fn evaluate_coset(
 }
 
 // ---------------------------------------------------------------------------
+// Fused copy + top butterfly stages for coset evaluation (no TopStage needed)
+// ---------------------------------------------------------------------------
+
+#[inline(always)]
+unsafe fn coset_two_stage_from_inner<const SHORT_HIGH: bool, const SHORT_LOW: bool>(
+    src: &[F128],
+    dst: &mut [F128],
+    high: F128,
+    low_left: F128,
+    low_right: F128,
+    poly: uint64x2_t,
+    zero: uint64x2_t,
+) {
+    unsafe {
+        let n = src.len() / 4;
+        let vh = from_u128(high.bits());
+        let vh_aux = if SHORT_HIGH {
+            vdupq_n_u64(high.bits() as u64)
+        } else {
+            swap64(vh)
+        };
+        let vll = from_u128(low_left.bits());
+        let vll_aux = if SHORT_LOW {
+            vdupq_n_u64(low_left.bits() as u64)
+        } else {
+            swap64(vll)
+        };
+        let vlr = from_u128(low_right.bits());
+        let vlr_aux = if SHORT_LOW {
+            vdupq_n_u64(low_right.bits() as u64)
+        } else {
+            swap64(vlr)
+        };
+        let sp = src.as_ptr();
+        let dp = dst.as_mut_ptr();
+        let mut k = 0;
+        while k + 2 <= n {
+            let a0 = load(sp.add(k));
+            let a1 = load(sp.add(k + 1));
+            let b0 = load(sp.add(n + k));
+            let b1 = load(sp.add(n + k + 1));
+            let c0 = load(sp.add(2 * n + k));
+            let c1 = load(sp.add(2 * n + k + 1));
+            let d0 = load(sp.add(3 * n + k));
+            let d1 = load(sp.add(3 * n + k + 1));
+
+            let ua0 = veorq_u64(
+                a0,
+                coset_twiddle_mul::<SHORT_HIGH>(c0, vh, vh_aux, poly, zero),
+            );
+            let ub0 = veorq_u64(
+                b0,
+                coset_twiddle_mul::<SHORT_HIGH>(d0, vh, vh_aux, poly, zero),
+            );
+            let ua1 = veorq_u64(
+                a1,
+                coset_twiddle_mul::<SHORT_HIGH>(c1, vh, vh_aux, poly, zero),
+            );
+            let ub1 = veorq_u64(
+                b1,
+                coset_twiddle_mul::<SHORT_HIGH>(d1, vh, vh_aux, poly, zero),
+            );
+
+            let uc0 = veorq_u64(ua0, c0);
+            let ud0 = veorq_u64(ub0, d0);
+            let uc1 = veorq_u64(ua1, c1);
+            let ud1 = veorq_u64(ub1, d1);
+
+            let oa0 = veorq_u64(
+                ua0,
+                coset_twiddle_mul::<SHORT_LOW>(ub0, vll, vll_aux, poly, zero),
+            );
+            let oc0 = veorq_u64(
+                uc0,
+                coset_twiddle_mul::<SHORT_LOW>(ud0, vlr, vlr_aux, poly, zero),
+            );
+            let oa1 = veorq_u64(
+                ua1,
+                coset_twiddle_mul::<SHORT_LOW>(ub1, vll, vll_aux, poly, zero),
+            );
+            let oc1 = veorq_u64(
+                uc1,
+                coset_twiddle_mul::<SHORT_LOW>(ud1, vlr, vlr_aux, poly, zero),
+            );
+
+            store(dp.add(k), oa0);
+            store(dp.add(k + 1), oa1);
+            store(dp.add(n + k), veorq_u64(oa0, ub0));
+            store(dp.add(n + k + 1), veorq_u64(oa1, ub1));
+            store(dp.add(2 * n + k), oc0);
+            store(dp.add(2 * n + k + 1), oc1);
+            store(dp.add(3 * n + k), veorq_u64(oc0, ud0));
+            store(dp.add(3 * n + k + 1), veorq_u64(oc1, ud1));
+            k += 2;
+        }
+        while k < n {
+            let a = load(sp.add(k));
+            let b = load(sp.add(n + k));
+            let c = load(sp.add(2 * n + k));
+            let d = load(sp.add(3 * n + k));
+            let ua = veorq_u64(
+                a,
+                coset_twiddle_mul::<SHORT_HIGH>(c, vh, vh_aux, poly, zero),
+            );
+            let ub = veorq_u64(
+                b,
+                coset_twiddle_mul::<SHORT_HIGH>(d, vh, vh_aux, poly, zero),
+            );
+            let uc = veorq_u64(ua, c);
+            let ud = veorq_u64(ub, d);
+            let oa = veorq_u64(
+                ua,
+                coset_twiddle_mul::<SHORT_LOW>(ub, vll, vll_aux, poly, zero),
+            );
+            let oc = veorq_u64(
+                uc,
+                coset_twiddle_mul::<SHORT_LOW>(ud, vlr, vlr_aux, poly, zero),
+            );
+            store(dp.add(k), oa);
+            store(dp.add(n + k), veorq_u64(oa, ub));
+            store(dp.add(2 * n + k), oc);
+            store(dp.add(3 * n + k), veorq_u64(oc, ud));
+            k += 1;
+        }
+    }
+}
+
+#[inline(always)]
+unsafe fn coset_one_stage_from_inner<const SHORT: bool>(
+    src: &[F128],
+    dst: &mut [F128],
+    twiddle: F128,
+    poly: uint64x2_t,
+    zero: uint64x2_t,
+) {
+    unsafe {
+        let half = src.len() / 2;
+        let vt = from_u128(twiddle.bits());
+        let vt_aux = if SHORT {
+            vdupq_n_u64(twiddle.bits() as u64)
+        } else {
+            swap64(vt)
+        };
+        let sp = src.as_ptr();
+        let dp = dst.as_mut_ptr();
+        let mut k = 0;
+        while k + 4 <= half {
+            let a0 = load(sp.add(k));
+            let a1 = load(sp.add(k + 1));
+            let a2 = load(sp.add(k + 2));
+            let a3 = load(sp.add(k + 3));
+            let b0 = load(sp.add(half + k));
+            let b1 = load(sp.add(half + k + 1));
+            let b2 = load(sp.add(half + k + 2));
+            let b3 = load(sp.add(half + k + 3));
+            let oa0 = veorq_u64(a0, coset_twiddle_mul::<SHORT>(b0, vt, vt_aux, poly, zero));
+            let oa1 = veorq_u64(a1, coset_twiddle_mul::<SHORT>(b1, vt, vt_aux, poly, zero));
+            let oa2 = veorq_u64(a2, coset_twiddle_mul::<SHORT>(b2, vt, vt_aux, poly, zero));
+            let oa3 = veorq_u64(a3, coset_twiddle_mul::<SHORT>(b3, vt, vt_aux, poly, zero));
+            store(dp.add(k), oa0);
+            store(dp.add(k + 1), oa1);
+            store(dp.add(k + 2), oa2);
+            store(dp.add(k + 3), oa3);
+            store(dp.add(half + k), veorq_u64(b0, oa0));
+            store(dp.add(half + k + 1), veorq_u64(b1, oa1));
+            store(dp.add(half + k + 2), veorq_u64(b2, oa2));
+            store(dp.add(half + k + 3), veorq_u64(b3, oa3));
+            k += 4;
+        }
+        while k < half {
+            let a = load(sp.add(k));
+            let b = load(sp.add(half + k));
+            let oa = veorq_u64(a, coset_twiddle_mul::<SHORT>(b, vt, vt_aux, poly, zero));
+            store(dp.add(k), oa);
+            store(dp.add(half + k), veorq_u64(b, oa));
+            k += 1;
+        }
+    }
+}
+
+/// Evaluate all stages of a coset reading from `src` and writing to `dst`,
+/// fusing the initial copy into the top stage(s) so `src` is read once.
+pub(crate) unsafe fn evaluate_coset_from(
+    src: &[F128],
+    dst: &mut [F128],
+    lanes: usize,
+    shifts: &[F128],
+    twiddles: &[Vec<F128>],
+) {
+    assert_eq!(src.len(), dst.len());
+    let stages = twiddles.len();
+    assert!(shifts.len() >= stages);
+    if stages == 0 {
+        dst.copy_from_slice(src);
+        return;
+    }
+    assert!(
+        lanes.is_power_of_two()
+            && stages < usize::BITS as usize
+            && lanes.checked_mul(1usize << stages) == Some(src.len())
+    );
+    for (s, table) in twiddles.iter().enumerate() {
+        assert!(table.len() >= (1usize << (stages - 1 - s)));
+    }
+    let poly = unsafe { poly_vec() };
+    let zero = unsafe { zero_vec() };
+    let below = if stages >= 2 && stages.is_multiple_of(2) {
+        let i = stages - 1;
+        let j = stages - 2;
+        assert!(!twiddles[i].is_empty() && twiddles[j].len() >= 2);
+        let high = twiddles[i][0] + shifts[i];
+        let ll = twiddles[j][0] + shifts[j];
+        let lr = twiddles[j][1] + shifts[j];
+        unsafe {
+            if (ll.bits() | lr.bits()) >> 64 != 0 {
+                if high.low_limb().is_some() {
+                    coset_two_stage_from_inner::<true, false>(src, dst, high, ll, lr, poly, zero);
+                } else {
+                    coset_two_stage_from_inner::<false, false>(src, dst, high, ll, lr, poly, zero);
+                }
+            } else if high.low_limb().is_some() {
+                coset_two_stage_from_inner::<true, true>(src, dst, high, ll, lr, poly, zero);
+            } else {
+                coset_two_stage_from_inner::<false, true>(src, dst, high, ll, lr, poly, zero);
+            }
+        }
+        stages - 2
+    } else {
+        let i = stages - 1;
+        assert!(!twiddles[i].is_empty());
+        let twiddle = twiddles[i][0] + shifts[i];
+        unsafe {
+            if twiddle.low_limb().is_some() {
+                coset_one_stage_from_inner::<true>(src, dst, twiddle, poly, zero);
+            } else {
+                coset_one_stage_from_inner::<false>(src, dst, twiddle, poly, zero);
+            }
+        }
+        stages - 1
+    };
+    if below > 0 {
+        unsafe {
+            evaluate_coset(dst, lanes, shifts, &twiddles[..below]);
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Row evaluation & word-image kernels
 // ---------------------------------------------------------------------------
 
@@ -1890,6 +2138,17 @@ pub(crate) unsafe fn evaluate_rows(
 ) {
     unsafe {
         evaluate_rows_core::<false>(coefficients, weights, lanes, output);
+    }
+}
+
+pub(crate) unsafe fn evaluate_rows_xor(
+    coefficients: &[F128],
+    weights: &[F128],
+    lanes: usize,
+    output: &mut [F128],
+) {
+    unsafe {
+        evaluate_rows_core::<true>(coefficients, weights, lanes, output);
     }
 }
 
