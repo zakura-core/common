@@ -125,32 +125,11 @@ use prepared::{PreparedPoint, VariantTable, unit_coords};
 const PREPARED_PREFETCH_DISTANCE: usize = 16;
 const PREPARED_PREFETCH_RECORD_BYTES: usize = 96;
 const PREPARED_PREFETCH_SECOND_LINE: usize = 64;
-#[cfg(any(
-    test,
-    all(
-        feature = "x86_64-asm",
-        target_arch = "x86_64",
-        target_pointer_width = "64"
-    )
-))]
+#[cfg(any(test, all(pasta_curves_x86_64_asm, feature = "x86_64-asm")))]
 const PREFETCH_XSAVE_OSXSAVE_AVX: u32 = (1 << 26) | (1 << 27) | (1 << 28);
-#[cfg(any(
-    test,
-    all(
-        feature = "x86_64-asm",
-        target_arch = "x86_64",
-        target_pointer_width = "64"
-    )
-))]
+#[cfg(any(test, all(pasta_curves_x86_64_asm, feature = "x86_64-asm")))]
 const PREFETCH_REQUIRED_XCR0: u64 = (1 << 1) | (1 << 2) | (1 << 5) | (1 << 6) | (1 << 7);
-#[cfg(any(
-    test,
-    all(
-        feature = "x86_64-asm",
-        target_arch = "x86_64",
-        target_pointer_width = "64"
-    )
-))]
+#[cfg(any(test, all(pasta_curves_x86_64_asm, feature = "x86_64-asm")))]
 const PREFETCH_AVX512_F_IFMA_VL: u32 = (1 << 16) | (1 << 21) | (1 << 31);
 
 fn prepared_prefetch_field_supported<F: 'static>() -> bool {
@@ -159,14 +138,7 @@ fn prepared_prefetch_field_supported<F: 'static>() -> bool {
     TypeId::of::<F>() == TypeId::of::<crate::Fp>() || TypeId::of::<F>() == TypeId::of::<crate::Fq>()
 }
 
-#[cfg(any(
-    test,
-    all(
-        feature = "x86_64-asm",
-        target_arch = "x86_64",
-        target_pointer_width = "64"
-    )
-))]
+#[cfg(any(test, all(pasta_curves_x86_64_asm, feature = "x86_64-asm")))]
 fn prepared_prefetch_flags_supported(leaf1_ecx: u32, leaf7_ebx: u32, xcr0: u64) -> bool {
     leaf1_ecx & PREFETCH_XSAVE_OSXSAVE_AVX == PREFETCH_XSAVE_OSXSAVE_AVX
         && leaf7_ebx & PREFETCH_AVX512_F_IFMA_VL == PREFETCH_AVX512_F_IFMA_VL
@@ -182,11 +154,7 @@ fn prepared_prefetch_flags_supported(leaf1_ecx: u32, leaf7_ebx: u32, xcr0: u64) 
 /// Detection and hint emission do not require `std`.
 #[allow(unsafe_code)]
 fn prepared_prefetch_cpu_available() -> bool {
-    #[cfg(all(
-        feature = "x86_64-asm",
-        target_arch = "x86_64",
-        target_pointer_width = "64"
-    ))]
+    #[cfg(all(pasta_curves_x86_64_asm, feature = "x86_64-asm"))]
     {
         use core::arch::x86_64::{__cpuid, __cpuid_count, _xgetbv};
         use core::sync::atomic::{AtomicU8, Ordering};
@@ -213,28 +181,14 @@ fn prepared_prefetch_cpu_available() -> bool {
         AVAILABLE.store(if available { 2 } else { 1 }, Ordering::Relaxed);
         available
     }
-    #[cfg(all(
-        feature = "aarch64-asm",
-        target_arch = "aarch64",
-        target_vendor = "apple",
-        target_pointer_width = "64"
-    ))]
+    #[cfg(all(pasta_curves_aarch64_asm, target_vendor = "apple"))]
     {
         // The 16-row look-ahead improved complete Ironwood proving on M3 Max.
         true
     }
     #[cfg(not(any(
-        all(
-            feature = "x86_64-asm",
-            target_arch = "x86_64",
-            target_pointer_width = "64"
-        ),
-        all(
-            feature = "aarch64-asm",
-            target_arch = "aarch64",
-            target_vendor = "apple",
-            target_pointer_width = "64"
-        )
+        all(pasta_curves_x86_64_asm, feature = "x86_64-asm"),
+        all(pasta_curves_aarch64_asm, target_vendor = "apple")
     )))]
     {
         false
@@ -255,11 +209,7 @@ fn prefetch_prepared_point<F>(point: &PreparedPoint<F>) {
     {
         return;
     }
-    #[cfg(all(
-        feature = "x86_64-asm",
-        target_arch = "x86_64",
-        target_pointer_width = "64"
-    ))]
+    #[cfg(all(pasta_curves_x86_64_asm, feature = "x86_64-asm"))]
     {
         let address = core::ptr::from_ref(point).cast::<u8>();
         // SAFETY: the checked record size is 96 bytes, so both addresses
@@ -274,12 +224,7 @@ fn prefetch_prepared_point<F>(point: &PreparedPoint<F>) {
             );
         }
     }
-    #[cfg(all(
-        feature = "aarch64-asm",
-        target_arch = "aarch64",
-        target_vendor = "apple",
-        target_pointer_width = "64"
-    ))]
+    #[cfg(all(pasta_curves_aarch64_asm, target_vendor = "apple"))]
     {
         let address = core::ptr::from_ref(point).cast::<u8>();
         // SAFETY: both hints stay within the checked 96-byte live record.
@@ -296,17 +241,8 @@ fn prefetch_prepared_point<F>(point: &PreparedPoint<F>) {
         }
     }
     #[cfg(not(any(
-        all(
-            feature = "x86_64-asm",
-            target_arch = "x86_64",
-            target_pointer_width = "64"
-        ),
-        all(
-            feature = "aarch64-asm",
-            target_arch = "aarch64",
-            target_vendor = "apple",
-            target_pointer_width = "64"
-        )
+        all(pasta_curves_x86_64_asm, feature = "x86_64-asm"),
+        all(pasta_curves_aarch64_asm, target_vendor = "apple")
     )))]
     let _ = point;
 }
@@ -2121,28 +2057,14 @@ mod tests {
             prepared_prefetch_enabled::<crate::Fq>(),
             prepared_prefetch_cpu_available(),
         );
-        #[cfg(all(
-            feature = "aarch64-asm",
-            target_arch = "aarch64",
-            target_vendor = "apple",
-            target_pointer_width = "64"
-        ))]
+        #[cfg(all(pasta_curves_aarch64_asm, target_vendor = "apple"))]
         assert!(prepared_prefetch_cpu_available());
         assert!(prepared_prefetch_field_supported::<crate::Fp>());
         assert!(prepared_prefetch_field_supported::<crate::Fq>());
         assert!(!prepared_prefetch_field_supported::<u8>());
         #[cfg(not(any(
-            all(
-                feature = "x86_64-asm",
-                target_arch = "x86_64",
-                target_pointer_width = "64"
-            ),
-            all(
-                feature = "aarch64-asm",
-                target_arch = "aarch64",
-                target_vendor = "apple",
-                target_pointer_width = "64"
-            )
+            all(pasta_curves_x86_64_asm, feature = "x86_64-asm"),
+            all(pasta_curves_aarch64_asm, target_vendor = "apple")
         )))]
         {
             assert!(!prepared_prefetch_enabled::<crate::Fp>());
@@ -2180,11 +2102,7 @@ mod tests {
         }
     }
 
-    #[cfg(all(
-        feature = "x86_64-asm",
-        target_arch = "x86_64",
-        target_pointer_width = "64"
-    ))]
+    #[cfg(all(pasta_curves_x86_64_asm, feature = "x86_64-asm"))]
     #[test]
     fn prefetch_detection_matches_standard_library() {
         std::println!(

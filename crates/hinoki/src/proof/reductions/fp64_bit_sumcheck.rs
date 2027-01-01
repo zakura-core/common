@@ -381,11 +381,7 @@ impl Layout {
 
 // Each 20-bit digit multiplies the four 32-bit halves of a mix.
 // A lane sums at most 13 such products, so it stays below 2^56.
-#[cfg(all(
-    target_arch = "x86_64",
-    target_feature = "avx2",
-    feature = "experimental-field"
-))]
+#[cfg(hinoki_x86_avx2)]
 mod avx2 {
     use super::{COLUMNS, Fq2, LIMB_MASK, LIMBS};
     use core::arch::x86_64::*;
@@ -456,25 +452,13 @@ mod avx2 {
     }
 }
 
-#[cfg(all(
-    target_arch = "x86_64",
-    target_feature = "avx2",
-    feature = "experimental-field"
-))]
+#[cfg(hinoki_x86_avx2)]
 use avx2::LimbMixes;
 
-#[cfg(not(all(
-    target_arch = "x86_64",
-    target_feature = "avx2",
-    feature = "experimental-field"
-)))]
+#[cfg(not(hinoki_x86_avx2))]
 struct LimbMixes([[u128; 2]; COLUMNS]);
 
-#[cfg(not(all(
-    target_arch = "x86_64",
-    target_feature = "avx2",
-    feature = "experimental-field"
-)))]
+#[cfg(not(hinoki_x86_avx2))]
 impl LimbMixes {
     fn new(mixes: &[Fq2; COLUMNS]) -> Self {
         Self(mixes.map(Fq2::coordinates))
@@ -487,14 +471,7 @@ impl LimbMixes {
     }
 }
 
-#[cfg(any(
-    test,
-    not(all(
-        target_arch = "x86_64",
-        target_feature = "avx2",
-        feature = "experimental-field"
-    ))
-))]
+#[cfg(any(test, not(hinoki_x86_avx2)))]
 #[inline]
 fn limb_weight(digits: &[u32; LIMBS], mixes: &[[u128; 2]; COLUMNS], start: usize) -> Fq2 {
     let mut weighted = [0; 2];

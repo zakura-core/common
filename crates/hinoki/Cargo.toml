@@ -42,14 +42,16 @@ multicore = ["std", "halo2_proofs/multicore", "dep:maybe-rayon", "maybe-rayon/th
 # Without `std` only the device prover is built, on `core` and `alloc`.
 std = ["blake2s_simd/std", "blake3?/std", "ff/std", "halo2_proofs/std", "rand/sys_rng"]
 
-# Batch binary field arithmetic when the x86-64 build target guarantees SIMD.
+# Disable Hinoki's specialized kernels and firmware arithmetic, and select
+# the portable Pasta backend. Takes precedence when Cargo unifies features.
+portable = ["pasta_curves/portable"]
+
+# Compatibility aliases. The target now selects these kernels in std builds.
 experimental-field = ["std"]
-
-# Batch Merkle hashes on x86-64 when blake2s_simd detects AVX2.
-merkle-batches = ["std"]
-
-# Batch BLAKE2Xs output on x86-64 only when the build targets AVX2.
 xof-batches = ["std"]
+
+# Opt into runtime AVX2 detection for Merkle hashing and nonce search on x86-64.
+merkle-batches = ["std"]
 
 # Serialize a low-memory key for a device prover.
 device-key = ["std", "dep:blake3", "dep:zstd", "dep:serde", "dep:postcard", "pasta_curves/serde"]

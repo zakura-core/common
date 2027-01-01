@@ -1,13 +1,21 @@
 use std::env;
 
 const X86_64_ASM_CFG: &str = "pasta_curves_x86_64_asm";
+const AARCH64_ASM_CFG: &str = "pasta_curves_aarch64_asm";
 const AVX2_CFG: &str = "pasta_curves_avx2";
 const REQUIRED_X86_64_FEATURES: [&str; 2] = ["adx", "bmi2"];
 
 fn main() {
     println!("cargo:rustc-check-cfg=cfg({X86_64_ASM_CFG})");
+    println!("cargo:rustc-check-cfg=cfg({AARCH64_ASM_CFG})");
     println!("cargo:rustc-check-cfg=cfg({AVX2_CFG})");
     println!("cargo:rerun-if-changed=src/asm/pasta_mul-armv8.S");
+
+    // Cargo unifies features across dependents. The portable override
+    // disables every specialized Pasta CPU backend, including forced ones.
+    if cfg!(feature = "portable") {
+        return;
+    }
 
     let x86_64_asm = use_x86_64_asm();
     if x86_64_asm {
@@ -42,11 +50,6 @@ fn target_has_feature(feature: &str) -> bool {
 
 fn use_x86_64_asm() -> bool {
     if !is_x86_64() {
-        return false;
-    }
-
-    // `portable` is a safety override, including under `--all-features`.
-    if cfg!(feature = "portable") {
         return false;
     }
 
@@ -87,5 +90,6 @@ fn build_aarch64_asm() {
         cc::Build::new()
             .file("src/asm/pasta_mul-armv8.S")
             .compile("pasta_curves_aarch64");
+        println!("cargo:rustc-cfg={AARCH64_ASM_CFG}");
     }
 }

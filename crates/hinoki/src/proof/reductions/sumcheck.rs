@@ -56,28 +56,17 @@ fn valid_work(work: &blake2s_simd::State, nonce: u64) -> bool {
 
 // The batched searches hash the same message as `work_from` and return the same
 // first nonce. The AVX2 search declines when the CPU lacks AVX2.
-#[cfg(all(feature = "std", target_arch = "x86_64", target_endian = "little"))]
+#[cfg(hinoki_x86_hash_batches)]
 fn first_nonce(seed: &[u8; 32]) -> Option<u64> {
     crate::transcript::blake2s_avx2::first_sumcheck_nonce(seed, WORK_BITS)
 }
 
-#[cfg(all(
-    target_arch = "aarch64",
-    target_feature = "neon",
-    target_endian = "little"
-))]
+#[cfg(hinoki_aarch64_neon)]
 fn first_nonce(seed: &[u8; 32]) -> Option<u64> {
     crate::transcript::blake2s_neon::first_sumcheck_nonce(seed, WORK_BITS)
 }
 
-#[cfg(not(any(
-    all(feature = "std", target_arch = "x86_64", target_endian = "little"),
-    all(
-        target_arch = "aarch64",
-        target_feature = "neon",
-        target_endian = "little"
-    )
-)))]
+#[cfg(not(any(hinoki_x86_hash_batches, hinoki_aarch64_neon)))]
 fn first_nonce(_: &[u8; 32]) -> Option<u64> {
     None
 }

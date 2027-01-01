@@ -12,15 +12,12 @@ pub(super) struct Blake2sTranscript(
     #[cfg(feature = "verifier-fingerprint")] Option<usize>,
 );
 
-#[cfg(all(
-    target_arch = "aarch64",
-    target_feature = "neon",
-    target_endian = "little"
-))]
+#[cfg(hinoki_aarch64_neon)]
 pub(crate) mod blake2s_neon;
 
-// AVX2 is detected at runtime, which needs `std`.
-#[cfg(all(feature = "std", target_arch = "x86_64", target_endian = "little"))]
+// A target with AVX2 enables the batches. The legacy Merkle opt-in can
+// also enable them at runtime.
+#[cfg(hinoki_x86_hash_batches)]
 pub(crate) mod blake2s_avx2;
 
 const WORK_DOMAIN: &str = "Halo2 BitZ opening proof of work v1";
@@ -148,16 +145,12 @@ impl Blake2sTranscript {
     }
 
     fn first_nonce(digest: &[u8; 32], bits: u32) -> Option<u64> {
-        #[cfg(all(
-            target_arch = "aarch64",
-            target_feature = "neon",
-            target_endian = "little"
-        ))]
+        #[cfg(hinoki_aarch64_neon)]
         if (4..=32).contains(&bits) {
             return blake2s_neon::first_nonce(digest, bits);
         }
         // The AVX2 search declines when the CPU lacks AVX2.
-        #[cfg(all(feature = "std", target_arch = "x86_64", target_endian = "little"))]
+        #[cfg(hinoki_x86_hash_batches)]
         if (12..=32).contains(&bits)
             && let Some(nonce) = blake2s_avx2::first_nonce(digest, bits, true)
         {
@@ -353,22 +346,11 @@ impl<'a, 'b> ChunkedSection<'a, 'b> {
     pub(crate) const PERSONAL: &'static [u8; 8] = b"HinokiKC";
 
     // The chunks a worker hashes at a time.
-    #[cfg(all(
-        target_arch = "aarch64",
-        target_feature = "neon",
-        target_endian = "little"
-    ))]
+    #[cfg(hinoki_aarch64_neon)]
     const LANES: usize = blake2s_neon::BATCH_SIZE_8;
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(hinoki_x86_avx2)]
     const LANES: usize = blake2s_simd::many::MAX_DEGREE;
-    #[cfg(not(any(
-        all(
-            target_arch = "aarch64",
-            target_feature = "neon",
-            target_endian = "little"
-        ),
-        target_arch = "x86_64"
-    )))]
+    #[cfg(not(any(hinoki_aarch64_neon, hinoki_x86_avx2)))]
     const LANES: usize = 1;
 
     pub(crate) fn new(hash: &'a mut BufferedHasher<'b>) -> Self {
@@ -390,11 +372,7 @@ impl<'a, 'b> ChunkedSection<'a, 'b> {
     /// The digest of each of `chunks`. Whole chunks go several at a time.
     fn digests(chunks: &[&[u8]]) -> Vec<[u8; 32]> {
         let params = Self::params();
-        #[cfg(all(
-            target_arch = "aarch64",
-            target_feature = "neon",
-            target_endian = "little"
-        ))]
+        #[cfg(hinoki_aarch64_neon)]
         if chunks.iter().all(|chunk| chunk.len() == Self::CHUNK) {
             if let Ok(chunks) = <[&[u8]; blake2s_neon::BATCH_SIZE_8]>::try_from(chunks) {
                 let mut out = [[0; 32]; blake2s_neon::BATCH_SIZE_8];
@@ -418,9 +396,8 @@ impl<'a, 'b> ChunkedSection<'a, 'b> {
                 return out;
             }
         }
-        // The library fills the lanes of an x86-64 CPU that reports AVX2 or
-        // SSE4.1, and hashes one message at a time on any other.
-        #[cfg(target_arch = "x86_64")]
+        // On an AVX2 target, fill the library's independent hash lanes.
+        #[cfg(hinoki_x86_avx2)]
         {
             use blake2s_simd::many::{HashManyJob, hash_many};
             let mut jobs: Vec<_> = (chunks.iter())
@@ -429,7 +406,7 @@ impl<'a, 'b> ChunkedSection<'a, 'b> {
             hash_many(&mut jobs);
             jobs.iter().map(|job| *job.to_hash().as_array()).collect()
         }
-        #[cfg(not(target_arch = "x86_64"))]
+        #[cfg(not(hinoki_x86_avx2))]
         (chunks.iter())
             .map(|chunk| *params.hash(chunk).as_array())
             .collect()

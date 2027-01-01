@@ -6,6 +6,7 @@ use std::{
 };
 
 const ASM_DIRECTIVE: &str = "cargo:rustc-cfg=pasta_curves_x86_64_asm";
+const AVX2_DIRECTIVE: &str = "cargo:rustc-cfg=pasta_curves_avx2";
 const BASELINE: [bool; 4] = [false, true, false, false];
 const TARGET_ASM: [bool; 4] = [true, true, false, false];
 const NEVER_ASM: [bool; 4] = [false; 4];
@@ -208,4 +209,41 @@ fn x86_64_assembly_respects_target_features_and_overrides() {
             );
         }
     }
+}
+
+#[test]
+fn x86_64_avx2_respects_the_portable_override() {
+    let target_avx2 = Case {
+        name: "AVX2 target",
+        environment: &[("CARGO_CFG_TARGET_FEATURE", Some("adx,bmi2,avx2"))],
+        selected: TARGET_ASM,
+    };
+    for (mode, features, avx2) in [
+        ("default", &[][..], true),
+        ("forced", &["x86_64-asm"][..], true),
+        ("portable", &["portable"][..], false),
+        ("forced-portable", &["x86_64-asm", "portable"][..], false),
+    ] {
+        let output = BuildScript::compile(mode, features).run(&target_avx2);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success(), "{mode}: {output:?}");
+        assert_eq!(
+            stdout.lines().any(|line| line == AVX2_DIRECTIVE),
+            avx2,
+            "{mode}: {stdout}"
+        );
+    }
+}
+
+#[test]
+fn aarch64_assembly_respects_the_portable_override() {
+    let expected = cfg!(all(
+        feature = "aarch64-asm",
+        not(feature = "portable"),
+        target_arch = "aarch64",
+        target_endian = "little",
+        target_pointer_width = "64",
+        any(target_family = "unix", target_os = "none")
+    ));
+    assert_eq!(cfg!(pasta_curves_aarch64_asm), expected);
 }
