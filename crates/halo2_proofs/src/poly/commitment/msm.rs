@@ -324,7 +324,7 @@ impl<'a, C: CurveAffine> MSM<'a, C> {
     }
 
     /// Returns the known points' scalars to ordinary terms.
-    #[cfg(any(feature = "orbits", feature = "verifier-fingerprint"))]
+    #[cfg(any(feature = "orbits", feature = "unstable-verifier-fingerprint"))]
     fn restore_known(&mut self) {
         if let Some((known, scalars)) = self.known.take() {
             for ((x, y), scalar) in known.points.iter().zip(scalars) {
@@ -608,7 +608,7 @@ impl<'a, C: CurveAffine> MSM<'a, C> {
     /// accumulated commitment point. This uses the same canonicalization as
     /// [`eval`](Self::eval), so the exported fingerprint cannot drift from the
     /// evaluated view. The owned copies are confined to this dev-only path.
-    #[cfg(feature = "verifier-fingerprint")]
+    #[cfg(feature = "unstable-verifier-fingerprint")]
     #[allow(clippy::type_complexity)]
     pub(crate) fn fingerprint_terms(
         &self,
@@ -1103,7 +1103,7 @@ mod tests {
         // The dev-only fingerprint must canonicalize the batched buffer to
         // the exact view the incremental accumulation exports; the insertion
         // order above pins the same first-encountered orientation for both.
-        #[cfg(feature = "verifier-fingerprint")]
+        #[cfg(feature = "unstable-verifier-fingerprint")]
         assert_eq!(
             batched(&params, make_components()).fingerprint_terms(),
             incremental(&params, make_components()).fingerprint_terms(),

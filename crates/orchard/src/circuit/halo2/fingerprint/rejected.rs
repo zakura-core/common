@@ -3,7 +3,7 @@
 use alloc::vec::Vec;
 
 use crate::backend::ff::Field;
-use crate::backend::halo2_proofs::plonk::fingerprints::verifier::{
+use crate::backend::halo2_proofs::plonk::fingerprint::{
     ChallengeRecorder, TranscriptEvent, capture_proof_fingerprint,
 };
 use crate::backend::halo2_proofs::plonk::{SingleVerifier, verify_proof};

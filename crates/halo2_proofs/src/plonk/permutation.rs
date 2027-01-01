@@ -99,7 +99,7 @@ pub(crate) struct VerifyingKey<C: CurveAffine> {
 #[cfg(feature = "std")]
 impl<C: CurveAffine> VerifyingKey<C> {
     /// The commitments to the permutation columns (one per column).
-    #[cfg(any(feature = "batch", feature = "verifier-fingerprint"))]
+    #[cfg(any(feature = "batch", feature = "unstable-verifier-fingerprint"))]
     pub(crate) fn commitments(&self) -> &[C] {
         &self.commitments
     }
@@ -292,7 +292,7 @@ impl IdentityCells {
     }
 }
 
-#[cfg(feature = "prover-fixture")]
+#[cfg(feature = "unstable-prover-fingerprint")]
 impl<C: CurveAffine> ProvingKey<C> {
     /// Permutation rows for the opt-in prover fixture exporter.
     pub(super) fn permutations(&self) -> &[Polynomial<C::Scalar, LagrangeCoeff>] {

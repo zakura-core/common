@@ -51,14 +51,13 @@ mod verifier;
 #[cfg_attr(docsrs, doc(cfg(feature = "unstable-hinoki")))]
 pub mod backend;
 
-#[cfg(any(feature = "verifier-fingerprint", feature = "prover-fixture"))]
-pub mod fingerprints;
+#[cfg(feature = "unstable-verifier-fingerprint")]
+#[cfg_attr(docsrs, doc(cfg(feature = "unstable-verifier-fingerprint")))]
+pub mod fingerprint;
 
-// Preserve the existing paths for downstream fixture exporters.
-#[cfg(feature = "prover-fixture")]
-pub use fingerprints::prover as prover_fingerprint;
-#[cfg(feature = "verifier-fingerprint")]
-pub use fingerprints::verifier as fingerprint;
+#[cfg(feature = "unstable-prover-fingerprint")]
+#[cfg_attr(docsrs, doc(cfg(feature = "unstable-prover-fingerprint")))]
+pub mod prover_fingerprint;
 
 pub use assigned::*;
 pub use circuit::*;

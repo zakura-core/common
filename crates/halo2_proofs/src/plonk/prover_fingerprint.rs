@@ -186,9 +186,9 @@ fn matrix<F: PrimeField>(out: &mut Vec<u8>, columns: &[Polynomial<F, LagrangeCoe
     }
 }
 
-pub(in crate::plonk) fn record_setup<C: CurveAffine>(
+pub(super) fn record_setup<C: CurveAffine>(
     params: &Params<C>,
-    pk: &crate::plonk::ProvingKey<C>,
+    pk: &super::ProvingKey<C>,
     instances: &[&[&[C::Scalar]]],
 ) {
     if !active() {
@@ -223,9 +223,7 @@ pub(in crate::plonk) fn record_setup<C: CurveAffine>(
     emit(Tag::Sigma, &out, false);
 }
 
-pub(in crate::plonk) fn record_witness<F: PrimeField>(
-    actions: &[Vec<Polynomial<F, LagrangeCoeff>>],
-) {
+pub(super) fn record_witness<F: PrimeField>(actions: &[Vec<Polynomial<F, LagrangeCoeff>>]) {
     if active() {
         let mut out = Vec::new();
         number(&mut out, actions.len());
@@ -294,7 +292,7 @@ impl<T> RecordingTranscript<T> {
 
     /// Record a successful proof call and return the original transcript.
     ///
-    /// Call this only after [`crate::plonk::create_proof`] succeeds. Custom transcripts
+    /// Call this only after [`super::create_proof`] succeeds. Custom transcripts
     /// can then be finalized using their own API. On error, use [`record_error`]
     /// instead and drop this wrapper.
     pub fn finish(mut self) -> T {
@@ -410,9 +408,9 @@ impl<C: CurveAffine, E: EncodedChallenge<C>, T: TranscriptWrite<C, E>> Transcrip
 ///
 /// Transcript errors record only their [`std::io::ErrorKind`], without formatting
 /// any caller-provided error. Other variants record their library-owned details.
-pub fn record_error(error: &crate::plonk::Error) {
+pub fn record_error(error: &super::Error) {
     if active() {
-        use crate::plonk::Error;
+        use super::Error;
 
         // Keep this match exhaustive so new variants are checked for caller-provided
         // formatters, which could panic or have other observable side effects.

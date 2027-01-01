@@ -1136,8 +1136,8 @@ fn create_proof_with_synthesis<
         prepared_instance_values.push(instance_values?);
     }
 
-    #[cfg(feature = "prover-fixture")]
-    super::fingerprints::prover::record_setup(params, pk, instances);
+    #[cfg(feature = "unstable-prover-fingerprint")]
+    super::prover_fingerprint::record_setup(params, pk, instances);
 
     let unusable_rows_start = params.n as usize - (meta.blinding_factors() + 1);
     // Use explicit denominator relationships for every non-empty proof. The
@@ -1250,8 +1250,8 @@ fn create_proof_with_synthesis<
                 .collect::<Vec<_>>()
         };
 
-        #[cfg(feature = "prover-fixture")]
-        super::fingerprints::prover::record_witness(&advice_values);
+        #[cfg(feature = "unstable-prover-fingerprint")]
+        super::prover_fingerprint::record_witness(&advice_values);
 
         // Consume randomness in circuit order before preparing the
         // independent commitments and polynomial transforms in parallel.

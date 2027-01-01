@@ -8,7 +8,7 @@
 //! the exporter's identity fail-fast refuses a non-identity (rejecting) capture, that the
 //! match-only exporter emits exactly such captures without eval theorems, and that it refuses
 //! accepting captures in turn.
-#![cfg(feature = "verifier-fingerprint")]
+#![cfg(feature = "unstable-verifier-fingerprint")]
 
 use group::ff::{Field, PrimeField};
 use halo2_proofs::circuit::{Layouter, SimpleFloorPlanner, Value};
