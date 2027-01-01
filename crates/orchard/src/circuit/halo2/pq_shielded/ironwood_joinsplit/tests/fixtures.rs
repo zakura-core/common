@@ -7,19 +7,26 @@ use crate::backend::ff::{Field, PrimeField};
 use crate::backend::halo2_proofs::{dev::MockProver, plonk::Circuit};
 use crate::constants::L_VALUE;
 
+use super::super::testing::sized_fixture;
 use super::super::{
     BALANCE_COLUMN, BALANCE_ROW, FIELD_BYTES, Fp, Instance, IronwoodJoinSplit, NULLIFIER_ROW,
     PRIMARY_COLUMN, ROOT_ROW, SIGHASH_COLUMN, commitment_row,
     proof::{PROFILE, RecoveryKey},
     row_log,
 };
-use super::{NOTES, join_split_fixture};
+use super::{NOTES, five_note_recovery_key, join_split_fixture};
+use crate::pq_shielded::stored;
 
 // The standard profile fits both paths and masking in 2^23 bits.
 const RECOVERY_PACKED_WORDS: usize = (1 << 23) / u128::BITS as usize;
 const DESCRIPTION_PATH: &str = "src/circuit_data/circuit_description_ironwood_recovery";
 const FIVE_NOTE_DESCRIPTION_PATH: &str = "src/circuit_data/circuit_description_ironwood_recovery_5";
 const PROOF_PATH: &str = "src/circuit_data/circuit_proof_test_case_ironwood_recovery.bin";
+const FIVE_NOTE_PROOF_PATH: &str =
+    "src/circuit_data/circuit_proof_test_case_ironwood_recovery_5.bin";
+/// The stored case of the five-note key: its public columns and a proof of them.
+pub(super) const FIVE_NOTE_CASE: &[u8] =
+    include_bytes!("../../../../../circuit_data/circuit_proof_test_case_ironwood_recovery_5.bin");
 
 /// Decode the public columns of the pinned case and check them against the circuit fixture.
 pub(super) fn stored_proof(instance: &Instance<NOTES>) -> (Vec<Vec<Fp>>, &'static [u8]) {
@@ -42,6 +49,30 @@ pub(super) fn stored_proof(instance: &Instance<NOTES>) -> (Vec<Vec<Fp>>, &'stati
         .collect();
     assert_eq!(canonical, instances, "pinned public inputs changed");
     (canonical, encoded_proof)
+}
+
+/// The pinned five-note key accepts its stored case. Setting
+/// `ORCHARD_CIRCUIT_TEST_GENERATE_NEW_PROOF` proves the case again and writes it.
+#[test]
+fn stored_five_note_join_split_proof_verifies() {
+    let key = five_note_recovery_key();
+    let Some(case) = stored::Case::read(FIVE_NOTE_CASE) else {
+        let (circuit, instance) = sized_fixture::<5>();
+        let circuit = circuit.with_blake2b::<true>();
+        let proof = key.prove(&circuit, &instance).unwrap();
+        let columns = instance.to_halo2_instance();
+        assert!(key.verify_instances(&columns, &proof));
+        stored::Case::write(FIVE_NOTE_PROOF_PATH, &columns, &proof.to_bytes());
+        return;
+    };
+    let proof = key
+        .decode_proof(&case.columns, &case.proof)
+        .expect("the stored proof decodes");
+    assert_eq!(proof.to_bytes(), case.proof);
+    assert!(key.verify_instances(&case.columns, &proof));
+    let mut changed = case.columns.clone();
+    changed[PRIMARY_COLUMN][ROOT_ROW] += Fp::ONE;
+    assert!(!key.verify_instances(&changed, &proof));
 }
 
 #[test]

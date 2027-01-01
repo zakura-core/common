@@ -10,17 +10,24 @@
 //!   recovery_fingerprint_capture
 //! ```
 //!
-//! `ORCHARD_LEAN_RECOVERY_FIXTURE_DIR` writes every export into one directory, each under
-//! the name of its fixture, and the key as `recovery.key`. CI does that and compares the
-//! files with the digests in `.github/fixtures/recovery-verifier.sha256`, so a change to an
-//! exported byte shows there. To write the digests again after such a change:
+//! `ORCHARD_LEAN_RECOVERY_FIXTURE_DIR` writes every export into one directory, under the
+//! name of its key: `Recovery/Honest.lean`, `Recovery/RejectedWork.lean` and
+//! `Recovery/recovery.key` for this key. CI does that and compares the files with the
+//! digests in `.github/fixtures/recovery-verifier.sha256`, so a change to an exported byte
+//! shows there. To write the digests again after such a change:
 //!
 //! ```text
 //! ORCHARD_LEAN_RECOVERY_FIXTURE_DIR=$PWD/fixtures \
 //!   cargo test --locked --release -p zakura-orchard --lib --features recovery-fingerprint \
 //!   recovery_fingerprint
-//! (cd fixtures && sha256sum *.lean recovery.key)
+//! (cd fixtures && find . -type f | sed 's|^\./||' | LC_ALL=C sort | xargs sha256sum)
 //! ```
+//!
+//! That filter also runs the drivers of the other pinned keys, which are beside the tests
+//! of each key and export its accepting run and its key file: the Recovery key of five
+//! notes here, the two payment keys, the three keys of a key switch and the Sapling
+//! recovery key. The rejected runs are of this key alone: the verifier's checks are the
+//! same for every key.
 //!
 //! A capture is a run of the Hinoki verifier alone. Recovery checks its public inputs before
 //! that verifier runs, and its rule that the nullifiers differ is no part of a capture: the
@@ -44,47 +51,48 @@
 //!   many (`RejectedTrailing`).
 
 use alloc::{string::String, vec::Vec};
-use std::fs;
 
 use hinoki::{
     HinokiKey, HinokiProof,
-    fingerprint::{KEY_FILE_MAGIC, Stage, TranscriptEvent, VerifierCapture},
+    fingerprint::{Stage, TranscriptEvent, VerifierCapture},
 };
 
 use crate::backend::ff::PrimeField;
+use crate::pq_shielded::{
+    fingerprint::{Exports, assert_stages},
+    stored,
+};
 
 use super::{
     super::{
         FIELD_BYTES, Fp, PRIMARY_COLUMN, ROOT_ROW, proof::instance_refs,
         testing::join_split_fixture, tree::ROOT_LIMB_BYTES,
     },
-    IronwoodJoinSplit, NOTES, RecoveryKey,
-    fixtures::stored_proof,
+    IronwoodJoinSplit, NOTES, RecoveryKey, five_note_recovery_key,
+    fixtures::{FIVE_NOTE_CASE, stored_proof},
     keygen_test_guard, recovery_key,
 };
 
-/// The name used for this circuit in the Lean fixture.
-const CIRCUIT_ID: &str = "IronwoodRecovery";
+/// The two-note key, whose stored proof every rejected run changes.
+const RECOVERY: Exports = Exports {
+    name: "Recovery",
+    stem: "recovery",
+    pinned: include_bytes!("../../../../../circuit_data/circuit_description_ironwood_recovery"),
+};
+/// The five-note key.
+const FIVE_NOTES: Exports = Exports {
+    name: "Recovery5",
+    stem: "recovery_5",
+    pinned: include_bytes!("../../../../../circuit_data/circuit_description_ironwood_recovery_5"),
+};
 /// The first bit of a selected proof message.
 const LOW_BIT: u8 = 1;
 /// The bit set when the case needs an out-of-range encoding.
 const TOP_BIT: u8 = 1 << (u8::BITS - 1);
 /// The wire width of an element of the binary field.
 const BINARY_FIELD_BYTES: usize = size_of::<u128>();
-/// The variable that names a directory for every export, each under its own name.
-const DIRECTORY: &str = "ORCHARD_LEAN_RECOVERY_FIXTURE_DIR";
 /// The domain of the transcript of BEEP's opening.
 const OPENING_TRANSCRIPT: &str = "Halo2 BEEP opening v2";
-/// The names that a fixture has for the stages, in the verifier's order.
-const STAGE_NAMES: [&str; Stage::ALL.len()] = [
-    ".publicInputs",
-    ".circuitWork",
-    ".pallasReduction",
-    ".bitSumcheck",
-    ".fp64Reduction",
-    ".ringSwitch",
-    ".opening",
-];
 
 struct StoredCase {
     key: &'static HinokiKey,
@@ -123,8 +131,8 @@ impl StoredCase {
 
     fn honest(&self) -> String {
         self.key.dump_hinoki_lean_fixture_honest(
-            "PQZcash.Hinoki.Fixtures.Recovery.Honest",
-            CIRCUIT_ID,
+            &RECOVERY.namespace("Honest"),
+            &RECOVERY.circuit_id(),
             &instance_refs(&self.instances),
             self.bytes,
         )
@@ -132,8 +140,8 @@ impl StoredCase {
 
     fn rejected(&self, name: &str, bytes: &[u8]) -> String {
         self.key.dump_hinoki_lean_fixture_rejected(
-            &format!("PQZcash.Hinoki.Fixtures.Recovery.{name}"),
-            CIRCUIT_ID,
+            &RECOVERY.namespace(name),
+            &RECOVERY.circuit_id(),
             &instance_refs(&self.instances),
             bytes,
         )
@@ -144,7 +152,7 @@ impl StoredCase {
         let fixture = self.rejected(name, bytes);
         assert_stages(&fixture, stage);
         assert!(fixture.contains("theorem capture_rejected : capture.accepted = false := rfl\n"));
-        write_if_requested(variable, &format!("{name}.lean"), fixture);
+        RECOVERY.write_fixture(variable, name, fixture);
     }
 
     /// The offset of the only place in the opening's part of the proof that holds `bytes`.
@@ -165,33 +173,6 @@ impl StoredCase {
         let traces = u128::BITS as usize * BINARY_FIELD_BYTES;
         traces + size_of::<u16>() + BINARY_FIELD_BYTES + size_of::<u16>()
     }
-}
-
-/// Write an export to the path that `variable` names, and as `file` into the directory that
-/// [`DIRECTORY`] names, for each of the two that is set.
-fn write_if_requested(variable: &str, file: &str, bytes: impl AsRef<[u8]>) {
-    if let Some(path) = std::env::var_os(variable) {
-        fs::write(path, &bytes).expect("write the Recovery verifier export");
-    }
-    if let Some(directory) = std::env::var_os(DIRECTORY) {
-        let directory = std::path::PathBuf::from(directory);
-        fs::create_dir_all(&directory).expect("make the directory of the exports");
-        fs::write(directory.join(file), &bytes).expect("write the Recovery verifier export");
-    }
-}
-
-/// Check the stages that a fixture records: those up to `last`, in which a rejected run
-/// stopped.
-fn assert_stages(fixture: &str, last: Stage) {
-    let entered = 1
-        + (Stage::ALL.iter())
-            .position(|&stage| stage == last)
-            .expect("a stage of the verifier");
-    let stages = STAGE_NAMES[..entered].join(", ");
-    assert!(
-        fixture.contains(&format!("\n  stages := [{stages}]\n")),
-        "the run must go through the stages {stages}"
-    );
 }
 
 fn failed_work(event: &TranscriptEvent) -> bool {
@@ -224,21 +205,26 @@ fn recovery_fingerprint_capture() {
     let capture = case.capture(case.bytes);
     let binary = capture.claims.binary.expect("the Recovery binary claim");
     assert!(binary.terms.is_empty());
-    let fixture = case.honest();
-    assert!(fixture.contains(&format!(
-        "keyDigest := \"{}\"",
-        hex::encode(case.key.key_digest())
-    )));
+    let fixture = RECOVERY.accepted(case.key, &case.instances, case.bytes);
+    assert_eq!(case.key.key_digest(), RECOVERY.pinned);
     // The Recovery key has compact proofs of work in its reductions.
     assert!(fixture.contains(", compactWork := true }\n"));
     assert!(fixture.contains(&format!(
         "evaluation := \"{}\"",
         hex::encode(binary.evaluation)
     )));
-    assert_stages(&fixture, Stage::Opening);
-    assert!(fixture.contains("theorem capture_accepted : capture.accepted = true := rfl\n"));
     assert_eq!(fixture, case.honest());
-    write_if_requested("ORCHARD_LEAN_RECOVERY_FIXTURE_OUT", "Honest.lean", fixture);
+}
+
+/// The accepting run and the key file of the five-note key, on its stored case.
+#[test]
+fn recovery_fingerprint_capture_five_notes() {
+    let key = five_note_recovery_key().hinoki_key();
+    let Some(case) = stored::Case::read(FIVE_NOTE_CASE) else {
+        return;
+    };
+    FIVE_NOTES.accepted(key, &case.columns, &case.proof);
+    FIVE_NOTES.key_file(key);
 }
 
 /// A verifier holds the key with its witness program released, and the captures are of the
@@ -274,8 +260,8 @@ fn recovery_fingerprint_exporters_check_their_mode() {
     };
     assert!(refused(&|| {
         case.key.dump_hinoki_lean_fixture_honest(
-            "PQZcash.Hinoki.Fixtures.Recovery.Test",
-            CIRCUIT_ID,
+            &RECOVERY.namespace("Test"),
+            &RECOVERY.circuit_id(),
             &instance_refs(&case.instances),
             &rejected,
         )
@@ -681,61 +667,7 @@ fn recovery_fingerprint_capture_rejected_truncated() {
 }
 
 /// Write the public key file with `ORCHARD_HINOKI_RECOVERY_KEY_OUT=recovery.key`.
-///
-/// The file has five sections: what the key digest hashes, what the circuit digest hashes,
-/// and the encodings of the Pallas relation, of the binary circuit and of its placement.
-/// The first hashes to the digest that the circuit description pins. The circuit digest
-/// takes each of the last three as the digests of its chunks of 64 KiB, each behind a 1,
-/// then a 0 and the section's length, so the second section holds exactly that of each.
 #[test]
 fn recovery_fingerprint_key() {
-    let key = recovery_key().hinoki_key();
-    let file = key.export_key();
-    let mut rest = file
-        .strip_prefix(KEY_FILE_MAGIC)
-        .expect("the magic of a key file");
-    let sections: [&[u8]; 5] = core::array::from_fn(|_| {
-        let (len, tail) = rest.split_at(size_of::<u64>());
-        let (section, tail) = tail.split_at(u64::from_le_bytes(len.try_into().unwrap()) as usize);
-        rest = tail;
-        section
-    });
-    assert!(rest.is_empty());
-    let [key_input, circuit_input, fields, binary, placement] = sections;
-    let digest = |label: &str, input: &[u8]| {
-        *blake2s_simd::Params::new()
-            .personal(b"HinokiS1")
-            .to_state()
-            .update(&(label.len() as u64).to_le_bytes())
-            .update(label.as_bytes())
-            .update(input)
-            .finalize()
-            .as_array()
-    };
-    assert_eq!(
-        &digest("zcash/halo2-hinoki/key/v3", key_input),
-        include_bytes!("../../../../../circuit_data/circuit_description_ironwood_recovery")
-    );
-    assert_eq!(
-        digest("zcash/halo2-bitz/native-pallas-key/v1", circuit_input),
-        key.circuit_digest()
-    );
-    for section in [fields, binary, placement] {
-        assert!(!section.is_empty());
-        let mut held = Vec::new();
-        for chunk in section.chunks(1 << 16) {
-            held.push(1);
-            let digest = blake2s_simd::Params::new()
-                .personal(b"HinokiKC")
-                .hash(chunk);
-            held.extend_from_slice(digest.as_bytes());
-        }
-        held.push(0);
-        held.extend_from_slice(&(section.len() as u64).to_le_bytes());
-        assert!(
-            circuit_input.windows(held.len()).any(|bytes| bytes == held),
-            "the circuit input holds the digests of a section's chunks"
-        );
-    }
-    write_if_requested("ORCHARD_HINOKI_RECOVERY_KEY_OUT", "recovery.key", file);
+    RECOVERY.key_file(recovery_key().hinoki_key());
 }

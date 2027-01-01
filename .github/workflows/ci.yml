@@ -794,9 +794,9 @@ jobs:
           cargo +stable test --verbose --release -p zakura-orchard \
             --features recovery-circuit,test-rigidity,test-device-key \
             --lib -- "${filters[@]}"
-      # The fingerprint drivers capture the pinned proof with Hinoki's capture hooks compiled
-      # in. They run apart from the tests above, which verify without the hooks. Each writes
-      # its export into the directory, under the name of its fixture.
+      # The fingerprint drivers capture the stored proof of each pinned key with Hinoki's
+      # capture hooks compiled in. They run apart from the tests above, which verify without
+      # the hooks. Each writes its exports into the directory, under the name of its key.
       - name: Run the Recovery verifier fingerprint drivers
         if: matrix.suite == 'ironwood'
         env:
@@ -807,8 +807,8 @@ jobs:
           -p zakura-orchard
           --features recovery-fingerprint
           --lib -- recovery_fingerprint
-      # The exports are a function of the pinned proof, its key and the verifier. A change to
-      # a byte of one, or a driver that the list does not have, fails here.
+      # The exports are a function of the stored proofs, their keys and the verifier. A
+      # change to a byte of one, or an export that the list does not have, fails here.
       - name: Compare the Recovery verifier fixtures with the pinned digests
         if: matrix.suite == 'ironwood'
         shell: bash
@@ -816,7 +816,8 @@ jobs:
         run: |
           pinned="$GITHUB_WORKSPACE/.github/fixtures/recovery-verifier.sha256"
           sha256sum --check --strict "$pinned"
-          diff <(ls | LC_ALL=C sort) <(grep -v '^#' "$pinned" | cut -c67- | LC_ALL=C sort)
+          diff <(find . -type f | sed 's|^\./||' | LC_ALL=C sort) \
+            <(grep -v '^#' "$pinned" | cut -c67- | LC_ALL=C sort)
       - name: Exercise the public JoinSplit interface
         if: matrix.suite == 'recovery'
         run: >-
