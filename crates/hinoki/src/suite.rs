@@ -8,7 +8,10 @@ use blake2s_simd::{OUTBYTES, Params, State};
     target_feature = "neon",
     target_endian = "little"
 ))]
-use crate::transcript::blake2s_neon::{BATCH_SIZE, blake2xs_four as output_batch};
+use crate::transcript::blake2s_neon::{
+    BATCH_SIZE as BATCH_SIZE_4, BATCH_SIZE_8 as BATCH_SIZE, blake2xs_eight as output_batch,
+    blake2xs_four as output_batch_4,
+};
 
 #[cfg(all(
     target_arch = "x86_64",
@@ -137,6 +140,23 @@ impl Reader {
                     );
                 }
                 self.position += (batches.len() * BATCH_BYTES) as u64;
+                out = tail;
+                continue;
+            }
+            #[cfg(all(
+                target_arch = "aarch64",
+                target_feature = "neon",
+                target_endian = "little"
+            ))]
+            if start == 0 && out.len() >= BATCH_SIZE_4 * OUTBYTES {
+                const BATCH4_BYTES: usize = BATCH_SIZE_4 * OUTBYTES;
+                let (batch, tail) = out.split_at_mut(BATCH4_BYTES);
+                output_batch_4(
+                    &self.root,
+                    index,
+                    batch.as_chunks_mut::<OUTBYTES>().0.try_into().unwrap(),
+                );
+                self.position += BATCH4_BYTES as u64;
                 out = tail;
                 continue;
             }
