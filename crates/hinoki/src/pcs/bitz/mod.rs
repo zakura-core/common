@@ -119,6 +119,10 @@ impl Layout {
         self.active_columns
     }
 
+    pub(crate) fn first_bit(self) -> usize {
+        self.first_bit
+    }
+
     fn fold_bits(self) -> usize {
         u64::BITS as usize + self.shape.log_rows()
     }
@@ -154,10 +158,7 @@ impl Layout {
         gkr::MaskLayout::new(self.shape).with_tree(arity, 1)
     }
 
-    pub(crate) fn pad(self, data: &Packed) -> Option<Padding> {
-        let mut witness = Packed {
-            words: data.words.clone(),
-        };
+    pub(crate) fn pad_in_place(self, witness: &mut Packed) -> Option<PadMasks> {
         let start = self.first_bit / 64;
         let end = 2 * self.end_word();
         let tail = witness.words.get_mut(start..end)?;
@@ -206,16 +207,11 @@ impl Layout {
                 *word = u64::from_le_bytes(*bytes);
             }
         }
-        Some(Padding {
-            witness,
-            rounds,
-            arithmetic,
-        })
+        Some(PadMasks { rounds, arithmetic })
     }
 }
 
-pub(crate) struct Padding {
-    pub(crate) witness: Packed,
+pub(crate) struct PadMasks {
     pub(crate) rounds: Vec<[Fq2; 2]>,
     pub(crate) arithmetic: Vec<Fp>,
 }

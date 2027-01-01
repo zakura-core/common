@@ -465,6 +465,41 @@ pub(crate) struct ProductLevel {
     pub(crate) products: Vec<u32>,
 }
 
+/// Evaluated binary witness bits that may still need block slots copied in.
+#[cfg(feature = "multicore")]
+pub(crate) enum DeferredBits {
+    Ready(Bits),
+    Pending(projection::PendingBits),
+}
+
+#[cfg(feature = "multicore")]
+impl DeferredBits {
+    pub(crate) fn into_bits(self) -> Bits {
+        match self {
+            Self::Ready(bits) => bits,
+            Self::Pending(pending) => pending.into_bits(),
+        }
+    }
+}
+
+/// Product operands that may still need to be placed from parallel block
+/// evaluation outputs.
+#[cfg(feature = "multicore")]
+pub(crate) enum DeferredOperands {
+    Ready(Operands),
+    Pending(projection::PendingOperands),
+}
+
+#[cfg(feature = "multicore")]
+impl DeferredOperands {
+    pub(crate) fn into_operands(self) -> Operands {
+        match self {
+            Self::Ready(operands) => operands,
+            Self::Pending(pending) => pending.place(),
+        }
+    }
+}
+
 /// Both operands of each product of a circuit, two bits a product.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Operands {
@@ -973,6 +1008,22 @@ impl BinaryCircuit {
     ) -> Result<(Vec<bool>, Operands), &'static str> {
         let (bits, operands) = self.evaluate_packed(values)?;
         Ok((bits.unpack(self.bits), operands))
+    }
+
+    /// Evaluate the gates as [`Self::evaluate_packed`] does, deferring
+    /// parallel operand placement so the prover can overlap it with witness
+    /// packing and commitment.
+    #[cfg(feature = "multicore")]
+    pub(crate) fn evaluate_packed_deferred(
+        &self,
+        values: &[bool],
+    ) -> Result<(DeferredBits, DeferredOperands), &'static str> {
+        if let Some(plan) = &self.projection {
+            let bits = self.input_bits(values)?;
+            return Ok(plan.evaluate_deferred(self, bits));
+        }
+        let (bits, operands) = self.evaluate_packed(values)?;
+        Ok((DeferredBits::Ready(bits), DeferredOperands::Ready(operands)))
     }
 
     /// Evaluate the gates, also returning the operands of the ordinary

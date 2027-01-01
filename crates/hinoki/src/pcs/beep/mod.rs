@@ -442,8 +442,17 @@ impl Policy {
                 .sum::<usize>()
     }
 
+    #[cfg(test)]
     pub(super) fn prepare_message(&self, words: &[F]) -> Option<Vec<F>> {
         self.mask_layout().mask(words)
+    }
+
+    pub(super) fn prepare_witness_message(
+        &self,
+        witness_words: &[u64],
+        binary_masks: &[F],
+    ) -> Option<Vec<F>> {
+        self.mask_layout().mask_witness(witness_words, binary_masks)
     }
 
     pub(crate) fn frame(&self) -> [u8; 6] {
@@ -821,7 +830,9 @@ fn random_seed() -> Option<Seed> {
     None
 }
 
-fn random_stream() -> Option<crate::suite::Reader> {
+fn random_stream(_count: usize) -> Option<crate::suite::Reader> {
+    #[cfg(feature = "hinoki-trace")]
+    crate::trace::numbers("run/reads", &[_count]);
     Some(crate::suite::masks(&random_seed()?))
 }
 
@@ -832,10 +843,16 @@ fn random_field(stream: &mut crate::suite::Reader) -> F {
 }
 
 pub(super) fn random_fields(count: usize) -> Option<Vec<F>> {
-    #[cfg(feature = "hinoki-trace")]
-    crate::trace::numbers("run/reads", &[count]);
-    let mut stream = random_stream()?;
+    let mut stream = random_stream(count)?;
     Some((0..count).map(|_| random_field(&mut stream)).collect())
+}
+
+fn fill_random_fields(out: &mut [F]) -> Option<()> {
+    let mut stream = random_stream(out.len())?;
+    for field in out {
+        *field = random_field(&mut stream);
+    }
+    Some(())
 }
 
 /// Evaluate sum_l z^l P_l(z^lanes), where P_l is the code's lane polynomial.

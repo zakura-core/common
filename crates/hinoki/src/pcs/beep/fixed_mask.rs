@@ -16,7 +16,9 @@
 use alloc::{vec, vec::Vec};
 use core::ops::Range;
 
-use super::{F, FIRST_FOLD_LOG, random_fields};
+#[cfg(test)]
+use super::random_fields;
+use super::{F, FIRST_FOLD_LOG, fill_random_fields};
 
 pub(super) const PAD_WORDS: usize = 3072;
 /// The leading pads, which are never copied.
@@ -31,6 +33,19 @@ const HOME_GROUPS: usize = (PAD_WORDS - RESERVED_PAD_WORDS) / GROUP_WORDS;
 /// words, so each lane of the second code begins with 88 words that carry
 /// pads of their own.
 const FIRST_BLOCK_PAD: usize = 88;
+
+fn from_packed([lo, hi]: [u64; 2]) -> F {
+    F::from_bits(u128::from(lo) | (u128::from(hi) << 64))
+}
+
+#[cfg(feature = "hinoki-trace")]
+fn trace_masked(data: impl Iterator<Item = F>, message: &[F]) {
+    if crate::trace::enabled() {
+        let bytes: Vec<_> = data.flat_map(F::to_bytes).collect();
+        crate::trace::record("run/data", &bytes);
+        crate::trace::fields("run/masked", message);
+    }
+}
 
 // The pads and the reserve fill whole final-fold blocks at the widest second
 // fold. Each level's code dimension then divides the occupied prefix, and
@@ -102,6 +117,8 @@ impl Layout {
             crate::trace::numbers("key/groups", &[home, g.start, g.end]);
         }
     }
+
+    #[cfg(test)]
     pub(super) fn mask(&self, words: &[F]) -> Option<Vec<F>> {
         let (data, unused) = words.split_at_checked(self.active)?;
         if !self.fits() || unused.iter().any(|&word| word != F::ZERO) {
@@ -124,10 +141,82 @@ impl Layout {
             }
         }
         #[cfg(feature = "hinoki-trace")]
-        {
-            crate::trace::fields("run/data", words);
-            crate::trace::fields("run/masked", &message);
+        trace_masked(words.iter().copied(), &message);
+        Some(message)
+    }
+
+    /// Single-pass fused version of [`Self::mask`] that reads packed `u64`
+    /// witness pairs and `binary_masks` directly into the allocated padded
+    /// message buffer, avoiding intermediate full-message copies and reallocs.
+    pub(super) fn mask_witness(&self, witness_words: &[u64], binary_masks: &[F]) -> Option<Vec<F>> {
+        let (pairs, rem) = witness_words.as_chunks::<2>();
+        if !rem.is_empty() {
+            return None;
         }
+        let total = pairs.len().checked_add(binary_masks.len())?;
+        if total < self.active || !self.fits() {
+            return None;
+        }
+        if self.active < pairs.len() {
+            if pairs[self.active..].iter().any(|&[lo, hi]| (lo | hi) != 0)
+                || binary_masks.iter().any(|&word| word != F::ZERO)
+            {
+                return None;
+            }
+        } else if binary_masks[self.active - pairs.len()..]
+            .iter()
+            .any(|&word| word != F::ZERO)
+        {
+            return None;
+        }
+        let copied = self.copied_pads();
+        let mut message = vec![F::ZERO; self.words];
+        fill_random_fields(&mut message[..PAD_WORDS])?;
+        let (home_groups, _) =
+            message[RESERVED_PAD_WORDS..PAD_WORDS].as_chunks_mut::<GROUP_WORDS>();
+        for (i, group) in home_groups.iter_mut().enumerate() {
+            let used = copied.saturating_sub(i * HOME_SLOTS).min(HOME_SLOTS);
+            group[used..HOME_SLOTS].fill(F::ZERO);
+        }
+        let end = self.message_end();
+        let data_start = end - self.active;
+        let pairs_len = pairs.len().min(self.active);
+        let masks_start = data_start + pairs_len;
+        let masks = &binary_masks[..self.active - pairs_len];
+        for (home, group) in self.groups() {
+            let pad = message[home];
+            let g_start = group.start;
+            let g_end = group.end;
+            let pre_end = g_end.min(data_start);
+            if g_start < pre_end {
+                message[g_start..pre_end].fill(pad);
+            }
+            let p_lo = g_start.max(data_start);
+            let p_hi = g_end.min(masks_start);
+            if p_lo < p_hi {
+                let src = &pairs[p_lo - data_start..p_hi - data_start];
+                for (dst, &pair) in message[p_lo..p_hi].iter_mut().zip(src) {
+                    *dst = from_packed(pair) + pad;
+                }
+            }
+            let m_lo = g_start.max(masks_start);
+            let m_hi = g_end.min(end);
+            if m_lo < m_hi {
+                let src = &masks[m_lo - masks_start..m_hi - masks_start];
+                for (dst, &m) in message[m_lo..m_hi].iter_mut().zip(src) {
+                    *dst = m + pad;
+                }
+            }
+        }
+        #[cfg(feature = "hinoki-trace")]
+        trace_masked(
+            pairs
+                .iter()
+                .copied()
+                .map(from_packed)
+                .chain(binary_masks.iter().copied()),
+            &message,
+        );
         Some(message)
     }
 
@@ -312,5 +401,111 @@ mod tests {
         assert!(layout.mask(&words).is_some());
         assert!(layout.extend_weights(&words).is_some());
         assert!(layout.mask(&words[..layout.active - 1]).is_none());
+    }
+
+    #[test]
+    #[cfg(feature = "hinoki-trace")]
+    fn fused_masking_preserves_the_synthetic_trace() {
+        let layout = layout(3, 128);
+        let witness = [1, 2, 3, 4];
+        let masks = [F::from_bits(5)];
+        let data = [from_packed([1, 2]), from_packed([3, 4]), masks[0]];
+        let reference = crate::trace::capture(1, true, || layout.mask(&data).unwrap());
+        let fused =
+            crate::trace::capture(1, true, || layout.mask_witness(&witness, &masks).unwrap());
+        assert_eq!(fused, reference);
+    }
+
+    #[test]
+    fn mask_witness_matches_mask_across_splits() {
+        let pack = |fields: &[F]| -> Vec<u64> {
+            let mut u64_words = Vec::with_capacity(2 * fields.len());
+            for &w in fields {
+                let bits = w.bits();
+                u64_words.push(bits as u64);
+                u64_words.push((bits >> 64) as u64);
+            }
+            u64_words
+        };
+        for (active, final_lanes) in [(0, 128), (17, 128), (4_476, 128), (61_776, 256)] {
+            let layout = layout(active, final_lanes);
+            let end = layout.message_end();
+            let start = end - active;
+            let data = values(active, 17, 71);
+            let weights = values(active, 31, 91);
+            let physical = layout.extend_weights(&weights).unwrap();
+            for split in [0, active / 3, active.saturating_sub(5), active] {
+                let u64_words = pack(&data[..split]);
+                let masked = layout.mask_witness(&u64_words, &data[split..]).unwrap();
+                assert_eq!(masked.len(), layout.words);
+                assert_eq!(dot(&physical, &masked), dot(&weights, &data));
+                let mut used_homes = vec![false; PAD_WORDS];
+                for (home, group) in layout.groups() {
+                    used_homes[home] = true;
+                    let pad = masked[home];
+                    for word in group {
+                        let plain = word.checked_sub(start).map_or(F::ZERO, |i| data[i]);
+                        assert_eq!(masked[word], plain + pad, "word {word} split {split}");
+                    }
+                }
+                for (word, used) in used_homes.into_iter().enumerate() {
+                    let free = word < RESERVED_PAD_WORDS || word % GROUP_WORDS == HOME_SLOTS;
+                    if !free && !used {
+                        assert_eq!(masked[word], F::ZERO, "unused home {word}");
+                    }
+                }
+                assert!(masked[end..].iter().all(|&word| word == F::ZERO));
+                #[cfg(feature = "device-key")]
+                {
+                    let seed = [0x5au8; 32];
+                    let via_mask =
+                        super::super::with_fixed_randomness(seed, || layout.mask(&data).unwrap());
+                    let via_witness = super::super::with_fixed_randomness(seed, || {
+                        layout.mask_witness(&u64_words, &data[split..]).unwrap()
+                    });
+                    assert_eq!(via_witness, via_mask);
+                }
+            }
+        }
+
+        // Rejection paths for `mask_witness`.
+        let l = layout(17, 128);
+        let data = values(l.active, 3, 5);
+        let full_u64 = pack(&data);
+        // Odd u64 slice length.
+        assert!(l.mask_witness(&full_u64[..1], &data).is_none());
+        assert!(l.mask_witness(&full_u64[..3], &data).is_none());
+        // Short total length.
+        assert!(
+            l.mask_witness(&full_u64[..2 * (l.active - 1)], &[])
+                .is_none()
+        );
+        assert!(l.mask_witness(&[], &data[..l.active - 1]).is_none());
+        // `!fits()`: exhausted homes and short domain.
+        let mut overfull = layout(capacity(128), 128);
+        overfull.active += 1;
+        assert!(
+            overfull
+                .mask_witness(&[], &vec![F::ZERO; overfull.active])
+                .is_none()
+        );
+        let mut short_domain = layout(17, 128);
+        short_domain.words = short_domain.message_end() - 1;
+        assert!(short_domain.mask_witness(&full_u64, &[]).is_none());
+        // Trailing words beyond `active` in `pairs` and/or `binary_masks`.
+        let mut extra_u64 = full_u64.clone();
+        extra_u64.extend_from_slice(&[1, 0]);
+        assert!(l.mask_witness(&extra_u64, &[]).is_none());
+        extra_u64[2 * l.active] = 0;
+        extra_u64[2 * l.active + 1] = 1;
+        assert!(l.mask_witness(&extra_u64, &[]).is_none());
+        extra_u64[2 * l.active + 1] = 0;
+        assert!(l.mask_witness(&extra_u64, &[F::ONE]).is_none());
+        assert!(l.mask_witness(&extra_u64, &[F::ZERO]).is_some());
+        let mut extra_masks = data[10..].to_vec();
+        extra_masks.push(F::ONE);
+        assert!(l.mask_witness(&full_u64[..20], &extra_masks).is_none());
+        *extra_masks.last_mut().unwrap() = F::ZERO;
+        assert!(l.mask_witness(&full_u64[..20], &extra_masks).is_some());
     }
 }

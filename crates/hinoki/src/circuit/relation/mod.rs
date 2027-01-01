@@ -95,25 +95,61 @@ pub struct Packed {
 }
 
 impl Packed {
+    #[cfg(test)]
     pub fn new(bits: usize) -> Self {
         Self {
             words: vec![0; bits.div_ceil(64)],
         }
     }
 
-    pub(crate) fn bit(&self, index: usize) -> bool {
-        self.words[index / 64] >> (index % 64) & 1 != 0
+    fn with_words(words: usize) -> Self {
+        Self {
+            words: vec![0; words],
+        }
     }
 
-    pub fn read(&self, at: WordShape) -> u64 {
+    #[inline]
+    pub(crate) fn bit_in(words: &[u64], index: usize) -> bool {
+        words[index / 64] >> (index % 64) & 1 != 0
+    }
+
+    pub(crate) fn bit(&self, index: usize) -> bool {
+        Self::bit_in(&self.words, index)
+    }
+
+    #[inline]
+    pub(crate) fn read_words(words: &[u64], at: WordShape) -> u64 {
         let index = at.bit / 64;
         let shift = at.bit % 64;
         let hi = if shift + usize::from(at.width) > 64 {
-            self.words[index + 1] << (64 - shift)
+            words[index + 1] << (64 - shift)
         } else {
             0
         };
-        ((self.words[index] >> shift) | hi) & at.max() as u64
+        ((words[index] >> shift) | hi) & at.max() as u64
+    }
+
+    /// Read `at` as if adjacent bit pairs `(2k, 2k + 1)` in every word were swapped.
+    #[inline]
+    pub(crate) fn read_words_swapped(words: &[u64], at: WordShape) -> u64 {
+        const EVEN: u64 = 0x5555_5555_5555_5555;
+        #[inline(always)]
+        fn swap(word: u64) -> u64 {
+            (word & EVEN) << 1 | (word & !EVEN) >> 1
+        }
+        let index = at.bit / 64;
+        let shift = at.bit % 64;
+        let lo = swap(words[index]);
+        let hi = if shift + usize::from(at.width) > 64 {
+            swap(words[index + 1]) << (64 - shift)
+        } else {
+            0
+        };
+        ((lo >> shift) | hi) & at.max() as u64
+    }
+
+    pub fn read(&self, at: WordShape) -> u64 {
+        Self::read_words(&self.words, at)
     }
 
     fn write(&mut self, at: WordShape, value: u64) -> Result<(), &'static str> {
@@ -907,9 +943,9 @@ struct WitnessProgress {
 }
 
 impl WitnessProgress {
-    fn new(relation: &Relation) -> Self {
+    fn new(relation: &Relation, min_words: usize) -> Self {
         Self {
-            packed: Packed::new(relation.bits),
+            packed: Packed::with_words(relation.bits.div_ceil(64).max(min_words)),
             values: vec![Fp::ZERO; relation.slots.len()],
             step: 0,
             var: 0,
@@ -1738,33 +1774,62 @@ impl Relation {
         y
     }
 
+    #[cfg(any(test, feature = "test-check"))]
     pub(crate) fn witness_from_advice(
         &self,
         instance: &[&[Fp]],
         inputs: &[bool],
         advice: impl Fn(usize) -> Option<Fp>,
     ) -> Result<Witness, &'static str> {
+        self.witness_from_advice_sized(instance, inputs, advice, 0)
+    }
+
+    pub(crate) fn witness_from_advice_sized(
+        &self,
+        instance: &[&[Fp]],
+        inputs: &[bool],
+        advice: impl Fn(usize) -> Option<Fp>,
+        min_words: usize,
+    ) -> Result<Witness, &'static str> {
         if !self.accepts_instance(instance) {
             return Err("wrong instance columns");
         }
         let binary = self.binary.evaluate_packed(inputs)?;
-        let progress = WitnessProgress::new(self);
+        let progress = WitnessProgress::new(self, min_words);
         self.finish_witness(instance, binary, advice, progress)
     }
 
     /// Assemble the field witness up to its first read of a binary slot.
     /// The returned closure places the binary witness and resumes assembly.
-    #[cfg(feature = "multicore")]
+    #[cfg(all(test, feature = "multicore"))]
     pub(crate) fn prepare_arithmetic_witness<'a>(
         &'a self,
         instance: &'a [&'a [Fp]],
         advice: impl Fn(usize) -> Option<Fp> + 'a,
     ) -> impl FnOnce((Bits, Operands)) -> Result<Witness, &'static str> + 'a {
-        let mut progress = WitnessProgress::new(self);
+        let finish = self.prepare_arithmetic_witness_sized(instance, advice, 0);
+        move |(bits, operands)| {
+            let (packed, values) = finish(bits)?;
+            Ok((packed, values, operands))
+        }
+    }
+
+    /// Assemble the field witness up to its first read of a binary slot,
+    /// pre-sizing the packed buffer to at least `min_words` words. The
+    /// returned closure takes only the evaluated binary bits so product
+    /// operands can be assembled asynchronously.
+    #[cfg(feature = "multicore")]
+    pub(crate) fn prepare_arithmetic_witness_sized<'a>(
+        &'a self,
+        instance: &'a [&'a [Fp]],
+        advice: impl Fn(usize) -> Option<Fp> + 'a,
+        min_words: usize,
+    ) -> impl FnOnce(Bits) -> Result<(Packed, Vec<Fp>), &'static str> + 'a {
+        let mut progress = WitnessProgress::new(self, min_words);
         let prepared = self.fill_witness::<true>(instance, &advice, &mut progress);
-        move |binary| {
+        move |binary_bits| {
             prepared?;
-            self.finish_witness(instance, binary, advice, progress)
+            self.finish_witness_bits(instance, &binary_bits, advice, progress)
         }
     }
 
@@ -1773,12 +1838,24 @@ impl Relation {
         instance: &[&[Fp]],
         (binary_bits, binary_operands): (Bits, Operands),
         advice: impl Fn(usize) -> Option<Fp>,
-        mut progress: WitnessProgress,
+        progress: WitnessProgress,
     ) -> Result<Witness, &'static str> {
+        let (packed, values) =
+            self.finish_witness_bits(instance, &binary_bits, advice, progress)?;
+        Ok((packed, values, binary_operands))
+    }
+
+    fn finish_witness_bits(
+        &self,
+        instance: &[&[Fp]],
+        binary_bits: &Bits,
+        advice: impl Fn(usize) -> Option<Fp>,
+        mut progress: WitnessProgress,
+    ) -> Result<(Packed, Vec<Fp>), &'static str> {
         let packed = &mut progress.packed;
         let binary_len = self.binary.bit_count();
         if let Some(placement) = &self.separated_binary {
-            placement.pack_witness(&binary_bits, binary_len, packed)?;
+            placement.pack_witness(binary_bits, binary_len, packed)?;
         } else {
             for start in (0..binary_len).step_by(WORD_BITS) {
                 let width = (binary_len - start).min(WORD_BITS);
@@ -1792,7 +1869,7 @@ impl Relation {
             }
         }
         self.fill_witness::<false>(instance, &advice, &mut progress)?;
-        Ok((progress.packed, progress.values, binary_operands))
+        Ok((progress.packed, progress.values))
     }
 
     fn fill_witness<const STOP_AT_BINARY: bool>(
