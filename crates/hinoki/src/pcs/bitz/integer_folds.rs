@@ -5,6 +5,7 @@ use alloc::{vec, vec::Vec};
 
 use super::super::gkr::Images;
 use super::super::{F, FOLD_LOG, Packed, Shape, SumClaimGf, equality_table};
+use crate::binary_field::{ProductSum, independent_products};
 use crate::fp64_field::Fq2;
 use crate::multicore::{TheBestReduce, prelude::*};
 
@@ -184,6 +185,85 @@ pub(super) fn fold_claim(
     SumClaimGf::new(shape, vec![(rows, cols)], target + F::ONE)
 }
 
+/// Fused single-core verifier path: compute the scaled row claim directly from
+/// the integer fold weights without allocating or materializing the full
+/// `row_images` tables.
+pub(super) fn fold_claim_from_weights(
+    shape: Shape,
+    powers: &Powers,
+    weights: &[Vec<u128>; 2],
+    point: &[F],
+    branch_weight: F,
+    eq_rows: Option<Vec<F>>,
+    target: F,
+) -> Option<SumClaimGf<'static>> {
+    let (column_point, rest) = point.split_at(shape.columns_log);
+    let (fold_point, row_point) = rest.split_at(FOLD_LOG);
+    if weights[0].len() != shape.rows() || weights[1].len() != shape.rows() {
+        return None;
+    }
+    let fold_weights = equality_table(fold_point);
+    let alpha0 = fold_weights[0] * branch_weight;
+    let alpha1 = fold_weights[1] * branch_weight;
+    let alpha_sum = alpha0 + alpha1;
+    let mut rows = eq_rows.unwrap_or_else(|| equality_table(row_point));
+    if rows.len() != shape.rows() {
+        return None;
+    }
+    if crate::binary_field::opt_f_enabled() {
+        const STEP: usize = 256;
+        let mut exps0 = [0u64; STEP];
+        let mut exps1 = [0u64; STEP];
+        let mut imgs0 = [F::ZERO; STEP];
+        let mut imgs1 = [F::ZERO; STEP];
+        for ((d, s0), s1) in rows
+            .chunks_mut(STEP)
+            .zip(weights[0].chunks(STEP))
+            .zip(weights[1].chunks(STEP))
+        {
+            let n = d.len();
+            for i in 0..n {
+                exps0[i] = u64::try_from(s0[i]).expect("fp64 row exponent");
+                exps1[i] = u64::try_from(s1[i]).expect("fp64 row exponent");
+            }
+            powers.word_images_batch(&exps0[..n], &mut imgs0[..n]);
+            powers.word_images_batch(&exps1[..n], &mut imgs1[..n]);
+            let mut i = 0;
+            while i + 4 <= n {
+                let mut coeffs = [F::ZERO; 4];
+                for k in 0..4 {
+                    let mut ps = ProductSum::default();
+                    ps.add(alpha0, imgs0[i + k]);
+                    ps.add(alpha1, imgs1[i + k]);
+                    coeffs[k] = ps.sum() + alpha_sum;
+                }
+                let scaled = independent_products([d[i], d[i + 1], d[i + 2], d[i + 3]], coeffs);
+                d[i..i + 4].copy_from_slice(&scaled);
+                i += 4;
+            }
+            while i < n {
+                let mut ps = ProductSum::default();
+                ps.add(alpha0, imgs0[i]);
+                ps.add(alpha1, imgs1[i]);
+                d[i] *= ps.sum() + alpha_sum;
+                i += 1;
+            }
+        }
+    } else {
+        for ((slot, &w0), &w1) in rows.iter_mut().zip(&weights[0]).zip(&weights[1]) {
+            let e0 = u64::try_from(w0).expect("fp64 row exponent");
+            let e1 = u64::try_from(w1).expect("fp64 row exponent");
+            let [img0, img1] = powers.word_image_pair(e0, e1);
+            let mut ps = ProductSum::default();
+            ps.add(alpha0, img0);
+            ps.add(alpha1, img1);
+            *slot *= ps.sum() + alpha_sum;
+        }
+    }
+    let cols = equality_table(column_point);
+    SumClaimGf::new(shape, vec![(rows, cols)], target + F::ONE)
+}
+
 /// Sum the row exponents for each column, visiting the witness bits once for
 /// all of the integer lifts.
 pub(super) fn integer_folds_prefix<const N: usize>(
@@ -278,11 +358,33 @@ const ROW_POWER_WINDOW: usize = ROW_IMAGE_BITS.div_ceil(ROW_POWER_WINDOWS);
 pub(super) struct Powers {
     rows: [Vec<F>; ROW_POWER_WINDOWS],
     bytes: [Vec<F>; size_of::<u128>()],
+    pow2_pos: [F; 128],
+    pow2_neg: [F; 128],
+    neg_fp64_modulus: F,
 }
 
-pub(super) static POWERS: LazyLock<Powers> = LazyLock::new(|| Powers {
-    rows: power_tables(ROW_IMAGE_BITS, ROW_POWER_WINDOW),
-    bytes: power_tables(u128::BITS as usize, u8::BITS as usize),
+pub(super) static POWERS: LazyLock<Powers> = LazyLock::new(|| {
+    let rows = power_tables(ROW_IMAGE_BITS, ROW_POWER_WINDOW);
+    let bytes = power_tables(u128::BITS as usize, u8::BITS as usize);
+    let mut pos = F::from_bits(2);
+    let mut neg = pos.inverse();
+    let mut pow2_pos = [F::ZERO; 128];
+    let mut pow2_neg = [F::ZERO; 128];
+    for j in 0..128 {
+        pow2_pos[j] = pos;
+        pow2_neg[j] = neg;
+        pos = pos.square();
+        neg = neg.square();
+    }
+    let mut powers = Powers {
+        rows,
+        bytes,
+        pow2_pos,
+        pow2_neg,
+        neg_fp64_modulus: F::ONE,
+    };
+    powers.neg_fp64_modulus = powers.at(u128::MAX - u128::from(crate::fp64_field::MODULUS));
+    powers
 });
 
 fn power_tables<const N: usize>(bits: usize, window_bits: usize) -> [Vec<F>; N] {
@@ -313,8 +415,38 @@ impl Powers {
         ((a * b) * (c * d)) * (e * f)
     }
 
+    #[inline]
+    pub(super) fn word_image_pair(&self, e0: u64, e1: u64) -> [F; 2] {
+        let mask = (1 << ROW_POWER_WINDOW) - 1;
+        let [a0, b0, c0, d0, g0, h0]: [F; ROW_POWER_WINDOWS] = core::array::from_fn(|i| {
+            self.rows[i][((e0 >> (ROW_POWER_WINDOW * i)) & mask) as usize]
+        });
+        let [a1, b1, c1, d1, g1, h1]: [F; ROW_POWER_WINDOWS] = core::array::from_fn(|i| {
+            self.rows[i][((e1 >> (ROW_POWER_WINDOW * i)) & mask) as usize]
+        });
+        let [ab0, cd0, gh0, ab1, cd1, gh1] =
+            independent_products([a0, c0, g0, a1, c1, g1], [b0, d0, h0, b1, d1, h1]);
+        let [abcd0, abcd1] = independent_products([ab0, ab1], [cd0, cd1]);
+        independent_products([abcd0, abcd1], [gh0, gh1])
+    }
+
     pub(super) fn word_images_batch(&self, exponents: &[u64], out: &mut [F]) {
         crate::binary_field::word_images_batch(&self.rows, exponents, out);
+    }
+
+    #[inline(always)]
+    pub(super) fn pow2_pos(&self, bit: usize) -> F {
+        self.pow2_pos[bit]
+    }
+
+    #[inline(always)]
+    pub(super) fn pow2_neg(&self, bit: usize) -> F {
+        self.pow2_neg[bit]
+    }
+
+    #[inline(always)]
+    pub(super) fn neg_fp64_modulus(&self) -> F {
+        self.neg_fp64_modulus
     }
 
     pub(super) fn at(&self, exponent: u128) -> F {
@@ -344,7 +476,47 @@ mod tests {
         for exponent in [0, 1, 1 << ROW_POWER_WINDOW, u64::MAX] {
             assert_eq!(powers.word_image(exponent), generator.pow(exponent.into()));
         }
+        assert_eq!(
+            powers.word_image_pair(1 << ROW_POWER_WINDOW, u64::MAX),
+            [
+                powers.word_image(1 << ROW_POWER_WINDOW),
+                powers.word_image(u64::MAX)
+            ]
+        );
         assert_eq!(powers.at(0), F::ONE);
         assert_eq!(powers.at(u128::MAX), F::ONE);
+        for j in 0..128 {
+            assert_eq!(powers.pow2_pos(j), powers.at(1u128 << j));
+            assert_eq!(powers.pow2_neg(j), powers.at(u128::MAX - (1u128 << j)));
+        }
+        assert_eq!(
+            powers.neg_fp64_modulus(),
+            powers.at(u128::MAX - u128::from(crate::fp64_field::MODULUS))
+        );
+    }
+
+    #[test]
+    fn fused_verifier_row_claim_matches_stored_images() {
+        let shape = Shape::new(8, 2).unwrap();
+        let powers = &*POWERS;
+        let weights: [Vec<u128>; 2] = [
+            (0..shape.rows())
+                .map(|i| ((i as u64 + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15)) as u128)
+                .collect(),
+            (0..shape.rows())
+                .map(|i| ((i as u64 + 17).wrapping_mul(0xbf58_476d_1ce4_e5b9)) as u128)
+                .collect(),
+        ];
+        let point: Vec<F> = (0..shape.columns_log + FOLD_LOG + shape.log_rows())
+            .map(|i| F::from_bits((i as u128 + 3) * 0x1234_5678_9abc_def1))
+            .collect();
+        let branch = F::from_bits(0xdead_beef_cafe_babe_0123_4567_89ab_cdef);
+        let target = F::from_bits(0x7777_1111_2222_3333);
+        let stored = row_images(powers, &weights);
+        let mut expected = fold_claim(shape, Images::Stored(&stored), &point, target).unwrap();
+        expected.terms[0].0.iter_mut().for_each(|r| *r *= branch);
+        let got =
+            fold_claim_from_weights(shape, powers, &weights, &point, branch, None, target).unwrap();
+        assert_eq!(got.terms, expected.terms);
     }
 }
