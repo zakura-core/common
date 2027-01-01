@@ -235,9 +235,12 @@ fn bit_sumcheck_dense(
     let mut prefetched_coeffs: Option<[F; 2]> = None;
     #[cfg(feature = "multicore")]
     let use_table_par = |tables_len: usize, row_len: usize| {
-        let threads = crate::multicore::current_num_threads();
-        tables_len > 1 && row_len >= (1 << 12) && threads > 1 && threads <= 12
+        tables_len > 1
+            && tables_len * row_len >= (1 << 15)
+            && crate::multicore::current_num_threads() > 1
     };
+    #[cfg(feature = "multicore")]
+    let min_tables_per_task = |row_len: usize| ((1 << 13) / row_len.max(1)).max(1);
     while point.len() < shape.log_rows() {
         // The prepared binary columns get their row tables a round after the
         // packed rounds end, bound by every challenge so far. A pass that
@@ -293,6 +296,7 @@ fn bit_sumcheck_dense(
                 return tables
                     .par_iter()
                     .zip(&rows)
+                    .with_min_len(min_tables_per_task(row_len))
                     .map(|(table, weights)| match &packed {
                         Some(lookup) => table.packed_round(weights, point.len(), lookup),
                         None => table.round_on_worker(weights),
@@ -366,6 +370,7 @@ fn bit_sumcheck_dense(
                     tables
                         .par_iter_mut()
                         .zip(&mut rows)
+                        .with_min_len(min_tables_per_task(row_len))
                         .map(step)
                         .the_best_reduce(|| [F::ZERO; 2], sum_pair)
                 } else {
@@ -400,6 +405,7 @@ fn bit_sumcheck_dense(
                     tables
                         .par_iter_mut()
                         .zip(&mut rows)
+                        .with_min_len(min_tables_per_task(row_len))
                         .map(step)
                         .the_best_reduce(|| [F::ZERO; 2], sum_pair)
                 } else {
@@ -562,31 +568,37 @@ fn projected_patterns<'a>(
         }
         a
     };
-    // The sums read the weights where the projection keeps them. A column
-    // of them is not written out first.
-    let paired = (0..range.len().div_ceil(COLUMNS_PER_TASK))
-        .into_par_iter()
-        .map(|block| {
-            let first = range.start + block * COLUMNS_PER_TASK;
-            let mut paired = empty();
-            for column in first..(first + COLUMNS_PER_TASK).min(range.end) {
-                let words = column_words(shape, witness, column);
-                let bits = |row: usize| {
-                    let shift = row % 64 / PACKED_ROW_BLOCK * PACKED_ROW_BLOCK;
-                    usize::from((words[row / 64] >> shift) as u8)
-                };
-                columns.for_each_run(column, |row, run| {
-                    add_run_patterns(&mut paired, bits, row, run);
-                });
-            }
-            paired
-        })
-        .the_best_reduce(empty, add);
-    let shared = binary.shared_patterns(&|byte| {
-        let bytes_per_word = size_of::<u64>();
-        let word = witness.words[byte / bytes_per_word];
-        (word >> (u8::BITS as usize * (byte % bytes_per_word))) as u8
-    });
+    // Run non-shared column accumulation and shared template byte-patterns
+    // concurrently.
+    let (paired, shared) = crate::multicore::join(
+        || {
+            (0..range.len().div_ceil(COLUMNS_PER_TASK))
+                .into_par_iter()
+                .map(|block| {
+                    let first = range.start + block * COLUMNS_PER_TASK;
+                    let mut paired = empty();
+                    for column in first..(first + COLUMNS_PER_TASK).min(range.end) {
+                        let words = column_words(shape, witness, column);
+                        let bits = |row: usize| {
+                            let shift = row % 64 / PACKED_ROW_BLOCK * PACKED_ROW_BLOCK;
+                            usize::from((words[row / 64] >> shift) as u8)
+                        };
+                        columns.for_each_run(column, |row, run| {
+                            add_run_patterns(&mut paired, bits, row, run);
+                        });
+                    }
+                    paired
+                })
+                .the_best_reduce(empty, add)
+        },
+        || {
+            binary.shared_patterns(&|byte| {
+                let bytes_per_word = size_of::<u64>();
+                let word = witness.words[byte / bytes_per_word];
+                (word >> (u8::BITS as usize * (byte % bytes_per_word))) as u8
+            })
+        },
+    );
     let mut sums = vec![[F::ZERO; PACKED_ROW_BLOCK]; PACKED_ROW_BLOCK];
     let [even, odd, _] = &paired;
     for (bits, (even, odd)) in even.iter().zip(odd).enumerate() {
@@ -1186,24 +1198,30 @@ fn folded_rows(shape: Shape, point: &[F], witness: &Packed) -> Vec<F> {
     let (bytes, _) = low.as_chunks::<8>();
     let lookup: Vec<[F; 256]> = bytes.iter().map(subset_sums).collect();
     let lookup: &[[F; 256]; 8] = lookup.as_slice().try_into().unwrap();
-    witness
-        .words
-        .par_chunks_exact(words)
-        .map(|column| {
-            let mut sum = ProductSum::default();
-            for (&bits, &weight) in column.iter().zip(&high) {
-                if bits == 0 {
-                    continue;
-                }
-                let mut word = F::ZERO;
-                for (table, byte) in lookup.iter().zip(bits.to_le_bytes()) {
-                    word += table[usize::from(byte)];
-                }
-                sum.add(word, weight);
+    let fold_column = |column: &[u64]| {
+        let mut sum = ProductSum::default();
+        for (&bits, &weight) in column.iter().zip(&high) {
+            if bits == 0 {
+                continue;
             }
-            sum.sum()
-        })
-        .collect()
+            let mut word = F::ZERO;
+            for (table, byte) in lookup.iter().zip(bits.to_le_bytes()) {
+                word += table[usize::from(byte)];
+            }
+            sum.add(word, weight);
+        }
+        sum.sum()
+    };
+    #[cfg(feature = "multicore")]
+    if shape.columns() >= 8 && crate::multicore::current_num_threads() > 1 {
+        return witness
+            .words
+            .par_chunks_exact(words)
+            .with_min_len((2048 / words.max(1)).max(1))
+            .map(fold_column)
+            .collect();
+    }
+    witness.words.chunks_exact(words).map(fold_column).collect()
 }
 
 /// Add to `by_bit[j]` the sum of `sums[byte]` over the bytes that have bit

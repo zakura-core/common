@@ -475,54 +475,144 @@ impl Shared {
         witness: &(impl Fn(usize) -> u8 + Sync),
     ) -> Vec<GroupPatterns<'a, N>> {
         let layout = plan.alignment.as_ref().unwrap();
-        // A group is a task: the groups differ less in their work than in
-        // their slots, since the widest have the fewest.
-        let tasks: Vec<_> = layout
+        let zero = [Components([F::ZERO; N]); BYTE_PATTERNS];
+        let mut groups: Vec<_> = layout
             .groups
             .iter()
             .zip(templates)
             .map(|(&id, template)| {
                 let slots = &plan.blocks[id].slots;
                 let first = address(slots.start) / LANES_PER_BYTE;
-                (first, template, &template.components[1..1 + slots.len()])
-            })
-            .collect();
-        let zero = [Components([F::ZERO; N]); BYTE_PATTERNS];
-        tasks
-            .into_par_iter()
-            .map(|(first, template, components)| {
                 let (lanes, _) = template.scales.as_chunks();
                 let bytes = lanes.len();
                 let paired_in_slot = first.is_multiple_of(2) && bytes.is_multiple_of(2);
-                let buckets = if paired_in_slot {
-                    let mut buckets = vec![zero; bytes];
-                    for (slot, &component) in components.iter().enumerate() {
-                        let start = first + slot * bytes;
-                        for (i, bucket) in buckets.iter_mut().enumerate() {
-                            bucket[usize::from(witness(start + i))] += component;
-                        }
-                    }
-                    buckets
-                } else {
-                    let mut buckets = vec![zero; 3 * bytes];
-                    for (slot, &component) in components.iter().enumerate() {
-                        let start = first + slot * bytes;
-                        for i in 0..bytes {
-                            let block = start + i;
-                            buckets[(block % 2) * bytes + i][usize::from(witness(block))] +=
-                                component;
-                            buckets[2 * bytes + i][usize::from(witness(block ^ 1))] += component;
-                        }
-                    }
-                    buckets
-                };
+                let len = if paired_in_slot { bytes } else { 3 * bytes };
                 GroupPatterns {
                     lanes,
                     paired_in_slot,
-                    buckets,
+                    buckets: vec![zero; len],
                 }
             })
-            .collect()
+            .collect();
+        #[cfg(feature = "multicore")]
+        if crate::multicore::current_num_threads() > 1 {
+            // Each byte lane writes directly into its disjoint heap-allocated
+            // bucket(s), keeping the working set L1-resident with zero
+            // reduction or extra copies.
+            enum ByteTask<'b, const N: usize> {
+                Paired {
+                    i: usize,
+                    first: usize,
+                    bytes: usize,
+                    components: &'b [Components<N>],
+                    bucket: &'b mut [Components<N>; BYTE_PATTERNS],
+                },
+                Split {
+                    i: usize,
+                    first: usize,
+                    bytes: usize,
+                    components: &'b [Components<N>],
+                    even: &'b mut [Components<N>; BYTE_PATTERNS],
+                    odd: &'b mut [Components<N>; BYTE_PATTERNS],
+                    other: &'b mut [Components<N>; BYTE_PATTERNS],
+                },
+            }
+            let mut tasks = Vec::new();
+            for ((&id, template), group) in layout.groups.iter().zip(templates).zip(&mut groups) {
+                let slots = &plan.blocks[id].slots;
+                let first = address(slots.start) / LANES_PER_BYTE;
+                let components = &template.components[1..1 + slots.len()];
+                let bytes = group.lanes.len();
+                if group.paired_in_slot {
+                    for (i, bucket) in group.buckets.iter_mut().enumerate() {
+                        tasks.push(ByteTask::Paired {
+                            i,
+                            first,
+                            bytes,
+                            components,
+                            bucket,
+                        });
+                    }
+                } else {
+                    let (even, rest) = group.buckets.split_at_mut(bytes);
+                    let (odd, other) = rest.split_at_mut(bytes);
+                    for (i, ((even, odd), other)) in even
+                        .iter_mut()
+                        .zip(odd.iter_mut())
+                        .zip(other.iter_mut())
+                        .enumerate()
+                    {
+                        tasks.push(ByteTask::Split {
+                            i,
+                            first,
+                            bytes,
+                            components,
+                            even,
+                            odd,
+                            other,
+                        });
+                    }
+                }
+            }
+            tasks.into_par_iter().for_each(|task| match task {
+                ByteTask::Paired {
+                    i,
+                    first,
+                    bytes,
+                    components,
+                    bucket,
+                } => {
+                    for (slot, &component) in components.iter().enumerate() {
+                        bucket[usize::from(witness(first + slot * bytes + i))] += component;
+                    }
+                }
+                ByteTask::Split {
+                    i,
+                    first,
+                    bytes,
+                    components,
+                    even,
+                    odd,
+                    other,
+                } => {
+                    for (slot, &component) in components.iter().enumerate() {
+                        let block = first + slot * bytes + i;
+                        if block % 2 == 0 {
+                            even[usize::from(witness(block))] += component;
+                        } else {
+                            odd[usize::from(witness(block))] += component;
+                        }
+                        other[usize::from(witness(block ^ 1))] += component;
+                    }
+                }
+            });
+            return groups;
+        }
+        for ((&id, template), group) in layout.groups.iter().zip(templates).zip(&mut groups) {
+            let slots = &plan.blocks[id].slots;
+            let first = address(slots.start) / LANES_PER_BYTE;
+            let components = &template.components[1..1 + slots.len()];
+            let bytes = group.lanes.len();
+            if group.paired_in_slot {
+                for (slot, &component) in components.iter().enumerate() {
+                    let start = first + slot * bytes;
+                    for (i, bucket) in group.buckets.iter_mut().enumerate() {
+                        bucket[usize::from(witness(start + i))] += component;
+                    }
+                }
+            } else {
+                for (slot, &component) in components.iter().enumerate() {
+                    let start = first + slot * bytes;
+                    for i in 0..bytes {
+                        let block = start + i;
+                        group.buckets[(block % 2) * bytes + i][usize::from(witness(block))] +=
+                            component;
+                        group.buckets[2 * bytes + i][usize::from(witness(block ^ 1))] += component;
+                    }
+                }
+            }
+        }
+        groups
     }
 
     // Packed address = base + width * local_slot + lane. The low row
@@ -692,5 +782,82 @@ mod tests {
         }
         let expected = order.reorder(&values);
         assert_eq!(order.reorder_bits(&bits, len).unpack(len), expected);
+    }
+
+    #[cfg(feature = "multicore")]
+    #[test]
+    fn template_patterns_match_across_worker_counts_for_paired_and_split_groups() {
+        use crate::{BinaryCircuitBuilder, BinaryWire};
+
+        let mut b = BinaryCircuitBuilder::new().with_aligned_projection();
+        let mut x = b.input().unwrap();
+        let y = b.input().unwrap();
+        b.projection_boundary();
+        // 24 identical blocks align into a width-16 group (bytes = 2, paired)
+        // and a width-8 group (bytes = 1, split).
+        for _ in 0..24 {
+            for _ in 0..66 {
+                let left = x.clone().xor(&BinaryWire::constant(true)).unwrap();
+                x = b.assign(x, Some([left, y.clone()])).unwrap();
+            }
+            b.projection_boundary();
+        }
+        let circuit = b.build().unwrap();
+        let plan = circuit.projection.as_ref().unwrap();
+        let layout = plan.alignment.as_ref().unwrap();
+        assert!(layout.groups.len() >= 2);
+        let mut seed = 0x7a12_3456_89ab_cdef_u128;
+        let mut next_f = || {
+            seed = seed
+                .wrapping_mul(0x2545_f491_4f6c_dd1d_0000_0001)
+                .wrapping_add(0x9e37_79b9_7f4a_7c15);
+            F::from_bits(seed ^ (seed >> 57))
+        };
+        let templates: Vec<Template<3>> = layout
+            .groups
+            .iter()
+            .map(|&id| {
+                let width = layout.positions[id].width;
+                let slots = plan.blocks[id].slots.len();
+                Template {
+                    components: (0..=slots)
+                        .map(|_| Components(core::array::from_fn(|_| next_f())))
+                        .collect(),
+                    scales: (0..width)
+                        .map(|_| core::array::from_fn(|_| next_f()))
+                        .collect(),
+                }
+            })
+            .collect();
+        let witness = |byte: usize| (byte.wrapping_mul(173) ^ (byte >> 3)) as u8;
+        let run = |workers: usize, offset: usize| {
+            maybe_rayon::ThreadPoolBuilder::new()
+                .num_threads(workers)
+                .build()
+                .unwrap()
+                .install(|| {
+                    assert_eq!(crate::multicore::current_num_threads(), workers);
+                    Shared::template_patterns(&templates, plan, &|slot| offset + slot, &witness)
+                })
+        };
+        let mut saw_paired = false;
+        let mut saw_split = false;
+        for offset in [0, LANES_PER_BYTE] {
+            let serial = run(1, offset);
+            let parallel = run(4, offset);
+            assert_eq!(serial.len(), parallel.len());
+            for (s, p) in serial.iter().zip(&parallel) {
+                assert_eq!(s.paired_in_slot, p.paired_in_slot);
+                saw_paired |= s.paired_in_slot;
+                saw_split |= !s.paired_in_slot;
+                assert_eq!(s.buckets.len(), p.buckets.len());
+                for (sb, pb) in s.buckets.iter().zip(&p.buckets) {
+                    for (sc, pc) in sb.iter().zip(pb) {
+                        assert_eq!(sc.0, pc.0);
+                    }
+                }
+            }
+        }
+        assert!(saw_paired && saw_split);
     }
 }

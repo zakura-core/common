@@ -105,16 +105,18 @@ impl Fq2 {
         self + self
     }
 
-    /// Add `value * 2^shift` to a sum that [`Self::from_coordinates`] reduces.
-    /// The shift is below 64. Each term adds less than 2^70 to a coordinate.
-    #[inline]
-    pub(crate) fn add_shifted(sum: &mut [u128; 2], value: Self, shift: u32) {
+    /// Multiply by `2^shift` for `shift < 64`.
+    #[inline(always)]
+    pub(crate) fn shift_pow2(self, shift: u32) -> Self {
         debug_assert!(shift < u64::BITS);
-        for (sum, coordinate) in sum.iter_mut().zip(value.0) {
-            let shifted = u128::from(coordinate.0) << shift;
-            // 2^64 is 59 modulo q.
-            *sum += u128::from(shifted as u64) + u128::from(RADIX_RESIDUE) * (shifted >> 64);
-        }
+        Self(self.0.map(|c| Fq::from_integer(u128::from(c.0) << shift)))
+    }
+
+    /// Add `self` into an unreduced `[u128; 2]` accumulator.
+    #[inline(always)]
+    pub(crate) fn add_to_acc(self, acc: &mut [u128; 2]) {
+        acc[0] += u128::from(self.0[0].0);
+        acc[1] += u128::from(self.0[1].0);
     }
 
     pub(crate) fn to_bytes(self) -> [u8; 16] {
@@ -263,16 +265,14 @@ mod tests {
         }
         assert_eq!(scaled.sum(), expected);
 
-        for shift in [0, 1, 31, 32, 63] {
-            let mut sum = [0u128; 2];
-            let mut expected = Fq2::ZERO;
-            for _ in 0..40 {
-                for &value in &values {
-                    Fq2::add_shifted(&mut sum, value, shift);
-                    expected = expected + value.scale(1 << shift);
-                }
+        for shift in 0..64 {
+            for &value in &values {
+                assert_eq!(
+                    value.shift_pow2(shift),
+                    value.scale(1u128 << shift),
+                    "shift_pow2 {shift}"
+                );
             }
-            assert_eq!(Fq2::from_coordinates(sum), expected, "shift {shift}");
         }
     }
 

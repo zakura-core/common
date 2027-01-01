@@ -126,6 +126,28 @@ pub(in crate::proof) trait SumcheckField:
         scalar_fold_dot_round(left, right, at)
     }
 
+    /// Fold one chunk from `left`/`right` into `out_left`/`out_right` and
+    /// return its next-round sumcheck contribution in a single pass.
+    fn fold_dot_round_into_chunk(
+        left: &[Self],
+        right: &[Self],
+        out_left: &mut [Self],
+        out_right: &mut [Self],
+        at: Self,
+    ) -> [Self; 2] {
+        for (i, value) in out_left.iter_mut().enumerate() {
+            let lo = left[2 * i];
+            let hi = left.get(2 * i + 1).copied().unwrap_or(Self::SC_ZERO);
+            *value = lo + at * (hi - lo);
+        }
+        for (i, value) in out_right.iter_mut().enumerate() {
+            let lo = right[2 * i];
+            let hi = right.get(2 * i + 1).copied().unwrap_or(Self::SC_ZERO);
+            *value = lo + at * (hi - lo);
+        }
+        Self::dot_sums(out_left, out_right)
+    }
+
     fn fold_slice(values: Vec<Self>, at: Self) -> Vec<Self> {
         #[cfg(feature = "multicore")]
         let pairs = values.par_chunks(2);
@@ -227,7 +249,29 @@ impl SumcheckField for F128 {
 
     fn fold_dot_round_slice(left: &mut Vec<Self>, right: &mut Vec<Self>, at: Self) -> [Self; 2] {
         if crate::binary_field::opt_f_enabled() {
-            let next = left.len().div_ceil(2);
+            let len = left.len();
+            let next = len.div_ceil(2);
+            #[cfg(feature = "multicore")]
+            {
+                // Must be a multiple of 4 so each chunk aligns with 4-element
+                // fold-and-dot groups.
+                const CHUNK: usize = 1 << 14;
+                if len >= 2 * CHUNK && crate::multicore::current_num_threads() > 1 {
+                    let res = left
+                        .par_chunks_mut(CHUNK)
+                        .zip(right.par_chunks_mut(CHUNK))
+                        .map(|(a, b)| binary_field::fold_sumcheck_dot_round(a, b, at))
+                        .the_best_reduce(|| [Self::ZERO; 2], |a, b| [a[0] + b[0], a[1] + b[1]]);
+                    for start in (CHUNK..len).step_by(CHUNK) {
+                        let bound = (len - start).min(CHUNK).div_ceil(2);
+                        left.copy_within(start..start + bound, start / 2);
+                        right.copy_within(start..start + bound, start / 2);
+                    }
+                    left.truncate(next);
+                    right.truncate(next);
+                    return res;
+                }
+            }
             let res = binary_field::fold_sumcheck_dot_round(left, right, at);
             left.truncate(next);
             right.truncate(next);
@@ -349,7 +393,7 @@ fn scalar_fold_dot_round<S: SumcheckField>(left: &mut Vec<S>, right: &mut Vec<S>
 
 /// The longest tables that a round of [`prove_dot_with`] folds on the
 /// calling thread. Asking the workers costs more than such a round takes.
-const SHORT_ROUND: usize = 1 << 12;
+const SHORT_ROUND: usize = 1 << 14;
 
 /// [`fold_dot_round`] on all workers. The folded tables go to `folded`
 /// instead of the front of `left` and `right`, so that each worker writes
@@ -361,26 +405,17 @@ fn fold_dot_round_into<S: SumcheckField>(
     at: S,
 ) -> [S; 2] {
     // The folded values of a task. Even, so that a task holds whole pairs.
-    const CHUNK: usize = 1024;
+    const CHUNK: usize = 2048;
     let next = left.len().div_ceil(2);
     let [folded_left, folded_right] = folded;
     for table in [&mut *folded_left, &mut *folded_right] {
         table.truncate(next);
         table.resize(next, S::SC_ZERO);
     }
-    let fold = |values: &[S], folded: &mut [S]| {
-        for (i, value) in folded.iter_mut().enumerate() {
-            let lo = values[2 * i];
-            let hi = values.get(2 * i + 1).copied().unwrap_or(S::SC_ZERO);
-            *value = lo + at * (hi - lo);
-        }
-    };
     let round = |(chunk, (a, b)): (usize, (&mut [S], &mut [S]))| {
         let start = 2 * chunk * CHUNK;
         let end = (start + 2 * a.len()).min(left.len());
-        fold(&left[start..end], a);
-        fold(&right[start..end], b);
-        S::dot_sums(a, b)
+        S::fold_dot_round_into_chunk(&left[start..end], &right[start..end], a, b, at)
     };
     #[cfg(feature = "multicore")]
     let chunks = folded_left
@@ -470,6 +505,42 @@ mod tests {
             assert_eq!(b, fold(right, x));
             assert_eq!(coefficients, dot_round(&a, &b));
         }
+    }
+
+    #[test]
+    fn parallel_f128_fold_dot_round_matches_scalar() {
+        let check = || {
+            let mut seed = 0x517c_c1b7_2722_0a95_u128;
+            let mut next = || {
+                seed = seed
+                    .wrapping_mul(0x2545_f491_4f6c_dd1d_0000_0001)
+                    .wrapping_add(0x9e37_79b9_7f4a_7c15);
+                F128::from_bits(seed ^ (seed >> 57))
+            };
+            let at = next();
+            for len in [32_767, 32_768, 32_769, 32_770, 32_771, 50_003] {
+                let left: Vec<_> = (0..len).map(|_| next()).collect();
+                let right: Vec<_> = (0..len).map(|_| next()).collect();
+                let (mut exp_l, mut exp_r) = (left.clone(), right.clone());
+                let expected = scalar_fold_dot_round(&mut exp_l, &mut exp_r, at);
+                let (mut got_l, mut got_r) = (left, right);
+                let got = fold_dot_round(&mut got_l, &mut got_r, at);
+                assert_eq!(got, expected, "len={len}");
+                assert_eq!(got_l, exp_l, "left len={len}");
+                assert_eq!(got_r, exp_r, "right len={len}");
+            }
+        };
+        #[cfg(feature = "multicore")]
+        maybe_rayon::ThreadPoolBuilder::new()
+            .num_threads(4)
+            .build()
+            .unwrap()
+            .install(|| {
+                assert_eq!(crate::multicore::current_num_threads(), 4);
+                check();
+            });
+        #[cfg(not(feature = "multicore"))]
+        check();
     }
 
     #[test]
