@@ -24,17 +24,13 @@ mod batch {
         BATCH_SIZE_8 as BATCH_SIZE, hash_blocks_8 as hash_whole_blocks,
         hash_one_block_8 as hash_one_block, hash_salted_blocks_8 as hash_salted_blocks,
     };
-
-    pub(super) fn enabled() -> bool {
-        true
-    }
 }
 
-#[cfg(hinoki_x86_hash_batches)]
+#[cfg(hinoki_x86_avx2)]
 mod batch {
     // Fill all eight AVX2 lanes with independent messages.
     pub(super) use crate::transcript::blake2s_avx2::{
-        BATCH_SIZE, batches as enabled, hash_blocks as hash_whole_blocks, hash_padded,
+        BATCH_SIZE, hash_blocks as hash_whole_blocks, hash_padded,
     };
 }
 
@@ -1224,8 +1220,8 @@ fn hash_leaves_with_mode(
     leaves: &mut [Hash],
     parallel: bool,
 ) {
-    #[cfg(any(hinoki_aarch64_neon, hinoki_x86_hash_batches))]
-    if leaves.len() >= batch::BATCH_SIZE && batch::enabled() {
+    #[cfg(any(hinoki_aarch64_neon, hinoki_x86_avx2))]
+    if leaves.len() >= batch::BATCH_SIZE {
         match lanes {
             4 => {
                 return hash_leaves_batched::<4, { padded_leaf_bytes(4) }>(
@@ -1260,12 +1256,12 @@ fn hash_leaves_with_mode(
     }
 }
 
-#[cfg(any(hinoki_aarch64_neon, hinoki_x86_hash_batches))]
+#[cfg(any(hinoki_aarch64_neon, hinoki_x86_avx2))]
 const fn padded_leaf_bytes(lanes: usize) -> usize {
     (size_of::<Seed>() + lanes * size_of::<F>()).next_multiple_of(blake2s_simd::BLOCKBYTES)
 }
 
-#[cfg(any(hinoki_aarch64_neon, hinoki_x86_hash_batches))]
+#[cfg(any(hinoki_aarch64_neon, hinoki_x86_avx2))]
 /// [`hash_leaves`] for rows that fill whole blocks. `PADDED` is the AVX2
 /// buffer size for a row plus its salt, rounded up to a whole block.
 fn hash_leaves_batched<const LANES: usize, const PADDED: usize>(
@@ -1353,8 +1349,8 @@ fn hash_parents(children: &[Hash]) -> Vec<Hash> {
 
 fn hash_parents_into(children: &[Hash], parents: &mut [Hash], parallel: bool) {
     debug_assert_eq!(parents.len(), children.len() / 2);
-    #[cfg(any(hinoki_aarch64_neon, hinoki_x86_hash_batches))]
-    if children.len() >= 2 * batch::BATCH_SIZE && batch::enabled() {
+    #[cfg(any(hinoki_aarch64_neon, hinoki_x86_avx2))]
+    if children.len() >= 2 * batch::BATCH_SIZE {
         use blake2s_simd::BLOCKBYTES;
 
         let (parents_batch, parents_tail) = parents.as_chunks_mut::<{ batch::BATCH_SIZE }>();

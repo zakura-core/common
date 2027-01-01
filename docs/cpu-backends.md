@@ -31,16 +31,16 @@ cargo check --locked -p zakura-primitives --no-default-features \
   --features pq-shielded-transaction,portable
 ```
 
-If Cargo unifies `portable` with features such as `x86_64-asm`, `aarch64-asm`
-or `merkle-batches`, the portable path wins for the affected crate instance.
+If Cargo unifies `portable` with assembly features such as `x86_64-asm` or
+`aarch64-asm`, the portable path wins for the affected crate instance.
 `--all-features` includes `portable`. Use the individual features to exercise
 the accelerated paths. [Cargo feature unification](https://doc.rust-lang.org/cargo/reference/features.html#feature-unification)
 
 The override controls the kernels listed below. Rust and LLVM can still emit
 instructions from the selected target, including through auto-vectorization.
-Dependencies such as `blake2s_simd` and `blake2b_simd` can select their own
-implementations for ordinary hashing. `portable` therefore selects the
-listed crate backends, while the Rust target defines the binary's CPU floor.
+The Common wallet build also selects BLAKE2s from the Rust target.
+Other dependencies, such as `blake2b_simd`, use their own dispatch policies
+for ordinary hashing. The Rust target defines the binary's CPU floor.
 
 ## Hinoki
 
@@ -49,13 +49,14 @@ listed crate backends, while the Rust target defines the binary's CPU floor.
 | x86-64 scalar and 128-bit binary-field kernels | PCLMULQDQ | Build-time selection. Other builds use the Rust field arithmetic. |
 | x86-64 256-bit binary-field kernels | PCLMULQDQ, AVX2 and VPCLMULQDQ | Build-time selection. An available 128-bit kernel handles tails and serves as the narrower fallback. |
 | x86-64 prime-field bit sumcheck | `std` and AVX2 | Build-time selection. The fallback uses scalar limb mixing. |
-| x86-64 BLAKE2s Merkle batches and nonce search | `std` and AVX2 | An AVX2 target selects the batches. The legacy `merkle-batches` feature also permits runtime AVX2 detection on generic x86-64. The fallback hashes one message or checks one nonce at a time. |
+| x86-64 BLAKE2s Merkle batches and nonce search | `std` and AVX2 | Build-time selection. The fallback hashes one message or checks one nonce at a time. |
 | x86-64 BLAKE2Xs output and key-digest chunk batches | `std` and AVX2 | Build-time selection. The fallback hashes one output block or chunk at a time. |
 | Little-endian AArch64 binary-field kernels and commitment evaluation | NEON and `aes` (PMULL). The optional `sha3` feature provides EOR3. | Build-time selection, including in `no_std` builds. Without `sha3`, the kernel computes the three-input XOR with two NEON XORs and uses the narrower FFT path. Without `aes`, field arithmetic uses Rust. |
 | Little-endian AArch64 BLAKE2s batches | NEON | Build-time selection for Merkle hashes, XOF output, key-digest chunks and nonce search. The fallback processes one at a time. |
 | 32-bit Arm firmware field arithmetic, including `thumbv7em-none-eabihf` | `device-prover` with `std` disabled. The firmware supplies `halo2_hinoki_clmul64` and `halo2_hinoki_f128_mul`. | The device build resolves the symbols at link time. Enable `portable` to use the Rust field arithmetic without those symbols. |
 
-`experimental-field` and `xof-batches` are compatibility aliases for `std`.
+`experimental-field`, `xof-batches` and `merkle-batches` are compatibility
+aliases for `std`. The Rust target selects the kernels for all three.
 
 On Apple arm64, the default target enables NEON, PMULL and EOR3.
 `-C target-feature=-sha3` keeps PMULL and NEON, and
@@ -71,7 +72,7 @@ field. The table refers to `aes` and `sha3` as Rust ISA feature names.
 | x86-64 Montgomery field assembly on 64-bit targets | ADX and BMI2 | Build-time selection. The legacy `x86_64-asm` override forces it and also enables the AVX2 kernels. Use that Cargo feature only when all three ISA features are guaranteed. The fallback uses Rust Montgomery arithmetic. |
 | x86-64 batch square roots, FFT butterflies, deferred folds and affine batch operations | AVX2 and `sqrt-table`. Operations for GLV or deferred accumulation also require their respective Cargo features. | Selected by the target or the legacy `x86_64-asm` override. Scalar field and curve operations provide the fallback. |
 | Little-endian AArch64 Montgomery and deferred arithmetic on 64-bit Unix and bare-metal targets | `aarch64-asm` and baseline AArch64 integer instructions. Cargo enables `aarch64-asm` by default. Deferred accumulation also requires `deferred`. | Build-time selection. The build script assembles and links the native archive. The fallback uses Rust. |
-| Prepared GLV table prefetch | `glv` code, with `aarch64-asm` on Apple arm64 or `x86_64-asm` on x86-64. The hints use baseline PRFM or SSE instructions. | Apple selection follows its assembly backend. The x86 path additionally checks for AVX-512F, IFMA, VL and OS register-state support as a tuning policy. The fallback reads the same table without prefetch hints. |
+| Prepared GLV table prefetch | `glv` code, with `aarch64-asm` on Apple arm64 or `x86_64-asm` and target features AVX-512F, IFMA and VL on x86-64. The hints use baseline PRFM or SSE instructions. | Build-time selection. The x86 target features reflect the measured CPU profile. The fallback reads the same table without prefetch hints. |
 
 ## Compatibility checks
 

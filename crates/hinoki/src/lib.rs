@@ -4,7 +4,7 @@
 //! using the BitZ GKR reduction and BEEP. This implementation is experimental
 //! and needs a complete soundness and zero-knowledge analysis.
 //!
-//! The build target selects the CPU kernels by default. On x86-64,
+//! The build target selects the CPU kernels. On x86-64,
 //! PCLMULQDQ enables carry-less multiplication and 128-bit batches.
 //! Adding AVX2 and VPCLMULQDQ enables 256-bit batches. On little-endian
 //! AArch64, NEON enables hash batches and `aes` enables PMULL field
@@ -95,13 +95,10 @@ fn backend_selection_matches_target() {
     let x86 = accelerated && cfg!(target_arch = "x86_64");
     let pclmul = x86 && cfg!(target_feature = "pclmulqdq");
     let avx2 = x86 && cfg!(all(feature = "std", target_feature = "avx2"));
-    let x86_hash_batches = avx2 || (x86 && cfg!(feature = "merkle-batches"));
-
     assert_eq!(cfg!(hinoki_aarch64_neon), aarch64_neon);
     assert_eq!(cfg!(hinoki_aarch64_pmull), aarch64_pmull);
     assert_eq!(cfg!(hinoki_x86_pclmul), pclmul);
     assert_eq!(cfg!(hinoki_x86_avx2), avx2);
-    assert_eq!(cfg!(hinoki_x86_hash_batches), x86_hash_batches);
     assert_eq!(
         cfg!(hinoki_arm_firmware),
         accelerated && cfg!(all(target_arch = "arm", not(feature = "std")))

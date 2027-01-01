@@ -59,7 +59,7 @@ impl F128 {
 
     /// The bytes that [`Self::to_bytes`] gives for each of `fields` in turn,
     /// read from where the fields lie.
-    #[cfg(any(hinoki_aarch64_neon, hinoki_x86_hash_batches))]
+    #[cfg(any(hinoki_aarch64_neon, hinoki_x86_avx2))]
     #[allow(unsafe_code)]
     pub(crate) fn slice_bytes(fields: &[Self]) -> &[u8] {
         // SAFETY: the type is a transparent `u128`, which has no padding and

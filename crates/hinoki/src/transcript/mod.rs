@@ -15,9 +15,7 @@ pub(super) struct Blake2sTranscript(
 #[cfg(hinoki_aarch64_neon)]
 pub(crate) mod blake2s_neon;
 
-// A target with AVX2 enables the batches. The legacy Merkle opt-in can
-// also enable them at runtime.
-#[cfg(hinoki_x86_hash_batches)]
+#[cfg(hinoki_x86_avx2)]
 pub(crate) mod blake2s_avx2;
 
 const WORK_DOMAIN: &str = "Halo2 BitZ opening proof of work v1";
@@ -149,8 +147,7 @@ impl Blake2sTranscript {
         if (4..=32).contains(&bits) {
             return blake2s_neon::first_nonce(digest, bits);
         }
-        // The AVX2 search declines when the CPU lacks AVX2.
-        #[cfg(hinoki_x86_hash_batches)]
+        #[cfg(hinoki_x86_avx2)]
         if (12..=32).contains(&bits)
             && let Some(nonce) = blake2s_avx2::first_nonce(digest, bits, true)
         {

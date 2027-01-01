@@ -19,11 +19,6 @@ fn main() {
         ("hinoki_aarch64_pmull", aarch64_neon && has("aes")),
         ("hinoki_x86_pclmul", x86_64 && has("pclmulqdq")),
         ("hinoki_x86_avx2", x86_avx2 && std),
-        // The legacy Merkle opt-in permits runtime AVX2 detection.
-        (
-            "hinoki_x86_hash_batches",
-            x86_64 && std && (x86_avx2 || cfg!(feature = "merkle-batches")),
-        ),
         ("hinoki_arm_firmware", arch == "arm" && !std),
     ] {
         println!("cargo:rustc-check-cfg=cfg({name})");

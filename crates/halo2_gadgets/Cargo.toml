@@ -36,7 +36,7 @@ sinsemilla = { workspace = true }
 
 [dev-dependencies]
 blake2b_simd = "1"
-blake2s_simd = "1"
+blake2s_simd = { version = "1", default-features = false }
 criterion = "0.5"
 halo2_proofs = { workspace = true, features = ["unstable-circuit-fixtures"] }
 halo2_poseidon = { workspace = true, features = ["test-dependencies"] }

@@ -40,7 +40,8 @@ hinoki-trace = ["std"]
 default = ["multicore", "std"]
 multicore = ["std", "halo2_proofs/multicore", "dep:maybe-rayon", "maybe-rayon/threads"]
 # Without `std` only the device prover is built, on `core` and `alloc`.
-std = ["blake2s_simd/std", "blake3?/std", "ff/std", "halo2_proofs/std", "rand/sys_rng"]
+# BLAKE2s uses its build target to select kernels, including in std builds.
+std = ["blake3?/std", "ff/std", "halo2_proofs/std", "rand/sys_rng"]
 
 # Disable Hinoki's specialized kernels and firmware arithmetic, and select
 # the portable Pasta backend. Takes precedence when Cargo unifies features.
@@ -49,8 +50,6 @@ portable = ["pasta_curves/portable"]
 # Compatibility aliases. The target now selects these kernels in std builds.
 experimental-field = ["std"]
 xof-batches = ["std"]
-
-# Opt into runtime AVX2 detection for Merkle hashing and nonce search on x86-64.
 merkle-batches = ["std"]
 
 # Serialize a low-memory key for a device prover.

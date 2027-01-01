@@ -1119,7 +1119,7 @@ jobs:
             target: x86_64-unknown-linux-gnu
             rustflags: -C target-feature=+pclmulqdq,+avx2,+vpclmulqdq
             compile_only: true
-          - name: Merkle batches
+          - name: Merkle feature alias on generic x86-64
             os: ubuntu-latest
             target: x86_64-unknown-linux-gnu
             rustflags: ""
@@ -1159,7 +1159,7 @@ jobs:
           --target ${{ matrix.target }}
           ${{ matrix.features }}
       - name: Test BLAKE2Xs batches
-        if: matrix.name == 'Merkle batches'
+        if: matrix.name == 'Merkle feature alias on generic x86-64'
         env:
           RUSTFLAGS: -C target-feature=+avx2
         run: |
