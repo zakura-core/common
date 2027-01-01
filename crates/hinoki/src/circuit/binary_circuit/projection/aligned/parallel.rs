@@ -342,8 +342,7 @@ impl Schedule {
             .map(|(piece, b, p, out)| {
                 if p.width > 1 {
                     let template = &templates[p.group];
-                    let combine =
-                        |j: usize| template.components[j].scaled(&template.scales[p.lane]);
+                    let combine = |j: usize| template.weight(j, p.lane);
                     for (j, x) in out.iter_mut().enumerate() {
                         *x = combine(1 + j);
                     }

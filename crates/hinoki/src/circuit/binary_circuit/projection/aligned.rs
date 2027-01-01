@@ -270,6 +270,17 @@ impl Table<'_> {
 struct Template<const N: usize> {
     components: Vec<Components<N>>,
     scales: Vec<[F; N]>,
+    /// How many terms of a register can be other than zero: the first three
+    /// for a group without temporary products, whose gates give it no more.
+    terms: usize,
+}
+
+impl<const N: usize> Template<N> {
+    /// The weight of register `j` in `lane`.
+    #[inline]
+    fn weight(&self, j: usize, lane: usize) -> F {
+        self.components[j].scaled_terms(&self.scales[lane], self.terms)
+    }
 }
 
 impl<const N: usize> Components<N> {
@@ -278,6 +289,19 @@ impl<const N: usize> Components<N> {
     fn scaled(&self, scales: &[F; N]) -> F {
         let mut sum = ProductSum::default();
         for (&term, &scale) in self.0.iter().zip(scales) {
+            sum.add(term, scale);
+        }
+        sum.sum()
+    }
+
+    /// [`Self::scaled`] when every term after the first `terms` is zero.
+    #[inline]
+    fn scaled_terms(&self, scales: &[F; N], terms: usize) -> F {
+        if terms == N {
+            return self.scaled(scales);
+        }
+        let mut sum = ProductSum::default();
+        for (&term, &scale) in self.0[..terms].iter().zip(scales) {
             sum.add(term, scale);
         }
         sum.sum()
@@ -559,6 +583,34 @@ impl Plan {
                 } else {
                     None
                 };
+                let kept = 1 + b.slots.len() + b.imports.len();
+                if b.hidden_len == 0 && N > 3 {
+                    // The gates give a register three terms and nothing adds
+                    // to the others, so the group is evaluated with three.
+                    let (mut plain, _) = b.evaluate_template::<3>(p, gates, products, None);
+                    let work = &mut plain.components;
+                    b.propagate(work);
+                    work.copy_within(b.imports_start().., 1 + b.slots.len());
+                    let components = (work[..kept].iter())
+                        .map(|register| {
+                            let mut terms = [F::ZERO; N];
+                            terms[..3].copy_from_slice(&register.0);
+                            Components(terms)
+                        })
+                        .collect();
+                    let scales = (plain.scales.iter())
+                        .map(|lane| {
+                            let mut scales = [F::ZERO; N];
+                            scales[..3].copy_from_slice(lane);
+                            scales
+                        })
+                        .collect();
+                    return Some(Template {
+                        components,
+                        scales,
+                        terms: 3,
+                    });
+                }
                 let (mut template, hl) = b.evaluate_template(p, gates, products, hidden_table);
                 let work = &mut template.components;
                 if b.hidden_len == 0 {
@@ -578,7 +630,7 @@ impl Plan {
                     });
                 }
                 work.copy_within(b.imports_start().., 1 + b.slots.len());
-                work.truncate(1 + b.slots.len() + b.imports.len());
+                work.truncate(kept);
                 Some(template)
             })
             .collect()
@@ -653,7 +705,12 @@ impl Plan {
                         Components(terms)
                     })
                     .collect();
-                Some(Template { components, scales })
+                let terms = if b.hidden_len == 0 { 3 } else { 7 };
+                Some(Template {
+                    components,
+                    scales,
+                    terms,
+                })
             })
             .collect()
     }
@@ -756,7 +813,7 @@ impl Plan {
                 continue;
             }
             let t = &templates[p.group];
-            let combine = |j: usize| t.components[j].scaled(&t.scales[p.lane]);
+            let combine = |j: usize| t.weight(j, p.lane);
             constant += combine(0);
             if shared {
                 if !pending[i].is_empty() {
@@ -827,7 +884,15 @@ impl super::Block {
             position.gate / width,
             position.product / width,
         );
-        (Template { components, scales }, hl)
+        let terms = if hidden.is_some() { N } else { N.min(3) };
+        (
+            Template {
+                components,
+                scales,
+                terms,
+            },
+            hl,
+        )
     }
 
     /// The scales of a lane: `x` for the gates, `y` for the products, and

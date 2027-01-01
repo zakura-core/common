@@ -576,12 +576,13 @@ impl Shared {
                 let mut part = ProductSum::default();
                 let mut terms: [ProductSum; N] = std::array::from_fn(|_| ProductSum::default());
                 let coefficients = &t.components[1 + offset..1 + offset + count];
+                // The terms after the template's are zero in every slot.
                 for (entry, &weight) in coefficients.iter().zip(&high[row..row + count]) {
-                    for (term, x) in terms.iter_mut().zip(entry.0) {
+                    for (term, &x) in terms[..t.terms].iter_mut().zip(&entry.0) {
                         term.add(x, weight);
                     }
                 }
-                for (term, scale) in terms.into_iter().zip(scales) {
+                for (term, scale) in terms.into_iter().zip(scales).take(t.terms) {
                     part.add(term.sum(), scale);
                 }
                 result.add(part.sum(), columns[pos / high.len()]);
