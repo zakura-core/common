@@ -10,6 +10,43 @@ internal implementation details are not tracked here.
 
 ## [Unreleased]
 
+## [0.7.2] - 2027-01-01
+
+### Added
+
+- Added the opt-in `hinoki-trace` feature for recording synthetic prover runs
+  with deterministic test entropy. Captures contain private witness data.
+  Use this feature only for synthetic fixtures
+  ([#1483](https://github.com/zakura-core/common/pull/1483)).
+- Added the `verifier-fingerprint` feature and its `fingerprint` module, which
+  record one run of the verifier and export it for the Lean model.
+  `HinokiKey::capture_verifier` and `HinokiVerifier::capture_verifier` record
+  the transcripts, the proof-of-work and Merkle checks, and the claims that the
+  stages hand on.
+  `HinokiKey::dump_hinoki_lean_fixture_honest` and
+  `dump_hinoki_lean_fixture_rejected` render an accepting or a rejecting run as
+  a Lean fixture, `HinokiKey::export_key` writes the inputs of the key's
+  digests, and `HinokiProof::stage_offset` gives where a stage starts to read a
+  proof. Keys, proofs and verification are unchanged
+  ([#1496](https://github.com/zakura-core/common/pull/1496)).
+
+### Changed
+
+- Added AArch64 NEON BLAKE2s grinding, hashing, and XOF alongside batched Merkle verification and fused coset FFTs. Proofs and key digests are unchanged
+  ([#1468](https://github.com/zakura-core/common/pull/1468)).
+- Sped up fp64 limb weight evaluation in the prover and verifier on x86-64
+  with AVX2 and `experimental-field` enabled
+  ([#1497](https://github.com/zakura-core/common/pull/1497)).
+- Eliminated redundant full-witness buffer allocations during proving and overlapped binary operand placement with commitment and arithmetic reductions. Proofs and key digests are unchanged
+  ([#1503](https://github.com/zakura-core/common/pull/1503)).
+- Skipped trailing zero suffixes in commitment additive-NTT encoding (`TopStage`, `evaluate_coset_sparse`) and queried row evaluation (`evaluate_rows`). Proofs, roots, and key digests are unchanged
+  ([#1504](https://github.com/zakura-core/common/pull/1504)).
+- Replaced Karatsuba fixed-scalar multiplication in `binary_field_x86` (`PCLMULQDQ` and AVX2+`VPCLMULQDQ`) with precomputed shifted-scalar (R/F) multiplication. Proofs and key digests are unchanged
+  ([#1505](https://github.com/zakura-core/common/pull/1505)).
+- Reduced allocation and computation when preparing BitZ opening weights by
+  writing the row coordinates directly
+  ([#1515](https://github.com/zakura-core/common/pull/1515)).
+
 ## [0.7.1] - 2027-01-01
 
 ### Changed

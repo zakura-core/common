@@ -10,6 +10,18 @@ internal implementation details are not tracked here.
 
 ## [Unreleased]
 
+## [8.0.0-alpha.13] - 2027-01-01
+
+### Added
+
+- Added synthetic JoinSplit Recovery and key-switch authorization fixtures
+  and the serial `hinoki-trace` example behind the `hinoki-trace` feature
+  ([#1483](https://github.com/zakura-core/common/pull/1483)).
+- Added the `recovery-fingerprint` feature, which builds the test drivers that
+  export a Lean fixture and the key file of each pinned Hinoki key, and the
+  rejected runs of the two-note Recovery key
+  ([#1496](https://github.com/zakura-core/common/pull/1496)).
+
 ## [8.0.0-alpha.11] - 2026-12-31
 
 ### Added
