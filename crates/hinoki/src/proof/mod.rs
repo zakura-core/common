@@ -58,7 +58,7 @@ pub(crate) const KEY_DIGEST_DOMAIN: &str = "zcash/halo2-hinoki/key/v3";
 
 // A change to the masked Pallas transcript must also change the verifier key
 // identity, including for keys loaded by the device prover.
-const PALLAS_REDUCTION_TAG: &[u8] = b"masked Pallas circuit reduction v2-upper-limb";
+const PALLAS_REDUCTION_TAG: &[u8] = b"masked Pallas circuit reduction v3-upper-limb-bbcgi19";
 
 /// Parameters for the witness commitment and its opening.
 #[derive(Clone, Copy, Debug)]
