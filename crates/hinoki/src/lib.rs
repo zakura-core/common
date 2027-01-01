@@ -38,6 +38,7 @@ compile_error!("Without `std` this crate proves on a device: enable `device-prov
 mod binary_field;
 #[cfg(all(
     target_arch = "aarch64",
+    target_feature = "neon",
     target_feature = "aes",
     target_endian = "little"
 ))]

@@ -6,6 +6,7 @@ use core::ops::{Add, AddAssign, Mul, MulAssign, Sub};
 
 #[cfg(all(
     target_arch = "aarch64",
+    target_feature = "neon",
     target_feature = "aes",
     target_endian = "little"
 ))]
@@ -21,6 +22,7 @@ pub(crate) const fn opt_f_enabled() -> bool {
     }
     #[cfg(all(
         target_arch = "aarch64",
+        target_feature = "neon",
         target_feature = "aes",
         target_endian = "little"
     ))]
@@ -31,6 +33,7 @@ pub(crate) const fn opt_f_enabled() -> bool {
         all(target_arch = "x86_64", feature = "experimental-field"),
         all(
             target_arch = "aarch64",
+            target_feature = "neon",
             target_feature = "aes",
             target_endian = "little"
         )
@@ -40,8 +43,31 @@ pub(crate) const fn opt_f_enabled() -> bool {
     }
 }
 
+#[inline(always)]
+pub(crate) const fn fused_bind_batch_enabled() -> bool {
+    #[cfg(all(
+        target_arch = "aarch64",
+        target_feature = "neon",
+        target_feature = "aes",
+        target_endian = "little"
+    ))]
+    {
+        use_opt_aarch64()
+    }
+    #[cfg(not(all(
+        target_arch = "aarch64",
+        target_feature = "neon",
+        target_feature = "aes",
+        target_endian = "little"
+    )))]
+    {
+        false
+    }
+}
+
 #[cfg(all(
     target_arch = "aarch64",
+    target_feature = "neon",
     target_feature = "aes",
     target_endian = "little"
 ))]
@@ -139,6 +165,7 @@ impl F128 {
         }
         #[cfg(all(
             target_arch = "aarch64",
+            target_feature = "neon",
             target_feature = "aes",
             target_endian = "little"
         ))]
@@ -164,6 +191,7 @@ impl F128 {
         }
         #[cfg(all(
             target_arch = "aarch64",
+            target_feature = "neon",
             target_feature = "aes",
             target_endian = "little"
         ))]
@@ -221,6 +249,7 @@ impl Mul for F128 {
         }
         #[cfg(all(
             target_arch = "aarch64",
+            target_feature = "neon",
             target_feature = "aes",
             target_endian = "little"
         ))]
@@ -239,11 +268,6 @@ impl MulAssign for F128 {
     }
 }
 
-#[cfg(not(all(
-    target_arch = "aarch64",
-    target_feature = "aes",
-    target_endian = "little"
-)))]
 #[inline(always)]
 fn product_parts(left: F128, right: F128) -> [u128; 3] {
     let a = left.0 as u64;
@@ -253,59 +277,10 @@ fn product_parts(left: F128, right: F128) -> [u128; 3] {
     [carryless(a, c), carryless(a ^ b, c ^ d), carryless(b, d)]
 }
 
-#[cfg(not(all(
-    target_arch = "aarch64",
-    target_feature = "aes",
-    target_endian = "little"
-)))]
 #[inline(always)]
 fn reduce_product([low, middle, high]: [u128; 3]) -> u128 {
     let cross = middle ^ low ^ high;
     reduce(low ^ (cross << 64), high ^ (cross >> 64))
-}
-
-// Use both NEON limbs directly for carryless multiplication. In particular,
-// PMULL2 reads the upper limbs without moving them through scalar registers.
-#[cfg(all(
-    target_arch = "aarch64",
-    target_feature = "aes",
-    target_endian = "little"
-))]
-#[inline(always)]
-#[allow(unsafe_code)]
-fn product_parts(left: F128, right: F128) -> [u128; 3] {
-    use core::arch::aarch64::*;
-    use core::mem::transmute;
-
-    // SAFETY: The configured target has NEON and AES/PMULL. These vector
-    // types and u128 have the same size and permit every bit pattern.
-    unsafe {
-        let a: uint64x2_t = transmute(left.0);
-        let b: uint64x2_t = transmute(right.0);
-        // Swapping one operand gives both cross products directly.
-        // This trades one extra PMULL for fewer lane operations.
-        let swapped = vextq_u64::<1>(b, b);
-        let upper_product =
-            |x, y| vmull_high_p64(vreinterpretq_p64_u64(x), vreinterpretq_p64_u64(y));
-        [
-            vmull_p64(vgetq_lane_u64::<0>(a), vgetq_lane_u64::<0>(b)),
-            vmull_p64(vgetq_lane_u64::<0>(a), vgetq_lane_u64::<0>(swapped))
-                ^ upper_product(a, swapped),
-            upper_product(a, b),
-        ]
-    }
-}
-
-#[cfg(all(
-    target_arch = "aarch64",
-    target_feature = "aes",
-    target_endian = "little"
-))]
-#[inline(always)]
-#[allow(unsafe_code)]
-fn reduce_product(parts: [u128; 3]) -> u128 {
-    // SAFETY: The little-endian target guarantees NEON and PMULL.
-    unsafe { aarch64::reduce_schoolbook_128(parts) }
 }
 
 /// Expose independent carryless products before the dependent reductions.
@@ -324,6 +299,7 @@ pub(crate) fn independent_products<const N: usize>(a: [F128; N], b: [F128; N]) -
     }
     #[cfg(all(
         target_arch = "aarch64",
+        target_feature = "neon",
         target_feature = "aes",
         target_endian = "little"
     ))]
@@ -342,6 +318,7 @@ pub(crate) fn independent_products<const N: usize>(a: [F128; N], b: [F128; N]) -
 pub(super) fn low_limb_products<const N: usize>(a: [F128; N], low: u64) -> [F128; N] {
     #[cfg(all(
         target_arch = "aarch64",
+        target_feature = "neon",
         target_feature = "aes",
         target_endian = "little"
     ))]
@@ -352,51 +329,12 @@ pub(super) fn low_limb_products<const N: usize>(a: [F128; N], low: u64) -> [F128
     a.map(|a| F128(low_limb_product(a.0, low)))
 }
 
-#[cfg(not(all(
-    target_arch = "aarch64",
-    target_feature = "aes",
-    target_endian = "little"
-)))]
 #[inline(always)]
 fn low_limb_product(a: u128, low: u64) -> u128 {
     let lower = carryless(a as u64, low);
     let upper = carryless((a >> 64) as u64, low);
     // The spill has at most 63 bits, so its fold stays below X^128.
     lower ^ (upper << 64) ^ carryless((upper >> 64) as u64, 0x87)
-}
-
-#[cfg(all(
-    target_arch = "aarch64",
-    target_feature = "aes",
-    target_endian = "little"
-))]
-#[inline(always)]
-#[allow(unsafe_code)]
-fn low_limb_product(a: u128, low: u64) -> u128 {
-    use core::arch::aarch64::*;
-    use core::mem::transmute;
-
-    // SAFETY: The configured target has NEON and AES/PMULL. These vector
-    // types and u128 have the same size and permit every bit pattern.
-    unsafe {
-        let a: uint64x2_t = transmute(a);
-        let lower: uint64x2_t = transmute(vmull_p64(vgetq_lane_u64::<0>(a), low));
-        let upper: uint64x2_t = transmute(vmull_high_p64(
-            vreinterpretq_p64_u64(a),
-            vreinterpretq_p64_u64(vdupq_n_u64(low)),
-        ));
-        // The spill has at most 63 bits, so its fold stays below X^128.
-        let spill: uint64x2_t = transmute(vmull_high_p64(
-            vreinterpretq_p64_u64(upper),
-            vreinterpretq_p64_u64(vdupq_n_u64(0x87)),
-        ));
-        let shifted = vextq_u64::<1>(vdupq_n_u64(0), upper);
-        #[cfg(target_feature = "sha3")]
-        let product = veor3q_u64(lower, shifted, spill);
-        #[cfg(not(target_feature = "sha3"))]
-        let product = veorq_u64(lower, veorq_u64(shifted, spill));
-        transmute(product)
-    }
 }
 
 /// Accumulate the three parts from the active multiplication backend
@@ -428,6 +366,7 @@ impl ProductSum {
         }
         #[cfg(all(
             target_arch = "aarch64",
+            target_feature = "neon",
             target_feature = "aes",
             target_endian = "little"
         ))]
@@ -465,6 +404,7 @@ impl ProductSum {
         }
         #[cfg(all(
             target_arch = "aarch64",
+            target_feature = "neon",
             target_feature = "aes",
             target_endian = "little"
         ))]
@@ -490,6 +430,7 @@ impl ProductSum {
         }
         #[cfg(all(
             target_arch = "aarch64",
+            target_feature = "neon",
             target_feature = "aes",
             target_endian = "little"
         ))]
@@ -505,6 +446,7 @@ impl ProductSum {
         all(target_arch = "x86_64", feature = "experimental-field"),
         all(
             target_arch = "aarch64",
+            target_feature = "neon",
             target_feature = "aes",
             target_endian = "little"
         )
@@ -710,6 +652,7 @@ pub(crate) fn mul_slices(a: &[F128], b: &[F128], out: &mut [F128]) {
     }
     #[cfg(all(
         target_arch = "aarch64",
+        target_feature = "neon",
         target_feature = "aes",
         target_endian = "little"
     ))]
@@ -747,6 +690,7 @@ pub(crate) fn mul_assign_slice(a: &mut [F128], b: &[F128]) {
     }
     #[cfg(all(
         target_arch = "aarch64",
+        target_feature = "neon",
         target_feature = "aes",
         target_endian = "little"
     ))]
@@ -784,6 +728,7 @@ pub(crate) fn square_slice(src: &[F128], dst: &mut [F128]) {
     }
     #[cfg(all(
         target_arch = "aarch64",
+        target_feature = "neon",
         target_feature = "aes",
         target_endian = "little"
     ))]
@@ -821,6 +766,7 @@ pub(crate) fn mul_scalar_into(src: &[F128], dst: &mut [F128], scalar: F128) {
     }
     #[cfg(all(
         target_arch = "aarch64",
+        target_feature = "neon",
         target_feature = "aes",
         target_endian = "little"
     ))]
@@ -857,6 +803,7 @@ pub(crate) fn mul_scalar_in_place(data: &mut [F128], scalar: F128) {
     }
     #[cfg(all(
         target_arch = "aarch64",
+        target_feature = "neon",
         target_feature = "aes",
         target_endian = "little"
     ))]
@@ -894,6 +841,7 @@ pub(crate) fn mul_and_xor_scalar(lo: &mut [F128], hi: &mut [F128], scalar: F128)
     }
     #[cfg(all(
         target_arch = "aarch64",
+        target_feature = "neon",
         target_feature = "aes",
         target_endian = "little"
     ))]
@@ -934,6 +882,7 @@ pub(crate) fn mul_add_scalar_into(lo: &[F128], hi: &[F128], out: &mut [F128], sc
     }
     #[cfg(all(
         target_arch = "aarch64",
+        target_feature = "neon",
         target_feature = "aes",
         target_endian = "little"
     ))]
@@ -970,6 +919,7 @@ pub(crate) fn bind_pairs_in_place(values: &mut [F128], x: F128) {
     }
     #[cfg(all(
         target_arch = "aarch64",
+        target_feature = "neon",
         target_feature = "aes",
         target_endian = "little"
     ))]
@@ -1007,6 +957,7 @@ pub(crate) fn bind_halves_in_place(lo: &mut [F128], hi: &[F128], x: F128) {
     }
     #[cfg(all(
         target_arch = "aarch64",
+        target_feature = "neon",
         target_feature = "aes",
         target_endian = "little"
     ))]
@@ -1037,6 +988,7 @@ pub(crate) fn sumcheck_dot_round(a: &[F128], b: &[F128]) -> [F128; 2] {
     }
     #[cfg(all(
         target_arch = "aarch64",
+        target_feature = "neon",
         target_feature = "aes",
         target_endian = "little"
     ))]
@@ -1075,6 +1027,7 @@ pub(crate) fn fold_sumcheck_dot_round(
     }
     #[cfg(all(
         target_arch = "aarch64",
+        target_feature = "neon",
         target_feature = "aes",
         target_endian = "little"
     ))]
@@ -1140,6 +1093,7 @@ pub(crate) fn dot_interleaved_pairs(pairs: &[[F128; 2]], weights: &[F128]) -> [F
     }
     #[cfg(all(
         target_arch = "aarch64",
+        target_feature = "neon",
         target_feature = "aes",
         target_endian = "little"
     ))]
@@ -1178,6 +1132,7 @@ pub(crate) fn batch_weights_kernel(weights: &mut [F128], gamma: &[F128], rows: &
     }
     #[cfg(all(
         target_arch = "aarch64",
+        target_feature = "neon",
         target_feature = "aes",
         target_endian = "little"
     ))]
@@ -1231,6 +1186,7 @@ pub(crate) fn batch_interleaved_kernel(
     }
     #[cfg(all(
         target_arch = "aarch64",
+        target_feature = "neon",
         target_feature = "aes",
         target_endian = "little"
     ))]
@@ -1264,8 +1220,16 @@ pub(crate) fn bind_and_batch_weights(
     let half = weights.len() / 2;
     assert_eq!(gamma.len(), rows.len() + 1);
     assert!(rows.iter().all(|row| row.len() == half));
+    #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
+    if use_opt_pclmul128() {
+        bind_pairs_in_place(weights, x);
+        let owned_rows: Vec<Vec<F128>> = rows.iter().map(|row| row.to_vec()).collect();
+        batch_weights_kernel(&mut weights[..half], gamma, &owned_rows);
+        return;
+    }
     #[cfg(all(
         target_arch = "aarch64",
+        target_feature = "neon",
         target_feature = "aes",
         target_endian = "little"
     ))]
@@ -1307,8 +1271,19 @@ pub(crate) fn bind_and_batch_interleaved(
             .iter()
             .all(|(outer, powers)| outer.len() >= half / lanes && powers.len() >= lanes)
     );
+    #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
+    if use_opt_pclmul128() {
+        bind_pairs_in_place(weights, x);
+        let owned_factors: Vec<(Vec<F128>, Vec<F128>)> = factors
+            .iter()
+            .map(|(outer, powers)| (outer.to_vec(), powers.to_vec()))
+            .collect();
+        batch_interleaved_kernel(&mut weights[..half], gamma0, &owned_factors, lanes);
+        return;
+    }
     #[cfg(all(
         target_arch = "aarch64",
+        target_feature = "neon",
         target_feature = "aes",
         target_endian = "little"
     ))]
@@ -1352,6 +1327,7 @@ pub(crate) fn deep_eval_and_sumcheck(
     assert!(deep_rows.iter().all(|row| row.len() == pairs_len));
     #[cfg(all(
         target_arch = "aarch64",
+        target_feature = "neon",
         target_feature = "aes",
         target_endian = "little"
     ))]
@@ -1393,6 +1369,7 @@ pub(crate) fn gkr_eval_block(
     }
     #[cfg(all(
         target_arch = "aarch64",
+        target_feature = "neon",
         target_feature = "aes",
         target_endian = "little"
     ))]
@@ -1460,6 +1437,7 @@ pub(crate) fn gkr_fold_round_block(
     }
     #[cfg(all(
         target_arch = "aarch64",
+        target_feature = "neon",
         target_feature = "aes",
         target_endian = "little"
     ))]
@@ -1522,6 +1500,7 @@ pub(crate) fn evaluate_coset_kernel(
     }
     #[cfg(all(
         target_arch = "aarch64",
+        target_feature = "neon",
         target_feature = "aes",
         target_endian = "little"
     ))]
@@ -1599,6 +1578,7 @@ pub(crate) fn evaluate_rows_kernel(
     }
     #[cfg(all(
         target_arch = "aarch64",
+        target_feature = "neon",
         target_feature = "aes",
         target_endian = "little"
     ))]
@@ -1645,6 +1625,7 @@ pub(crate) fn word_images_batch(rows: &[Vec<F128>; 6], exponents: &[u64], out: &
     }
     #[cfg(all(
         target_arch = "aarch64",
+        target_feature = "neon",
         target_feature = "aes",
         target_endian = "little"
     ))]
@@ -1689,6 +1670,7 @@ pub(crate) fn ring_switch_packed_round(
     }
     #[cfg(all(
         target_arch = "aarch64",
+        target_feature = "neon",
         target_feature = "aes",
         target_endian = "little"
     ))]
@@ -1741,6 +1723,7 @@ pub(crate) fn ring_switch_bind_and_packed_round(
     }
     #[cfg(all(
         target_arch = "aarch64",
+        target_feature = "neon",
         target_feature = "aes",
         target_endian = "little"
     ))]
@@ -1815,6 +1798,7 @@ pub(crate) fn gkr_cross_sums_2fold(
     }
     #[cfg(all(
         target_arch = "aarch64",
+        target_feature = "neon",
         target_feature = "aes",
         target_endian = "little"
     ))]
@@ -1894,6 +1878,7 @@ pub(crate) fn eval_blocks_product_strip(
     }
     #[cfg(all(
         target_arch = "aarch64",
+        target_feature = "neon",
         target_feature = "aes",
         target_endian = "little"
     ))]
@@ -1936,6 +1921,7 @@ pub(crate) fn triple_products_4(
     }
     #[cfg(all(
         target_arch = "aarch64",
+        target_feature = "neon",
         target_feature = "aes",
         target_endian = "little"
     ))]
@@ -2381,6 +2367,7 @@ mod tests {
 
     #[cfg(all(
         target_arch = "aarch64",
+        target_feature = "neon",
         target_feature = "aes",
         target_endian = "little"
     ))]
@@ -3136,6 +3123,7 @@ mod tests {
         #[test]
         fn fused_beep_kernels_match_reference(
             pairs in 0usize..35,
+            lanes in 1usize..10,
             x_bits in proptest::num::u128::ANY,
             g0_bits in proptest::num::u128::ANY,
             g1_bits in proptest::num::u128::ANY,
@@ -3185,6 +3173,33 @@ mod tests {
                     exp += F128(reference_product(gamma[1 + r].0, rows[r][p].0));
                 }
                 proptest::prop_assert_eq!(got_w[p], exp);
+            }
+
+            // Exercise `bind_and_batch_interleaved` across arbitrary lane counts and chunk counts.
+            let chunks = pairs / lanes;
+            let inter_half = chunks * lanes;
+            let inter_init: Vec<F128> = (0..2 * inter_half).map(|_| next_f()).collect();
+            let factors: [(Vec<F128>, Vec<F128>); 3] = core::array::from_fn(|_| {
+                (
+                    (0..chunks).map(|_| next_f()).collect(),
+                    (0..lanes).map(|_| next_f()).collect(),
+                )
+            });
+            let factor_refs: [(&[F128], &[F128]); 3] =
+                core::array::from_fn(|k| (factors[k].0.as_slice(), factors[k].1.as_slice()));
+            let mut got_inter = inter_init.clone();
+            bind_and_batch_interleaved(&mut got_inter, x, gamma[0], &factor_refs, lanes);
+            for i in 0..chunks {
+                for j in 0..lanes {
+                    let idx = i * lanes + j;
+                    let folded = inter_init[2 * idx]
+                        + F128(reference_product((inter_init[2 * idx] + inter_init[2 * idx + 1]).0, x.0));
+                    let mut exp = F128(reference_product(gamma[0].0, folded.0));
+                    for (outer, powers) in &factors {
+                        exp += F128(reference_product(outer[i].0, powers[j].0));
+                    }
+                    proptest::prop_assert_eq!(got_inter[idx], exp);
+                }
             }
         }
     }

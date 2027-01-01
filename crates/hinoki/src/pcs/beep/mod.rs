@@ -534,10 +534,9 @@ impl Policy {
     /// Openings must authenticate these samples. Absorb them before the
     /// first circuit challenge so that the circuit uses one list candidate.
     pub(super) fn bind(&self, root: Hash, message: &[F]) -> Binding {
+        assert_eq!(message.len(), 1 << self.packed_log);
         let message_end = self.mask_layout().message_end();
-        let active = if message.len() >= message_end
-            && message[message_end..].iter().all(|&word| word == F::ZERO)
-        {
+        let active = if message[message_end..].iter().all(|&word| word == F::ZERO) {
             message_end
         } else {
             message.len()
@@ -1017,6 +1016,11 @@ fn bind_and_batch_interleaved(
     let half = weights.len() / 2;
     assert!(weights.len().is_multiple_of(2 * lanes) && half <= 1 << log);
     assert_eq!(gamma.len(), points.len() + 1);
+    if !binary_field::fused_bind_batch_enabled() {
+        binary_field::bind_pairs_in_place(weights, x);
+        batch_interleaved(&mut weights[..half], gamma, points, basis, log, lanes_log);
+        return;
+    }
     let rows = half >> lanes_log;
     let factors: Vec<_> = points
         .iter()
@@ -1420,7 +1424,11 @@ fn prove_or_verify(
     transcript.challenger.absorb_slice(&context);
     weights.absorb(&mut transcript.challenger);
     let weights = policy.mask_layout().extend_weights(&weights.into_dense())?;
-    if weights.len() != 1 << policy.packed_log {
+    if weights.len() != 1 << policy.packed_log
+        || witness
+            .as_ref()
+            .is_some_and(|state| state.message.len() != 1 << policy.packed_log)
+    {
         return None;
     }
     transcript.challenger.absorb_slice(&target.to_bytes());
@@ -1448,10 +1456,9 @@ fn prove_or_verify(
     // `message_end` is a multiple of `final_lanes`. When the message carries
     // that zero suffix, the prover only reads and updates the active prefix.
     let mut active_msg = witness.as_ref().map_or(1 << log, |state| {
-        if state.message.len() >= message_end
-            && state.message[message_end..]
-                .iter()
-                .all(|&word| word == F::ZERO)
+        if state.message[message_end..]
+            .iter()
+            .all(|&word| word == F::ZERO)
         {
             message_end
         } else {
@@ -1509,7 +1516,7 @@ fn prove_or_verify(
         }));
     }
 
-    let mut deep_buf: Vec<F> = Vec::new();
+    let mut deep_rows: Vec<Vec<F>> = Vec::new();
     for (level, geometry) in policy.levels.iter().enumerate() {
         let mut fold_point = Vec::with_capacity(geometry.lanes_log);
         for fold in 0..geometry.lanes_log {
@@ -1532,8 +1539,11 @@ fn prove_or_verify(
             let row_len = active_weights / 2;
             let deep_rows_built = !factored && dense.is_some();
             if deep_rows_built {
-                deep_buf.resize(points.len() * row_len, F::ZERO);
-                let fill_row = |(&z, row): (&F, &mut [F])| {
+                deep_rows.resize_with(points.len(), Vec::new);
+                for row in &mut deep_rows {
+                    row.resize(row_len, F::ZERO);
+                }
+                let fill_row = |(&z, row): (&F, &mut Vec<F>)| {
                     if initial_fold {
                         let full =
                             interleaved_evaluation_weights(&basis, log, geometry.lanes_log - 1, z);
@@ -1542,27 +1552,21 @@ fn prove_or_verify(
                         basis_prefix_into(&basis, log, z, F::ONE, row);
                     }
                 };
-                if beside(row_len) && row_len > 0 {
+                if beside(row_len) {
                     points
                         .as_slice()
                         .into_par_iter()
-                        .zip(deep_buf.par_chunks_mut(row_len))
+                        .zip(deep_rows.as_mut_slice().into_par_iter())
                         .for_each(fill_row);
                 } else {
-                    points
-                        .iter()
-                        .zip(deep_buf.chunks_exact_mut(row_len))
-                        .for_each(fill_row);
+                    points.iter().zip(deep_rows.iter_mut()).for_each(fill_row);
                 }
             }
             let (fused_deep, fused_poly) = if let (false, Some(state)) = (factored, &witness) {
                 let message = &state.message[..active_msg];
                 let weights = &dense.as_ref().unwrap()[..active_msg];
                 let active_half = active_msg / 2;
-                let rows: Vec<&[F]> = deep_buf
-                    .chunks_exact(row_len)
-                    .map(|row| &row[..active_half])
-                    .collect();
+                let rows: Vec<&[F]> = deep_rows.iter().map(|row| &row[..active_half]).collect();
                 let mut pairs = vec![[F::ZERO; 2]; points.len()];
                 let poly =
                     binary_field::deep_eval_and_sumcheck(message, weights, &rows, &mut pairs);
@@ -1664,16 +1668,22 @@ fn prove_or_verify(
                         log,
                         deep_lanes_log,
                     );
-                } else {
-                    let rows: Vec<&[F]> = deep_buf.chunks_exact(row_len).collect();
+                } else if binary_field::fused_bind_batch_enabled() {
+                    let rows: Vec<&[F]> = deep_rows.iter().map(Vec::as_slice).collect();
                     binary_field::bind_and_batch_weights(
                         &mut weights[..active_weights],
                         x,
                         &gamma,
                         &rows,
                     );
+                } else {
+                    binary_field::bind_pairs_in_place(&mut weights[..active_weights], x);
+                    batch_weights(&mut weights[..active_weights / 2], &gamma, &deep_rows);
                 }
                 weights.truncate(active_weights / 2);
+            }
+            if crate::lowmem::active() {
+                deep_rows = Vec::new();
             }
             if let Some(deferred) = &mut deferred {
                 deferred.batch(&gamma, &points, log, deep_lanes_log);
@@ -1705,6 +1715,8 @@ fn prove_or_verify(
             }
         }
 
+        // Reclaim DEEP row scratch before Level-1 commitment or terminal check.
+        deep_rows = Vec::new();
         if let Some(state) = &mut witness {
             state.message[active_msg..1 << log].fill(F::ZERO);
             state.message.truncate(1 << log);
@@ -3206,5 +3218,46 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn nonzero_suffix_fallback_matches_dense_binding_and_is_rejected_by_prove() {
+        let mut stream = Stream(99);
+        let policy = Policy::new(13, [4, 7], 13, 3, 3_700, Some([12, 10])).unwrap();
+        let words: Vec<_> = (0..policy.data_words).map(|_| stream.random()).collect();
+        let weights = PackedWeights::for_test(policy.data_words, || stream.random());
+        let mut message = policy.prepare_message(&words).unwrap();
+        let message_end = policy.mask_layout().message_end();
+        assert!(message_end < message.len());
+        // Corrupt the zero suffix past `message_end` to force the full-length fallback.
+        message[message_end] = F::from_bits(0xdead_beef_cafe_babe_1234_5678_9abc_def0);
+        *message.last_mut().unwrap() = F::from_bits(0x1357_9bdf_2468_ace0_fedc_ba98_7654_3210);
+
+        let oracle = policy.initial_params().commit(&message, None);
+        let root = oracle.root();
+        let binding = policy.bind(root, &message);
+
+        // Compare `Policy::bind` against dense `binding_weights` dot products.
+        let dense_weights = policy.binding_weights(root, &NovelBasis::new(policy.packed_log));
+        let mut expected = [0u8; BINDING_BYTES];
+        for (dst, row) in expected.as_chunks_mut().0.iter_mut().zip(dense_weights) {
+            *dst = dot(&message, &row).to_bytes();
+        }
+        assert_eq!(binding.values, expected);
+
+        // `prove` must execute the full-length fallback without panicking and
+        // reject the nonzero trailing words at the terminal check.
+        let extended = policy
+            .mask_layout()
+            .extend_weights(&weights.clone().into_dense())
+            .unwrap();
+        let claim = PackedClaim {
+            root,
+            binding: &binding,
+            context: [5; 32],
+            weights,
+            target: dot(&extended, &message),
+        };
+        assert!(prove(&policy, claim, message, &oracle).is_none());
     }
 }

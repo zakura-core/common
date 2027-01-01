@@ -1,11 +1,15 @@
 //! Pure-NEON 128-bit PMULL kernels for `GF(2^128)` modulo
-//! `X^128 + X^7 + X^2 + X + 1` on little-endian AArch64 targets with `aes`.
+//! `X^128 + X^7 + X^2 + X + 1` on little-endian AArch64 targets with `neon`
+//! and `aes`.
 //!
 //! Uses 4-PMULL schoolbook multiplication with fused 2-PMULL pure-NEON
 //! reduction (zero GPR round-trips) and `veor3q_u64` (`EOR3`) when the build
 //! target guarantees `sha3`. On Apple Silicon (M1-M4 / A-series), 4-PMULL
 //! schoolbook executes fewer total NEON instructions and has lower latency
-//! than 3-PMULL Karatsuba.
+//! than 3-PMULL Karatsuba for per-element reduced products, while
+//! multi-accumulator unreduced dot-product kernels ([`evaluate_rows`] and
+//! [`deep_eval_and_sumcheck`]) use 3-PMULL Karatsuba accumulation to amortize
+//! operand swaps across lanes and reduce once at the end.
 //!
 //! All `ProductSum` accumulators store unreduced schoolbook parts
 //! `[lo, cross, hi]` where `lo = a0*b0`, `cross = a0*b1 ^ a1*b0`, `hi = a1*b1`.
