@@ -9,6 +9,7 @@ use crate::{
     keys::{FullViewingKey, SpendingKey},
     pq_shielded::{
         BonsaiAuthorization,
+        gadget::prf_expand::{ASK_DOMAIN, LEGACY_RIVK_DOMAIN, NK_DOMAIN},
         ironwood_joinsplit::{
             SIGHASH_BYTES, SIGHASH_COLUMN,
             tests::layout::{SIGHASH_WORD_BYTES, SIGHASH_WORDS},
@@ -32,8 +33,11 @@ pub(in crate::pq_shielded) fn payment<const N: usize>(
     required: RequiredAuthority,
 ) -> Result<(), String> {
     let keys = claim.holds()?;
-    let from_sk = spends_with_sk(calls, &keys);
-    let signed = signs::<N>(authorization, calls, claim.instance, &keys);
+    let [ask, nk, external_rivk, ..] = calls else {
+        return Err("missing payment key PRFs".into());
+    };
+    let from_sk = spends_with_sk(ask, nk, external_rivk, &keys);
+    let signed = signs::<N>(authorization, external_rivk, claim.instance, &keys);
     match required {
         RequiredAuthority::SpendingKey => from_sk,
         RequiredAuthority::Signature => signed,
@@ -41,13 +45,20 @@ pub(in crate::pq_shielded) fn payment<const N: usize>(
     }
 }
 
-fn spends_with_sk(calls: &[Vec<u8>], keys: &[u8; 96]) -> Result<(), String> {
-    let sk = &calls[0][..KEY_BYTES];
-    // The leading bytes of `ask`, `nk` and `rivk`, by the protocol specification.
-    for (call, domain) in calls[..3].iter().zip([0x06, 0x07, 0x08]) {
-        if *call != [sk, &[domain]].concat() {
-            return Err("the keys derive from different spending keys".into());
-        }
+fn spends_with_sk(
+    ask: &[u8],
+    nk: &[u8],
+    external_rivk: &[u8],
+    keys: &[u8; 96],
+) -> Result<(), String> {
+    let sk = ask.get(..KEY_BYTES).ok_or("missing spending key bytes")?;
+    // Both branches capture space for `ak` and `nk`. The legacy domain
+    // absorbs only the key and domain byte.
+    if ask != [sk, &[ASK_DOMAIN]].concat()
+        || nk != [sk, &[NK_DOMAIN]].concat()
+        || !external_rivk.starts_with(&[sk, &[LEGACY_RIVK_DOMAIN]].concat())
+    {
+        return Err("the keys derive from different spending keys".into());
     }
     let sk: Option<SpendingKey> = SpendingKey::from_bytes(sk.try_into().expect("32 bytes")).into();
     let sk = sk.ok_or("an invalid spending key")?;
@@ -59,7 +70,7 @@ fn spends_with_sk(calls: &[Vec<u8>], keys: &[u8; 96]) -> Result<(), String> {
 
 fn signs<const N: usize>(
     authorization: &BonsaiAuthorization,
-    calls: &[Vec<u8>],
+    external_rivk: &[u8],
     instance: &[Vec<Fp>],
     keys: &[u8; 96],
 ) -> Result<(), String> {
@@ -69,8 +80,8 @@ fn signs<const N: usize>(
         inputs,
         signature,
     } = authorization;
-    let from_qk = Scalar::from_uniform_bytes(&prf_expand(&calls[3]));
-    if calls[3] != [&bonsai_qk(public_key), &[QK_RIVK_DOMAIN][..], ak_nk].concat()
+    let from_qk = Scalar::from_uniform_bytes(&prf_expand(external_rivk));
+    if external_rivk != [&bonsai_qk(public_key), &[QK_RIVK_DOMAIN][..], ak_nk].concat()
         || rivk != from_qk.to_repr()
     {
         return Err("the inputs do not commit to the signer".into());
