@@ -5,9 +5,9 @@
 
 use alloc::vec::Vec;
 use ff::Field;
-use pasta_curves::pallas::Base as Fp;
+use pasta_curves::{deferred::DeferredField, pallas::Base as Fp};
 
-use super::{Batch, add_coefficients, eq_table};
+use super::{Batch, Sum, add_coefficients, eq_table, product_weights};
 use crate::circuit::relation::{
     HIGH_BITS, HIGH_SUBSETS, SELECTION_LOG, SIDE_BITS, SIDE_SUBSETS, SplitSelection,
     monomial_coefficients,
@@ -248,38 +248,49 @@ pub(super) fn project(
     let (low, rest) = indices.split_at(SIDE_BITS);
     let (middle, _) = rest.split_at(SIDE_BITS);
 
-    let weights_for_monomials = |at: &[Fp]| {
+    let weights_for_monomials = |at: &[Fp], scale: Fp| {
         let mut weights: Vec<_> = eq_table(at).into_iter().map(|weight| [weight]).collect();
         monomial_coefficients(&mut weights, SIDE_BITS);
+        for [weight] in &mut weights {
+            *weight *= scale;
+        }
         weights
     };
-    let low = weights_for_monomials(low);
-    let middle = weights_for_monomials(middle);
+    let low = weights_for_monomials(low, a);
+    let middle = weights_for_monomials(middle, b);
     let selection_weights = eq_table(indices);
-    let mut contracted = [[Fp::ZERO]; HIGH_SUBSETS];
-    let coefficients = mix_coordinates(selection, batch.coordinate_mix);
-    for (form, weight) in coefficients.iter().zip(selection_weights) {
-        for ([sum], &coefficient) in contracted.iter_mut().zip(form) {
-            *sum += weight * coefficient;
+    // Contract the two coordinates before mixing them, once per entry.
+    let mut sums = [[Sum::default(); 2]; HIGH_SUBSETS];
+    for ([x, y], weight) in selection.coefficients.iter().zip(selection_weights) {
+        for (([sum_x, sum_y], x), y) in sums.iter_mut().zip(x).zip(y) {
+            Fp::mul_accumulate(sum_x, &weight, x);
+            Fp::mul_accumulate(sum_y, &weight, y);
         }
     }
+    let mut contracted = sums.map(|[x, y]| {
+        let x = Fp::reduce(x);
+        let y = Fp::reduce(y);
+        [x + batch.coordinate_mix * (y - x)]
+    });
     monomial_coefficients(&mut contracted, HIGH_BITS);
+    for [coefficient] in &mut contracted {
+        *coefficient *= c;
+    }
 
-    for (row, query) in selection.rows.iter().zip(eq_table(queries)) {
+    let queries = product_weights(queries, selection.rows.len());
+    for (row, query) in selection.rows.iter().zip(queries) {
         let mut update = |slot: Option<u32>, weight| {
             if let Some(slot) = slot {
                 batch.words[slot as usize] += weight;
             }
         };
-        let a = a * query;
         for (&slot, &[weight]) in row.low.iter().zip(&low) {
-            update(slot, a * weight);
+            update(slot, query * weight);
         }
-        let b = b * query;
         for (&slot, &[weight]) in row.middle.iter().zip(&middle) {
-            update(slot, b * weight);
+            update(slot, query * weight);
         }
-        let c = c * query * (batch.equations[row.equation] + batch.equations[row.equation + 1]);
+        let c = query * (batch.equations[row.equation] + batch.equations[row.equation + 1]);
         for (&slot, [coefficient]) in row.high.iter().zip(contracted) {
             update(slot, c * coefficient);
         }
