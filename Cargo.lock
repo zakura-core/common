@@ -3709,6 +3709,7 @@ dependencies = [
  "rayon",
  "ruzstd",
  "serde",
+ "serde_json",
  "shardtree",
  "subtle",
  "tracing",

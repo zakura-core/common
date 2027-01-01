@@ -153,6 +153,10 @@ impl KeygenOptions {
             };
             let field = || {
                 let data = assembled()?;
+                #[cfg(feature = "hinoki-trace")]
+                if crate::trace::enabled() {
+                    crate::trace::assembled(&data, bindings);
+                }
                 let shape = instance_shape.clone();
                 let field = FieldSide::compile(&data, shape, bindings, Some(self));
                 // A failure here is found again below, after the errors that
@@ -313,7 +317,7 @@ impl HinokiKey {
             crate::multicore::join(layouts, digest);
         let (shape, pallas, bits, opening, binary_masks, beep) = layouts?;
         prepared?;
-        Ok(Self {
+        let key = Self {
             relation,
             advice_selection,
             domain,
@@ -324,7 +328,25 @@ impl HinokiKey {
             pallas,
             bits,
             opening,
-        })
+        };
+        #[cfg(feature = "hinoki-trace")]
+        {
+            use crate::trace::{numbers, record};
+            record("key/domain", domain);
+            key.relation.trace_program();
+            record("key/digest", &key.key_digest());
+            record("key/relation", &digest);
+            numbers(
+                "key/grid",
+                &[
+                    shape.log_rows(),
+                    shape.log_bits(),
+                    key.relation.binary_start,
+                ],
+            );
+            key.beep.trace_policy();
+        }
+        Ok(key)
     }
 
     fn witness_shape(bits: usize, profile: OpeningProfile<'_>) -> Result<Shape, &'static str> {
@@ -388,12 +410,19 @@ fn debug_error(error: impl std::fmt::Debug) -> String {
 
 /// What [`relation_digest`] absorbs for a section that `write` writes: the
 /// digests of its chunks and its length.
-fn chunked_section(write: &(dyn Fn(&mut crate::transcript::BufferedHasher<'_>) + Sync)) -> Vec<u8> {
+fn chunked_section(
+    _path: &str,
+    write: &(dyn Fn(&mut crate::transcript::BufferedHasher<'_>) + Sync),
+) -> Vec<u8> {
     use crate::transcript::{BufferedHasher, ChunkedSection};
     let mut written = BufferedHasher::recording();
     write(&mut written);
     // What was encoded on the workers is hashed where it lies.
     let written = written.into_pieces();
+    #[cfg(feature = "hinoki-trace")]
+    for piece in &written {
+        crate::trace::record(_path, piece);
+    }
     let mut digests = BufferedHasher::recording();
     let mut chunks = ChunkedSection::new(&mut digests);
     chunks.update(&written);
@@ -404,7 +433,7 @@ fn chunked_section(write: &(dyn Fn(&mut crate::transcript::BufferedHasher<'_>) +
 /// What [`relation_digest`] absorbs for the binary circuit of a relation.
 /// It reads the circuit alone.
 fn binary_section(binary: &BinaryCircuit) -> Vec<u8> {
-    chunked_section(&|h| binary.absorb_into(h))
+    chunked_section("compile/binary", &|h| binary.absorb_into(h))
 }
 
 /// The digest of a relation. `binary` is [`binary_section`] of its binary
@@ -428,12 +457,14 @@ fn relation_digest(relation: &Relation, binary: Option<Vec<u8>>) -> [u8; 32] {
                 || binary.unwrap_or_else(|| binary_section(&relation.binary)),
                 || {
                     let placement = relation.separated_binary.as_ref();
-                    placement.map(|placement| chunked_section(&|h| placement.absorb(h)))
+                    placement.map(|placement| {
+                        chunked_section("compile/placement", &|h| placement.absorb(h))
+                    })
                 },
             )
         })
     };
-    let fields = || chunked_section(&|h| relation_fields(relation, h));
+    let fields = || chunked_section("compile/fields", &|h| relation_fields(relation, h));
     let (binary, fields) = crate::multicore::join(binary, fields);
     h.update(b"Pallas relation in chunks v1");
     h.update(&fields);
@@ -447,25 +478,34 @@ fn relation_digest(relation: &Relation, binary: Option<Vec<u8>>) -> [u8; 32] {
             h.update(&placement);
         }
     }
-    let number = |h: &mut BufferedHasher<'_>, x: usize| {
-        h.update(&(x as u64).to_le_bytes());
-    };
-    if !relation.bit_products.is_empty() {
-        h.update(b"batched Pallas bit products v1");
-        number(&mut h, relation.bit_products.len());
-        for product in &relation.bit_products {
-            number(&mut h, product.equation as usize);
-            for slot in [product.output, product.left, product.right] {
-                h.update(&slot.to_le_bytes());
+    let write_optional = |h: &mut BufferedHasher<'_>| {
+        let number = |h: &mut BufferedHasher<'_>, x: usize| {
+            h.update(&(x as u64).to_le_bytes());
+        };
+        if !relation.bit_products.is_empty() {
+            h.update(b"batched Pallas bit products v1");
+            number(h, relation.bit_products.len());
+            for product in &relation.bit_products {
+                number(h, product.equation as usize);
+                for slot in [product.output, product.left, product.right] {
+                    h.update(&slot.to_le_bytes());
+                }
             }
         }
-    }
-    if !relation.selections.is_empty() {
-        h.update(b"shared Pallas point selection v2");
-        number(&mut h, relation.selections.len());
-        for selection in &relation.selections {
-            selection.absorb(&mut h);
+        if !relation.selections.is_empty() {
+            h.update(b"shared Pallas point selection v2");
+            number(h, relation.selections.len());
+            for selection in &relation.selections {
+                selection.absorb(h);
+            }
         }
+    };
+    write_optional(&mut h);
+    #[cfg(feature = "hinoki-trace")]
+    if crate::trace::enabled() {
+        let mut optional = BufferedHasher::recording();
+        write_optional(&mut optional);
+        crate::trace::record("compile/optional", &optional.into_bytes());
     }
     drop(h);
     *hasher.finalize().as_array()

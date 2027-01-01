@@ -1632,12 +1632,17 @@ impl Relation {
         self.binary.forget_evaluation();
     }
 
-    /// Physical advice cells read by the witness program and debug checks.
-    pub(crate) fn advice_cells(&self) -> impl Iterator<Item = usize> + '_ {
-        let reads = self.steps.iter().filter_map(|step| match step.step() {
+    /// Physical cells read by witness instructions, excluding copy diagnostics.
+    pub(crate) fn witness_advice_cells(&self) -> impl Iterator<Item = usize> + '_ {
+        self.steps.iter().filter_map(|step| match step.step() {
             Step::Read(cell) if (cell as usize) < self.advice_len => Some(cell as usize),
             _ => None,
-        });
+        })
+    }
+
+    /// Physical advice cells read by the witness program and debug checks.
+    pub(crate) fn advice_cells(&self) -> impl Iterator<Item = usize> + '_ {
+        let reads = self.witness_advice_cells();
         #[cfg(debug_assertions)]
         let reads = reads.chain(self.copy_checks.iter().flat_map(|&(cell, head)| {
             let head = match head {
@@ -2906,6 +2911,69 @@ impl Compiler {
             self.relation.witness_tables.push(table);
         }
         Ok(())
+    }
+}
+
+#[cfg(feature = "hinoki-trace")]
+impl Relation {
+    /// Expand the slot program so each instruction names the table entries
+    /// it uses. References to equations and products use digest order.
+    pub(crate) fn trace_program(&self) {
+        if !crate::trace::enabled() {
+            return;
+        }
+        let mut program = Vec::new();
+        for step in &self.steps {
+            match step.step() {
+                Step::Read(cell) => {
+                    program.push(0);
+                    program.extend_from_slice(&cell.to_le_bytes());
+                }
+                Step::Evaluate(i) => {
+                    program.push(1);
+                    let poly = &self.witness_polys[i as usize];
+                    program.extend_from_slice(&poly.equation.to_le_bytes());
+                    let products = &self.witness_products[span(&poly.products)];
+                    program.extend_from_slice(&(products.len() as u64).to_le_bytes());
+                    for product in products {
+                        program.extend_from_slice(&product.product.to_le_bytes());
+                    }
+                }
+                Step::BitProduct(i) => {
+                    program.push(2);
+                    for x in self.witness_bit_operands[i as usize] {
+                        program.extend_from_slice(&x.to_le_bytes());
+                    }
+                }
+                Step::Packed => program.push(3),
+                Step::Select(i) => {
+                    program.push(4);
+                    let sel = &self.witness_selections[i as usize];
+                    program.extend_from_slice(&(sel.inputs.len() as u64).to_le_bytes());
+                    for &input in &sel.inputs {
+                        match input {
+                            Value::Constant(x) => {
+                                program.push(0);
+                                program.extend_from_slice(&x.to_repr());
+                            }
+                            Value::Var(x) => {
+                                program.push(1);
+                                program.extend_from_slice(&x.to_le_bytes());
+                            }
+                        }
+                    }
+                    let table = &self.witness_tables[sel.table as usize];
+                    program.extend_from_slice(&(table.len() as u64).to_le_bytes());
+                    for (row, selector) in table.iter().zip(&sel.selectors) {
+                        for x in row {
+                            program.extend_from_slice(&x.to_repr());
+                        }
+                        program.extend_from_slice(&selector.to_le_bytes());
+                    }
+                }
+            }
+        }
+        crate::trace::record("compile/program", &program);
     }
 }
 

@@ -43,12 +43,30 @@ impl HinokiKey {
     ) -> Result<HinokiProof, String> {
         // A stock proof can run while its thread is making a device proof, for
         // example from that proof's circuit.
+        #[cfg(feature = "hinoki-trace")]
+        crate::trace::record(
+            "run/inputs",
+            &inputs.iter().map(|&b| u8::from(b)).collect::<Vec<_>>(),
+        );
         let stock = self.relation.binary.compact.is_none();
         let _mode = stock.then(crate::lowmem::LowMemory::leave);
         let synthesize = || {
             stage("fp64 synthesis start");
             let selection = &self.advice_selection;
             let advice = self.circuit_advice(circuit, instance, selection)?;
+            #[cfg(feature = "hinoki-trace")]
+            if crate::trace::enabled() {
+                use ff::PrimeField;
+                // Lean reconstructs this order from the exported witness program.
+                // Debug builds also synthesize cells used only by copy checks.
+                let mut cells: Vec<_> = self.relation.witness_advice_cells().collect();
+                cells.sort_unstable();
+                cells.dedup();
+                for cell in cells {
+                    let rank = selection.rank(cell).ok_or("unselected witness advice")?;
+                    crate::trace::record("run/advice", advice[rank].to_repr().as_ref());
+                }
+            }
             stage("fp64 synthesis");
             Ok::<_, String>(move |cell| selection.rank(cell).map(|rank| advice[rank]))
         };
@@ -138,6 +156,21 @@ impl HinokiKey {
         instance: &[&[Fp]],
         (mut witness, values, operands): Witness,
     ) -> Result<HinokiProof, String> {
+        #[cfg(feature = "hinoki-trace")]
+        {
+            use ff::PrimeField;
+            for c in instance {
+                for a in *c {
+                    crate::trace::record("run/instance", a.to_repr().as_ref());
+                }
+            }
+            for a in &values {
+                crate::trace::record("run/values", a.to_repr().as_ref());
+            }
+            for a in &witness.words {
+                crate::trace::record("run/grid", &a.to_le_bytes());
+            }
+        }
         stage("fp64 witness");
         witness.words.resize((1 << self.shape.log_bits()) / 64, 0);
         let padding = self
@@ -170,6 +203,17 @@ impl HinokiKey {
         #[cfg(feature = "std")]
         transcript.report_nonce_search("pallas");
         stage("fp64 Pallas reductions");
+        #[cfg(feature = "hinoki-trace")]
+        {
+            use ff::PrimeField;
+            crate::trace::record("run/bridge", &bridge.announced.to_repr());
+            for x in &bridge.weights {
+                crate::trace::record("run/bridge", &x.to_repr());
+            }
+            for x in &batch.words {
+                crate::trace::record("run/pallas-weights", &x.to_repr());
+            }
+        }
         let column_start = self.opening.column_start() / 64;
         let arithmetic_witness =
             (self.opening.active_columns() < self.shape.columns()).then(|| {

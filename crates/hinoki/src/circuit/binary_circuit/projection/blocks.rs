@@ -1538,6 +1538,10 @@ impl Plan {
         // All the shapes are given at once, so that every worker has
         // chunks to hash whatever the sizes of the shapes are.
         let pieces: Vec<_> = distinct.iter().flat_map(|shape| shape.bytes()).collect();
+        #[cfg(feature = "hinoki-trace")]
+        for piece in &pieces {
+            crate::trace::record("compile/shapes", piece);
+        }
         let mut section = ChunkedSection::new(hash);
         section.update(&pieces);
         section.finish();

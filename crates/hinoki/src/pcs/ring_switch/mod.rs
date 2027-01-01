@@ -130,6 +130,11 @@ fn reduce_terminal(
     layout: BinaryMasks,
     prover: Option<(&Packed, &[F])>,
 ) -> Option<(PackedWeights, F)> {
+    #[cfg(feature = "hinoki-trace")]
+    {
+        crate::trace::fields("run/ring-terminal", &[terminal.weight]);
+        crate::trace::fields("run/ring-masks", &mask_weights);
+    }
     let (lane_point, packed_point) = terminal.point.split_at(PACKING_LOG);
     let point = PackedPoint::new(packed_point, layout.witness_words);
     let lane_weights: [F; LANES] = equality_table(lane_point)
@@ -217,6 +222,10 @@ fn bit_sumcheck_dense(
         Some(binary) => Some(binary.columns(shape)?),
         None => None,
     };
+    #[cfg(feature = "hinoki-trace")]
+    if crate::trace::enabled() {
+        trace_ring_weights(shape, &terms, projected.as_ref());
+    }
     #[cfg(feature = "std")]
     let mut prepared = projected
         .as_ref()
@@ -468,6 +477,61 @@ const PACKED_ROW_BLOCK: usize = 1 << PACKED_ROW_ROUNDS;
 const BYTE_PATTERNS: usize = 1 << u8::BITS;
 #[cfg(feature = "std")]
 const _: () = assert!(PACKED_ROW_BLOCK == u8::BITS as usize);
+
+/// Record the combined Boolean weight function in column-major order.
+#[cfg(feature = "hinoki-trace")]
+fn trace_ring_weights(
+    shape: Shape,
+    terms: &[super::Weights],
+    projection: Option<&ProjectedColumns<'_>>,
+) {
+    let mut weights = vec![F::ZERO; shape.rows()];
+    let Some(projection) = projection else {
+        for column in 0..shape.columns() {
+            weights.fill(F::ZERO);
+            trace_ring_column(terms, column, &mut weights);
+        }
+        return;
+    };
+    // The singleton projection writer leaves shared slots factored. Select
+    // even and odd rows separately to expand every contribution in order.
+    projection.with(&[F::ONE, F::ZERO], |range, scale, write_even| {
+        projection.with(&[F::ZERO, F::ONE], |_, _, write_odd| {
+            let mut even = vec![F::ZERO; shape.rows() / 2];
+            let mut odd = vec![F::ZERO; shape.rows() / 2];
+            for column in 0..shape.columns() {
+                weights.fill(F::ZERO);
+                if range.contains(&column) {
+                    write_even(column, &mut even);
+                    write_odd(column, &mut odd);
+                    for (pair, (&a, &b)) in weights
+                        .as_chunks_mut::<2>()
+                        .0
+                        .iter_mut()
+                        .zip(even.iter().zip(&odd))
+                    {
+                        pair[0] = a * scale;
+                        pair[1] = b * scale;
+                    }
+                }
+                trace_ring_column(terms, column, &mut weights);
+            }
+        });
+    });
+}
+
+#[cfg(feature = "hinoki-trace")]
+fn trace_ring_column(terms: &[super::Weights], column: usize, weights: &mut [F]) {
+    for (rows, columns) in terms {
+        let coefficient = columns[column];
+        if coefficient != F::ZERO {
+            for (&row, weight) in rows.iter().zip(weights.iter_mut()) {
+                *weight += row * coefficient;
+            }
+        }
+    }
+    crate::trace::fields("run/ring-weights", weights);
+}
 
 #[cfg(feature = "std")]
 fn column_words(shape: Shape, witness: &Packed, column: usize) -> &[u64] {
