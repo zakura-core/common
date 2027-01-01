@@ -570,69 +570,99 @@ impl Plan {
         let layout = self.alignment.as_ref()?;
         let gates = Table(g.0, g.1);
         let products = Table(l.0, l.1);
-        layout
-            .groups
-            .clone()
-            .into_par_iter()
-            .map(|i| {
-                let b = &self.blocks[i];
-                let p = layout.positions[i];
-                let hidden_table = if b.hidden_len > 0 {
-                    let (lo, hi, _, _) = hidden?;
-                    Some(Table(lo, hi))
-                } else {
-                    None
-                };
-                let kept = 1 + b.slots.len() + b.imports.len();
-                if b.hidden_len == 0 && N > 3 {
-                    // The gates give a register three terms and nothing adds
-                    // to the others, so the group is evaluated with three.
-                    let (mut plain, _) = b.evaluate_template::<3>(p, gates, products, None);
-                    let work = &mut plain.components;
-                    b.propagate(work);
-                    work.copy_within(b.imports_start().., 1 + b.slots.len());
-                    let components = (work[..kept].iter())
-                        .map(|register| {
-                            let mut terms = [F::ZERO; N];
-                            terms[..3].copy_from_slice(&register.0);
-                            Components(terms)
-                        })
-                        .collect();
-                    let scales = (plain.scales.iter())
-                        .map(|lane| {
-                            let mut scales = [F::ZERO; N];
-                            scales[..3].copy_from_slice(lane);
-                            scales
-                        })
-                        .collect();
-                    return Some(Template {
-                        components,
-                        scales,
-                        terms: 3,
-                    });
-                }
-                let (mut template, hl) = b.evaluate_template(p, gates, products, hidden_table);
-                let work = &mut template.components;
-                if b.hidden_len == 0 {
-                    b.propagate(work);
-                } else {
-                    let (_, hi, left, right) = hidden?;
-                    b.layer_propagate(work, |k, w| {
-                        let q = Table(&hl, hi).at(p.hidden / p.width + k);
-                        let mut a = [F::ZERO; N];
-                        let mut b = [F::ZERO; N];
-                        a[3] = q * left;
-                        let scale = q * right;
-                        for (out, &term) in b[4..].iter_mut().zip(&w.0[..3]) {
-                            *out = term * scale;
-                        }
-                        [Components(a), Components(b)]
-                    });
-                }
-                work.copy_within(b.imports_start().., 1 + b.slots.len());
-                work.truncate(kept);
-                Some(template)
+        // A group's registers are evaluated in storage that the next group
+        // of the worker uses again, and only the slots and the imports are
+        // kept. The registers of the groups together are several times what
+        // is kept, and storage that large is new to the process each time.
+        let longest = |layered: bool| {
+            (layout.groups.iter().map(|&i| &self.blocks[i]))
+                .filter(|b| (b.hidden_len != 0 || N == 3) == layered)
+                .map(|b| b.work_len())
+                .max()
+                .unwrap_or(0)
+        };
+        let (plain_len, layered_len) = (longest(false), longest(true));
+        type Scratch<const N: usize> = (Vec<Components<3>>, Vec<Components<N>>);
+        let template = |(plain_work, work): &mut Scratch<N>, i: usize| {
+            let b = &self.blocks[i];
+            let p = layout.positions[i];
+            let hidden_table = if b.hidden_len > 0 {
+                let (lo, hi, _, _) = hidden?;
+                Some(Table(lo, hi))
+            } else {
+                None
+            };
+            let kept = 1 + b.slots.len() + b.imports.len();
+            if b.hidden_len == 0 && N > 3 {
+                // The gates give a register three terms and nothing adds
+                // to the others, so the group is evaluated with three.
+                plain_work.reserve_exact(plain_len.saturating_sub(plain_work.len()));
+                let (lanes, _) = b.evaluate_template_in::<3>(plain_work, p, gates, products, None);
+                b.propagate(plain_work);
+                let (first, imports) = plain_work.split_at(b.imports_start());
+                let components = (first[..1 + b.slots.len()].iter().chain(imports))
+                    .map(|register| {
+                        let mut terms = [F::ZERO; N];
+                        terms[..3].copy_from_slice(&register.0);
+                        Components(terms)
+                    })
+                    .collect();
+                let scales = (lanes.iter())
+                    .map(|lane| {
+                        let mut scales = [F::ZERO; N];
+                        scales[..3].copy_from_slice(lane);
+                        scales
+                    })
+                    .collect();
+                return Some(Template {
+                    components,
+                    scales,
+                    terms: 3,
+                });
+            }
+            work.reserve_exact(layered_len.saturating_sub(work.len()));
+            let (scales, hl) = b.evaluate_template_in(work, p, gates, products, hidden_table);
+            if b.hidden_len == 0 {
+                b.propagate(work);
+            } else {
+                let (_, hi, left, right) = hidden?;
+                b.layer_propagate(work, |k, w| {
+                    let q = Table(&hl, hi).at(p.hidden / p.width + k);
+                    let mut a = [F::ZERO; N];
+                    let mut b = [F::ZERO; N];
+                    a[3] = q * left;
+                    let scale = q * right;
+                    for (out, &term) in b[4..].iter_mut().zip(&w.0[..3]) {
+                        *out = term * scale;
+                    }
+                    [Components(a), Components(b)]
+                });
+            }
+            let mut components = Vec::with_capacity(kept);
+            components.extend_from_slice(&work[..1 + b.slots.len()]);
+            components.extend_from_slice(&work[b.imports_start()..]);
+            let terms = if b.hidden_len == 0 { N.min(3) } else { N };
+            Some(Template {
+                components,
+                scales,
+                terms,
             })
+        };
+        // A worker takes every group that is its number after a multiple of
+        // the workers, one after another in one storage.
+        let groups = &layout.groups;
+        let workers = crate::multicore::current_num_threads().clamp(1, groups.len().max(1));
+        let parts: Vec<Vec<_>> = (0..workers)
+            .into_par_iter()
+            .map(|worker| {
+                let mut scratch = Scratch::<N>::default();
+                let own = groups.iter().skip(worker).step_by(workers);
+                own.map(|&i| template(&mut scratch, i)).collect()
+            })
+            .collect();
+        let mut parts: Vec<_> = parts.into_iter().map(Vec::into_iter).collect();
+        (0..groups.len())
+            .map(|at| parts[at % workers].next()?)
             .collect()
     }
 
@@ -867,6 +897,31 @@ impl super::Block {
         products: Table<'_>,
         hidden: Option<Table<'_>>,
     ) -> (Template<N>, Vec<F>) {
+        let mut components = Vec::new();
+        let terms = if hidden.is_some() { N } else { N.min(3) };
+        let (scales, hl) =
+            self.evaluate_template_in(&mut components, position, gates, products, hidden);
+        (
+            Template {
+                components,
+                scales,
+                terms,
+            },
+            hl,
+        )
+    }
+
+    /// The registers of a group from its gates, in `components`, which is
+    /// cleared first, with the scales of its lanes and the weights of the
+    /// temporary products that its lanes share.
+    fn evaluate_template_in<const N: usize>(
+        &self,
+        components: &mut Vec<Components<N>>,
+        position: Position,
+        gates: Table<'_>,
+        products: Table<'_>,
+        hidden: Option<Table<'_>>,
+    ) -> (Vec<[F; N]>, Vec<F>) {
         let width = position.width;
         let (gs, gl) = gates.split(width);
         let (ls, ll) = products.split(width);
@@ -876,23 +931,16 @@ impl super::Block {
             .collect();
         // Gates seed x, y and x*y. A single layer of products adds
         // z and its products with each of those three scales.
-        let mut components = vec![Components([F::ZERO; N]); self.work_len()];
+        components.clear();
+        components.resize(self.work_len(), Components([F::ZERO; N]));
         self.evaluate_at(
-            &mut components,
+            components,
             &Table(&gl, gates.1),
             &Table(&ll, products.1),
             position.gate / width,
             position.product / width,
         );
-        let terms = if hidden.is_some() { N } else { N.min(3) };
-        (
-            Template {
-                components,
-                scales,
-                terms,
-            },
-            hl,
-        )
+        (scales, hl)
     }
 
     /// The scales of a lane: `x` for the gates, `y` for the products, and
