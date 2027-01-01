@@ -258,19 +258,24 @@ opening checks the resulting evaluation and the Pallas recomposition.
 
 After the header nonce, the circuit transcript supplies the coordinates
 that batch the Pallas equations. Both sides absorb
-`masked Pallas circuit reduction v2`. The prover sends the masked linear
-term. In a round of degree $d$ it sends the masked constant and coefficients
-of degrees 2 through $d$. The running claim determines the linear coefficient.
+`masked Pallas circuit reduction v3-upper-limb-bbcgi19`. The prover sends
+the masked linear term. In a round of degree $d$ it sends the masked constant
+and coefficients of degrees 2 through $d$. The running claim determines the
+linear coefficient.
 
 At the terminal point the prover sends the masked factors and two masked
-operands per multiplication. With fewer than four terminal multiplications,
-each product gets its own sacrifice check. Otherwise a single sumcheck after
-the projection challenge checks all the triples and ends with one sacrifice.
-Each sacrifice sends two differences after the challenge $\tau$.
+operands per multiplication. For a single multiplication, sample $\tau$,
+reject zero, and send the two sacrifice differences. For $m \ge 2$
+multiplications, after the projection challenge, sample one Pallas point
+$\rho$ with no work nonce and send the two evaluations $(u, v)$ from the
+[batched triple check](#batched-multiplication-triples). The final challenge
+batches the resulting mask checks after both evaluations are absorbed.
 
 - A Pallas message is a canonical 32-byte encoding. The verifier rejects any
   other encoding and absorbs each message as it reads it.
-- A Pallas challenge reduces 64 sampled bytes modulo the field order.
+- Pallas gate rounds of degree at most 256 sample 16 bytes for a 126-bit
+  upper-limb Montgomery challenge. Higher-degree rounds and the other
+  Pallas challenges, including $\rho$, reduce 64 sampled bytes modulo $p$.
 - A work check samples a 32-byte seed from the transcript. Under the BLAKE2s
   domain `zcash/halo2-blake2s-bitz/work/v1`, hash the seed followed by the
   8-byte little-endian nonce. The first four digest bytes, read as a
@@ -278,9 +283,7 @@ Each sacrifice sends two differences after the challenge $\tau$.
   The transcript then absorbs the nonce.
 - A work check precedes the challenge of each gate sumcheck round, the
   projection challenge, and the final challenge that batches the mask checks.
-  The sacrifice challenges and the challenges of the batched product check
-  have none.
-- The verifier rejects a sacrifice challenge $\tau = 0$.
+  The single-triple sacrifice also samples its challenge without a nonce.
 
 The prover sends 25 masked bridge sums of 8 bytes each. The verifier rejects
 any masked sum at least $2^b$, where $b \le 63$ is the key's column width.
@@ -328,8 +331,8 @@ congruence per base-field coordinate.
 
 GKR batches the column-fold products and the auxiliary products for these
 congruences. Its leaf factors are affine in the witness and pad bits.
-The verifier carries their weighted sum and the product and sacrifice
-checks on the committed masks into the shared opening.
+The verifier carries their weighted sum and the checks on the committed
+product masks into the shared opening.
 
 ### BitZ reduction stream
 
@@ -339,7 +342,8 @@ root, the binding evaluations, the two-byte grid frame, and
 the six-byte opening frame. The grid frame holds the base-two logarithms of
 the row and column counts. If the relation has shared point selections
 from indexed lookups, absorb `compact opening work v1`. Always absorb
-`masked binary reduction v1` and `masked GKR products v1`, in that order.
+`masked binary reduction v1` and `masked GKR products v2`, in that order.
+The ring switch transcript absorbs those same two tags.
 
 - An element of $\mathbb{F}_{2^{128}}$ is 16 bytes, and every 16-byte string
   is valid. A challenge is 16 sampled bytes.
@@ -349,8 +353,10 @@ from indexed lookups, absorb `compact opening work v1`. Always absorb
 - Each prime candidate is 8 sampled bytes with the top and bottom bits set.
   The transcript keeps a candidate that is prime and differs from the
   earlier primes, and absorbs it. The primes have no work check.
-- An empty challenge block consumes no bytes. A block of $k > 0$ challenges
-  requires $\lceil \log_2(3k) \rceil$ bits of work.
+- An empty challenge block consumes no bytes. For a nonempty block, the work
+  is $\lceil \log_2(3d) \rceil$ bits. Normally $d$ is the number of sampled
+  challenges. The batched triple point $\rho$ is a single challenge with
+  $d = 2m$ for $m$ triples, so it requires $\lceil \log_2(6m) \rceil$ bits.
   Under the BLAKE2s domain `Halo2 BitZ opening proof of work v1`, hash the
   transcript's current 32-byte digest, the bit count as 4 bytes, and the
   nonce as 8 bytes, in that order. Both integers are little-endian. The
@@ -371,9 +377,10 @@ For a grid of $2^r$ rows and $2^c$ columns, GKR samples a root block of
 $c + 2$ challenges. One layer joins the two branches of product trees and
 $r$ layers descend to the leaves. Each sumcheck round sends two masked
 fields and samples one scalar. At each layer the prover sends two masked
-children, samples $\tau$, sends two sacrifice differences and samples the
-scalar that joins the children. The verifier rejects $\tau = 0$. One final
-block batches four mask checks per layer.
+children and samples the scalar that joins them. After the last layer,
+sample the batched triple point $\rho$ and send $(u, v)$ for all $m = r + 1$
+triples. One final block samples $m + 3$ weights, one for each masked
+product and one for each of the three checks on the batched evaluations.
 
 [BitZ bridge](../../src/pcs/bitz/mod.rs) · [Prime fingerprints](../../src/pcs/bitz/prime_fingerprints.rs) · [GKR](../../src/pcs/gkr/mod.rs) · [Challenge blocks](../../src/pcs/mod.rs)
 
@@ -406,12 +413,16 @@ them. The following steps repeat for each product layer.
 1. Send a masked starting value, the linear term for the ordinary layer.
 2. For $n > 1$ products, run $\lceil\log_2 n\rceil$ rounds. Each sends
    masked constant and quadratic coefficients and samples one scalar.
-3. Send two masked operands, sample a sacrifice challenge $\tau$ and reject
-   zero. Send two differences and sample one more scalar to combine the
-   operands with the running claim.
+3. Send two masked operands. For a circuit with only the ordinary layer,
+   sample $\tau$ with the usual single-scalar work check, reject zero, and
+   send the two sacrifice differences. Then sample the scalar that combines
+   the operands with the running claim. For a circuit with temporary layers,
+   sample that combining scalar immediately after the two masked operands.
 
-One challenge block batches four mask checks **per layer**. The block
-includes the ordinary layer and every temporary layer.
+With $m \ge 2$ layers, including the ordinary layer, sample the batched
+triple point $\rho$ after the last layer and send $(u, v)$. The final
+challenge block samples $m + 3$ weights. For the single-layer fallback,
+the final block samples four weights.
 
 For separated bindings, absorb `Halo2 BitZ binary cell bindings v1` and
 sample a 32-byte seed for the binary weights stream. Read one 16-byte
@@ -574,8 +585,29 @@ missing siblings or trailing bytes.
 
 The Pallas and fp64 sumcheck messages use additive masks. Committed bit pads
 mask bridge sums, column folds, and quotients. Committed multiplication triples
-check masked Pallas products. Checks from GKR, the binary sumchecks, and trace
-packing enter the shared packed opening with their mask corrections.
+check products in the Pallas reduction, GKR and the binary gate reduction.
+Checks from GKR, the binary sumchecks, and trace packing enter the shared
+packed opening with their mask corrections.
+
+### Batched multiplication triples
+
+For $m \ge 2$ products in one reduction, the BBCGI19 check uses degree-$m$
+polynomials $A$ and $B$ whose evaluations at nodes $0$ through $m-1$ are
+the operand masks. The prover samples an independent blinding value for
+each polynomial at node $m$. It commits to $A$ and $B$ at nodes $0$ through
+$m$ and to the degree-$2m$ product $C = AB$ at nodes $0$ through $2m$.
+These are $4m+3$ pad elements fixed by the witness root. In Pallas a node
+is the corresponding field integer. In $B$ its integer label gives its
+bit representation.
+
+After the masked products, both sides derive $\rho$ from the transcript
+and reject nodes $0$ through $2m$ before transmitting either evaluation.
+The prover sends $u=A(\rho)$ and $v=B(\rho)$. Interpolation expresses the
+checks $A(\rho)=u$, $B(\rho)=v$, and $C(\rho)=uv$ as linear equations in
+the committed pads. The transcript absorbs both values before sampling the
+challenge that batches these checks with the masked product checks.
+The coefficient at node $m$ is nonzero for every accepted $\rho$, so
+the fresh pads at that node blind both opened evaluations. [Binary masks](../../src/pcs/gkr/transcript_masks.rs) · [Pallas masks](../../src/proof/reductions/masked_pallas.rs)
 
 ### Fixed witness pad placement
 

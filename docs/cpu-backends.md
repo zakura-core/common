@@ -52,6 +52,7 @@ for ordinary hashing. The Rust target defines the binary's CPU floor.
 | x86-64 BLAKE2s Merkle batches and nonce search | `std` and AVX2 | Build-time selection. The fallback hashes one message or checks one nonce at a time. |
 | x86-64 BLAKE2Xs output and key-digest chunk batches | `std` and AVX2 | Build-time selection. The fallback hashes one output block or chunk at a time. |
 | Little-endian AArch64 binary-field kernels and commitment evaluation | NEON and `aes` (PMULL). The optional `sha3` feature provides EOR3. | Build-time selection, including in `no_std` builds. Without `sha3`, the kernel computes the three-input XOR with two NEON XORs and uses the narrower FFT path. Without `aes`, field arithmetic uses Rust. |
+| Little-endian AArch64 prime-field bit sumcheck | NEON | Build-time selection. The fallback uses scalar limb mixing. |
 | Little-endian AArch64 BLAKE2s batches | NEON | Build-time selection for Merkle hashes, XOF output, key-digest chunks and nonce search. The fallback processes one at a time. |
 | 32-bit Arm firmware field arithmetic, including `thumbv7em-none-eabihf` | `device-prover` with `std` disabled. The firmware supplies `halo2_hinoki_clmul64` and `halo2_hinoki_f128_mul`. | The device build resolves the symbols at link time. Enable `portable` to use the Rust field arithmetic without those symbols. |
 

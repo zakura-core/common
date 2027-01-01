@@ -28,6 +28,7 @@ use crate::{
 };
 
 const LIMB_MASK: u64 = (1 << LIMB_BITS) - 1;
+const LAST_LIMB_BITS: usize = 255 % LIMB_BITS;
 
 impl SumcheckField for Fq2 {
     const SC_ZERO: Self = Self::ZERO;
@@ -330,42 +331,70 @@ impl Layout {
         let (low, high) = point.split_at(point.len().div_ceil(2));
         let low = eq_table(low);
         let high = eq_table(high);
-        let mut suffix = vec![Fq2::ZERO; low.len() + 1];
+        let low_len = low.len();
+        let low_mask = low_len - 1;
+        let low_log = low_len.ilog2();
+        let mut suffix = vec![Fq2::ZERO; low_len + 1];
         for (i, &value) in low.iter().enumerate().rev() {
             suffix[i] = value + suffix[i + 1].double();
         }
         // A full limb wholly inside one row has the same low-address
-        // evaluation in every row. Short and split limbs use the suffixes.
+        // evaluation in every row. Precompute both full 20-bit limbs and
+        // 15-bit terminal limbs of 255-bit slots.
         let full: Vec<_> = suffix
             .windows(LIMB_BITS + 1)
-            .map(|w| w[0] - w[LIMB_BITS].scale(1 << LIMB_BITS))
+            .map(|w| w[0] - w[LIMB_BITS].scale_pow2(LIMB_BITS as u32))
+            .collect();
+        let last_full: Vec<_> = suffix
+            .windows(LAST_LIMB_BITS + 1)
+            .map(|w| w[0] - w[LAST_LIMB_BITS].scale_pow2(LAST_LIMB_BITS as u32))
             .collect();
         let table = LimbMixes::new(mixes);
         let mut scratch = [Fq2::ZERO; LIMBS];
-        let mut rows = vec![Fq2::ZERO; high.len()];
+        let mut rows = vec![Fq2Products::default(); high.len()];
         let mut words = self.chunks.intervals();
         for (slot, &count) in self.limb_counts.iter().enumerate() {
+            let count = usize::from(count);
+            if weights[slot] == Fp::SC_ZERO {
+                for _ in 0..count {
+                    words.next().expect("one interval per limb");
+                }
+                continue;
+            }
             let digits = digits(&weights[slot]);
-            let slot_weights = &mut scratch[..usize::from(count)];
+            let slot_weights = &mut scratch[..count];
             table.fill_slot(&digits, slot_weights);
             for &weight in slot_weights.iter() {
                 let word = words.next().expect("one interval per limb");
                 let mut bit = word.bit;
                 let mut remaining = usize::from(word.width);
-                if remaining == LIMB_BITS
-                    && let Some(&interval) = full.get(bit % low.len())
-                {
-                    let row = &mut rows[bit / low.len()];
-                    *row = *row + weight * interval;
+                if remaining == 1 {
+                    rows[bit >> low_log].add(weight, low[bit & low_mask]);
                     continue;
                 }
-                let mut offset = 0;
+                if remaining == LIMB_BITS
+                    && let Some(&interval) = full.get(bit & low_mask)
+                {
+                    rows[bit >> low_log].add(weight, interval);
+                    continue;
+                }
+                if remaining == LAST_LIMB_BITS
+                    && let Some(&interval) = last_full.get(bit & low_mask)
+                {
+                    rows[bit >> low_log].add(weight, interval);
+                    continue;
+                }
+                let mut offset = 0usize;
                 while remaining != 0 {
-                    let start = bit % low.len();
-                    let len = remaining.min(low.len() - start);
-                    let interval = suffix[start] - suffix[start + len].scale(1 << len);
-                    let row = &mut rows[bit / low.len()];
-                    *row = *row + (weight * interval).scale(1 << offset);
+                    let start = bit & low_mask;
+                    let len = remaining.min(low_len - start);
+                    let interval = suffix[start] - suffix[start + len].scale_pow2(len as u32);
+                    let interval = if offset == 0 {
+                        interval
+                    } else {
+                        interval.scale_pow2(offset as u32)
+                    };
+                    rows[bit >> low_log].add(weight, interval);
                     bit += len;
                     remaining -= len;
                     offset += len;
@@ -373,9 +402,11 @@ impl Layout {
             }
         }
         // `Layout::new` checked that the limbs use every interval.
-        high.into_iter()
-            .zip(rows)
-            .fold(Fq2::ZERO, |acc, (h, row)| acc + h * row)
+        let mut total = Fq2Products::default();
+        for (h, row) in high.into_iter().zip(rows) {
+            total.add(h, row.sum());
+        }
+        total.sum()
     }
 }
 
@@ -455,10 +486,141 @@ mod avx2 {
 #[cfg(hinoki_x86_avx2)]
 use avx2::LimbMixes;
 
-#[cfg(not(hinoki_x86_avx2))]
+// Each 20-bit digit multiplies the four 32-bit halves of a mix using widening
+// 32x32->64 NEON `vmull_u32` / `vmlal_u32` / `vmlal_high_u32`. At most 13
+// products accumulate into each 64-bit lane (< 2^56).
+#[cfg(hinoki_aarch64_neon)]
+mod neon {
+    use super::{COLUMNS, Fq2, LIMB_MASK, LIMBS};
+    use core::arch::aarch64::*;
+
+    const MIX_TABLE_LEN: usize = COLUMNS + 3;
+    const _: () = assert!(LIMBS == 13 && COLUMNS == 2 * LIMBS - 1 && MIX_TABLE_LEN > COLUMNS);
+    const _: () = assert!((LIMBS as u128) * (LIMB_MASK as u128) * (u32::MAX as u128) < 1 << 56);
+
+    pub(super) struct LimbMixes {
+        lo0: [u32; MIX_TABLE_LEN],
+        hi0: [u32; MIX_TABLE_LEN],
+        lo1: [u32; MIX_TABLE_LEN],
+        hi1: [u32; MIX_TABLE_LEN],
+    }
+
+    impl LimbMixes {
+        pub(super) fn new(mixes: &[Fq2; COLUMNS]) -> Self {
+            let raw = mixes.map(Fq2::coordinates);
+            Self {
+                lo0: core::array::from_fn(|i| raw.get(i).map_or(0, |r| r[0] as u32)),
+                hi0: core::array::from_fn(|i| raw.get(i).map_or(0, |r| (r[0] >> 32) as u32)),
+                lo1: core::array::from_fn(|i| raw.get(i).map_or(0, |r| r[1] as u32)),
+                hi1: core::array::from_fn(|i| raw.get(i).map_or(0, |r| (r[1] >> 32) as u32)),
+            }
+        }
+
+        #[allow(unsafe_code)]
+        #[inline(always)]
+        unsafe fn dot_loaded(
+            &self,
+            d0: uint32x4_t,
+            d1: uint32x4_t,
+            d2: uint32x4_t,
+            d3_lo: uint32x2_t,
+            start: usize,
+        ) -> Fq2 {
+            // SAFETY: Caller guarantees `start + LIMBS <= COLUMNS`. Since
+            // `LIMBS == 13` and `MIX_TABLE_LEN == COLUMNS + 3 == 28`, the four
+            // loads read indices `start..start + 14 <= 26 < 28`.
+            unsafe {
+                let p_lo0 = self.lo0.as_ptr().add(start);
+                let p_hi0 = self.hi0.as_ptr().add(start);
+                let p_lo1 = self.lo1.as_ptr().add(start);
+                let p_hi1 = self.hi1.as_ptr().add(start);
+
+                let m_lo0 = vld1q_u32(p_lo0);
+                let m_hi0 = vld1q_u32(p_hi0);
+                let m_lo1 = vld1q_u32(p_lo1);
+                let m_hi1 = vld1q_u32(p_hi1);
+                let d0_lo = vget_low_u32(d0);
+                let mut acc_lo0 = vmull_u32(d0_lo, vget_low_u32(m_lo0));
+                let mut acc_hi0 = vmull_u32(d0_lo, vget_low_u32(m_hi0));
+                let mut acc_lo1 = vmull_u32(d0_lo, vget_low_u32(m_lo1));
+                let mut acc_hi1 = vmull_u32(d0_lo, vget_low_u32(m_hi1));
+                acc_lo0 = vmlal_high_u32(acc_lo0, d0, m_lo0);
+                acc_hi0 = vmlal_high_u32(acc_hi0, d0, m_hi0);
+                acc_lo1 = vmlal_high_u32(acc_lo1, d0, m_lo1);
+                acc_hi1 = vmlal_high_u32(acc_hi1, d0, m_hi1);
+
+                let m_lo0 = vld1q_u32(p_lo0.add(4));
+                let m_hi0 = vld1q_u32(p_hi0.add(4));
+                let m_lo1 = vld1q_u32(p_lo1.add(4));
+                let m_hi1 = vld1q_u32(p_hi1.add(4));
+                let d1_lo = vget_low_u32(d1);
+                acc_lo0 = vmlal_u32(acc_lo0, d1_lo, vget_low_u32(m_lo0));
+                acc_hi0 = vmlal_u32(acc_hi0, d1_lo, vget_low_u32(m_hi0));
+                acc_lo1 = vmlal_u32(acc_lo1, d1_lo, vget_low_u32(m_lo1));
+                acc_hi1 = vmlal_u32(acc_hi1, d1_lo, vget_low_u32(m_hi1));
+                acc_lo0 = vmlal_high_u32(acc_lo0, d1, m_lo0);
+                acc_hi0 = vmlal_high_u32(acc_hi0, d1, m_hi0);
+                acc_lo1 = vmlal_high_u32(acc_lo1, d1, m_lo1);
+                acc_hi1 = vmlal_high_u32(acc_hi1, d1, m_hi1);
+
+                let m_lo0 = vld1q_u32(p_lo0.add(8));
+                let m_hi0 = vld1q_u32(p_hi0.add(8));
+                let m_lo1 = vld1q_u32(p_lo1.add(8));
+                let m_hi1 = vld1q_u32(p_hi1.add(8));
+                let d2_lo = vget_low_u32(d2);
+                acc_lo0 = vmlal_u32(acc_lo0, d2_lo, vget_low_u32(m_lo0));
+                acc_hi0 = vmlal_u32(acc_hi0, d2_lo, vget_low_u32(m_hi0));
+                acc_lo1 = vmlal_u32(acc_lo1, d2_lo, vget_low_u32(m_lo1));
+                acc_hi1 = vmlal_u32(acc_hi1, d2_lo, vget_low_u32(m_hi1));
+                acc_lo0 = vmlal_high_u32(acc_lo0, d2, m_lo0);
+                acc_hi0 = vmlal_high_u32(acc_hi0, d2, m_hi0);
+                acc_lo1 = vmlal_high_u32(acc_lo1, d2, m_lo1);
+                acc_hi1 = vmlal_high_u32(acc_hi1, d2, m_hi1);
+
+                acc_lo0 = vmlal_u32(acc_lo0, d3_lo, vld1_u32(p_lo0.add(12)));
+                acc_hi0 = vmlal_u32(acc_hi0, d3_lo, vld1_u32(p_hi0.add(12)));
+                acc_lo1 = vmlal_u32(acc_lo1, d3_lo, vld1_u32(p_lo1.add(12)));
+                acc_hi1 = vmlal_u32(acc_hi1, d3_lo, vld1_u32(p_hi1.add(12)));
+
+                let pair0 = vpaddq_u64(acc_lo0, acc_hi0);
+                let pair1 = vpaddq_u64(acc_lo1, acc_hi1);
+                Fq2::from_shifted_u64s(
+                    vgetq_lane_u64::<0>(pair0),
+                    vgetq_lane_u64::<1>(pair0),
+                    vgetq_lane_u64::<0>(pair1),
+                    vgetq_lane_u64::<1>(pair1),
+                )
+            }
+        }
+
+        #[allow(unsafe_code)]
+        #[inline]
+        pub(super) fn fill_slot(&self, digits: &[u32; LIMBS], out: &mut [Fq2]) {
+            assert!(out.len() <= LIMBS);
+            // SAFETY: `digits` has `LIMBS == 13` elements; `d0..d2` read
+            // indices `0..12`, `digits[12]` is lane 0 of `d3_lo`, and every
+            // `start < out.len() <= LIMBS` satisfies `start + LIMBS <= COLUMNS`.
+            unsafe {
+                let d_ptr = digits.as_ptr();
+                let d0 = vld1q_u32(d_ptr);
+                let d1 = vld1q_u32(d_ptr.add(4));
+                let d2 = vld1q_u32(d_ptr.add(8));
+                let d3_lo = vset_lane_u32::<0>(digits[12], vdup_n_u32(0));
+                for (start, slot) in out.iter_mut().enumerate() {
+                    *slot = self.dot_loaded(d0, d1, d2, d3_lo, start);
+                }
+            }
+        }
+    }
+}
+
+#[cfg(hinoki_aarch64_neon)]
+use neon::LimbMixes;
+
+#[cfg(not(any(hinoki_x86_avx2, hinoki_aarch64_neon)))]
 struct LimbMixes([[u128; 2]; COLUMNS]);
 
-#[cfg(not(hinoki_x86_avx2))]
+#[cfg(not(any(hinoki_x86_avx2, hinoki_aarch64_neon)))]
 impl LimbMixes {
     fn new(mixes: &[Fq2; COLUMNS]) -> Self {
         Self(mixes.map(Fq2::coordinates))
@@ -471,7 +633,7 @@ impl LimbMixes {
     }
 }
 
-#[cfg(any(test, not(hinoki_x86_avx2)))]
+#[cfg(any(test, not(any(hinoki_x86_avx2, hinoki_aarch64_neon))))]
 #[inline]
 fn limb_weight(digits: &[u32; LIMBS], mixes: &[[u128; 2]; COLUMNS], start: usize) -> Fq2 {
     let mut weighted = [0; 2];
@@ -533,16 +695,32 @@ impl Proof {
     }
 }
 
+#[inline]
 fn digits(value: &Fp) -> [u32; LIMBS] {
+    if *value == Fp::SC_ZERO {
+        return [0; LIMBS];
+    }
     let repr = value.to_repr();
-    core::array::from_fn(|limb| {
-        let bit = limb * LIMB_BITS;
-        let byte = bit / 8;
-        let word = u32::from_le_bytes(core::array::from_fn(|i| {
-            repr.as_ref().get(byte + i).copied().unwrap_or(0)
-        }));
-        (word >> (bit % 8)) & LIMB_MASK as u32
-    })
+    let (chunks, _) = repr.as_ref().as_chunks::<8>();
+    let w0 = u64::from_le_bytes(chunks[0]);
+    let w1 = u64::from_le_bytes(chunks[1]);
+    let w2 = u64::from_le_bytes(chunks[2]);
+    let w3 = u64::from_le_bytes(chunks[3]);
+    [
+        (w0 & LIMB_MASK) as u32,
+        ((w0 >> 20) & LIMB_MASK) as u32,
+        ((w0 >> 40) & LIMB_MASK) as u32,
+        (((w0 >> 60) | (w1 << 4)) & LIMB_MASK) as u32,
+        ((w1 >> 16) & LIMB_MASK) as u32,
+        ((w1 >> 36) & LIMB_MASK) as u32,
+        (((w1 >> 56) | (w2 << 8)) & LIMB_MASK) as u32,
+        ((w2 >> 12) & LIMB_MASK) as u32,
+        ((w2 >> 32) & LIMB_MASK) as u32,
+        (((w2 >> 52) | (w3 << 12)) & LIMB_MASK) as u32,
+        ((w3 >> 8) & LIMB_MASK) as u32,
+        ((w3 >> 28) & LIMB_MASK) as u32,
+        ((w3 >> 48) & LIMB_MASK) as u32,
+    ]
 }
 
 #[test]
@@ -620,6 +798,74 @@ fn streamed_limb_weights_match_individual_bits_across_row_boundaries() {
         };
         assert_eq!(layout.evaluate_weights(&weights, &mixes, &point), expected);
     }
+}
+
+#[test]
+fn short_limb_weights_match_per_bit_evaluation_across_rows() {
+    let top = u128::from(crate::fp64_field::MODULUS - 1);
+    let mixes = core::array::from_fn(|i| {
+        Fq2::from_coordinates([top - 31 * i as u128, top - 59 * i as u128])
+    });
+    let log = 10;
+    let point: Vec<_> = (0..log)
+        .map(|i| Fq2::from_coordinates([top - 7 * i as u128, i as u128 + 3]))
+        .collect();
+    let eq = eq_table(&point);
+    // At 32 bits per row, the first two slots straddle a row boundary.
+    // The zero slot consumes two intervals. The 255-bit slots have 15-bit
+    // terminal limbs that end at, cross, or end before a row boundary.
+    let slots = [
+        (31, 1, Fp::from(23)),
+        (32, 1, -Fp::from(5)),
+        (33, LIMB_BITS + 1, Fp::SC_ZERO),
+        (65, Fp::NUM_BITS as usize, -Fp::from(3)),
+        (326, Fp::NUM_BITS as usize, -Fp::from(7)),
+        (608, Fp::NUM_BITS as usize, Fp::from_raw([11, 0, 0, 1])),
+    ];
+    let witness_bits = slots
+        .iter()
+        .map(|(bit, width, _)| bit + width)
+        .max()
+        .unwrap();
+    let mut weights = Vec::new();
+    let mut limb_counts = Vec::new();
+    let mut words = Vec::new();
+    let mut expected = Fq2::ZERO;
+    for (bit, width, weight) in slots {
+        weights.push(weight);
+        limb_counts.push(width.div_ceil(LIMB_BITS) as u8);
+        let repr = weight.to_repr();
+        let bytes: &[u8] = repr.as_ref();
+        let mut scalar_digits = [0; LIMBS];
+        for i in 0..Fp::NUM_BITS as usize {
+            let value = u128::from((bytes[i / 8] >> (i % 8)) & 1);
+            scalar_digits[i / LIMB_BITS] |= value << (i % LIMB_BITS);
+        }
+        for (limb, offset) in (0..width).step_by(LIMB_BITS).enumerate() {
+            let limb_bit = bit + offset;
+            let limb_width = (width - offset).min(LIMB_BITS);
+            words.push(
+                Interval::new(WordShape {
+                    bit: limb_bit,
+                    width: limb_width as u8,
+                })
+                .unwrap(),
+            );
+            let mixed = scalar_digits
+                .iter()
+                .enumerate()
+                .fold(Fq2::ZERO, |sum, (i, &digit)| {
+                    sum + mixes[limb + i].scale(digit)
+                });
+            for i in 0..limb_width {
+                expected = expected + (eq[limb_bit + i] * mixed).scale(1 << i);
+            }
+        }
+    }
+
+    let chunks = BitChunks::from_intervals(words, witness_bits, log);
+    let layout = Layout::new(limb_counts, chunks, 48).unwrap();
+    assert_eq!(layout.evaluate_weights(&weights, &mixes, &point), expected);
 }
 
 #[test]

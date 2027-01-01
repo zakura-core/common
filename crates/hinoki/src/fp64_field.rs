@@ -39,6 +39,19 @@ impl Fq {
         Self::reduce_folded(low + u128::from(RADIX_RESIDUE) * high)
     }
 
+    /// Multiply by `2^shift` modulo `MODULUS` for `shift <= 64`.
+    #[inline]
+    pub(crate) fn scale_pow2(self, shift: u32) -> Self {
+        debug_assert!(shift <= u64::BITS);
+        if shift == u64::BITS {
+            return Self::from_integer(u128::from(self.0) * u128::from(RADIX_RESIDUE));
+        }
+        let shifted = u128::from(self.0) << shift;
+        Self::reduce_folded(
+            u128::from(shifted as u64) + u128::from(RADIX_RESIDUE) * (shifted >> 64),
+        )
+    }
+
     fn from_canonical(value: u64) -> Option<Self> {
         (value < MODULUS).then_some(Self(value))
     }
@@ -99,6 +112,23 @@ impl Fq2 {
     pub(crate) fn scale(self, by: u128) -> Self {
         let by = Fq::from_integer(by);
         Self(self.0.map(|coordinate| coordinate * by))
+    }
+
+    /// Multiply by `2^shift` for `shift <= 64`.
+    #[inline]
+    pub(crate) fn scale_pow2(self, shift: u32) -> Self {
+        Self(self.0.map(|coordinate| coordinate.scale_pow2(shift)))
+    }
+
+    /// Reduce `[(lo0 + (hi0 << 32)), (lo1 + (hi1 << 32))]` directly from
+    /// 64-bit lane sums produced by 32x32->64 widening multiply-accumulate.
+    #[cfg(hinoki_aarch64_neon)]
+    #[inline]
+    pub(crate) fn from_shifted_u64s(lo0: u64, hi0: u64, lo1: u64, hi1: u64) -> Self {
+        Self([
+            Fq::from_integer(u128::from(lo0) + (u128::from(hi0) << 32)),
+            Fq::from_integer(u128::from(lo1) + (u128::from(hi1) << 32)),
+        ])
     }
 
     pub(crate) fn double(self) -> Self {

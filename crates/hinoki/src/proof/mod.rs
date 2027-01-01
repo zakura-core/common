@@ -35,10 +35,11 @@ use pasta_curves::pallas::Base as Fp;
 use crate::{
     circuit::{
         binary_circuit::Operands,
-        relation::{Relation, scatter},
+        relation::{Relation, Words, scatter},
     },
     digest_input::DigestInput,
     fp64_field::Fq2,
+    multicore::current_num_threads,
     pcs::{BinaryMasks, Binding, MaskedCircuit, Opening, PairedProof, Policy, Root, Shape, bitz},
     transcript::Blake2sTranscript,
 };
@@ -57,7 +58,7 @@ pub(crate) const KEY_DIGEST_DOMAIN: &str = "zcash/halo2-hinoki/key/v3";
 
 // A change to the masked Pallas transcript must also change the verifier key
 // identity, including for keys loaded by the device prover.
-const PALLAS_REDUCTION_TAG: &[u8] = b"masked Pallas circuit reduction v2-upper-limb";
+const PALLAS_REDUCTION_TAG: &[u8] = b"masked Pallas circuit reduction v3-upper-limb-bbcgi19";
 
 /// Parameters for the witness commitment and its opening.
 #[derive(Clone, Copy, Debug)]
@@ -296,20 +297,14 @@ impl HinokiKey {
         let equations = product_weights(&point, relation.equations.len());
         let coordinate_mix = point.first().copied().unwrap_or(Fp::ZERO);
         let mut words = vec![Fp::ZERO; relation.slots.len()];
-        let mut constant = Fp::ZERO;
-        for (equation, &weight) in relation.equations.iter().zip(&equations) {
-            constant += relation.scaled_coefficient(equation.constant, weight);
+        let mut constant = relation.batch_constant(&equations);
+        if current_num_threads() > 1 {
+            scatter(&mut words, |piece| {
+                add_batch_words(relation, &equations, piece)
+            });
+        } else {
+            add_batch_words(relation, &equations, &mut words.as_mut_slice());
         }
-        scatter(&mut words, |piece| {
-            for (equation, &weight) in relation.equations.iter().zip(&equations) {
-                relation.add_scaled_terms_in(piece, &equation.linear, weight);
-            }
-            for product in &relation.bit_products {
-                if let Some(word) = piece.word(product.output) {
-                    *word -= equations[product.equation as usize];
-                }
-            }
-        });
         for &(equation, cell) in &relation.public {
             constant -= equations[equation] * relation.public_cell(instance, cell);
         }
@@ -328,6 +323,15 @@ impl HinokiKey {
             separated: self.relation.separated_binary.as_ref(),
             operands,
         })
+    }
+}
+
+fn add_batch_words(relation: &Relation, equations: &[Fp], words: &mut impl Words) {
+    for (equation, &weight) in relation.equations.iter().zip(equations) {
+        relation.add_scaled_terms_in(words, &equation.linear, weight);
+    }
+    for product in &relation.bit_products {
+        words.sub(product.output, equations[product.equation as usize]);
     }
 }
 
