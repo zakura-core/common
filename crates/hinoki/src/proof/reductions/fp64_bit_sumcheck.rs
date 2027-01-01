@@ -569,13 +569,20 @@ fn deferred_round_kernels_match_reduced_arithmetic() {
         sums
     };
     let at = Fq2::from_coordinates([top - 2, 5]);
-    for len in (0..=9).chain([2047, 2048, 2049, 4099]) {
+    for len in (0..=17).chain([2047, 2048, 2049, 4099]) {
         let left: Vec<_> = (0..len).map(element).collect();
         let right: Vec<_> = (0..len).map(|i| element(3 * i + 1)).collect();
         assert_eq!(dot_round(&left, &right), reduced(&left, &right), "{len}");
         assert_eq!(Fq2::dot_sums(&left, &right), reduced(&left, &right));
 
         let folded = [fold(left.clone(), at), fold(right.clone(), at)];
+        let next = len.div_ceil(2);
+        let (mut out_l, mut out_r) = (vec![Fq2::ZERO; next], vec![Fq2::ZERO; next]);
+        let chunk_coeffs =
+            Fq2::fold_dot_round_into_chunk(&left, &right, &mut out_l, &mut out_r, at);
+        assert_eq!([out_l, out_r], folded, "chunk {len}");
+        assert_eq!(chunk_coeffs, reduced(&folded[0], &folded[1]), "chunk {len}");
+
         let (mut a, mut b) = (left, right);
         let coefficients = fold_dot_round(&mut a, &mut b, at);
         assert_eq!([a, b], folded, "{len}");

@@ -1341,11 +1341,11 @@ impl Products for LayerSource<'_> {
                 RegionWeights::Each(_) => Vec::new(),
             })
             .collect();
+        // The pairs of a word of products. `region` is the stretch of the
+        // last word asked for, or the first one.
         let select = |value: Gf, bit: bool| {
             Gf::from_bits(value.bits() & 0u128.wrapping_sub(u128::from(bit)))
         };
-        // The pairs of a word of products. `region` is the stretch of the
-        // last word asked for, or the first one.
         let word = |region: &mut usize, word: usize| {
             let first = word * WORD;
             let count = (len - first).min(WORD);
@@ -1458,20 +1458,13 @@ impl Products for LayerSource<'_> {
                         };
                         let first = pair(0);
                         let second = pair(2);
+                        let sum = first + second;
                         let p0 = left & 3;
                         let dp = p0 ^ ((left >> 2) & 3);
-                        if p0 & 1 != 0 {
-                            acc[0][0] += first;
-                        }
-                        if p0 & 2 != 0 {
-                            acc[0][1] += first;
-                        }
-                        if dp & 1 != 0 {
-                            acc[1][0] += first + second;
-                        }
-                        if dp & 2 != 0 {
-                            acc[1][1] += first + second;
-                        }
+                        acc[0][0] += select(first, p0 & 1 != 0);
+                        acc[0][1] += select(first, p0 & 2 != 0);
+                        acc[1][0] += select(sum, dp & 1 != 0);
+                        acc[1][1] += select(sum, dp & 2 != 0);
                     }
                     acc
                 }
@@ -1516,6 +1509,9 @@ impl Products for LayerSource<'_> {
                 _ => Vec::new(),
             })
             .collect();
+        let select = |value: Gf, bit: bool| {
+            Gf::from_bits(value.bits() & 0u128.wrapping_sub(u128::from(bit)))
+        };
         let word = |region: &mut usize, word: usize| {
             let first = word * WORD;
             let count = (len - first).min(WORD);
@@ -1561,8 +1557,14 @@ impl Products for LayerSource<'_> {
                 let mut sum = ProductSum::default();
                 let base = 4 * four;
                 for (k, &w) in scaled_eq.iter().enumerate() {
-                    if base + k < count && (right >> (base + k)) & 1 != 0 {
-                        sum.add(self.weights.at(first + base + k), w);
+                    if base + k < count {
+                        sum.add(
+                            select(
+                                self.weights.at(first + base + k),
+                                (right >> (base + k)) & 1 != 0,
+                            ),
+                            w,
+                        );
                     }
                 }
                 *value = sum.sum();
@@ -3770,8 +3772,12 @@ mod tests {
             rows(40, 2),
         ];
         let each = |len: usize| RegionWeights::Each((0..len).map(|_| field()).collect());
+        let mut second_rounds = 0usize;
         for (mut regions, last) in [
             (aligned, each(37)),
+            (vec![rows(16, 4), rows(3, 4)], each(36)),
+            (vec![rows(16, 4)], each(38)),
+            (vec![rows(16, 4)], each(39)),
             (shifted, each(6)),
             (vec![each(38)], rows(4, 32)),
             (vec![], each(1)),
@@ -3824,6 +3830,7 @@ mod tests {
                 let exp_r1 = ref_tables.packed_round(&[at]);
                 if let Some(got_r1) = Products::second_round(&layer, at) {
                     assert_eq!(got_r1, exp_r1);
+                    second_rounds += 1;
                 }
                 let _ = ref_tables.fold(&[at, r1]);
                 assert_eq!(Products::bound_twice(&layer, [at, r1]), ref_tables.right);
@@ -3832,6 +3839,7 @@ mod tests {
                 }
             }
         }
+        assert_ne!(second_rounds, 0);
         // A stretch must start at an even product, after the one before it.
         assert!(TemporaryWeights::new(3, vec![(0, each(3))]).is_some());
         assert!(TemporaryWeights::new(5, vec![(0, each(3)), (3, each(2))]).is_none());

@@ -509,25 +509,38 @@ mod tests {
 
     #[test]
     fn parallel_f128_fold_dot_round_matches_scalar() {
-        let mut seed = 0x517c_c1b7_2722_0a95_u128;
-        let mut next = || {
-            seed = seed
-                .wrapping_mul(0x2545_f491_4f6c_dd1d_0000_0001)
-                .wrapping_add(0x9e37_79b9_7f4a_7c15);
-            F128::from_bits(seed ^ (seed >> 57))
+        let check = || {
+            let mut seed = 0x517c_c1b7_2722_0a95_u128;
+            let mut next = || {
+                seed = seed
+                    .wrapping_mul(0x2545_f491_4f6c_dd1d_0000_0001)
+                    .wrapping_add(0x9e37_79b9_7f4a_7c15);
+                F128::from_bits(seed ^ (seed >> 57))
+            };
+            let at = next();
+            for len in [32_767, 32_768, 32_769, 32_770, 32_771, 50_003] {
+                let left: Vec<_> = (0..len).map(|_| next()).collect();
+                let right: Vec<_> = (0..len).map(|_| next()).collect();
+                let (mut exp_l, mut exp_r) = (left.clone(), right.clone());
+                let expected = scalar_fold_dot_round(&mut exp_l, &mut exp_r, at);
+                let (mut got_l, mut got_r) = (left, right);
+                let got = fold_dot_round(&mut got_l, &mut got_r, at);
+                assert_eq!(got, expected, "len={len}");
+                assert_eq!(got_l, exp_l, "left len={len}");
+                assert_eq!(got_r, exp_r, "right len={len}");
+            }
         };
-        let at = next();
-        for len in [32_767, 32_768, 32_769, 32_770, 32_771, 50_003] {
-            let left: Vec<_> = (0..len).map(|_| next()).collect();
-            let right: Vec<_> = (0..len).map(|_| next()).collect();
-            let (mut exp_l, mut exp_r) = (left.clone(), right.clone());
-            let expected = scalar_fold_dot_round(&mut exp_l, &mut exp_r, at);
-            let (mut got_l, mut got_r) = (left, right);
-            let got = fold_dot_round(&mut got_l, &mut got_r, at);
-            assert_eq!(got, expected, "len={len}");
-            assert_eq!(got_l, exp_l, "left len={len}");
-            assert_eq!(got_r, exp_r, "right len={len}");
-        }
+        #[cfg(feature = "multicore")]
+        maybe_rayon::ThreadPoolBuilder::new()
+            .num_threads(4)
+            .build()
+            .unwrap()
+            .install(|| {
+                assert_eq!(crate::multicore::current_num_threads(), 4);
+                check();
+            });
+        #[cfg(not(feature = "multicore"))]
+        check();
     }
 
     #[test]

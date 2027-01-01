@@ -1198,46 +1198,30 @@ fn folded_rows(shape: Shape, point: &[F], witness: &Packed) -> Vec<F> {
     let (bytes, _) = low.as_chunks::<8>();
     let lookup: Vec<[F; 256]> = bytes.iter().map(subset_sums).collect();
     let lookup: &[[F; 256]; 8] = lookup.as_slice().try_into().unwrap();
+    let fold_column = |column: &[u64]| {
+        let mut sum = ProductSum::default();
+        for (&bits, &weight) in column.iter().zip(&high) {
+            if bits == 0 {
+                continue;
+            }
+            let mut word = F::ZERO;
+            for (table, byte) in lookup.iter().zip(bits.to_le_bytes()) {
+                word += table[usize::from(byte)];
+            }
+            sum.add(word, weight);
+        }
+        sum.sum()
+    };
     #[cfg(feature = "multicore")]
     if shape.columns() >= 8 && crate::multicore::current_num_threads() > 1 {
         return witness
             .words
             .par_chunks_exact(words)
             .with_min_len((2048 / words.max(1)).max(1))
-            .map(|column| {
-                let mut sum = ProductSum::default();
-                for (&bits, &weight) in column.iter().zip(&high) {
-                    if bits == 0 {
-                        continue;
-                    }
-                    let mut word = F::ZERO;
-                    for (table, byte) in lookup.iter().zip(bits.to_le_bytes()) {
-                        word += table[usize::from(byte)];
-                    }
-                    sum.add(word, weight);
-                }
-                sum.sum()
-            })
+            .map(fold_column)
             .collect();
     }
-    witness
-        .words
-        .chunks_exact(words)
-        .map(|column| {
-            let mut sum = ProductSum::default();
-            for (&bits, &weight) in column.iter().zip(&high) {
-                if bits == 0 {
-                    continue;
-                }
-                let mut word = F::ZERO;
-                for (table, byte) in lookup.iter().zip(bits.to_le_bytes()) {
-                    word += table[usize::from(byte)];
-                }
-                sum.add(word, weight);
-            }
-            sum.sum()
-        })
-        .collect()
+    witness.words.chunks_exact(words).map(fold_column).collect()
 }
 
 /// Add to `by_bit[j]` the sum of `sums[byte]` over the bytes that have bit
