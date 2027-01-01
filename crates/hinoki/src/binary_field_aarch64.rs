@@ -3,9 +3,10 @@
 //! and `aes`.
 //!
 //! Uses 4-PMULL schoolbook multiplication with fused 2-PMULL pure-NEON
-//! reduction (zero GPR round-trips) for variable-variable products, Kurdi-Moller
-//! (ePrint 2025/2171) R/F precomputed-scalar 5-PMULL multiplication and 1-PMULL
-//! deferred reduction for fixed-scalar sweeps and multi-term linear combinations,
+//! reduction (zero GPR round-trips) for variable-variable products, precomputed
+//! shifted-scalar R/F 5-PMULL multiplication and 1-PMULL deferred reduction
+//! (the standard-basis analogue of Tarsha Kurdi & Möller, ePrint 2025/2171,
+//! Lemmas 2-3) for fixed-scalar sweeps and multi-term linear combinations,
 //! and `veor3q_u64` (`EOR3`) when the build target guarantees `sha3`. Multi-accumulator
 //! unreduced dot-product kernels with operand reuse (`evaluate_rows` and
 //! `deep_eval_and_sumcheck`) use 3-PMULL Karatsuba accumulation to amortize
@@ -125,8 +126,9 @@ unsafe fn mul_vec(a: uint64x2_t, b: uint64x2_t, poly: uint64x2_t, zero: uint64x2
     }
 }
 
-/// Precomputed Kurdi-Moller (ePrint 2025/2171) R/F vectors for a fixed scalar `b`:
-/// `c = X^64 * b mod (X^128 + 0x87) = (b0 * X^64) ^ (b1 * 0x87)`.
+/// Precomputed shifted-scalar R/F vectors for a fixed scalar `b` (the
+/// standard-basis analogue of Tarsha Kurdi & Möller, ePrint 2025/2171,
+/// Lemmas 2-3): `c = X^64 * b mod (X^128 + 0x87) = (b0 * X^64) ^ (b1 * 0x87)`.
 ///
 /// Storing `bc0 = [b0, c0]` and `bc1 = [b1, c1]` lets any `a * b` split into
 /// `L = a0*b0 ^ a1*c0` (deg <= 126) and `H = a0*b1 ^ a1*c1` (deg <= 126), so
@@ -151,7 +153,7 @@ unsafe fn precompute_rf(b: uint64x2_t, poly: uint64x2_t, zero: uint64x2_t) -> Rf
     }
 }
 
-/// Fixed-scalar 128-bit multiplication via Kurdi-Moller R/F (5 PMULLs, 2-deep).
+/// Fixed-scalar 128-bit multiplication via precomputed shifted-scalar R/F (5 PMULLs, 2-deep).
 #[inline(always)]
 unsafe fn mul_rf(a: uint64x2_t, s: RfScalar, poly: uint64x2_t, zero: uint64x2_t) -> uint64x2_t {
     unsafe {
@@ -1222,7 +1224,7 @@ pub(crate) unsafe fn batch_weights(weights: &mut [F128], gamma: &[F128], rows: &
         let len = weights.len();
         let pw = weights.as_mut_ptr();
 
-        // Precompute Kurdi-Moller R/F vectors for up to 16 rows on the stack.
+        // Precompute shifted-scalar R/F vectors for up to 16 rows on the stack.
         let zero_rf = RfScalar {
             bc0: zero,
             bc1: zero,
