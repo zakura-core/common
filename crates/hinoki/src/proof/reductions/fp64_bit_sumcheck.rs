@@ -245,7 +245,7 @@ impl Layout {
         &self,
         runs: &[(Range<usize>, Range<usize>)],
         digits: &[[u32; LIMBS]],
-        mixes: &[[u128; 2]; COLUMNS],
+        mixes: &LimbMixes,
     ) -> Vec<Fq2> {
         let mut weights = vec![Fq2::ZERO; self.chunks.intervals().len()];
         let mut rest = weights.as_mut_slice();
@@ -256,9 +256,13 @@ impl Layout {
             rest = tail;
         }
         parts.into_par_iter().for_each(|(slots, part)| {
-            for ((slot, digit), weight) in self.run_limbs(slots).zip(part) {
-                *weight = limb_weight(&digits[slot], mixes, digit);
+            let mut remaining = part;
+            for slot in slots {
+                let (out, rest) = remaining.split_at_mut(usize::from(self.limb_counts[slot]));
+                mixes.fill_slot(&digits[slot], out);
+                remaining = rest;
             }
+            debug_assert!(remaining.is_empty());
         });
         weights
     }
@@ -294,8 +298,7 @@ impl Layout {
         let mask = (1 << self.column_bits) - 1;
         let columns = core::array::from_fn(|i| clear[i] ^ (column_pads[i] & mask));
         let mixes = self.mixes(&columns, transcript)?;
-        let coordinates = mixes.map(Fq2::coordinates);
-        let weights = self.limb_weights(&runs, &digit_table, &coordinates);
+        let weights = self.limb_weights(&runs, &digit_table, &LimbMixes::new(&mixes));
         let target = combine_columns(&clear, &mixes);
         let (rounds, point, [weight, _]) = self
             .chunks
@@ -337,14 +340,16 @@ impl Layout {
             .windows(LIMB_BITS + 1)
             .map(|w| w[0] - w[LIMB_BITS].scale(1 << LIMB_BITS))
             .collect();
-        let coordinates = mixes.map(Fq2::coordinates);
+        let table = LimbMixes::new(mixes);
+        let mut scratch = [Fq2::ZERO; LIMBS];
         let mut rows = vec![Fq2::ZERO; high.len()];
         let mut words = self.chunks.intervals();
         for (slot, &count) in self.limb_counts.iter().enumerate() {
             let digits = digits(&weights[slot]);
-            for digit in 0..usize::from(count) {
+            let slot_weights = &mut scratch[..usize::from(count)];
+            table.fill_slot(&digits, slot_weights);
+            for &weight in slot_weights.iter() {
                 let word = words.next().expect("one interval per limb");
-                let weight = limb_weight(&digits, &coordinates, digit);
                 let mut bit = word.bit;
                 let mut remaining = usize::from(word.width);
                 if remaining == LIMB_BITS
@@ -371,6 +376,20 @@ impl Layout {
         high.into_iter()
             .zip(rows)
             .fold(Fq2::ZERO, |acc, (h, row)| acc + h * row)
+    }
+}
+
+struct LimbMixes([[u128; 2]; COLUMNS]);
+
+impl LimbMixes {
+    fn new(mixes: &[Fq2; COLUMNS]) -> Self {
+        Self(mixes.map(Fq2::coordinates))
+    }
+
+    fn fill_slot(&self, digits: &[u32; LIMBS], out: &mut [Fq2]) {
+        for (start, weight) in out.iter_mut().enumerate() {
+            *weight = limb_weight(digits, &self.0, start);
+        }
     }
 }
 
