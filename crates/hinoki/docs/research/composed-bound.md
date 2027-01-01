@@ -151,9 +151,10 @@ the deployed transcript they should be read with `mu = 490` and
 
 Absorbing the siblings in several smaller vectors would not help: the
 count that matters is the digests written in all asked points together.
-Not absorbing them at all would (they are checked against the root,
-which is absorbed), at the cost of an argument that nothing later
-depends on them.
+Not absorbing them at all does: the opened rows are absorbed, and with
+the root and the drawn positions they fix the siblings that verify, so
+nothing later needs them. PR #1511 makes that change; with it `mu` is 2
+and the bound is `T / 2^128 + 3 T^2 / 2^256`, meeting near `T = 2^126.4`.
 
 ## What it rests on
 
