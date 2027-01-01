@@ -10,6 +10,14 @@ internal implementation details are not tracked here.
 
 ## [Unreleased]
 
+## [0.7.1] - 2027-01-01
+
+### Changed
+
+- Derived the BEEP opening schedule once per proof instead of once per use,
+  which shortens verification slightly. Proofs and key digests are unchanged
+  ([#1498](https://github.com/zakura-core/common/pull/1498)).
+
 ## [0.7.0] - 2026-12-31
 
 ### Added
