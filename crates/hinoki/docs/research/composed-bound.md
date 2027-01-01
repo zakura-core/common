@@ -10,7 +10,10 @@ these are that bound, with what each rests on.
   sum of every round's error, with no credit for proof of work. About
   `2^-109.5`.
 - **As the non-interactive proof**, against an adversary with `T` hash
-  queries: `T / 2^128 + 3 T^2 / 2^256`.
+  queries: `T / 2^128 + (mu + 1) T^2 / 2^256`, where `mu` is the most
+  digests one hashed point carries. For a Merkle tree alone `mu = 2`. For
+  Hinoki it is about 490, the siblings of the first tree's multiproof, so
+  the bound is `T / 2^128 + T^2 / 2^247`.
 
 ## The schedule
 
@@ -96,20 +99,61 @@ The largest is `1 / (2^64 - 59)^2 = 2^-128 (1 + 2^-57)`, the fp64 column
 mix. So
 
 ```text
-Pr[a false statement is accepted]  <=  T / 2^128  +  3 T^2 / 2^256 .
+Pr[a false statement is accepted]  <=  T / 2^128  +  T (mu + (mu + 1) T) / 2^256 .
 ```
 
 The first term is the rounds: `T` asks, each charged the fraction of the
 point it asks, at most the largest. There is no factor for the number of
-rounds. The second is the hash: two asked points with one digest, or an
-opening that is not of the tree as it stood when its root was fixed.
+rounds.
 
-| `T` | Bound |
-| ---: | ---: |
-| 2^64 | 2^-64 |
-| 2^80 | 2^-48 |
-| 2^100 | 2^-28 |
-| 2^126 | 2^-1.2 |
+The second is the hash: two asked points with one digest, or an opening
+that is not of the tree as it stood when its root was fixed. It is
+`MerkleOracle.cleanBound`. Each new answer must miss every digest already
+answered and every digest already written inside an asked point, and
+`mu` bounds how many digests one point carries, so after `T` asks there
+are up to `mu + (mu + 1) T` values to miss.
+
+### `mu` for Hinoki
+
+A node of a tree carries two digests, its children, so a tree alone has
+`mu = 2` and the term is about `3 T^2 / 2^256`. A transcript step carries
+every digest it absorbs, and the opening absorbs the sibling hashes of
+the first tree's multiproof as one framed vector before the switch's
+batch challenge (`framed_bytes(hash_count, ...)`; since #1487 the last
+level's openings are no longer absorbed).
+
+| Multiproof | Queries | Siblings, mean of 4,000 random draws | Most seen | Bound `q (log2 n - floor(log2 q))` |
+| --- | ---: | ---: | ---: | ---: |
+| 5×5 first tree (2^19 rows) | 35 | 455 | 475 | 490 |
+| 2×2 first tree (2^18 rows) | 37 | 441 | 465 | 481 |
+| 5×5 second tree (2^17 rows) | 27 | 307 | 324 | 351 |
+| 2×2 second tree (2^16 rows) | 28 | 289 | 307 | 336 |
+
+So `mu` is up to 490 for the 5×5 key, and an adversary may ask such a
+point at every step: each ask is one query and adds up to 490 values for
+later answers to hit. The hash term is then about
+`491 T^2 / 2^256 = T^2 / 2^247.1`.
+
+| `T` | Rounds, `T / 2^128` | Hash, `mu = 2` | Hash, `mu = 490` | Bound, `mu = 490` |
+| ---: | ---: | ---: | ---: | ---: |
+| 2^64 | 2^-64 | 2^-126.4 | 2^-119.1 | 2^-64.0 |
+| 2^80 | 2^-48 | 2^-94.4 | 2^-87.1 | 2^-48.0 |
+| 2^100 | 2^-28 | 2^-54.4 | 2^-47.1 | 2^-28.0 |
+| 2^119 | 2^-9 | 2^-16.4 | 2^-9.1 | 2^-8.0 |
+| 2^120 | 2^-8 | 2^-14.4 | 2^-7.1 | 2^-6.5 |
+
+The two terms cross at `T = 2^128 / (mu + 1)`: about 2^126.4 for a tree
+alone and 2^119.1 for Hinoki. Below that the bound is at most
+`2 T / 2^128`. The Lean instances on this branch (`joins/BeepSound`,
+`joins/RootInstances`) are stated with `mu = 2` and `T <= 2^126`; for
+the deployed transcript they should be read with `mu = 490` and
+`T <= 2^119`.
+
+Absorbing the siblings in several smaller vectors would not help: the
+count that matters is the digests written in all asked points together.
+Not absorbing them at all would (they are checked against the root,
+which is absorbed), at the cost of an argument that nothing later
+depends on them.
 
 ## What it rests on
 
@@ -122,7 +166,8 @@ opening that is not of the tree as it stood when its root was fixed.
   and its challenge are asked apart, in either order (`OracleSides`).
 - The hash term: collisions at most `T^2 / H`, and every accepted opening
   a path of the tree as the memo held it when the root was fixed, except
-  on about `3 T^2 / H` (`MerkleOracle`).
+  on `T (mu + (mu + 1) T) / H` (`MerkleOracle`). The value of `mu` for the
+  deployed transcript is read from the code, not derived in Lean.
 - The BEEP opening from a false claim to the verifier's last check, with
   commitments that fix only some rows — but at the schedule before #1476:
   a raise of 64 rows and 15 bits on the first level, none and 17 bits on
