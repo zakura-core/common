@@ -8,11 +8,15 @@ mod gadget;
 mod ironwood_joinsplit;
 pub(super) mod key_switch;
 // The key switch proves Orchard notes with this statement's circuit.
+#[cfg(all(test, feature = "recovery-fingerprint"))]
+mod fingerprint;
 #[cfg(feature = "pq-shielded-proofs")]
 #[cfg_attr(not(feature = "closed-pool-verification"), allow(dead_code))]
 mod orchard_recovery;
 #[cfg(feature = "closed-pool-verification")]
 mod sapling_withdrawal;
+#[cfg(all(test, feature = "pq-shielded-proofs"))]
+mod stored;
 #[cfg(all(test, feature = "pq-shielded-proofs", feature = "test-rigidity"))]
 mod testing;
 

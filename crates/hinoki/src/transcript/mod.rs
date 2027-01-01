@@ -3,9 +3,13 @@
 use super::binary_field::F128;
 use alloc::vec::Vec;
 
+#[cfg(feature = "verifier-fingerprint")]
+use crate::fingerprint::capture;
+
 pub(super) struct Blake2sTranscript(
     blake2s_simd::State,
     #[cfg(feature = "std")] Option<std::time::Duration>,
+    #[cfg(feature = "verifier-fingerprint")] Option<usize>,
 );
 
 #[cfg(all(
@@ -51,16 +55,33 @@ impl Blake2sTranscript {
             crate::suite::domain(domain),
             #[cfg(feature = "std")]
             None,
+            #[cfg(feature = "verifier-fingerprint")]
+            capture::transcript(domain),
         )
     }
 
+    fn feed(&mut self, bytes: &[u8]) {
+        #[cfg(feature = "verifier-fingerprint")]
+        capture::feed(self.2, bytes);
+        self.0.update(bytes);
+    }
+
     pub(super) fn absorb_slice(&mut self, message: &[u8]) {
+        #[cfg(feature = "verifier-fingerprint")]
+        capture::absorb(self.2, message.len());
+        let header = absorb_header(message.len());
         #[cfg(feature = "hinoki-trace")]
         {
-            crate::trace::record("run/events", &absorb_header(message.len()));
+            crate::trace::record("run/events", &header);
             crate::trace::record("run/events", message);
         }
-        self.0.update(&absorb_header(message.len())).update(message);
+        self.feed(&header);
+        self.feed(message);
+    }
+
+    #[cfg(feature = "verifier-fingerprint")]
+    pub(super) fn capture_handle(&self) -> Option<usize> {
+        self.2
     }
 
     /// The digest of the absorbed messages and sampling steps so far.
@@ -71,10 +92,13 @@ impl Blake2sTranscript {
     /// Absorb the canonical field encodings in a single byte-length frame.
     pub(super) fn absorb_field_vector(&mut self, fields: &[F128]) {
         const FIELDS_PER_CHUNK: usize = 32;
-        let header = absorb_header(core::mem::size_of_val(fields));
+        let len = core::mem::size_of_val(fields);
+        #[cfg(feature = "verifier-fingerprint")]
+        capture::absorb(self.2, len);
+        let header = absorb_header(len);
         #[cfg(feature = "hinoki-trace")]
         crate::trace::record("run/events", &header);
-        self.0.update(&header);
+        self.feed(&header);
         let mut encoded = [[0; size_of::<F128>()]; FIELDS_PER_CHUNK];
         for chunk in fields.chunks(FIELDS_PER_CHUNK) {
             let used = &mut encoded[..chunk.len()];
@@ -83,14 +107,15 @@ impl Blake2sTranscript {
             }
             #[cfg(feature = "hinoki-trace")]
             crate::trace::record("run/events", used.as_flattened());
-            self.0.update(used.as_flattened());
+            self.feed(used.as_flattened());
         }
     }
 
     pub(super) fn fill_sampling_bytes(&mut self, bytes: &mut [u8]) {
-        self.0
-            .update(&[1])
-            .update(&(bytes.len() as u64).to_le_bytes());
+        #[cfg(feature = "verifier-fingerprint")]
+        capture::sample(self.2, bytes.len());
+        self.feed(&[1]);
+        self.feed(&(bytes.len() as u64).to_le_bytes());
         super::suite::expand(&self.0).fill(bytes);
         #[cfg(feature = "hinoki-trace")]
         {
@@ -98,7 +123,7 @@ impl Blake2sTranscript {
             crate::trace::numbers("run/events", &[bytes.len()]);
             crate::trace::record("run/events", bytes);
         }
-        self.0.update(bytes);
+        self.feed(bytes);
     }
 
     pub(super) fn field(&mut self) -> F128 {
@@ -182,8 +207,25 @@ impl Blake2sTranscript {
     }
 
     pub(super) fn check_work(&mut self, nonce: u64, bits: u32) -> Option<()> {
-        let seed = Self::work_seed(self.0.finalize().as_array(), bits);
-        Self::valid_work(&seed, nonce, bits).then(|| {
+        let digest = self.0.finalize();
+        let seed = Self::work_seed(digest.as_array(), bits);
+        let accepted = Self::valid_work(&seed, nonce, bits);
+        #[cfg(feature = "verifier-fingerprint")]
+        let _event = capture::work(
+            self.2,
+            bits,
+            nonce,
+            digest.as_array(),
+            || {
+                *seed
+                    .clone()
+                    .update(&nonce.to_le_bytes())
+                    .finalize()
+                    .as_array()
+            },
+            accepted,
+        );
+        accepted.then(|| {
             self.absorb_slice(&nonce.to_le_bytes());
         })
     }
@@ -264,12 +306,6 @@ impl<'a> BufferedHasher<'a> {
             self.flush();
         }
         self
-    }
-
-    /// The hasher, with every byte written so far.
-    pub(crate) fn hasher(&mut self) -> &mut blake2s_simd::State {
-        self.flush();
-        self.hash.as_mut().expect("a recording has no hasher")
     }
 
     fn flush(&mut self) {

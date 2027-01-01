@@ -63,7 +63,7 @@ impl InstanceShape {
             })
     }
 
-    pub(super) fn bind(&self, h: &mut blake2s_simd::State) {
+    pub(super) fn bind(&self, h: &mut crate::transcript::BufferedHasher<'_>) {
         #[cfg(feature = "hinoki-trace")]
         {
             use crate::trace::{numbers, record};

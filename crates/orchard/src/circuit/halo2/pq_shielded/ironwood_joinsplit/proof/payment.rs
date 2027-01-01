@@ -435,6 +435,8 @@ mod tests {
     };
     #[cfg(feature = "test-rigidity")]
     use crate::backend::halo2_gadgets::utilities::hinoki::rigidity;
+    #[cfg(feature = "recovery-fingerprint")]
+    use crate::pq_shielded::fingerprint::Exports;
     use crate::{
         backend::{
             ff::PrimeField,
@@ -445,6 +447,7 @@ mod tests {
         pq_shielded::ironwood_joinsplit::tests::wallet::{
             REFUND, SIGHASH, Wallet, bonsai_authorization,
         },
+        pq_shielded::stored,
         spec::to_scalar,
         value::ValueSum,
     };
@@ -795,6 +798,74 @@ mod tests {
         // The list is that of 2 notes. One of 5 notes builds the same blocks.
         check::<2>(true);
         check::<5>(false);
+    }
+
+    const TWO_NOTE_PROOF_PATH: &str =
+        "src/circuit_data/circuit_proof_test_case_ironwood_payment.bin";
+    const FIVE_NOTE_PROOF_PATH: &str =
+        "src/circuit_data/circuit_proof_test_case_ironwood_payment_5.bin";
+    /// The stored case of each key: its public columns and a proof of them.
+    const TWO_NOTE_CASE: &[u8] =
+        include_bytes!("../../../../../circuit_data/circuit_proof_test_case_ironwood_payment.bin");
+    const FIVE_NOTE_CASE: &[u8] = include_bytes!(
+        "../../../../../circuit_data/circuit_proof_test_case_ironwood_payment_5.bin"
+    );
+
+    /// The pinned key accepts its stored case. Setting
+    /// `ORCHARD_CIRCUIT_TEST_GENERATE_NEW_PROOF` proves the case again and writes it.
+    fn stored_proof_verifies<const N: usize>(key: &BonsaiJoinSplitKey<N>, path: &str, file: &[u8]) {
+        let Some(case) = stored::Case::read(file) else {
+            let (mut wallet, authorization) = Wallet::with_bonsai_key();
+            let witness: JoinSplitWitness<N> = wallet.witness();
+            let proof = prove_payment(key, &authorization, &witness);
+            let columns = public_inputs(&witness.instance(SIGHASH), 0);
+            stored::Case::write(path, &columns, proof.as_ref());
+            return;
+        };
+        let instances = instance_refs(&case.columns);
+        assert!(key.accepts(&instances));
+        let proof = HinokiProof::from_bytes(&key.key, &case.proof).expect("the proof decodes");
+        assert_eq!(proof.to_bytes(), case.proof);
+        assert!(key.key.verify(&instances, &proof));
+        let mut changed = case.columns.clone();
+        changed[SIGHASH_COLUMN][0] += Fp::from(1);
+        assert!(!key.key.verify(&instance_refs(&changed), &proof));
+    }
+
+    #[test]
+    fn the_stored_payment_of_two_notes_verifies() {
+        stored_proof_verifies(two_note_key(), TWO_NOTE_PROOF_PATH, TWO_NOTE_CASE);
+    }
+
+    #[test]
+    fn the_stored_payment_of_five_notes_verifies() {
+        stored_proof_verifies(five_note_key(), FIVE_NOTE_PROOF_PATH, FIVE_NOTE_CASE);
+    }
+
+    /// The verifier's run on the stored case of each key, as a Lean fixture, and the key
+    /// file. `pq_shielded::fingerprint` says where they go.
+    #[cfg(feature = "recovery-fingerprint")]
+    #[test]
+    fn recovery_fingerprint_payment() {
+        fn export<const N: usize>(name: &'static str, stem: &'static str, file: &[u8]) {
+            // The key of this size, by the same rule as the shared keys of the other tests.
+            let key = {
+                let _guard = keygen_test_guard();
+                BonsaiJoinSplitKey::<N>::new().unwrap()
+            };
+            let exports = Exports {
+                name,
+                stem,
+                pinned: pinned_digest(N),
+            };
+            let Some(case) = stored::Case::read(file) else {
+                return;
+            };
+            exports.accepted(&key.key, &case.columns, &case.proof);
+            exports.key_file(&key.key);
+        }
+        export::<2>("Payment", "payment", TWO_NOTE_CASE);
+        export::<5>("Payment5", "payment_5", FIVE_NOTE_CASE);
     }
 
     pub(super) fn two_note_key() -> &'static BonsaiJoinSplitKey<2> {

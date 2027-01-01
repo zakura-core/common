@@ -12,6 +12,7 @@ use crate::backend::halo2_gadgets::utilities::hinoki::{blake2b::DIGEST_WORDS, ri
 use crate::backend::halo2_proofs::{circuit::Value, dev::MockProver, plonk::Circuit};
 use crate::backend::pasta_curves::pallas::Base as Fp;
 use crate::hardware_wallet::KEY_BYTES;
+use crate::pq_shielded::stored;
 use crate::value::ValueSum;
 
 use super::super::{
@@ -139,6 +140,50 @@ fn recovery_key() -> &'static SaplingRecoveryKey {
         let circuit = fixture(FIXTURE_INPUTS).0.without_witnesses();
         SaplingRecoveryKey::from_circuit(&circuit).unwrap()
     })
+}
+
+const PROOF_PATH: &str = "src/circuit_data/circuit_proof_test_case_ironwood_sapling_recovery.bin";
+/// The stored case of the key: its public columns and a proof of them.
+const CASE: &[u8] = include_bytes!(
+    "../../../../circuit_data/circuit_proof_test_case_ironwood_sapling_recovery.bin"
+);
+
+/// The pinned key accepts its stored case. Setting
+/// `ORCHARD_CIRCUIT_TEST_GENERATE_NEW_PROOF` proves the case again and writes it.
+#[test]
+fn the_stored_proof_verifies() {
+    let key = recovery_key();
+    assert_eq!(key.key.key_digest(), KEY_DIGEST);
+    let Some(case) = stored::Case::read(CASE) else {
+        let (circuit, instance) = fixture(FIXTURE_INPUTS);
+        let proof = key.prove(&circuit, &instance).unwrap().to_bytes();
+        let columns = instance.to_halo2_instance();
+        assert!(key.decode_and_verify(&columns, &proof));
+        stored::Case::write(PROOF_PATH, &columns, &proof);
+        return;
+    };
+    assert!(key.decode_and_verify(&case.columns, &case.proof));
+    let mut changed = case.columns.clone();
+    changed[0][0] += Fp::ONE;
+    assert!(!key.decode_and_verify(&changed, &case.proof));
+}
+
+/// The verifier's run on the stored case, as a Lean fixture, and the key file.
+/// `pq_shielded::fingerprint` says where they go.
+#[cfg(feature = "recovery-fingerprint")]
+#[test]
+fn recovery_fingerprint_sapling_recovery() {
+    let key = recovery_key();
+    let exports = crate::pq_shielded::fingerprint::Exports {
+        name: "SaplingRecovery",
+        stem: "sapling_recovery",
+        pinned: KEY_DIGEST,
+    };
+    let Some(case) = stored::Case::read(CASE) else {
+        return;
+    };
+    exports.accepted(&key.key, &case.columns, &case.proof);
+    exports.key_file(&key.key);
 }
 
 /// Whether Hinoki proves the witness, and the proof verifies.
