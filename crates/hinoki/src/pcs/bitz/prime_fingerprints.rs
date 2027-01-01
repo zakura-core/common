@@ -18,7 +18,7 @@ pub(crate) fn sample(transcript: &mut Blake2sTranscript) -> [Prime; COUNT] {
             let mut bytes = [0; 8];
             transcript.fill_sampling_bytes(&mut bytes);
             let candidate = u64::from_le_bytes(bytes) | (1u64 << 63) | 1;
-            if !primes[..i].contains(&candidate) && is_prime(candidate) {
+            if !primes[..i].contains(&candidate) && is_odd_prime(candidate) {
                 transcript.absorb_slice(&candidate.to_le_bytes());
                 primes[i] = candidate;
                 break;
@@ -28,13 +28,16 @@ pub(crate) fn sample(transcript: &mut Blake2sTranscript) -> [Prime; COUNT] {
     primes.map(Prime::new)
 }
 
+#[cfg(test)]
 fn is_prime(n: u64) -> bool {
-    if n < 2 {
-        return false;
-    }
+    n == 2 || (n > 2 && n & 1 == 1 && is_odd_prime(n))
+}
+
+/// Test an odd candidate greater than one.
+fn is_odd_prime(n: u64) -> bool {
+    debug_assert!(n >= 3 && n & 1 == 1);
     for small in [
-        2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47, 53, 59, 61, 67, 71, 73, 79, 83, 89,
-        97,
+        3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47, 53, 59, 61, 67, 71, 73, 79, 83, 89, 97,
     ] {
         if n.is_multiple_of(small) {
             return n == small;
