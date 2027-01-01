@@ -16,6 +16,8 @@ mod witness_batches;
 pub(super) use aligned::parallel::Tail;
 pub(crate) use aligned::slots::{BytePatterns, SlotOrder};
 pub(crate) use aligned::{RegionWeights, TemporaryWeights};
+#[cfg(feature = "multicore")]
+pub(crate) use blocks::{PendingBits, PendingOperands};
 pub(crate) use blocks::{ProductRuns, RunCursor};
 pub(super) use blocks::{step_header, without_factors};
 #[cfg(test)]

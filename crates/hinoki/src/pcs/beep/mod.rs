@@ -442,8 +442,17 @@ impl Policy {
                 .sum::<usize>()
     }
 
+    #[cfg(test)]
     pub(super) fn prepare_message(&self, words: &[F]) -> Option<Vec<F>> {
         self.mask_layout().mask(words)
+    }
+
+    pub(super) fn prepare_witness_message(
+        &self,
+        witness_words: &[u64],
+        binary_masks: &[F],
+    ) -> Option<Vec<F>> {
+        self.mask_layout().mask_witness(witness_words, binary_masks)
     }
 
     pub(crate) fn frame(&self) -> [u8; 6] {
@@ -836,6 +845,14 @@ pub(super) fn random_fields(count: usize) -> Option<Vec<F>> {
     crate::trace::numbers("run/reads", &[count]);
     let mut stream = random_stream()?;
     Some((0..count).map(|_| random_field(&mut stream)).collect())
+}
+
+pub(super) fn fill_random_fields(out: &mut [F]) -> Option<()> {
+    let mut stream = random_stream()?;
+    for field in out {
+        *field = random_field(&mut stream);
+    }
+    Some(())
 }
 
 /// Evaluate sum_l z^l P_l(z^lanes), where P_l is the code's lane polynomial.

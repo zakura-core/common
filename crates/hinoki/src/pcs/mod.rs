@@ -248,27 +248,28 @@ pub(super) struct CommittedWitness {
 impl CommittedWitness {
     pub(super) fn new(policy: &Policy, witness: &Packed, mask_layout: BinaryMasks) -> Option<Self> {
         let (pairs, _) = witness.words.as_chunks::<2>();
-        let mut message: Vec<_> = pairs
-            .iter()
-            .map(|&[lo, hi]| F::from_bits(u128::from(lo) | (u128::from(hi) << 64)))
-            .collect();
-        if message
+        if pairs
             .get(mask_layout.witness_words..)?
             .iter()
-            .any(|&w| w != F::ZERO)
+            .any(|&[lo, hi]| (lo | hi) != 0)
         {
             return None;
         }
         let binary_masks = mask_layout.sample()?;
-        message.truncate(mask_layout.witness_words);
-        message.extend_from_slice(&binary_masks);
-        let message = policy.prepare_message(&message)?;
+        let message = policy.prepare_witness_message(
+            &witness.words[..2 * mask_layout.witness_words],
+            &binary_masks,
+        )?;
         let oracle = policy.initial_params().commit(&message, None);
         Some(Self {
             message,
             oracle,
             binary_masks,
         })
+    }
+
+    pub(super) fn binary_masks(&self) -> &[F] {
+        &self.binary_masks
     }
 
     pub(super) fn root(&self) -> Root {
@@ -344,14 +345,14 @@ impl Opening<'_> {
         }
     }
 
-    pub(super) fn prove(
+    pub(super) fn prove_reduction(
         &self,
         layout: bitz::Layout,
         claim: &bitz::Claim<'_>,
         witness: &Packed,
         padded: &Packed,
-        committed: CommittedWitness,
-    ) -> Result<PairedProof, &'static str> {
+        masks: &[F],
+    ) -> Result<(SumClaimGf<'static>, [u8; 32], Vec<u8>), &'static str> {
         #[cfg(feature = "std")]
         let trace = std::env::var_os("HALO2_FULL_BITZ_TRACE").is_some();
         let mut reduction = self.exchange(FP64_REDUCTION_DOMAIN, Wire::new());
@@ -364,7 +365,7 @@ impl Opening<'_> {
             Some(bitz::Prover {
                 data: witness,
                 padded,
-                masks: &committed.binary_masks,
+                masks,
             }),
         )
         .ok_or("masked fp64 bridge failed")?;
@@ -372,6 +373,17 @@ impl Opening<'_> {
         reduction.transcript.report_nonce_search("bitz");
         let reduction_digest = reduction.transcript.digest();
         let reduction = reduction.into_bytes();
+        Ok((arithmetic, reduction_digest, reduction))
+    }
+
+    pub(super) fn prove_opening(
+        &self,
+        (arithmetic, reduction_digest, reduction): (SumClaimGf<'static>, [u8; 32], Vec<u8>),
+        padded: &Packed,
+        committed: CommittedWitness,
+    ) -> Result<PairedProof, &'static str> {
+        #[cfg(feature = "std")]
+        let trace = std::env::var_os("HALO2_FULL_BITZ_TRACE").is_some();
         let mut opening = self.exchange(RING_SWITCH_DOMAIN, Wire::new());
         #[cfg(feature = "std")]
         opening.transcript.track_nonce_search(trace);

@@ -6,9 +6,14 @@ use alloc::{
 };
 use pasta_curves::pallas::Base as Fp;
 
+#[cfg(feature = "multicore")]
+use crate::circuit::binary_circuit::DeferredOperands;
 use crate::{
-    circuit::relation::{Packed, Witness},
-    pcs::{CommittedWitness, bitz::COLUMNS},
+    circuit::{
+        binary_circuit::Operands,
+        relation::{Packed, Witness},
+    },
+    pcs::{Binding, CommittedWitness, Root, SumClaimGf, bitz::COLUMNS},
 };
 #[cfg(any(feature = "std", feature = "device-prover"))]
 use halo2_proofs::plonk::{
@@ -19,8 +24,23 @@ use halo2_proofs::plonk::{
 use super::{
     HinokiKey, HinokiProof, Prover, TRANSCRIPT_TAG, open_claim, opening_row_factors,
     opening_weights,
-    reductions::{masked_pallas, sumcheck::grind},
+    reductions::{fp64_bit_sumcheck, masked_pallas, sumcheck::grind},
 };
+
+/// Prover state produced before the binary-circuit claim is opened, allowing
+/// deferred operand placement to finish in parallel with commitment, Pallas,
+/// bit sumcheck, and BitZ reduction.
+struct PreOpening {
+    witness: Packed,
+    commitment: CommittedWitness,
+    root: Root,
+    binding: Binding,
+    nonce: u64,
+    pallas: Vec<u8>,
+    bits: fp64_bit_sumcheck::Proof,
+    context: [u8; 32],
+    reduced: (SumClaimGf<'static>, [u8; 32], Vec<u8>),
+}
 
 impl HinokiKey {
     /// Synthesize and prove using the masked fp64 path.
@@ -79,8 +99,7 @@ impl HinokiKey {
                 && crate::multicore::current_num_threads() > 1
                 && self.accepts_instance(instance)
             {
-                let witness = self.witness_beside_synthesis(instance, inputs, synthesize)?;
-                return Prover::prove_witness(self, instance, witness);
+                return self.prove_beside_synthesis(instance, inputs, synthesize);
             }
         }
         self.prove_with_advice(instance, inputs, synthesize()?)
@@ -88,21 +107,26 @@ impl HinokiKey {
 
     #[cfg(feature = "multicore")]
     #[inline(never)]
-    fn witness_beside_synthesis<A: Fn(usize) -> Option<Fp>>(
+    fn prove_beside_synthesis<A: Fn(usize) -> Option<Fp>>(
         &self,
         instance: &[&[Fp]],
         inputs: &[bool],
         synthesize: impl FnOnce() -> Result<A, String>,
-    ) -> Result<Witness, String> {
+    ) -> Result<HinokiProof, String> {
+        let witness_words = (1 << self.shape.log_bits()) / 64;
         let evaluate = || {
             let _mode = crate::lowmem::LowMemory::leave();
-            self.relation.binary.evaluate_packed(inputs)
+            self.relation.binary.evaluate_packed_deferred(inputs)
         };
         let prepare = || {
             let advice = synthesize()?;
             #[cfg(debug_assertions)]
             self.relation.check_copy_advice(instance, &advice)?;
-            Ok::<_, String>(self.relation.prepare_arithmetic_witness(instance, advice))
+            Ok::<_, String>(self.relation.prepare_arithmetic_witness_sized(
+                instance,
+                advice,
+                witness_words,
+            ))
         };
         // A separate worker inherits the caller's CPU affinity. Keep work
         // inside an explicitly installed pool and leave room for the caller
@@ -131,8 +155,31 @@ impl HinokiKey {
             (finish, binary)
         };
         let finish = finish?;
-        let binary = binary.unwrap_or_else(evaluate)?;
-        Ok(finish(binary)?)
+        let (bits, deferred) = binary.unwrap_or_else(evaluate)?;
+        match deferred {
+            #[cfg(not(feature = "test-check"))]
+            DeferredOperands::Pending(pending) => {
+                let mut placed = None;
+                let pre = maybe_rayon::in_place_scope(|scope| {
+                    scope.spawn(|_| placed = Some(pending.place()));
+                    let (witness, values) = finish(bits.into_bits())?;
+                    self.prove_through_reduction(instance, witness, values)
+                })?;
+                let operands = placed.expect("deferred operands placement completed");
+                self.finish_proof(pre, &operands)
+            }
+            #[cfg(feature = "test-check")]
+            DeferredOperands::Pending(pending) => {
+                let (witness, operands) =
+                    crate::multicore::join(|| finish(bits.into_bits()), || pending.place());
+                let (packed, values) = witness?;
+                Prover::prove_witness(self, instance, (packed, values, operands))
+            }
+            DeferredOperands::Ready(operands) => {
+                let (packed, values) = finish(bits.into_bits())?;
+                Prover::prove_witness(self, instance, (packed, values, operands))
+            }
+        }
     }
 
     /// Prove from the circuit's synthesized advice: `advice` returns the
@@ -145,17 +192,28 @@ impl HinokiKey {
     ) -> Result<HinokiProof, String> {
         #[cfg(debug_assertions)]
         self.relation.check_copy_advice(instance, &advice)?;
-        let witness = self
-            .relation
-            .witness_from_advice(instance, inputs, advice)?;
+        let witness_words = (1 << self.shape.log_bits()) / 64;
+        let witness =
+            self.relation
+                .witness_from_advice_sized(instance, inputs, advice, witness_words)?;
         Prover::prove_witness(self, instance, witness)
     }
 
     pub(crate) fn prove_witness(
         &self,
         instance: &[&[Fp]],
-        (mut witness, values, operands): Witness,
+        (witness, values, operands): Witness,
     ) -> Result<HinokiProof, String> {
+        let pre = self.prove_through_reduction(instance, witness, values)?;
+        self.finish_proof(pre, &operands)
+    }
+
+    fn prove_through_reduction(
+        &self,
+        instance: &[&[Fp]],
+        mut witness: Packed,
+        values: Vec<Fp>,
+    ) -> Result<PreOpening, String> {
         #[cfg(feature = "hinoki-trace")]
         {
             use ff::PrimeField;
@@ -173,11 +231,18 @@ impl HinokiKey {
         }
         stage("fp64 witness");
         witness.words.resize((1 << self.shape.log_bits()) / 64, 0);
+        let active_words = self.opening.active_columns() * self.shape.rows() / 64;
+        // When the arithmetic prefix ends at or before `first_bit`, bridge pads
+        // live strictly past the arithmetic columns, so `witness` is padded in
+        // place with no full-witness clone.
+        let unpadded = (active_words * 64 > self.opening.first_bit()).then(|| Packed {
+            words: witness.words[..active_words].to_vec(),
+        });
         let padding = self
             .opening
-            .pad(&witness)
+            .pad_in_place(&mut witness)
             .ok_or("could not allocate fp64 bridge pads")?;
-        let commitment = CommittedWitness::new(&self.beep, &padding.witness, self.binary_masks)
+        let commitment = CommittedWitness::new(&self.beep, &witness, self.binary_masks)
             .ok_or("could not commit to the masked fp64 witness")?;
         let root = commitment.root();
         let binding = commitment.binding(&self.beep);
@@ -215,24 +280,20 @@ impl HinokiKey {
             }
         }
         let column_start = self.opening.column_start() / 64;
-        let arithmetic_witness =
-            (self.opening.active_columns() < self.shape.columns()).then(|| {
-                let mut words = witness.words.clone();
-                words[self.opening.active_columns() * self.shape.rows() / 64..].fill(0);
-                Packed { words }
-            });
+        let arithmetic_words = unpadded
+            .as_ref()
+            .map_or(&witness.words[..active_words], |w| &w.words);
         let (bits, terminal) = self
             .bits
             .prove(
                 &batch.words,
-                arithmetic_witness.as_ref().unwrap_or(&witness),
-                &padding.witness.words[column_start..column_start + COLUMNS],
+                arithmetic_words,
+                &witness.words[column_start..column_start + COLUMNS],
                 &padding.rounds,
                 &mut transcript,
             )
             .ok_or("masked fp64 bit sumcheck failed")?;
         drop(batch);
-        drop(arithmetic_witness);
         #[cfg(feature = "std")]
         transcript.report_nonce_search("bit_sumcheck");
         stage("fp64 bit sumcheck");
@@ -246,16 +307,39 @@ impl HinokiKey {
         claim.row_factors = row_factors
             .as_ref()
             .map(|(low, high)| (low.as_slice(), high.as_slice()));
-        let opening = self
-            .opening(root, &binding, context, Some(&operands))
-            .prove(self.opening, &claim, &witness, &padding.witness, commitment)?;
-        stage("fp64 opening");
-        Ok(HinokiProof {
+        let reduced = self
+            .opening(root, &binding, context, None)
+            .prove_reduction(
+                self.opening,
+                &claim,
+                unpadded.as_ref().unwrap_or(&witness),
+                &witness,
+                commitment.binary_masks(),
+            )?;
+        Ok(PreOpening {
+            witness,
+            commitment,
             root,
             binding,
             nonce,
             pallas,
             bits,
+            context,
+            reduced,
+        })
+    }
+
+    fn finish_proof(&self, pre: PreOpening, operands: &Operands) -> Result<HinokiProof, String> {
+        let opening = self
+            .opening(pre.root, &pre.binding, pre.context, Some(operands))
+            .prove_opening(pre.reduced, &pre.witness, pre.commitment)?;
+        stage("fp64 opening");
+        Ok(HinokiProof {
+            root: pre.root,
+            binding: pre.binding,
+            nonce: pre.nonce,
+            pallas: pre.pallas,
+            bits: pre.bits,
             opening,
         })
     }

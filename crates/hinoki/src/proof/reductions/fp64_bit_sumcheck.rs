@@ -220,13 +220,13 @@ impl Layout {
         &self,
         runs: &[(Range<usize>, Range<usize>)],
         digits: &[[u32; LIMBS]],
-        witness: &Packed,
+        witness: &[u64],
     ) -> [u64; COLUMNS] {
         runs.into_par_iter()
             .map(|(slots, limbs)| {
                 let mut sums = [0; COLUMNS];
                 for ((slot, digit), limb) in self.run_limbs(slots.clone()).zip(limbs.clone()) {
-                    let value = witness.read(self.chunks.interval(limb));
+                    let value = Packed::read_words(witness, self.chunks.interval(limb));
                     let columns = &mut sums[digit..digit + LIMBS];
                     for (&digit, sum) in digits[slot].iter().zip(columns) {
                         *sum += value * u64::from(digit);
@@ -287,7 +287,7 @@ impl Layout {
     pub(in crate::proof) fn prove(
         &self,
         pallas_weights: &[Fp],
-        witness: &Packed,
+        witness: &[u64],
         column_pads: &[u64],
         masks: &[[Fq2; 2]],
         transcript: &mut Blake2sTranscript,
