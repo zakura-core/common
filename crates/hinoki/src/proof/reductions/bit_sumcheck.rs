@@ -19,13 +19,12 @@ const CHUNK_LOG: usize = 18;
 const CHUNK_BITS: usize = 1 << CHUNK_LOG;
 // A worker's share of the words in a packed round. Its products are reduced
 // together.
-const SHARE: usize = 1 << 10;
+const SHARE: usize = 1 << 12;
 // Fold at most 32 bits per group before building the dense tables.
 const MAX_PACKED_ROUNDS: usize = 5;
-// A packed round passes over every word, and a dense round over tables
-// that halve with each round before them. From the fifth round on the
-// dense one is the cheaper, so only a prover short of memory packs it.
-const PACKED_ROUNDS: usize = 4;
+// A single suffix-nibble pass computes the first five rounds at once, then
+// materializes the dense tables at 1/32 of the witness length.
+const PACKED_ROUNDS: usize = 5;
 
 /// The witness grid fits in 25 address bits. The remaining bits hold a word width.
 #[derive(Clone, Copy)]
@@ -189,17 +188,137 @@ impl BitChunks {
             [constant, added - taken]
         };
         #[cfg(feature = "multicore")]
-        let shares = self
-            .words
-            .par_chunks(SHARE)
-            .zip(coefficients.par_chunks(SHARE));
-        #[cfg(not(feature = "multicore"))]
-        let shares = self.words.chunks(SHARE).zip(coefficients.chunks(SHARE));
-        shares
-            .map(share)
-            .the_best_reduce(|| [S::SC_ZERO; 2], |a, b| [a[0] + b[0], a[1] + b[1]])
+        if self.words.len() >= 2 * SHARE && crate::multicore::current_num_threads() > 1 {
+            return self
+                .words
+                .par_chunks(SHARE)
+                .zip(coefficients.par_chunks(SHARE))
+                .map(share)
+                .the_best_reduce(|| [S::SC_ZERO; 2], |a, b| [a[0] + b[0], a[1] + b[1]]);
+        }
+        share((&self.words, coefficients))
     }
 
+    /// Build the `B x B` cross-matrix `M[p][q] = sum_k W_{k*B + p} * b_{k*B + q}`
+    /// in a single pass over the weighted intervals, using geometric suffix
+    /// decomposition into 4-bit witness-nibble buckets.
+    fn block_matrix<S: PackedField, const B: usize, const NIBBLES: usize>(
+        &self,
+        coefficients: &[S],
+        witness: &Packed,
+    ) -> Vec<Vec<S>> {
+        const { assert!(B <= 32 && B.is_power_of_two() && NIBBLES * 4 == B) };
+        let block_mask: u64 = (1u64 << B) - 1;
+        let init = || vec![[[S::Acc::default(); 16]; NIBBLES]; B];
+        let accumulate = |mut suffix: Vec<[[S::Acc; 16]; NIBBLES]>,
+                          (words, coeffs): (&[Interval], &[S])| {
+            for (&interval, &coefficient) in words.iter().zip(coeffs) {
+                if S::SKIP_ZERO && coefficient == S::SC_ZERO {
+                    continue;
+                }
+                let word = interval.word();
+                let mut bit = word.bit;
+                let mut rem = usize::from(word.width);
+                let mut weight = coefficient;
+                while rem != 0 {
+                    let block = bit / B;
+                    let lo = bit % B;
+                    let take = rem.min(B - lo);
+                    let hi = lo + take;
+                    let word_idx = (block * B) / 64;
+                    let word_shift = (block * B) & 63;
+                    let bits = ((witness.words[word_idx] >> word_shift) & block_mask) as u32;
+                    if bits != 0 {
+                        let row_lo = &mut suffix[lo];
+                        for (nib, bucket) in row_lo.iter_mut().enumerate() {
+                            let m = ((bits >> (4 * nib)) & 15) as usize;
+                            S::add_acc(&mut bucket[m], weight);
+                        }
+                        if hi < B {
+                            let neg = S::SC_ZERO - weight.shift_pow2(take as u32);
+                            let row_hi = &mut suffix[hi];
+                            for (nib, bucket) in row_hi.iter_mut().enumerate() {
+                                let m = ((bits >> (4 * nib)) & 15) as usize;
+                                S::add_acc(&mut bucket[m], neg);
+                            }
+                        }
+                    }
+                    bit += take;
+                    rem -= take;
+                    if rem != 0 {
+                        weight = weight.shift_pow2(take as u32);
+                    }
+                }
+            }
+            suffix
+        };
+        #[cfg(feature = "multicore")]
+        let suffix = if self.words.len() >= 2 * SHARE && crate::multicore::current_num_threads() > 1
+        {
+            self.words
+                .par_chunks(SHARE)
+                .zip(coefficients.par_chunks(SHARE))
+                .fold(init, accumulate)
+                .reduce(init, |mut a, b| {
+                    for (ra, rb) in a.iter_mut().zip(&b) {
+                        for (na, nb) in ra.iter_mut().zip(rb) {
+                            for (xa, &xb) in na.iter_mut().zip(nb) {
+                                S::merge_acc(xa, xb);
+                            }
+                        }
+                    }
+                    a
+                })
+        } else {
+            accumulate(init(), (&self.words, coefficients))
+        };
+        #[cfg(not(feature = "multicore"))]
+        let suffix = accumulate(init(), (&self.words, coefficients));
+        // Collapse nibble buckets into per-bit sums S[lo][q], then apply
+        // M[p][q] = 2 * M[p - 1][q] + S[p][q].
+        let mut matrix = vec![vec![S::SC_ZERO; B]; B];
+        for p in 0..B {
+            let mut row = vec![S::SC_ZERO; B];
+            for (nib, bucket) in suffix[p].iter().enumerate() {
+                let mut bit_acc = [S::Acc::default(); 4];
+                for (mask, &val) in bucket.iter().enumerate().skip(1) {
+                    for (bit, acc) in bit_acc.iter_mut().enumerate() {
+                        if (mask >> bit) & 1 != 0 {
+                            S::merge_acc(acc, val);
+                        }
+                    }
+                }
+                for (bit, acc) in bit_acc.into_iter().enumerate() {
+                    row[4 * nib + bit] = S::finish_acc(acc);
+                }
+            }
+            if p > 0 {
+                let prev = &matrix[p - 1];
+                for (cur, &prev) in row.iter_mut().zip(prev) {
+                    *cur = *cur + prev + prev;
+                }
+            }
+            matrix[p] = row;
+        }
+        matrix
+    }
+
+    fn matrix_for_rounds<S: PackedField>(
+        &self,
+        rounds: usize,
+        coefficients: &[S],
+        witness: &Packed,
+    ) -> Vec<Vec<S>> {
+        match rounds {
+            2 => self.block_matrix::<S, 4, 1>(coefficients, witness),
+            3 => self.block_matrix::<S, 8, 2>(coefficients, witness),
+            4 => self.block_matrix::<S, 16, 4>(coefficients, witness),
+            5 => self.block_matrix::<S, 32, 8>(coefficients, witness),
+            _ => unreachable!("unsupported block matrix round count {rounds}"),
+        }
+    }
+
+    #[cfg(test)]
     fn packed_round<S: PackedField>(
         &self,
         coefficients: &[S],
@@ -356,19 +475,25 @@ impl BitChunks {
             self.log
                 .saturating_sub(S::DENSE_LOG)
                 .clamp(1, PACKED_ROUNDS)
+                .min(self.log)
         };
-        let first = self.first_round(coefficients, witness);
-        let (round, at) = prove_round(message(0, first), transcript);
-        claim = eval_round(claim, first, at);
-        let mut rounds = vec![round];
-        let mut point = vec![at];
-        for i in 1..low_rounds {
-            let fold = ChunkFold::new(&point);
-            let coefficients = self.packed_round(coefficients, witness, &fold);
-            let (round, at) = prove_round(message(i, coefficients), transcript);
-            claim = eval_round(claim, coefficients, at);
+        let mut rounds = Vec::with_capacity(self.log);
+        let mut point = Vec::with_capacity(self.log);
+        if low_rounds == 1 {
+            let first = self.first_round(coefficients, witness);
+            let (round, at) = prove_round(message(0, first), transcript);
+            claim = eval_round(claim, first, at);
             rounds.push(round);
             point.push(at);
+        } else {
+            let matrix = self.matrix_for_rounds(low_rounds, coefficients, witness);
+            for i in 0..low_rounds {
+                let coeffs = matrix_round(&matrix, &point);
+                let (round, at) = prove_round(message(i, coeffs), transcript);
+                claim = eval_round(claim, coeffs, at);
+                rounds.push(round);
+                point.push(at);
+            }
         }
         let fold = ChunkFold::new(&point);
         let len = CHUNK_BITS / fold.width;
@@ -391,8 +516,40 @@ impl BitChunks {
     }
 }
 
+/// Evaluate one sumcheck round at `point` from the pre-accumulated block
+/// cross-matrix `M[p][q] = sum_k W_{k*B + p} * b_{k*B + q}`.
+fn matrix_round<S: SumcheckField>(matrix: &[Vec<S>], point: &[S]) -> [S; 2] {
+    let b = matrix.len();
+    let eq = eq_table(point);
+    let s = eq.len();
+    let stride = 2 * s;
+    let mut c0 = S::SC_ZERO;
+    let mut c2 = S::SC_ZERO;
+    for (u, &eu) in eq.iter().enumerate() {
+        for (v, &ev) in eq.iter().enumerate() {
+            let w = eu * ev;
+            let mut s00 = S::SC_ZERO;
+            let mut s01 = S::SC_ZERO;
+            let mut s10 = S::SC_ZERO;
+            let mut s11 = S::SC_ZERO;
+            for base in (0..b).step_by(stride) {
+                let r0 = &matrix[base + u];
+                let r1 = &matrix[base + s + u];
+                s00 = s00 + r0[base + v];
+                s01 = s01 + r0[base + s + v];
+                s10 = s10 + r1[base + v];
+                s11 = s11 + r1[base + s + v];
+            }
+            c0 = c0 + w * s00;
+            c2 = c2 + w * (s00 - s01 - s10 + s11);
+        }
+    }
+    [c0, c2]
+}
+
 /// The coefficients of a pair of groups, and the power of two they are still
 /// to be multiplied by.
+#[cfg(test)]
 #[inline(always)]
 fn pair_round<S: PackedField>(
     boundaries: &Option<BoundaryResponses<S>>,
@@ -461,6 +618,7 @@ impl<S: PackedField> ChunkFold<S> {
     /// Within an aligned pair the folded weights are `a` and `2^width * a`.
     /// Both round coefficients are then linear in the witness bits. Tabulate
     /// their contributions for each byte of a word of aligned pairs.
+    #[cfg(test)]
     fn aligned_round_tables(&self) -> Vec<[[S; 2]; 256]> {
         let width = self.width;
         let pair_width = 2 * width;
@@ -488,6 +646,7 @@ impl<S: PackedField> ChunkFold<S> {
         tables
     }
 
+    #[cfg(test)]
     fn pair_round(&self, word: WordShape, start: usize, witness: &Packed) -> [S; 2] {
         let width = self.width;
         let bits = witness.read(WordShape {
@@ -527,11 +686,13 @@ impl<S: PackedField> ChunkFold<S> {
 
 /// Responses for a partial pair of folded groups. For a fixed overlap,
 /// a pattern contributes linearly to the constant and quadratic coefficients.
+#[cfg(test)]
 struct BoundaryResponses<S> {
     width: usize,
     entries: Vec<[S; 2]>,
 }
 
+#[cfg(test)]
 impl<S: PackedField> BoundaryResponses<S> {
     fn new(fold: &ChunkFold<S>) -> Option<Self> {
         let width = fold.width;
@@ -588,16 +749,29 @@ pub(super) trait PackedField: SumcheckField {
     const DENSE_LOG: usize;
     const SKIP_ZERO: bool;
     /// A short sum of elements times powers of two, reduced once.
+    #[cfg(test)]
     type Shifted: Copy + Default;
     /// A sum of products, reduced once.
     type Products: Copy + Default + Send;
+    /// Unreduced element accumulator for block-matrix buckets.
+    type Acc: Copy + Default + Send;
+    #[cfg(test)]
     fn from_word(value: u64) -> Self;
     fn scale_integer(self, factor: i128) -> Self;
+    /// Multiply by `2^shift` for `shift < 64`.
+    fn shift_pow2(self, shift: u32) -> Self;
+    fn add_acc(acc: &mut Self::Acc, value: Self);
+    fn merge_acc(a: &mut Self::Acc, b: Self::Acc);
+    fn finish_acc(acc: Self::Acc) -> Self;
     /// Add `value * 2^shift`, for a shift below 64.
+    #[cfg(test)]
     fn add_shifted(sum: &mut Self::Shifted, value: Self, shift: u32);
     /// Multiply a sum by `2^shift`, for a shift below 64.
+    #[cfg(test)]
     fn shift_sum(sum: Self::Shifted, shift: u32) -> Self::Shifted;
+    #[cfg(test)]
     fn shifted_sum(sum: Self::Shifted) -> Self;
+    #[cfg(test)]
     fn add_product(sum: &mut Self::Products, a: Self, b: Self);
     /// Add `a` times the integer `by`.
     fn add_scaled(sum: &mut Self::Products, a: Self, by: u64);
@@ -620,6 +794,23 @@ impl PackedField for Fp {
 
     type Shifted = Self;
     type Products = Self;
+    type Acc = Self;
+
+    fn shift_pow2(self, shift: u32) -> Self {
+        self * Self::from_u128(1u128 << shift)
+    }
+
+    fn add_acc(acc: &mut Self, value: Self) {
+        *acc += value;
+    }
+
+    fn merge_acc(a: &mut Self, b: Self) {
+        *a += b;
+    }
+
+    fn finish_acc(acc: Self) -> Self {
+        acc
+    }
 
     fn add_shifted(sum: &mut Self, value: Self, shift: u32) {
         *sum += value * Self::from_u128(1 << shift);
@@ -651,6 +842,7 @@ impl PackedField for Fq2 {
     const DENSE_LOG: usize = 18;
     const SKIP_ZERO: bool = true;
 
+    #[cfg(test)]
     fn from_word(value: u64) -> Self {
         Self::from_coordinates([u128::from(value), 0])
     }
@@ -664,14 +856,39 @@ impl PackedField for Fq2 {
         }
     }
 
+    #[cfg(test)]
     type Shifted = [u128; 2];
     type Products = Fq2Products;
+    type Acc = [u128; 2];
 
+    #[inline(always)]
+    fn shift_pow2(self, shift: u32) -> Self {
+        Self::shift_pow2(self, shift)
+    }
+
+    #[inline(always)]
+    fn add_acc(acc: &mut [u128; 2], value: Self) {
+        value.add_to_acc(acc);
+    }
+
+    #[inline(always)]
+    fn merge_acc(a: &mut [u128; 2], b: [u128; 2]) {
+        a[0] += b[0];
+        a[1] += b[1];
+    }
+
+    #[inline(always)]
+    fn finish_acc(acc: [u128; 2]) -> Self {
+        Self::from_coordinates(acc)
+    }
+
+    #[cfg(test)]
     #[inline]
     fn add_shifted(sum: &mut [u128; 2], value: Self, shift: u32) {
         Self::add_shifted(sum, value, shift);
     }
 
+    #[cfg(test)]
     #[inline]
     fn shift_sum(sum: [u128; 2], shift: u32) -> [u128; 2] {
         let mut shifted = [0; 2];
@@ -679,11 +896,13 @@ impl PackedField for Fq2 {
         shifted
     }
 
+    #[cfg(test)]
     #[inline]
     fn shifted_sum(sum: [u128; 2]) -> Self {
         Self::from_coordinates(sum)
     }
 
+    #[cfg(test)]
     #[inline]
     fn add_product(sum: &mut Fq2Products, a: Self, b: Self) {
         sum.add(a, b);
@@ -792,21 +1011,36 @@ mod tests {
             offsets: Vec::new(),
             log: 7,
         };
-        let mut values: Vec<_> = (0..128)
+        let values: Vec<_> = (0..128)
             .map(|bit| S::from_word(u64::from(witness.bit(bit))))
             .collect();
+        let expected_rounds: Vec<[S; 2]> = {
+            let mut expected = vec![dot_round(&weights, &values)];
+            let (mut w, mut v) = (weights.clone(), values.clone());
+            for (i, &at) in point.iter().enumerate() {
+                w = fold(w, at);
+                v = fold(v, at);
+                let fold = ChunkFold::new(&point[..=i]);
+                let got = chunks.packed_round(&coefficients, &witness, &fold);
+                let dense = dot_round(&w, &v);
+                assert_eq!(got, dense);
+                expected.push(dense);
+            }
+            expected
+        };
         assert_eq!(
             chunks.first_round(&coefficients, &witness),
-            dot_round(&weights, &values),
+            expected_rounds[0],
         );
-        for (i, &at) in point.iter().enumerate() {
-            weights = fold(weights, at);
-            values = fold(values, at);
-            let fold = ChunkFold::new(&point[..=i]);
-            assert_eq!(
-                chunks.packed_round(&coefficients, &witness, &fold),
-                dot_round(&weights, &values),
-            );
+        for low_rounds in 2..=MAX_PACKED_ROUNDS {
+            let matrix = chunks.matrix_for_rounds(low_rounds, &coefficients, &witness);
+            for j in 0..low_rounds {
+                assert_eq!(
+                    matrix_round(&matrix, &point[..j]),
+                    expected_rounds[j],
+                    "low_rounds={low_rounds} round={j}"
+                );
+            }
         }
     }
 }

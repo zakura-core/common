@@ -861,7 +861,9 @@ impl<O: ProductOperands, I: ProductIndex> ProductSource<'_, O, I> {
         // The entries as each of four products has them once bound twice.
         let twice: [Vec<Gf>; 4] = core::array::from_fn(|k| {
             let factor = if k < 2 { Gf::ONE + next } else { next };
-            tables[k % 2].iter().map(|&entry| entry * factor).collect()
+            let mut out = vec![Gf::ZERO; tables[k % 2].len()];
+            binary_field::mul_scalar_into(&tables[k % 2], &mut out, factor);
+            out
         });
         let word = |state: &mut PairState<I::Cursor>, word: usize| {
             let first = word * WORD;
@@ -886,8 +888,9 @@ impl<O: ProductOperands, I: ProductIndex> ProductSource<'_, O, I> {
                     for (k, entries) in entries.iter().enumerate() {
                         sum += Self::select(entries[4 * four + k], bit(4 * four + k));
                     }
-                    *value = sum * scale;
+                    *value = sum;
                 }
+                binary_field::mul_scalar_in_place(&mut values, scale);
                 return values;
             }
             for (four, value) in values.iter_mut().enumerate().take(count.div_ceil(4)) {
@@ -1190,6 +1193,94 @@ impl LayerSource<'_> {
                 |a, b| core::array::from_fn(|i| a[i] + b[i]),
             )
     }
+
+    /// Whether every region aligns to `align` products and every grouped
+    /// region has at least `align` lanes, so groups of `align` products stay
+    /// inside one row.
+    fn aligned_to(&self, align: usize) -> bool {
+        self.weights.len() >= 2 * Operands::PAIRS
+            && self.weights.regions().iter().all(|(start, weights)| {
+                start.is_multiple_of(align)
+                    && match weights {
+                        RegionWeights::Rows { scales, .. } => scales.len() >= align,
+                        RegionWeights::Each(_) => true,
+                    }
+            })
+    }
+
+    /// Basis sums `[[Gf; 2]; 2]` (`[c0_b0, c0_b1]`, `[c1_b0, c1_b1]`) for a
+    /// `Rows` region in the second round, using 8-lane byte lookup tables and
+    /// characteristic-2 linearity `lookup[b0 | (b1 << 1)] = b0*(1+at) + b1*at`.
+    fn second_round_of_rows(
+        &self,
+        start: usize,
+        rows: &[[Gf; 3]],
+        scales: &[[Gf; 3]],
+        at: Gf,
+    ) -> [[Gf; 2]; 2] {
+        const WORD: usize = Operands::PAIRS;
+        const BYTE: usize = u8::BITS as usize;
+        const QUAD_B0: u32 = 0x1111_1111;
+        const QUAD_B1: u32 = 0x2222_2222;
+        let width = scales.len();
+        let lo_scale = self.scale * (Gf::ONE + at);
+        let hi_scale = self.scale * at;
+        // Pre-sum the bound lane scales (even * (1+at), odd * at) per 8-lane byte.
+        let mut tables = vec![[Gf::ZERO; 3]; width.div_ceil(BYTE) << BYTE];
+        for (lane, scale) in scales.iter().enumerate() {
+            let factor = if lane % 2 == 0 { lo_scale } else { hi_scale };
+            let scaled = scale.map(|x| x * factor);
+            let table = &mut tables[(lane / BYTE) << BYTE..][..1 << BYTE];
+            let bit = 1 << (lane % BYTE);
+            for set in 0..bit {
+                table[bit + set] = core::array::from_fn(|t| table[set][t] + scaled[t]);
+            }
+        }
+        let operands = self.operands_from(start);
+        let rows_per_task = (2 * PAIRS_PER_TASK / width).max(1);
+        (0..rows.len().div_ceil(rows_per_task))
+            .into_par_iter()
+            .map(|task| {
+                let first = task * rows_per_task;
+                let mut totals: [ProductSum; 4] = Default::default();
+                for (row, terms) in rows.iter().enumerate().skip(first).take(rows_per_task) {
+                    let mut sums = [[Gf::ZERO; 3]; 4];
+                    for word in 0..width.div_ceil(WORD) {
+                        let count = (width - word * WORD).min(WORD);
+                        let product = operands.start + row * width + word * WORD;
+                        let [left, right] = operands.operands.sides(product, count);
+                        let b0_even = left & QUAD_B0;
+                        let b1_even = left & QUAD_B1;
+                        let c0_b0 = (b0_even | (b0_even << 1)) & right;
+                        let c0_b1 = (b1_even | (b1_even >> 1)) & right;
+                        let diff_b0 = (left ^ (left >> 2)) & QUAD_B0;
+                        let diff_b1 = ((left >> 1) ^ (left >> 3)) & QUAD_B0;
+                        let c1_b0 = (diff_b0 * 0xf) & right;
+                        let c1_b1 = (diff_b1 * 0xf) & right;
+                        for (sum, lanes) in sums.iter_mut().zip([c0_b0, c0_b1, c1_b0, c1_b1]) {
+                            for byte in 0..count.div_ceil(BYTE) {
+                                let set = (lanes >> (byte * BYTE)) as usize & 0xff;
+                                let scales = &tables[((word * WORD / BYTE + byte) << BYTE) + set];
+                                for (sum, &scale) in sum.iter_mut().zip(scales) {
+                                    *sum += scale;
+                                }
+                            }
+                        }
+                    }
+                    for (total, sum) in totals.iter_mut().zip(&sums) {
+                        for (&term, &sum) in terms.iter().zip(sum) {
+                            total.add(term, sum);
+                        }
+                    }
+                }
+                let [a, b, c, d] = totals.map(ProductSum::sum);
+                [[a, b], [c, d]]
+            })
+            .the_best_reduce(
+                || [[Gf::ZERO; 2]; 2],
+                |a, b| core::array::from_fn(|c| core::array::from_fn(|k| a[c][k] + b[c][k])),
+            )
+    }
 }
 
 #[cfg(feature = "std")]
@@ -1330,6 +1421,168 @@ impl Products for LayerSource<'_> {
         };
         let mut values = values.into_flattened();
         values.truncate(len.div_ceil(2));
+        values
+    }
+
+    fn second_round(&self, at: Gf) -> Option<[Gf; 2]> {
+        if !self.aligned_to(4) {
+            return None;
+        }
+        let lo_scale = self.scale * (Gf::ONE + at);
+        let hi_scale = self.scale * at;
+        let select = |value: Gf, bit: bool| {
+            Gf::from_bits(value.bits() & 0u128.wrapping_sub(u128::from(bit)))
+        };
+        let mut sums = [[Gf::ZERO; 2]; 2];
+        for (start, weights) in self.weights.regions() {
+            let part = match weights {
+                RegionWeights::Rows { rows, scales } => {
+                    self.second_round_of_rows(*start, rows, scales, at)
+                }
+                RegionWeights::Each(weights) => {
+                    let mut acc = [[Gf::ZERO; 2]; 2];
+                    let operands = self.operands_from(*start);
+                    for j in (0..weights.len()).step_by(4) {
+                        let count = (weights.len() - j).min(4);
+                        let [left, right] = operands.operands.sides(operands.start + j, count);
+                        let pair = |off: usize| {
+                            let mut s = Gf::ZERO;
+                            if off < count {
+                                s += select(weights[j + off], (right >> off) & 1 != 0) * lo_scale;
+                            }
+                            if off + 1 < count {
+                                s += select(weights[j + off + 1], (right >> (off + 1)) & 1 != 0)
+                                    * hi_scale;
+                            }
+                            s
+                        };
+                        let first = pair(0);
+                        let second = pair(2);
+                        let p0 = left & 3;
+                        let dp = p0 ^ ((left >> 2) & 3);
+                        if p0 & 1 != 0 {
+                            acc[0][0] += first;
+                        }
+                        if p0 & 2 != 0 {
+                            acc[0][1] += first;
+                        }
+                        if dp & 1 != 0 {
+                            acc[1][0] += first + second;
+                        }
+                        if dp & 2 != 0 {
+                            acc[1][1] += first + second;
+                        }
+                    }
+                    acc
+                }
+            };
+            for (dst, src) in sums.iter_mut().zip(part) {
+                for (dst, src) in dst.iter_mut().zip(src) {
+                    *dst += src;
+                }
+            }
+        }
+        let basis = [Gf::ONE + at, at];
+        Some(sums.map(|[b0, b1]| b0 * basis[0] + b1 * basis[1]))
+    }
+
+    fn bound_twice(&self, point: [Gf; 2]) -> Vec<Gf> {
+        const WORD: usize = Operands::PAIRS;
+        const FOURS: usize = WORD / 4;
+        let len = self.weights.len();
+        let regions = self.weights.regions();
+        let eq = eq_table(&point);
+        let scaled_eq: [Gf; 4] = core::array::from_fn(|k| self.scale * eq[k]);
+        // Precompute 4-lane right-bit subset tables for each Rows region.
+        let quad_tables: Vec<Vec<[[Gf; 3]; 16]>> = regions
+            .iter()
+            .map(|(_, weights)| match weights {
+                RegionWeights::Rows { scales, .. } if scales.len() >= 4 => scales
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .map(|quad| {
+                        let mut table = [[Gf::ZERO; 3]; 16];
+                        for (k, scale) in quad.iter().enumerate() {
+                            let s = scale.map(|x| x * scaled_eq[k]);
+                            let bit = 1 << k;
+                            for mask in 0..bit {
+                                table[bit + mask] = core::array::from_fn(|t| table[mask][t] + s[t]);
+                            }
+                        }
+                        table
+                    })
+                    .collect(),
+                _ => Vec::new(),
+            })
+            .collect();
+        let word = |region: &mut usize, word: usize| {
+            let first = word * WORD;
+            let count = (len - first).min(WORD);
+            let [_, right] = self
+                .operands
+                .operands
+                .sides(self.operands.start + first, count);
+            let mut values = [Gf::ZERO; FOURS];
+            let end = |region: usize| regions.get(region + 1).map_or(len, |(start, _)| *start);
+            if first < regions[*region].0 {
+                *region = 0;
+            }
+            while first >= end(*region) {
+                *region += 1;
+            }
+            let (start, weights) = &regions[*region];
+            if let RegionWeights::Rows { rows, scales } = weights
+                && scales.len() >= 4
+                && count == WORD
+                && first + WORD <= end(*region)
+                && (first - start).is_multiple_of(scales.len().min(WORD))
+            {
+                let (quad_table, width) = (&quad_tables[*region], scales.len());
+                let together = width.min(WORD);
+                let fours = values.chunks_exact_mut(together / 4);
+                for (part, values) in fours.enumerate() {
+                    let product = first - start + part * together;
+                    let lane = product & (width - 1);
+                    let terms = rows[product >> width.trailing_zeros()];
+                    let q_base = lane / 4;
+                    let from = part * together;
+                    for (j, value) in values.iter_mut().enumerate() {
+                        let rb = ((right >> (from + 4 * j)) & 15) as usize;
+                        let q = quad_table[q_base + j][rb];
+                        let mut sum = ProductSum::default();
+                        sum.add_pairs(&terms, &q);
+                        *value = sum.sum();
+                    }
+                }
+                return values;
+            }
+            for (four, value) in values.iter_mut().enumerate().take(count.div_ceil(4)) {
+                let mut sum = ProductSum::default();
+                let base = 4 * four;
+                for (k, &w) in scaled_eq.iter().enumerate() {
+                    if base + k < count && (right >> (base + k)) & 1 != 0 {
+                        sum.add(self.weights.at(first + base + k), w);
+                    }
+                }
+                *value = sum.sum();
+            }
+            values
+        };
+        let words = len.div_ceil(WORD);
+        #[cfg(feature = "multicore")]
+        let values: Vec<[Gf; FOURS]> = (0..words)
+            .into_par_iter()
+            .with_min_len(2 * PAIRS_PER_TASK / WORD)
+            .map_init(|| 0, word)
+            .collect();
+        #[cfg(not(feature = "multicore"))]
+        let values: Vec<[Gf; FOURS]> = {
+            let mut region = 0;
+            (0..words).map(|i| word(&mut region, i)).collect()
+        };
+        let mut values = values.into_flattened();
+        values.truncate(len.div_ceil(4));
         values
     }
 }
@@ -1501,6 +1754,24 @@ impl ProductTables {
         })
     }
 
+    fn materialize_left(&mut self, rounds: usize, lookup: &[Gf; 256]) {
+        let len = self.right.len();
+        #[cfg(feature = "multicore")]
+        if len >= 1 << 15 && crate::multicore::current_num_threads() > 1 {
+            self.left = (0..len)
+                .into_par_iter()
+                .with_min_len(1 << 14)
+                .map(|i| self.packed_left(i, rounds, lookup))
+                .collect();
+            self.left_bits = Vec::new();
+            return;
+        }
+        self.left = (0..len)
+            .map(|i| self.packed_left(i, rounds, lookup))
+            .collect();
+        self.left_bits = Vec::new();
+    }
+
     fn fold(&mut self, point: &[Gf]) -> [Gf; 2] {
         let at = *point.last().expect("a folding challenge");
         if point.len() > Self::PACKED_ROUNDS {
@@ -1510,11 +1781,7 @@ impl ProductTables {
         let round = self.packed_round(point);
         if point.len() == Self::PACKED_ROUNDS {
             let lookup = Self::lookup(point);
-            self.left = (0..self.right.len())
-                .into_par_iter()
-                .map(|i| self.packed_left(i, point.len(), &lookup))
-                .collect();
-            self.left_bits = Vec::new();
+            self.materialize_left(point.len(), &lookup);
         }
         round
     }
@@ -3552,6 +3819,14 @@ mod tests {
                 assert_eq!(Products::first_round(&layer), expected.first_round());
                 assert_eq!(Products::bound_right(&layer, at), expected.bound_right(at));
                 assert_eq!(Products::left_bits(&layer), Products::left_bits(&expected));
+                let r1 = Gf::from_bits(next());
+                let mut ref_tables = ProductTables::new(&expected, at);
+                let exp_r1 = ref_tables.packed_round(&[at]);
+                if let Some(got_r1) = Products::second_round(&layer, at) {
+                    assert_eq!(got_r1, exp_r1);
+                }
+                let _ = ref_tables.fold(&[at, r1]);
+                assert_eq!(Products::bound_twice(&layer, [at, r1]), ref_tables.right);
                 if len == 1 {
                     assert_eq!(Products::single(&layer), expected.single());
                 }

@@ -105,8 +105,23 @@ impl Fq2 {
         self + self
     }
 
+    /// Multiply by `2^shift` for `shift < 64`.
+    #[inline(always)]
+    pub(crate) fn shift_pow2(self, shift: u32) -> Self {
+        debug_assert!(shift < u64::BITS);
+        Self(self.0.map(|c| Fq::from_integer(u128::from(c.0) << shift)))
+    }
+
+    /// Add `self` into an unreduced `[u128; 2]` accumulator.
+    #[inline(always)]
+    pub(crate) fn add_to_acc(self, acc: &mut [u128; 2]) {
+        acc[0] += u128::from(self.0[0].0);
+        acc[1] += u128::from(self.0[1].0);
+    }
+
     /// Add `value * 2^shift` to a sum that [`Self::from_coordinates`] reduces.
     /// The shift is below 64. Each term adds less than 2^70 to a coordinate.
+    #[cfg(test)]
     #[inline]
     pub(crate) fn add_shifted(sum: &mut [u128; 2], value: Self, shift: u32) {
         debug_assert!(shift < u64::BITS);
@@ -273,6 +288,15 @@ mod tests {
                 }
             }
             assert_eq!(Fq2::from_coordinates(sum), expected, "shift {shift}");
+        }
+        for shift in 0..64 {
+            for &value in &values {
+                assert_eq!(
+                    value.shift_pow2(shift),
+                    value.scale(1u128 << shift),
+                    "shift_pow2 {shift}"
+                );
+            }
         }
     }
 

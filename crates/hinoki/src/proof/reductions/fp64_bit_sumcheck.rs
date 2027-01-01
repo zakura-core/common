@@ -48,14 +48,47 @@ impl SumcheckField for Fq2 {
 
     fn dot_round_slice(left: &[Self], right: &[Self]) -> [Self; 2] {
         // A worker's share of the tables. Even, so that it holds whole pairs.
-        const SHARE: usize = 2048;
+        const SHARE: usize = 4096;
         #[cfg(feature = "multicore")]
-        let shares = left.par_chunks(SHARE).zip(right.par_chunks(SHARE));
-        #[cfg(not(feature = "multicore"))]
-        let shares = left.chunks(SHARE).zip(right.chunks(SHARE));
-        shares
-            .map(|(a, b)| Self::dot_sums(a, b))
-            .the_best_reduce(|| [Self::ZERO; 2], |a, b| [a[0] + b[0], a[1] + b[1]])
+        if left.len() >= 2 * SHARE && crate::multicore::current_num_threads() > 1 {
+            return left
+                .par_chunks(SHARE)
+                .zip(right.par_chunks(SHARE))
+                .map(|(a, b)| Self::dot_sums(a, b))
+                .the_best_reduce(|| [Self::ZERO; 2], |a, b| [a[0] + b[0], a[1] + b[1]]);
+        }
+        Self::dot_sums(left, right)
+    }
+
+    fn fold_dot_round_into_chunk(
+        left: &[Self],
+        right: &[Self],
+        out_left: &mut [Self],
+        out_right: &mut [Self],
+        at: Self,
+    ) -> [Self; 2] {
+        let len = left.len();
+        let mut sums = [Fq2Products::default(); 2];
+        let interpolate = |a: Self, b: Self| a + at * (b - a);
+        let get = |table: &[Self], i: usize| table.get(i).copied().unwrap_or(Self::ZERO);
+        for i in 0..len.div_ceil(4) {
+            let j = 4 * i;
+            let a0 = interpolate(left[j], get(left, j + 1));
+            let b0 = interpolate(right[j], get(right, j + 1));
+            out_left[2 * i] = a0;
+            out_right[2 * i] = b0;
+            let mut a1 = Self::ZERO;
+            let mut b1 = Self::ZERO;
+            if j + 2 < len {
+                a1 = interpolate(left[j + 2], get(left, j + 3));
+                b1 = interpolate(right[j + 2], get(right, j + 3));
+                out_left[2 * i + 1] = a1;
+                out_right[2 * i + 1] = b1;
+            }
+            sums[0].add(a0, b0);
+            sums[1].add(a1 - a0, b1 - b0);
+        }
+        sums.map(Fq2Products::sum)
     }
 
     /// Fold both tables in place and sum the next round's products, which

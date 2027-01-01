@@ -475,54 +475,121 @@ impl Shared {
         witness: &(impl Fn(usize) -> u8 + Sync),
     ) -> Vec<GroupPatterns<'a, N>> {
         let layout = plan.alignment.as_ref().unwrap();
-        // A group is a task: the groups differ less in their work than in
-        // their slots, since the widest have the fewest.
-        let tasks: Vec<_> = layout
-            .groups
-            .iter()
-            .zip(templates)
-            .map(|(&id, template)| {
-                let slots = &plan.blocks[id].slots;
-                let first = address(slots.start) / LANES_PER_BYTE;
-                (first, template, &template.components[1..1 + slots.len()])
-            })
-            .collect();
         let zero = [Components([F::ZERO; N]); BYTE_PATTERNS];
-        tasks
-            .into_par_iter()
-            .map(|(first, template, components)| {
-                let (lanes, _) = template.scales.as_chunks();
-                let bytes = lanes.len();
-                let paired_in_slot = first.is_multiple_of(2) && bytes.is_multiple_of(2);
-                let buckets = if paired_in_slot {
-                    let mut buckets = vec![zero; bytes];
-                    for (slot, &component) in components.iter().enumerate() {
-                        let start = first + slot * bytes;
-                        for (i, bucket) in buckets.iter_mut().enumerate() {
-                            bucket[usize::from(witness(start + i))] += component;
+        if crate::multicore::current_num_threads() == 1 {
+            return layout
+                .groups
+                .iter()
+                .zip(templates)
+                .map(|(&id, template)| {
+                    let slots = &plan.blocks[id].slots;
+                    let first = address(slots.start) / LANES_PER_BYTE;
+                    let components = &template.components[1..1 + slots.len()];
+                    let (lanes, _) = template.scales.as_chunks();
+                    let bytes = lanes.len();
+                    let paired_in_slot = first.is_multiple_of(2) && bytes.is_multiple_of(2);
+                    let buckets = if paired_in_slot {
+                        let mut buckets = vec![zero; bytes];
+                        for (slot, &component) in components.iter().enumerate() {
+                            let start = first + slot * bytes;
+                            for (i, bucket) in buckets.iter_mut().enumerate() {
+                                bucket[usize::from(witness(start + i))] += component;
+                            }
                         }
-                    }
-                    buckets
-                } else {
-                    let mut buckets = vec![zero; 3 * bytes];
-                    for (slot, &component) in components.iter().enumerate() {
-                        let start = first + slot * bytes;
-                        for i in 0..bytes {
-                            let block = start + i;
-                            buckets[(block % 2) * bytes + i][usize::from(witness(block))] +=
-                                component;
-                            buckets[2 * bytes + i][usize::from(witness(block ^ 1))] += component;
+                        buckets
+                    } else {
+                        let mut buckets = vec![zero; 3 * bytes];
+                        for (slot, &component) in components.iter().enumerate() {
+                            let start = first + slot * bytes;
+                            for i in 0..bytes {
+                                let block = start + i;
+                                buckets[(block % 2) * bytes + i][usize::from(witness(block))] +=
+                                    component;
+                                buckets[2 * bytes + i][usize::from(witness(block ^ 1))] +=
+                                    component;
+                            }
                         }
+                        buckets
+                    };
+                    GroupPatterns {
+                        lanes,
+                        paired_in_slot,
+                        buckets,
                     }
-                    buckets
-                };
+                })
+                .collect();
+        }
+        // Each byte lane of a group writes only to its own 256-entry bucket(s),
+        // keeping the working set L1-resident and exposing byte-level
+        // parallelism across all groups with zero reduction overhead.
+        let mut group_info = Vec::with_capacity(layout.groups.len());
+        let mut byte_tasks = Vec::new();
+        for (group_idx, (&id, template)) in layout.groups.iter().zip(templates).enumerate() {
+            let slots = &plan.blocks[id].slots;
+            let first = address(slots.start) / LANES_PER_BYTE;
+            let (lanes, _) = template.scales.as_chunks();
+            let bytes = lanes.len();
+            let paired_in_slot = first.is_multiple_of(2) && bytes.is_multiple_of(2);
+            let components = &template.components[1..1 + slots.len()];
+            group_info.push((lanes, bytes, paired_in_slot));
+            for i in 0..bytes {
+                byte_tasks.push((group_idx, i, first, bytes, paired_in_slot, components));
+            }
+        }
+        let run_byte = |(group_idx, i, first, bytes, paired_in_slot, components): (
+            usize,
+            usize,
+            usize,
+            usize,
+            bool,
+            &[Components<N>],
+        )| {
+            if paired_in_slot {
+                let mut bucket = zero;
+                for (slot, &component) in components.iter().enumerate() {
+                    bucket[usize::from(witness(first + slot * bytes + i))] += component;
+                }
+                (group_idx, i, [bucket], None)
+            } else {
+                let mut even = zero;
+                let mut odd = zero;
+                let mut other = zero;
+                for (slot, &component) in components.iter().enumerate() {
+                    let block = first + slot * bytes + i;
+                    if block % 2 == 0 {
+                        even[usize::from(witness(block))] += component;
+                    } else {
+                        odd[usize::from(witness(block))] += component;
+                    }
+                    other[usize::from(witness(block ^ 1))] += component;
+                }
+                (group_idx, i, [even], Some([odd, other]))
+            }
+        };
+        let results: Vec<_> = byte_tasks.into_par_iter().map(run_byte).collect();
+        let mut groups: Vec<_> = group_info
+            .into_iter()
+            .map(|(lanes, bytes, paired_in_slot)| {
+                let len = if paired_in_slot { bytes } else { 3 * bytes };
                 GroupPatterns {
                     lanes,
                     paired_in_slot,
-                    buckets,
+                    buckets: vec![zero; len],
                 }
             })
-            .collect()
+            .collect();
+        for (group_idx, i, [first_bucket], extra) in results {
+            let group = &mut groups[group_idx];
+            let bytes = group.lanes.len();
+            if let Some([odd, other]) = extra {
+                group.buckets[i] = first_bucket;
+                group.buckets[bytes + i] = odd;
+                group.buckets[2 * bytes + i] = other;
+            } else {
+                group.buckets[i] = first_bucket;
+            }
+        }
+        groups
     }
 
     // Packed address = base + width * local_slot + lane. The low row
