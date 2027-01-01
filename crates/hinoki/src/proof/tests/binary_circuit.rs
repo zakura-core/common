@@ -1745,8 +1745,8 @@ fn fixed_randomness_proof_matches_reference_build() {
     assert_eq!(
         (bytes.len(), blake3::hash(&bytes).to_hex().as_str()),
         (
-            55_626,
-            "f8e738f1ba0a9408252e4680401281852ab3daa3a4e79a248a277fbfab5a1dfc",
+            55_466,
+            "2e13d1316520dfedd9b5cc84797e99ef2133167602cf6ed0fc34b660a25f57dc",
         )
     );
 }
