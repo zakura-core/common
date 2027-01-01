@@ -20,7 +20,7 @@
 
 use blake2s_simd::Params;
 
-use super::check::domain;
+use super::{KeyCapture, check::domain};
 use crate::{
     HinokiKey,
     proof::{CIRCUIT_DIGEST_DOMAIN, KEY_DIGEST_DOMAIN, export_relation},
@@ -44,6 +44,22 @@ fn chunk_digests(bytes: &[u8]) -> Vec<u8> {
 }
 
 impl HinokiKey {
+    /// The domain, digests and opening parameters recorded in a fixture.
+    pub fn capture_key(&self) -> KeyCapture {
+        KeyCapture {
+            domain: self.domain.to_vec(),
+            circuit_digest: self.circuit_digest(),
+            key_digest: self.key_digest(),
+            log_rows: self.shape.log_rows(),
+            log_bits: self.shape.log_bits(),
+            beep_frame: self.beep.frame(),
+            packed_words: self.packed_words(),
+            data_words: self.beep.data_words(),
+            compact_work: self.relation.compact_opening_work(),
+            fold_raise: self.beep.fold_raise(),
+        }
+    }
+
     /// Export the inputs of both key digests, the compiled circuit sections and the parts
     /// that those hash in chunks of their own.
     ///

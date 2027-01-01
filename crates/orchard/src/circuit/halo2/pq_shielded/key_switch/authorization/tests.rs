@@ -364,12 +364,12 @@ fn verifies_a_device_proof() {
 }
 
 /// The verifier's run on the stored device proof, as a Lean fixture, and the key file,
-/// then two runs that it rejects. `pq_shielded::fingerprint` says where they go. A device
+/// then two runs that it rejects. `pq_shielded::fingerprints` says where they go. A device
 /// made the proof, and the verifier is the one that checks every proof of this statement.
 #[cfg(feature = "recovery-fingerprint")]
 #[test]
 fn recovery_fingerprint_key_switch_authorization() {
-    let exports = crate::pq_shielded::fingerprint::Exports {
+    let exports = crate::pq_shielded::fingerprints::Exports {
         name: "KeySwitchAuthorization",
         stem: "key_switch_authorization",
         pinned: KEY_DIGEST,

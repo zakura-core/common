@@ -10,7 +10,7 @@ impl DigestInput for blake2s_simd::State {
     }
 }
 
-#[cfg(feature = "verifier-fingerprint")]
+#[cfg(feature = "fingerprints")]
 impl DigestInput for alloc::vec::Vec<u8> {
     fn update(&mut self, bytes: &[u8]) {
         self.extend_from_slice(bytes);

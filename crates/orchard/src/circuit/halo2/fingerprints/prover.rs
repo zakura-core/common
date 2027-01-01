@@ -8,10 +8,10 @@
 //!
 //! Export Lean source for one or two Actions using `ORCHARD_LEAN_SINGLE_PROVER_OUT` or
 //! `ORCHARD_LEAN_MULTI_PROVER_OUT` and the corresponding exact test name:
-//! `cargo test --release -p zakura-orchard --features prover-fingerprint --lib
-//! circuit::prover_fingerprint::prover_capture -- --exact` (append `_two_actions`
+//! `cargo test --release -p zakura-orchard --features fingerprints --lib
+//! circuit::halo2::fingerprints::prover::prover_capture -- --exact` (append `_two_actions`
 //! to the test name for two Actions). Use `RAYON_NUM_THREADS=1` for the pinned
-//! deterministic fixture profile. Neither command requires `verifier-fingerprint`.
+//! deterministic fixture profile.
 
 use alloc::vec::Vec;
 use core::{convert::Infallible, mem::size_of};
@@ -19,7 +19,7 @@ use core::{convert::Infallible, mem::size_of};
 use crate::backend::halo2_proofs::{
     plonk::{
         self,
-        prover_fingerprint::{
+        fingerprints::prover::{
             ProverCapture, RecordingRng, RecordingTranscript, dump_vesta_lean_prover_fixture,
             record_error,
         },
@@ -30,11 +30,9 @@ use crate::backend::pasta_curves::vesta;
 use rand::{Rng, TryRng};
 
 #[cfg(feature = "multicore")]
-use super::CircuitWithPreparedMerklePath;
-use super::{
-    Circuit, Instance, OrchardCircuitVersion, Proof, ProvingKey,
-    fixtures::{build_unproven_fixture_bundle, fixture_rng},
-};
+use super::super::CircuitWithPreparedMerklePath;
+use super::super::{Circuit, Instance, OrchardCircuitVersion, Proof, ProvingKey};
+use super::fixtures::{build_unproven_fixture_bundle, fixture_rng};
 use crate::BenchmarkCircuitWitnesses as _;
 
 /// Existing verifier fixture's public one-Action seed (ASCII `S`).
@@ -182,8 +180,8 @@ fn prover_capture() {
     capture_fixture(
         SINGLE_SEED,
         1,
-        include_bytes!("../prover_fingerprint/single-action.rng-u64s-le"),
-        include_bytes!("../prover_fingerprint/single-action.proof"),
+        include_bytes!("../../prover_fingerprint/single-action.rng-u64s-le"),
+        include_bytes!("../../prover_fingerprint/single-action.proof"),
         "ORCHARD_LEAN_SINGLE_PROVER_OUT",
         "Zcash.Snark.Fixtures.Prover.SingleAction",
     );
@@ -195,8 +193,8 @@ fn prover_capture_two_actions() {
     capture_fixture(
         MULTI_SEED,
         2,
-        include_bytes!("../prover_fingerprint/multi-action.rng-u64s-le"),
-        include_bytes!("../prover_fingerprint/multi-action.proof"),
+        include_bytes!("../../prover_fingerprint/multi-action.rng-u64s-le"),
+        include_bytes!("../../prover_fingerprint/multi-action.proof"),
         "ORCHARD_LEAN_MULTI_PROVER_OUT",
         "Zcash.Snark.Fixtures.Prover.MultiAction",
     );

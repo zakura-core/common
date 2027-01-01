@@ -1,13 +1,13 @@
 //! Capture-only tooling for exporting the verifier's assembled MSM fingerprint.
 //!
 //! An `Ok` result from this module means capture and verifier assembly succeeded; it does not mean
-//! the proof was accepted. Verification callers must continue to use [`super::SingleVerifier`].
+//! the proof was accepted. Verification callers must continue to use [`crate::plonk::SingleVerifier`].
 
 use crate::arithmetic::CurveAffine;
 use crate::poly::commitment::{Guard, MSM, Params};
 use crate::transcript::{EncodedChallenge, TranscriptRead};
 
-use super::{Error, VerificationStrategy, VerifyingKey, verify_proof};
+use crate::plonk::{Error, VerificationStrategy, VerifyingKey, verify_proof};
 
 mod transcript;
 
@@ -49,7 +49,7 @@ impl<'params, C: CurveAffine> VerificationStrategy<'params, C> for FingerprintSt
 /// group identity.
 ///
 /// `Ok(msm)` means that proof parsing and verifier assembly succeeded; it **does not** mean the
-/// proof is valid. A verification caller must use [`super::SingleVerifier`] instead. This API exists
+/// proof is valid. A verification caller must use [`crate::plonk::SingleVerifier`] instead. This API exists
 /// only for tooling that inspects the exact MSM that `SingleVerifier` would evaluate.
 pub fn capture_proof_fingerprint<
     'params,

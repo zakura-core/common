@@ -93,14 +93,14 @@ impl PackedWeights {
         }
     }
 
-    #[cfg(feature = "verifier-fingerprint")]
+    #[cfg(feature = "fingerprints")]
     pub(super) fn coefficients(&self) -> &[F] {
         &self.coefficients
     }
 
     /// The weights that a descriptor gives: what [`Self::absorb`] writes of them, read back.
     /// `None` for a descriptor that no claim has.
-    #[cfg(feature = "verifier-fingerprint")]
+    #[cfg(feature = "fingerprints")]
     pub(super) fn from_descriptor(
         occupied: usize,
         point: &[F],

@@ -35,6 +35,16 @@ extern crate alloc;
 #[cfg(not(any(feature = "std", feature = "device-prover")))]
 compile_error!("Without `std` this crate proves on a device: enable `device-prover`.");
 
+// These observation points are removed before type checking without the feature.
+macro_rules! record_fingerprint {
+    ($($record:tt)*) => {
+        #[cfg(feature = "fingerprints")]
+        {
+            $($record)*
+        }
+    };
+}
+
 mod binary_field;
 #[cfg(all(
     target_arch = "aarch64",
@@ -50,7 +60,7 @@ mod binary_field_aarch64;
 mod binary_field_x86;
 mod circuit;
 mod digest_input;
-#[cfg(feature = "verifier-fingerprint")]
+#[cfg(feature = "fingerprints")]
 pub mod fingerprint;
 mod fp64_field;
 mod instance;

@@ -29,20 +29,80 @@
 
 use alloc::vec::Vec;
 
-use crate::backend::halo2_proofs::plonk::fingerprint::{
-    ChallengeRecorder, capture_proof_fingerprint,
+use crate::backend::halo2_proofs::plonk::{
+    self,
+    fingerprints::verifier::{ChallengeRecorder, capture_proof_fingerprint},
 };
-use crate::backend::halo2_proofs::transcript::Challenge255;
+use crate::backend::halo2_proofs::transcript::{Challenge255, TranscriptRead};
 use crate::backend::pasta_curves::vesta;
 
-use super::{K, OrchardCircuitVersion, VerifyingKey};
+use super::super::{Instance, K, OrchardCircuitVersion, VerifyingKey, tests::historical_proof};
 
 mod random;
 mod rejected;
 
 use super::fixtures::{build_fixture_bundle, fixture_rng};
 
-fn raw_instances(instances: &[super::Instance]) -> Vec<Vec<Vec<vesta::Scalar>>> {
+impl VerifyingKey {
+    /// Captures the verifier equation for differential testing and fingerprint tooling.
+    ///
+    /// `Ok(msm)` means proof parsing and equation assembly succeeded; it does **not**
+    /// mean the proof is valid. Use [`crate::Proof::verify`] for proof acceptance. The returned
+    /// MSM can be compared with an independent verifier's equation, including when
+    /// the proof is invalid or this key belongs to a historical circuit version.
+    /// A [`ChallengeRecorder`] can capture the transcript events and challenges alongside
+    /// the equation.
+    ///
+    /// The instances have the same typed invariants and circuit-version requirements
+    /// as [`crate::Proof::verify`]. In particular, a historical key cannot capture an
+    /// instance that disables cross-address transfers. Such a mismatch returns
+    /// [`plonk::Error::InvalidInstances`] before reading the transcript.
+    fn capture_verifier_fingerprint<T>(
+        &self,
+        instances: &[Instance],
+        transcript: &mut T,
+    ) -> Result<crate::backend::halo2_proofs::poly::commitment::MSM<'_, vesta::Affine>, plonk::Error>
+    where
+        T: TranscriptRead<vesta::Affine, Challenge255<vesta::Affine>>,
+    {
+        self.check_instance_compatibility(instances)?;
+        let instances = Instance::to_halo2_instances(instances);
+        let columns: Vec<_> = instances
+            .iter()
+            .map(|instance| instance.each_ref().map(|column| column.as_slice()))
+            .collect();
+        let instances: Vec<_> = columns.iter().map(|columns| columns.as_slice()).collect();
+
+        capture_proof_fingerprint(&self.params, &self.vk, &instances, transcript)
+    }
+}
+
+#[test]
+fn restricted_statement_capture_requires_supporting_key() {
+    for version in [
+        OrchardCircuitVersion::InsecurePreNu6_2,
+        OrchardCircuitVersion::FixedPostNu6_2,
+    ] {
+        let (mut instance, proof) = historical_proof(version);
+        let vk = crate::cached_test_keys(version).verifying_key();
+        let mut transcript = ChallengeRecorder::<_, _, Challenge255<_>>::init(proof.as_ref());
+        assert!(
+            vk.capture_verifier_fingerprint(core::slice::from_ref(&instance), &mut transcript)
+                .unwrap()
+                .eval()
+        );
+
+        instance.cross_address_disabled = true;
+        let mut transcript = ChallengeRecorder::<_, _, Challenge255<_>>::init(proof.as_ref());
+        assert!(matches!(
+            vk.capture_verifier_fingerprint(&[instance], &mut transcript),
+            Err(plonk::Error::InvalidInstances)
+        ));
+        assert!(transcript.events.is_empty());
+    }
+}
+
+fn raw_instances(instances: &[Instance]) -> Vec<Vec<Vec<vesta::Scalar>>> {
     instances
         .iter()
         .map(|instance| {
@@ -65,7 +125,8 @@ fn raw_instance_refs(raw_instances: &[Vec<Vec<vesta::Scalar>>]) -> Vec<Vec<&[ves
 fn assert_pinned_verifying_key(vk: &VerifyingKey) {
     assert_eq!(
         format!("{:#?}\n", vk.vk.pinned()),
-        include_str!("../../../circuit_data/circuit_description_post_nu6_3").replace("\r\n", "\n")
+        include_str!("../../../../circuit_data/circuit_description_post_nu6_3")
+            .replace("\r\n", "\n")
     );
 }
 
@@ -125,7 +186,7 @@ fn capture_fixture(seed: u8, num_actions: u8, namespace: &str, output_var: &str)
 ///
 /// ```text
 /// ORCHARD_LEAN_SINGLE_FIXTURE_OUT=/path/to/ironwood/Zcash/Snark/Fixtures/SingleAction/Fixture.lean \
-///   cargo test --features verifier-fingerprint circuit::fingerprint::fingerprint_capture -- --exact
+///   cargo test --features fingerprints circuit::halo2::fingerprints::verifier::fingerprint_capture -- --exact
 /// ```
 #[test]
 fn fingerprint_capture() {
@@ -141,8 +202,8 @@ fn fingerprint_capture() {
 ///
 /// ```text
 /// ORCHARD_LEAN_MULTI_FIXTURE_OUT=/path/to/ironwood/Zcash/Snark/Fixtures/MultiAction/Fixture.lean \
-///   cargo test --features verifier-fingerprint \
-///     circuit::fingerprint::fingerprint_capture_two_actions -- --exact
+///   cargo test --features fingerprints \
+///     circuit::halo2::fingerprints::verifier::fingerprint_capture_two_actions -- --exact
 /// ```
 ///
 /// The real two-action bundle exercises the verifier's per-sub-proof read schedule, expression
@@ -162,8 +223,8 @@ fn fingerprint_capture_two_actions() {
 ///
 /// ```text
 /// ORCHARD_LEAN_SINGLE_RANDOM_FIXTURE_OUT=/path/to/ironwood/Zcash/Snark/Fixtures/SingleActionRandom/Fixture.lean \
-///   cargo test --features verifier-fingerprint \
-///     circuit::fingerprint::fingerprint_capture_random -- --exact
+///   cargo test --features fingerprints \
+///     circuit::halo2::fingerprints::verifier::fingerprint_capture_random -- --exact
 /// ```
 ///
 /// `ORCHARD_LEAN_SINGLE_RANDOM_PROOF_OUT` additionally writes the fabricated proof byte string as
@@ -183,8 +244,8 @@ fn fingerprint_capture_random() {
 ///
 /// ```text
 /// ORCHARD_LEAN_MULTI_RANDOM_FIXTURE_OUT=/path/to/ironwood/Zcash/Snark/Fixtures/MultiActionRandom/Fixture.lean \
-///   cargo test --features verifier-fingerprint \
-///     circuit::fingerprint::fingerprint_capture_random_two_actions -- --exact
+///   cargo test --features fingerprints \
+///     circuit::halo2::fingerprints::verifier::fingerprint_capture_random_two_actions -- --exact
 /// ```
 ///
 /// `ORCHARD_LEAN_MULTI_RANDOM_PROOF_OUT` additionally writes the fabricated proof byte string as
@@ -204,8 +265,8 @@ fn fingerprint_capture_random_two_actions() {
 ///
 /// ```text
 /// ORCHARD_LEAN_TRIPLE_RANDOM_FIXTURE_OUT=/path/to/ironwood/Zcash/Snark/Fixtures/TripleActionRandom/Fixture.lean \
-///   cargo test --features verifier-fingerprint \
-///     circuit::fingerprint::fingerprint_capture_random_three_actions -- --exact
+///   cargo test --features fingerprints \
+///     circuit::halo2::fingerprints::verifier::fingerprint_capture_random_three_actions -- --exact
 /// ```
 ///
 /// `ORCHARD_LEAN_TRIPLE_RANDOM_PROOF_OUT` additionally writes the fabricated proof byte string as

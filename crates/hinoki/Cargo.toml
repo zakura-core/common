@@ -58,7 +58,8 @@ device-key = ["std", "dep:blake3", "dep:zstd", "dep:serde", "dep:postcard", "pas
 device-prover = ["dep:blake3", "dep:postcard", "dep:serde", "dep:spin", "pasta_curves/serde"]
 
 # Capture verifier runs and export fixtures for the Lean model.
-verifier-fingerprint = ["std", "dep:blake3"]
+fingerprints = ["std", "dep:blake3"]
+verifier-fingerprint = ["fingerprints"]
 
 # Check a witness against the compiled relation without a proof, for the tests of circuits.
 test-check = ["std"]

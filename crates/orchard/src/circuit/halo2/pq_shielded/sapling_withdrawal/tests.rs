@@ -169,12 +169,12 @@ fn the_stored_proof_verifies() {
 }
 
 /// The verifier's run on the stored case, as a Lean fixture, and the key file.
-/// `pq_shielded::fingerprint` says where they go.
+/// `pq_shielded::fingerprints` says where they go.
 #[cfg(feature = "recovery-fingerprint")]
 #[test]
 fn recovery_fingerprint_sapling_recovery() {
     let key = recovery_key();
-    let exports = crate::pq_shielded::fingerprint::Exports {
+    let exports = crate::pq_shielded::fingerprints::Exports {
         name: "SaplingRecovery",
         stem: "sapling_recovery",
         pinned: KEY_DIGEST,

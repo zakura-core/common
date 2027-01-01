@@ -101,9 +101,10 @@ test-device-key = ["hinoki/device-key", "key-switch-device"]
 # Backend-specific components and typed witnesses for external circuit composition.
 circuit-composition = ["backend-halo2", "prover"]
 unstable-frost = ["dep:visibility"]
-# Historical fingerprint fixtures use ZIP 32 indexed addresses.
+# Capture Orchard Action prover and verifier runs and export Hinoki Recovery fixtures.
+fingerprints = ["prover-fingerprint", "verifier-fingerprint", "recovery-fingerprint"]
+# The narrower Action features still select the indexed addresses used by their fixtures.
 verifier-fingerprint = ["orchard-legacy?/verifier-fingerprint", "zip32-addresses", "circuit"]
-# Retained feature alias; historical formal-model tapes are replayed in tests.
 prover-fingerprint = ["orchard-legacy?/prover-fingerprint", "zip32-addresses", "circuit"]
 circuit-fixtures = ["orchard-legacy?/circuit-fixtures", "circuit"]
 # The key commitment a hardware wallet makes for a key switch, without the prover.
@@ -116,7 +117,7 @@ hardware-wallet = []
 recovery-circuit = ["closed-pool-recovery", "test-dependencies"]
 # Export Lean fixtures and key files from the stored proofs of the pinned Hinoki keys in
 # unit tests.
-recovery-fingerprint = ["recovery-circuit", "hinoki/verifier-fingerprint"]
+recovery-fingerprint = ["recovery-circuit", "hinoki/fingerprints"]
 closed-pool-verification = ["pq-shielded-proofs", "dep:jubjub", "dep:sapling"]
 closed-pool-recovery = ["closed-pool-verification", "circuit", "sapling/wallet", "dep:zip32"]
 # Transactions need the proof implementation without the generated benchmark fixtures.

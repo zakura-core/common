@@ -49,7 +49,7 @@ use std::io;
 
 use crate::backend::ff::{Field, PrimeField};
 use crate::backend::group::{Curve, Group, GroupEncoding};
-use crate::backend::halo2_proofs::plonk::fingerprint::{
+use crate::backend::halo2_proofs::plonk::fingerprints::verifier::{
     ChallengeRecorder, TranscriptEvent, capture_proof_fingerprint,
 };
 use crate::backend::halo2_proofs::transcript::{
@@ -59,7 +59,7 @@ use crate::backend::halo2_proofs::transcript::{
 use crate::backend::pasta_curves::vesta;
 use rand_chacha::ChaCha20Rng;
 
-use super::super::{K, OrchardCircuitVersion};
+use super::super::super::{K, OrchardCircuitVersion};
 use super::{assert_pinned_verifying_key, fixture_rng, raw_instance_refs};
 
 /// Public-instance rows per action for the pinned Post-NU6.3 circuit

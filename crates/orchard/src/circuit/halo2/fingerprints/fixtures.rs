@@ -3,7 +3,7 @@
 use rand::SeedableRng;
 use rand_chacha::ChaCha20Rng;
 
-use super::ProvingKey;
+use super::super::ProvingKey;
 use crate::builder::{UnauthorizedBundle, testing::build_pinned_fixture_bundle};
 
 pub(super) fn fixture_rng(seed: u8) -> ChaCha20Rng {

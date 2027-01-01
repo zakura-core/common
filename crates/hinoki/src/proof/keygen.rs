@@ -532,7 +532,7 @@ fn relation_input(
     }
 }
 
-#[cfg(feature = "verifier-fingerprint")]
+#[cfg(feature = "fingerprints")]
 pub(crate) struct RelationExport {
     pub(crate) input: Vec<u8>,
     pub(crate) sections: [Vec<Vec<u8>>; 3],
@@ -541,7 +541,7 @@ pub(crate) struct RelationExport {
     pub(crate) nested: [Vec<Vec<u8>>; 3],
 }
 
-#[cfg(feature = "verifier-fingerprint")]
+#[cfg(feature = "fingerprints")]
 pub(crate) fn export_relation(relation: &Relation) -> RelationExport {
     // A section as [`record_section`] gives it, with what it hashes in chunks of its own.
     fn record(

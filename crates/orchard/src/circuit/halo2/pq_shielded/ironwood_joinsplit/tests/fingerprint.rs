@@ -6,7 +6,7 @@
 //!
 //! ```text
 //! ORCHARD_LEAN_RECOVERY_FIXTURE_OUT=Fixture.lean \
-//!   cargo test --locked --release -p zakura-orchard --lib --features recovery-fingerprint \
+//!   cargo test --locked --release -p zakura-orchard --lib --features fingerprints \
 //!   recovery_fingerprint_capture
 //! ```
 //!
@@ -18,7 +18,7 @@
 //!
 //! ```text
 //! ORCHARD_LEAN_RECOVERY_FIXTURE_DIR=$PWD/fixtures \
-//!   cargo test --locked --release -p zakura-orchard --lib --features recovery-fingerprint \
+//!   cargo test --locked --release -p zakura-orchard --lib --features fingerprints \
 //!   recovery_fingerprint
 //! (cd fixtures && find . -type f | sed 's|^\./||' | LC_ALL=C sort | xargs sha256sum)
 //! ```
@@ -62,7 +62,7 @@ use hinoki::{
 
 use crate::backend::ff::PrimeField;
 use crate::pq_shielded::{
-    fingerprint::{Exports, failed_work},
+    fingerprints::{Exports, failed_work},
     stored,
 };
 

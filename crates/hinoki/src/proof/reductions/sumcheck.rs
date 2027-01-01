@@ -7,7 +7,7 @@ use ff::{Field, FromUniformBytes, PrimeField};
 use pasta_curves::pallas::Base as Fp;
 
 use super::super::proof_encoding::take;
-#[cfg(feature = "verifier-fingerprint")]
+#[cfg(feature = "fingerprints")]
 use crate::fingerprint::capture;
 #[cfg(feature = "multicore")]
 use crate::multicore::prelude::*;
@@ -96,26 +96,27 @@ pub(in crate::proof) fn grind(transcript: &mut Blake2sTranscript) -> u64 {
 }
 
 pub(in crate::proof) fn check_work(transcript: &mut Blake2sTranscript, nonce: u64) -> Option<()> {
-    #[cfg(feature = "verifier-fingerprint")]
+    #[cfg(feature = "fingerprints")]
     let _event = capture::circuit_work_begin();
     let mut seed = [0; 32];
     transcript.fill_sampling_bytes(&mut seed);
     let work = work_from(&seed);
     let accepted = valid_work(&work, nonce);
-    #[cfg(feature = "verifier-fingerprint")]
-    capture::circuit_work(
-        transcript.capture_handle(),
-        &seed,
-        nonce,
-        || {
-            *work
-                .clone()
-                .update(&nonce.to_le_bytes())
-                .finalize()
-                .as_array()
-        },
-        accepted,
-    );
+    record_fingerprint! {
+        capture::circuit_work(
+            transcript.capture_handle(),
+            &seed,
+            nonce,
+            || {
+                *work
+                    .clone()
+                    .update(&nonce.to_le_bytes())
+                    .finalize()
+                    .as_array()
+            },
+            accepted,
+        );
+    }
     accepted.then(|| transcript.absorb_slice(&nonce.to_le_bytes()))
 }
 

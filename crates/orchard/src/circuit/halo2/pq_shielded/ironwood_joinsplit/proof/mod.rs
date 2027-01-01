@@ -103,6 +103,18 @@ pub(super) struct RecoveryKey<const N: usize> {
     recipe: binary::Recipe,
 }
 
+#[cfg(all(test, feature = "recovery-fingerprint"))]
+impl<const N: usize> RecoveryKey<N> {
+    pub(super) fn hinoki_key(&self) -> &HinokiKey {
+        &self.key
+    }
+
+    /// The key as a verifier holds it, with its witness program released.
+    pub(super) fn into_hinoki_verifier(self) -> hinoki::HinokiVerifier {
+        self.key.into_verifier()
+    }
+}
+
 impl<const N: usize> RecoveryKey<N> {
     /// Only the layout with both membership and PRFexpand in the binary circuit
     /// has a pinned Recovery key.
@@ -277,17 +289,6 @@ impl<const N: usize> RecoveryKey<N> {
             return None;
         }
         HinokiProof::from_bytes(&self.key, bytes)
-    }
-
-    #[cfg(all(test, feature = "recovery-fingerprint"))]
-    pub(super) fn hinoki_key(&self) -> &HinokiKey {
-        &self.key
-    }
-
-    /// The key as a verifier holds it, with its witness program released.
-    #[cfg(all(test, feature = "recovery-fingerprint"))]
-    pub(super) fn into_hinoki_verifier(self) -> hinoki::HinokiVerifier {
-        self.key.into_verifier()
     }
 
     /// Return the digest of the complete key, which the pinned circuit description stores.
