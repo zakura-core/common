@@ -467,6 +467,32 @@ fn digits(value: &Fp) -> [u32; LIMBS] {
 }
 
 #[test]
+fn slot_weights_match_scalar_limb_weights() {
+    use crate::fp64_field::MODULUS;
+    let mixes = core::array::from_fn(|i| {
+        Fq2::from_coordinates([
+            u128::from(MODULUS - 1 - i as u64),
+            u128::from(MODULUS - 1 - (i as u64).wrapping_mul(0x0123_4567_89ab_cdef)),
+        ])
+    });
+    let table = LimbMixes::new(&mixes);
+    let coordinates = mixes.map(Fq2::coordinates);
+    for digits in [
+        [0; LIMBS],
+        [LIMB_MASK as u32; LIMBS],
+        core::array::from_fn(|i| 1 << i),
+    ] {
+        let expected: [Fq2; LIMBS] =
+            core::array::from_fn(|i| limb_weight(&digits, &coordinates, i));
+        for count in 0..=LIMBS {
+            let mut got = [Fq2::ZERO; LIMBS];
+            table.fill_slot(&digits, &mut got[..count]);
+            assert_eq!(got[..count], expected[..count]);
+        }
+    }
+}
+
+#[test]
 fn digits_cover_every_pallas_bit() {
     let mut value = Fp::from(1);
     for bit in 0..Fp::NUM_BITS as usize {
