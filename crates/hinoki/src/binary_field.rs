@@ -1253,6 +1253,120 @@ pub(crate) fn batch_interleaved_kernel(
     }
 }
 
+#[inline(never)]
+#[allow(unsafe_code)]
+pub(crate) fn bind_and_batch_weights(
+    weights: &mut [F128],
+    x: F128,
+    gamma: &[F128],
+    rows: &[&[F128]],
+) {
+    let half = weights.len() / 2;
+    assert_eq!(gamma.len(), rows.len() + 1);
+    assert!(rows.iter().all(|row| row.len() == half));
+    #[cfg(all(
+        target_arch = "aarch64",
+        target_feature = "aes",
+        target_endian = "little"
+    ))]
+    if use_opt_aarch64() {
+        // SAFETY: target guarantees little-endian AArch64 NEON + AES/PMULL,
+        // and the assertions above validate `gamma.len()` and every row length.
+        unsafe {
+            aarch64::bind_and_batch_weights(weights, x, gamma, rows);
+        }
+        return;
+    }
+    let (&weight, coefficients) = gamma.split_first().unwrap();
+    let c_odd = weight * x;
+    let c_even = weight + c_odd;
+    for i in 0..half {
+        let mut sum = ProductSum::default();
+        sum.add(c_even, weights[2 * i]);
+        sum.add(c_odd, weights[2 * i + 1]);
+        for (&coefficient, row) in coefficients.iter().zip(rows) {
+            sum.add(coefficient, row[i]);
+        }
+        weights[i] = sum.sum();
+    }
+}
+
+#[inline(never)]
+#[allow(unsafe_code)]
+pub(crate) fn bind_and_batch_interleaved(
+    weights: &mut [F128],
+    x: F128,
+    gamma0: F128,
+    factors: &[(&[F128], &[F128])],
+    lanes: usize,
+) {
+    let half = weights.len() / 2;
+    assert!(lanes > 0 && weights.len().is_multiple_of(2 * lanes));
+    assert!(
+        factors
+            .iter()
+            .all(|(outer, powers)| outer.len() >= half / lanes && powers.len() >= lanes)
+    );
+    #[cfg(all(
+        target_arch = "aarch64",
+        target_feature = "aes",
+        target_endian = "little"
+    ))]
+    if use_opt_aarch64() {
+        // SAFETY: target guarantees little-endian AArch64 NEON + AES/PMULL,
+        // and the assertions above validate `lanes`, `weights.len()`, and all factor lengths.
+        unsafe {
+            aarch64::bind_and_batch_interleaved(weights, x, gamma0, factors, lanes);
+        }
+        return;
+    }
+    let c_odd = gamma0 * x;
+    let c_even = gamma0 + c_odd;
+    let rows = half / lanes;
+    for i in 0..rows {
+        let row_base = i * lanes;
+        for j in 0..lanes {
+            let idx = row_base + j;
+            let mut sum = ProductSum::default();
+            sum.add(c_even, weights[2 * idx]);
+            sum.add(c_odd, weights[2 * idx + 1]);
+            for &(outer, powers) in factors {
+                sum.add(outer[i], powers[j]);
+            }
+            weights[idx] = sum.sum();
+        }
+    }
+}
+
+#[allow(unsafe_code)]
+pub(crate) fn deep_eval_and_sumcheck(
+    message: &[F128],
+    weights: &[F128],
+    deep_rows: &[&[F128]],
+    deep_out: &mut [[F128; 2]],
+) -> [F128; 2] {
+    assert_eq!(message.len(), weights.len());
+    assert!(message.len().is_multiple_of(2));
+    assert_eq!(deep_out.len(), deep_rows.len());
+    let pairs_len = message.len() / 2;
+    assert!(deep_rows.iter().all(|row| row.len() == pairs_len));
+    #[cfg(all(
+        target_arch = "aarch64",
+        target_feature = "aes",
+        target_endian = "little"
+    ))]
+    if use_opt_aarch64() {
+        // SAFETY: target guarantees little-endian AArch64 NEON + AES/PMULL,
+        // and the assertions above validate all slice lengths.
+        return unsafe { aarch64::deep_eval_and_sumcheck(message, weights, deep_rows, deep_out) };
+    }
+    let (pairs, _) = message.as_chunks::<2>();
+    for (dst, row) in deep_out.iter_mut().zip(deep_rows) {
+        *dst = dot_interleaved_pairs(pairs, row);
+    }
+    sumcheck_dot_round(message, weights)
+}
+
 #[allow(unsafe_code)]
 pub(crate) fn gkr_eval_block(
     low: &[F128],
@@ -2914,6 +3028,164 @@ mod tests {
             assert_eq!(gs[k], eg);
             assert_eq!(ls[k], el);
             assert_eq!(rs[k], er);
+        }
+
+        // bind_and_batch_weights (tests 0..20 rows and edge lengths including odd/empty)
+        for &nrows in &[0usize, 1, 2, 3, 4, 16, 17, 20] {
+            let gamma: Vec<F128> = (0..=nrows).map(|_| F128(next())).collect();
+            for &len in &[0usize, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 14, 16, 18, 34, 130] {
+                let half = len / 2;
+                let row_vecs: Vec<Vec<F128>> = (0..nrows)
+                    .map(|_| (0..half).map(|_| F128(next())).collect())
+                    .collect();
+                let row_refs: Vec<&[F128]> = row_vecs.iter().map(Vec::as_slice).collect();
+                let init: Vec<F128> = (0..len).map(|_| F128(next())).collect();
+                for &x in &scalars {
+                    let mut got = init.clone();
+                    bind_and_batch_weights(&mut got, x, &gamma, &row_refs);
+                    for i in 0..half {
+                        let folded = reference_fold(init[2 * i], init[2 * i + 1], x);
+                        let mut expected = reference_mul(gamma[0], folded);
+                        for r in 0..nrows {
+                            expected += reference_mul(gamma[1 + r], row_vecs[r][i]);
+                        }
+                        assert_eq!(
+                            got[i], expected,
+                            "bind_and_batch_weights nrows={nrows} len={len} i={i}"
+                        );
+                    }
+                }
+            }
+        }
+
+        // bind_and_batch_interleaved (tests lane counts, row counts, factor counts)
+        for &lanes in &[1usize, 2, 3, 4, 5, 7, 8, 9, 16] {
+            for &nfactors in &[0usize, 1, 2, 3, 5] {
+                for &chunks in &[0usize, 1, 2, 5] {
+                    let half = chunks * lanes;
+                    let len = 2 * half;
+                    let factor_vecs: Vec<(Vec<F128>, Vec<F128>)> = (0..nfactors)
+                        .map(|_| {
+                            (
+                                (0..chunks).map(|_| F128(next())).collect(),
+                                (0..lanes).map(|_| F128(next())).collect(),
+                            )
+                        })
+                        .collect();
+                    let factor_refs: Vec<(&[F128], &[F128])> = factor_vecs
+                        .iter()
+                        .map(|(o, p)| (o.as_slice(), p.as_slice()))
+                        .collect();
+                    let init: Vec<F128> = (0..len).map(|_| F128(next())).collect();
+                    let gamma0 = F128(next());
+                    for &x in &[F128::ZERO, F128::ONE, full_scalar] {
+                        let mut got = init.clone();
+                        bind_and_batch_interleaved(&mut got, x, gamma0, &factor_refs, lanes);
+                        for i in 0..chunks {
+                            for j in 0..lanes {
+                                let idx = i * lanes + j;
+                                let folded = reference_fold(init[2 * idx], init[2 * idx + 1], x);
+                                let mut expected = reference_mul(gamma0, folded);
+                                for (outer, powers) in &factor_vecs {
+                                    expected += reference_mul(outer[i], powers[j]);
+                                }
+                                assert_eq!(
+                                    got[idx], expected,
+                                    "bind_and_batch_interleaved lanes={lanes} nf={nfactors} c={chunks} idx={idx}"
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // deep_eval_and_sumcheck (tests 0, 1, 2, 3, 4 DEEP rows across even lengths including 0, 2, 4, 6, 10, 66)
+        for &nrows in &[0usize, 1, 2, 3, 4] {
+            for &pairs in &[0usize, 1, 2, 3, 4, 5, 7, 17, 33] {
+                let len = 2 * pairs;
+                let msg: Vec<F128> = (0..len).map(|_| F128(next())).collect();
+                let w: Vec<F128> = (0..len).map(|_| F128(next())).collect();
+                let row_vecs: Vec<Vec<F128>> = (0..nrows)
+                    .map(|_| (0..pairs).map(|_| F128(next())).collect())
+                    .collect();
+                let row_refs: Vec<&[F128]> = row_vecs.iter().map(Vec::as_slice).collect();
+                let mut got_deep = vec![[F128::ZERO; 2]; nrows];
+                let got_sc = deep_eval_and_sumcheck(&msg, &w, &row_refs, &mut got_deep);
+                assert_eq!(
+                    got_sc,
+                    reference_round(&msg, &w),
+                    "deep_eval_and_sumcheck sc nrows={nrows} pairs={pairs}"
+                );
+                for r in 0..nrows {
+                    let mut exp = [F128::ZERO; 2];
+                    for p in 0..pairs {
+                        exp[0] += reference_mul(msg[2 * p], row_vecs[r][p]);
+                        exp[1] += reference_mul(msg[2 * p + 1], row_vecs[r][p]);
+                    }
+                    assert_eq!(
+                        got_deep[r], exp,
+                        "deep_eval_and_sumcheck deep nrows={nrows} pairs={pairs} r={r}"
+                    );
+                }
+            }
+        }
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn fused_beep_kernels_match_reference(
+            pairs in 0usize..35,
+            x_bits in proptest::num::u128::ANY,
+            g0_bits in proptest::num::u128::ANY,
+            g1_bits in proptest::num::u128::ANY,
+            g2_bits in proptest::num::u128::ANY,
+            g3_bits in proptest::num::u128::ANY,
+            seed in proptest::num::u64::ANY,
+        ) {
+            let mut st = u128::from(seed) ^ 0x9e37_79b9_7f4a_7c15_1234_5678_9abc_def1;
+            let mut next_f = || {
+                st = st.wrapping_mul(0x2545_f491_4f6c_dd1d_0000_0001).wrapping_add(1);
+                F128(st ^ (st >> 59))
+            };
+            let len = 2 * pairs;
+            let msg: Vec<F128> = (0..len).map(|_| next_f()).collect();
+            let weights: Vec<F128> = (0..len).map(|_| next_f()).collect();
+            let rows: [Vec<F128>; 3] = core::array::from_fn(|_| (0..pairs).map(|_| next_f()).collect());
+            let row_refs = [rows[0].as_slice(), rows[1].as_slice(), rows[2].as_slice()];
+
+            let mut deep_out = [[F128::ZERO; 2]; 3];
+            let sc = deep_eval_and_sumcheck(&msg, &weights, &row_refs, &mut deep_out);
+            let mut exp_c0 = F128::ZERO;
+            let mut exp_c2 = F128::ZERO;
+            let mut exp_deep = [[F128::ZERO; 2]; 3];
+            for p in 0..pairs {
+                let m0 = msg[2 * p];
+                let m1 = msg[2 * p + 1];
+                let w0 = weights[2 * p];
+                let w1 = weights[2 * p + 1];
+                exp_c0 += F128(reference_product(m0.0, w0.0));
+                exp_c2 += F128(reference_product((m0 + m1).0, (w0 + w1).0));
+                for r in 0..3 {
+                    exp_deep[r][0] += F128(reference_product(m0.0, rows[r][p].0));
+                    exp_deep[r][1] += F128(reference_product(m1.0, rows[r][p].0));
+                }
+            }
+            proptest::prop_assert_eq!(sc, [exp_c0, exp_c2]);
+            proptest::prop_assert_eq!(deep_out, exp_deep);
+
+            let x = F128(x_bits);
+            let gamma = [F128(g0_bits), F128(g1_bits), F128(g2_bits), F128(g3_bits)];
+            let mut got_w = weights.clone();
+            bind_and_batch_weights(&mut got_w, x, &gamma, &row_refs);
+            for p in 0..pairs {
+                let folded = weights[2 * p] + F128(reference_product((weights[2 * p] + weights[2 * p + 1]).0, x.0));
+                let mut exp = F128(reference_product(gamma[0].0, folded.0));
+                for r in 0..3 {
+                    exp += F128(reference_product(gamma[1 + r].0, rows[r][p].0));
+                }
+                proptest::prop_assert_eq!(got_w[p], exp);
+            }
         }
     }
 
