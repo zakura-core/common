@@ -1712,13 +1712,14 @@ fn prove_or_verify(
                 crate::trace::record("run/events", bytes);
             }
         }
-        // Only a nonterminal opening feeds into the next batch challenges.
-        if final_message.is_none() {
-            transcript.challenger.absorb_slice(siblings.as_flattened());
-            if has_salts {
-                transcript.challenger.absorb_slice(salts.as_flattened());
-            }
-        }
+        // The authentication data stays out of the transcript at every
+        // level. The opened rows are absorbed, and with the root and the
+        // drawn positions they fix the siblings and salts that verify: a
+        // second set for the same rows would be a collision. So no later
+        // challenge can depend on them except through the rows, and a
+        // prover gains nothing by choosing them late. Leaving them out
+        // keeps a transcript step from carrying hundreds of digests,
+        // each one a value for a later hash output to hit.
         let mut leaf_hashes = vec![[0; size_of::<Hash>()]; indices.len()];
         commitment::hash_leaves_into(
             &opened,
