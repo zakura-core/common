@@ -600,7 +600,8 @@ impl NovelBasis {
     /// butterfly stage in `k..twiddles.len()` has a zero upper half, so its
     /// effect is simply replicating the `lanes << k` prefix across all
     /// `2^(twiddles.len() - k)` subblocks before running the lowest `k` stages
-    /// (cf. Diamond, ePrint 2025/1015, Sec. 4.2).
+    /// (answering the open question on zero-padded upper halves in Diamond,
+    /// ePrint 2025/1015, Sec. 4.2, for the LCH basis of Lin-Chung-Han, FOCS 2014).
     fn evaluate_coset_sparse(
         &self,
         message: &[F],
@@ -763,10 +764,10 @@ fn active_prefix_len(values: &[F]) -> usize {
 /// its products for a coset are sums of those for the bits of the coset's
 /// index.
 ///
-/// Only the non-zero prefix of the upper half (`upper_active`) is multiplied
-/// and XORed (cf. Diamond, ePrint 2025/1015, Sec. 4.2); if the active message
-/// fits in the lower half (`upper_active == 0`), `TopStage` is skipped so
-/// `evaluate_coset_sparse` can skip all zero top stages directly.
+/// Only the upper half's prefix through its last non-zero coefficient is
+/// multiplied and XORed (cf. Diamond, ePrint 2025/1015, Sec. 4.2). When the
+/// active prefix fits in the lower half, [`NovelBasis::evaluate_coset_sparse`]
+/// skips the zero top stages directly.
 struct TopStage {
     /// Length of the non-zero prefix of the message's upper half.
     upper_active: usize,
@@ -1538,7 +1539,7 @@ enum RowSource {
     Encoded(Vec<F>),
     Message {
         message: Vec<F>,
-        /// Length of the prefix ending at the last nonzero coefficient.
+        /// Length of the prefix ending at the last non-zero coefficient.
         active_len: usize,
         /// The seed of the row salts, if the leaves carry them.
         salt_seed: Option<Seed>,
