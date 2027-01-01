@@ -1,7 +1,7 @@
 use alloc::vec::Vec;
 use core::convert::TryInto;
 
-use zcash_protocol::PoolType;
+use zcash_protocol::{PoolType, consensus::NetworkType};
 
 use super::{DataTypecode, ParseError, PqReceiver, Uitem, private::SealedItem};
 use crate::{constants, unified::Revision};
@@ -157,6 +157,12 @@ pub enum R2AddressPrefix {
     ShieldedOnly,
     /// The transparent-including prefix (mainnet `tu`).
     TransparentIncluding,
+    /// The provisional PIR discovery prefix (mainnet `zpir`). The address holds one hybrid
+    /// Ironwood receiver and nothing else, and its sender must add a discovery tag. The tag
+    /// can make payments to the address linkable on chain.
+    ///
+    /// Only a build with the `hybrid-kem` feature accepts this prefix.
+    PirDiscovery,
 }
 
 impl Address {
@@ -167,6 +173,10 @@ impl Address {
 
     /// Reconstructs a decoded Revision 2 address with its original prefix and items.
     /// Rejects invalid items and prefixes inconsistent with the known receivers.
+    ///
+    /// The items of a [`R2AddressPrefix::PirDiscovery`] address do not show that it asks for
+    /// discovery tags. Rebuild it with this function, because [`super::Encoding::try_from_items`]
+    /// returns a shielded-only address for the same items.
     pub fn from_decoded_r2_items(
         prefix: R2AddressPrefix,
         items: Vec<Uitem<Receiver>>,
@@ -188,8 +198,22 @@ impl Address {
         {
             return Err(ParseError::NoTransparentReceiverInR2TuAddress);
         }
+        if prefix == R2AddressPrefix::PirDiscovery && !self.is_hybrid_only() {
+            return Err(ParseError::InvalidEncoding(
+                "A PIR discovery address holds one hybrid Ironwood receiver and nothing else"
+                    .into(),
+            ));
+        }
         self.r2_prefix = Some(prefix);
         Ok(self)
+    }
+
+    /// Whether the only item is a hybrid Ironwood receiver, of any scheme.
+    fn is_hybrid_only(&self) -> bool {
+        #[cfg(feature = "hybrid-kem")]
+        return matches!(self.items[..], [Uitem::Data(Receiver::PQHybridIronwood(_))]);
+        #[cfg(not(feature = "hybrid-kem"))]
+        false
     }
 
     /// Returns whether this address has the ability to receive transfers of the given pool type.
@@ -258,13 +282,23 @@ impl super::private::SealedContainer for Address {
         Self { r2_prefix, items }
     }
 
-    fn encoding_hrp(&self, network: &zcash_protocol::consensus::NetworkType) -> &'static str {
+    fn encoding_hrp(&self, network: &NetworkType) -> &'static str {
         use super::Container;
+        if self.r2_prefix == Some(R2AddressPrefix::PirDiscovery) {
+            return constants::hrp_unified_address_r2_pir(*network);
+        }
         Self::network_hrp(
             network,
             self.revision(),
             self.r2_prefix == Some(R2AddressPrefix::TransparentIncluding),
         )
+    }
+
+    #[cfg(feature = "hybrid-kem")]
+    fn pir_discovery_network(hrp: &str) -> Option<NetworkType> {
+        [NetworkType::Main, NetworkType::Test, NetworkType::Regtest]
+            .into_iter()
+            .find(|network| hrp == constants::hrp_unified_address_r2_pir(*network))
     }
 
     fn with_decoded_hrp(self, hrp: &str) -> Result<Self, ParseError> {
@@ -279,6 +313,8 @@ impl super::private::SealedContainer for Address {
         .contains(&hrp)
         {
             R2AddressPrefix::TransparentIncluding
+        } else if Self::pir_discovery_network(hrp).is_some() {
+            R2AddressPrefix::PirDiscovery
         } else {
             R2AddressPrefix::ShieldedOnly
         };

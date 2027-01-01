@@ -70,14 +70,18 @@ pub enum HybridReceiver<'a> {
 
 #[cfg(feature = "hybrid-kem")]
 impl PQHybridIronwood {
-    /// Encode this receiver as a shielded-only Revision 2 Unified Address.
+    /// Encode this receiver as a Revision 2 Unified Address. The prefix is the PIR discovery
+    /// one (`zpir`) if the receiver [requests tags](Self::with_pir_discovery), and the
+    /// shielded-only one (`zu`) otherwise.
     pub fn encode(&self, network: NetworkType) -> alloc::string::String {
-        hybrid::encode(network, &self.to_bytes()).expect("validated inline receiver")
+        hybrid::encode(network, &self.to_bytes(), self.pir_discovery)
+            .expect("validated inline receiver")
     }
 
     /// Parse a payable receiver on the expected network.
     pub fn parse(network: NetworkType, text: &str) -> Option<Self> {
-        Self::from_bytes(hybrid::decode(network, text)?.inline_bytes()?)
+        let (receiver, pir_discovery) = hybrid::decode(network, text)?;
+        Some(Self::from_bytes(receiver.inline_bytes()?)?.with_pir_discovery(pir_discovery))
     }
 
     /// The ML-KEM-1024 public key for delivery.
@@ -90,7 +94,12 @@ impl PQHybridIronwood {
         &self.ironwood
     }
 
-    /// Request PIR discovery tags without changing either public key.
+    /// Request PIR discovery tags without changing either public key. The address then encodes
+    /// with the PIR discovery prefix.
+    ///
+    /// The first tag that a sender writes depends only on the address, so payments to it can be
+    /// linked on chain. Do not issue the same diversifier index with and without this request,
+    /// because both addresses hold the same keys, which links them.
     #[must_use]
     pub fn with_pir_discovery(mut self, enabled: bool) -> Self {
         self.pir_discovery = enabled;
@@ -102,20 +111,18 @@ impl PQHybridIronwood {
         self.pir_discovery
     }
 
-    /// Its bytes, without the network.
+    /// Its bytes, without the network and without the [request for tags](Self::pir_discovery),
+    /// which only the prefix of an encoded address carries.
     pub fn to_bytes(&self) -> [u8; ADDRESS_LEN] {
-        let mut raw = hybrid::inline(&self.ironwood.to_raw_address_bytes(), &self.ek);
-        raw[hybrid::FLAGS_OFFSET] = u8::from(self.pir_discovery);
-        raw
+        hybrid::inline(&self.ironwood.to_raw_address_bytes(), &self.ek)
     }
 
     /// Reads what [`Self::to_bytes`] makes, or returns `None` if it is not an address that can be
-    /// paid.
+    /// paid. The result requests no tags.
     pub fn from_bytes(raw: &[u8; ADDRESS_LEN]) -> Option<Self> {
         let (ironwood, ek) = raw.split_first_chunk()?;
         let (&scheme, ek) = ek.split_first()?;
-        let (&flags, ek) = ek.split_first()?;
-        if scheme != hybrid::INLINE_ML_KEM_1024 || flags & !hybrid::PIR_DISCOVERY != 0 {
+        if scheme != hybrid::INLINE_ML_KEM_1024 {
             return None;
         }
         let ek: [u8; EK_LEN] = ek.try_into().ok()?;
@@ -123,7 +130,7 @@ impl PQHybridIronwood {
         mlkem1024::validate_public_key(&ek.into()).then_some(Self {
             ironwood,
             ek,
-            pir_discovery: flags != 0,
+            pir_discovery: false,
         })
     }
 }
@@ -405,6 +412,10 @@ mod tests {
                 assert_eq!(sha256(&raw), bytes(&address["raw_sha256"]));
                 let text = receiver.encode(NetworkType::Test);
                 assert_eq!(sha256(text.as_bytes()), bytes(&address["text_sha256"]));
+                let tagged = receiver.clone().with_pir_discovery(true);
+                assert_eq!(tagged.to_bytes(), raw);
+                let text = tagged.encode(NetworkType::Test);
+                assert_eq!(sha256(text.as_bytes()), bytes(&address["pir_text_sha256"]));
                 if at.0 == Scope::External {
                     assert_eq!(incoming.receiver_at(at.1), receiver);
                 }
@@ -420,7 +431,7 @@ mod tests {
             let mut raw = first[..hybrid::DATA_OFFSET + data_len].to_vec();
             raw[hybrid::SCHEME_OFFSET] = u8::try_from(case["scheme"].as_u64().unwrap()).unwrap();
             assert_eq!(sha256(&raw), bytes(&case["raw_sha256"]));
-            let text = hybrid::encode(NetworkType::Test, &raw).unwrap();
+            let text = hybrid::encode(NetworkType::Test, &raw, false).unwrap();
             assert_eq!(sha256(text.as_bytes()), bytes(&case["text_sha256"]));
         }
     }
@@ -577,6 +588,60 @@ mod tests {
     }
 
     #[test]
+    fn a_request_for_tags_survives_every_address_conversion() {
+        use crate::address::Address;
+        use zcash_address::ZcashAddress;
+        let sk = orchard::keys::SpendingKey::from_bytes([7; 32]).unwrap();
+        let key = HybridViewingKey::new(FullViewingKey::from(&sk));
+        let plain = key.receiver_at(1u32, Scope::External);
+        let tagged = plain.clone().with_pir_discovery(true);
+        for (receiver, prefix) in [(&plain, "zu1"), (&tagged, "zpir1")] {
+            let text = receiver.encode(NetworkType::Main);
+            assert!(text.starts_with(prefix));
+            let ua = UnifiedAddress::from_pq_hybrid_ironwood_receiver(receiver.clone());
+            assert_eq!(ua.encode(&MAIN_NETWORK), text);
+            assert_eq!(
+                ua.encode_revision(&MAIN_NETWORK, Revision::R2).unwrap(),
+                text
+            );
+            assert!(ua.encode_revision(&MAIN_NETWORK, Revision::R0).is_err());
+
+            let parsed = UnifiedAddress::decode(&MAIN_NETWORK, &text).unwrap();
+            assert_eq!(parsed, ua);
+            assert_eq!(parsed.pq_hybrid_ironwood(), Some(receiver));
+            assert_eq!(parsed.encode(&MAIN_NETWORK), text);
+            assert_eq!(
+                parsed.prune_retaining(&parsed.receiver_types()).unwrap(),
+                Some(ua.clone())
+            );
+            assert_eq!(
+                parsed.as_understood_receivers()[0]
+                    .to_zcash_address_revision(NetworkType::Main, Revision::R2)
+                    .encode(),
+                text
+            );
+
+            let address = Address::decode(&MAIN_NETWORK, &text).unwrap();
+            assert_eq!(address, Address::from(ua));
+            assert_eq!(address.encode(&MAIN_NETWORK), text);
+            assert_eq!(
+                ZcashAddress::try_from_encoded(&text).unwrap().encode(),
+                text
+            );
+        }
+        // Both forms pay the same keys, so each counts as the same receiver.
+        let plain_ua = UnifiedAddress::from_pq_hybrid_ironwood_receiver(plain.clone());
+        assert!(plain_ua.as_understood_receivers()[0].corresponds(
+            &ZcashAddress::try_from_encoded(&tagged.encode(NetworkType::Main)).unwrap()
+        ));
+        // The bytes of a receiver do not say whether it requests tags.
+        assert_eq!(
+            PQHybridIronwood::from_bytes(&tagged.to_bytes()),
+            Some(plain)
+        );
+    }
+
+    #[test]
     fn hybrid_receiver_is_indivisible() {
         let sk = orchard::keys::SpendingKey::from_bytes([7; 32]).unwrap();
         let key = HybridViewingKey::new(FullViewingKey::from(&sk));
@@ -586,7 +651,7 @@ mod tests {
         let text = ua.encode(&MAIN_NETWORK);
         assert_eq!(
             text,
-            hybrid::encode(NetworkType::Main, &r.to_bytes()).unwrap()
+            hybrid::encode(NetworkType::Main, &r.to_bytes(), false).unwrap()
         );
         assert!(UnifiedAddress::decode(&TEST_NETWORK, &text).is_err());
         assert_eq!(UnifiedAddress::decode(&MAIN_NETWORK, &text).unwrap(), ua);
@@ -611,7 +676,8 @@ mod tests {
         );
         assert!(!r.pir_discovery());
         let tagged = r.clone().with_pir_discovery(true);
-        assert_eq!(tagged.to_bytes()[44], 1);
+        assert_ne!(tagged, r);
+        assert_eq!(tagged.to_bytes(), r.to_bytes());
         assert_eq!(
             key.diversifier_index(&tagged),
             Some((Scope::External, 1u32.into()))
@@ -624,14 +690,17 @@ mod tests {
             PQHybridIronwood::parse(NetworkType::Main, &tagged.encode(NetworkType::Main)),
             Some(tagged)
         );
-        let mut reserved = r.to_bytes();
-        reserved[hybrid::FLAGS_OFFSET] = 3;
-        assert!(PQHybridIronwood::from_bytes(&reserved).is_none());
         let mut unknown = r.to_bytes();
         unknown[43] = 1;
         assert!(PQHybridIronwood::from_bytes(&unknown).is_none());
-        for raw in [&unknown[..], &unknown[..76], &reserved[..]] {
-            let text = hybrid::encode(NetworkType::Main, raw).unwrap();
+        for (raw, pir) in [
+            (&unknown[..], false),
+            (&unknown[..76], false),
+            (&unknown[..], true),
+            (&unknown[..76], true),
+        ] {
+            let text = hybrid::encode(NetworkType::Main, raw, pir).unwrap();
+            assert!(text.starts_with(if pir { "zpir1" } else { "zu1" }));
             let parsed = UnifiedAddress::decode(&MAIN_NETWORK, &text).unwrap();
             assert_eq!(parsed.encode(&MAIN_NETWORK), text);
             assert_eq!(parsed.unknown(), &[(hybrid::TYPECODE, raw.to_vec())]);
@@ -675,7 +744,7 @@ mod tests {
             assert!(
                 UnifiedAddress::decode(
                     &MAIN_NETWORK,
-                    &hybrid::encode(NetworkType::Main, &bytes).unwrap()
+                    &hybrid::encode(NetworkType::Main, &bytes, false).unwrap()
                 )
                 .is_err()
             );

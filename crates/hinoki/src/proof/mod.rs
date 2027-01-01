@@ -37,10 +37,11 @@ use pasta_curves::pallas::Base as Fp;
 use crate::{
     circuit::{
         binary_circuit::Operands,
-        relation::{Relation, scatter},
+        relation::{Relation, Words, scatter},
     },
     digest_input::DigestInput,
     fp64_field::Fq2,
+    multicore::current_num_threads,
     pcs::{BinaryMasks, Binding, MaskedCircuit, Opening, PairedProof, Policy, Root, Shape, bitz},
     transcript::Blake2sTranscript,
 };
@@ -282,20 +283,14 @@ impl HinokiKey {
         let equations = product_weights(&point, relation.equations.len());
         let coordinate_mix = point.first().copied().unwrap_or(Fp::ZERO);
         let mut words = vec![Fp::ZERO; relation.slots.len()];
-        let mut constant = Fp::ZERO;
-        for (equation, &weight) in relation.equations.iter().zip(&equations) {
-            constant += relation.scaled_coefficient(equation.constant, weight);
+        let mut constant = relation.batch_constant(&equations);
+        if current_num_threads() > 1 {
+            scatter(&mut words, |piece| {
+                add_batch_words(relation, &equations, piece)
+            });
+        } else {
+            add_batch_words(relation, &equations, &mut words.as_mut_slice());
         }
-        scatter(&mut words, |piece| {
-            for (equation, &weight) in relation.equations.iter().zip(&equations) {
-                relation.add_scaled_terms_in(piece, &equation.linear, weight);
-            }
-            for product in &relation.bit_products {
-                if let Some(word) = piece.word(product.output) {
-                    *word -= equations[product.equation as usize];
-                }
-            }
-        });
         for &(equation, cell) in &relation.public {
             constant -= equations[equation] * relation.public_cell(instance, cell);
         }
@@ -317,6 +312,15 @@ impl HinokiKey {
     }
 }
 
+fn add_batch_words(relation: &Relation, equations: &[Fp], words: &mut impl Words) {
+    for (equation, &weight) in relation.equations.iter().zip(equations) {
+        relation.add_scaled_terms_in(words, &equation.linear, weight);
+    }
+    for product in &relation.bit_products {
+        words.sub(product.output, equations[product.equation as usize]);
+    }
+}
+
 /// The low and high factors of the opening's row equality table.
 fn opening_row_factors(
     key: &HinokiKey,
@@ -334,20 +338,31 @@ fn opening_weights(
     terminal: &fp64_bit_sumcheck::Terminal,
     row_tables: bool,
 ) -> ([Vec<u128>; 2], Vec<Fq2>) {
-    let (row, col) = terminal.point.split_at(key.shape.log_rows());
-    let row = if row_tables {
-        eq_table(row)
-    } else {
-        Vec::new()
-    };
+    let (_, col) = terminal.point.split_at(key.shape.log_rows());
     let columns = eq_table(col)
         .into_iter()
         .map(|w| w * terminal.weight)
         .collect();
-    let rows = [
-        row.iter().map(|w| w.coordinates()[0]).collect(),
-        row.iter().map(|w| w.coordinates()[1]).collect(),
-    ];
+    let rows = if row_tables {
+        // The low coordinates vary fastest in the row equality table.
+        // Write the two coordinates directly from its tensor factors.
+        let (low, high) = opening_row_factors(key, terminal);
+        let stride = low.len();
+        let len = stride * high.len();
+        let mut row0 = vec![0; len];
+        let mut row1 = vec![0; len];
+        for (&h, (out0, out1)) in high.iter().zip(
+            row0.chunks_exact_mut(stride)
+                .zip(row1.chunks_exact_mut(stride)),
+        ) {
+            for (&l, (a, b)) in low.iter().zip(out0.iter_mut().zip(out1)) {
+                [*a, *b] = (l * h).coordinates();
+            }
+        }
+        [row0, row1]
+    } else {
+        [Vec::new(), Vec::new()]
+    };
     (rows, columns)
 }
 

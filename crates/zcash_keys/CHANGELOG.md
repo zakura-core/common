@@ -10,6 +10,16 @@ internal implementation details are not tracked here.
 
 ## [Unreleased]
 
+## [8.0.0-alpha.13] - 2027-01-01
+
+### Changed
+
+- A hybrid receiver that asks for PIR discovery encodes as a `zpir` address and no longer as a `zu`
+  address with a flag. Its raw bytes do not carry the request
+  ([#1514](https://github.com/zakura-core/common/pull/1514)).
+- `address::Receiver::corresponds` matches the `zu` and `zpir` addresses of one hybrid receiver,
+  because they hold the same keys ([#1514](https://github.com/zakura-core/common/pull/1514)).
+
 ## [8.0.0-alpha.12] - 2027-01-01
 
 ### Added

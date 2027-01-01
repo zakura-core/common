@@ -58,7 +58,7 @@ impl std::error::Error for PruneError {}
 /// A Unified Address.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UnifiedAddress {
-    /// The sender's prefix when an ambiguous address would otherwise encode differently.
+    /// The decoded prefix when the address would otherwise encode with a different one.
     decoded_r2_prefix: Option<unified::R2AddressPrefix>,
     #[cfg(feature = "orchard")]
     orchard: Option<orchard::Address>,
@@ -158,10 +158,10 @@ impl UnifiedAddress {
                 #[cfg(feature = "hybrid-kem")]
                 Uitem::Data(unified::Receiver::PQHybridIronwood(receiver)) => {
                     if let Some(bytes) = receiver.inline_bytes() {
-                        hybrid = Some(Box::new(
+                        hybrid = Some(
                             crate::hybrid::PQHybridIronwood::from_bytes(bytes)
                                 .ok_or(Typecode::PQ_HYBRID_IRONWOOD)?,
-                        ));
+                        );
                     } else {
                         // Retain the complete wire item without exposing an ordinary
                         // Orchard receiver or a payment key for an unknown scheme.
@@ -193,7 +193,22 @@ impl UnifiedAddress {
             }
         }
 
+        // A supported hybrid receiver carries the request for discovery tags itself.
+        #[cfg(feature = "hybrid-kem")]
+        let hybrid = hybrid.map(|receiver: crate::hybrid::PQHybridIronwood| {
+            let pir_discovery = ua.r2_prefix() == Some(unified::R2AddressPrefix::PirDiscovery);
+            Box::new(receiver.with_pir_discovery(pir_discovery))
+        });
+        #[cfg(feature = "hybrid-kem")]
+        let has_hybrid = hybrid.is_some();
+        #[cfg(not(feature = "hybrid-kem"))]
+        let has_hybrid = false;
+
         let decoded_r2_prefix = ua.r2_prefix().filter(|prefix| {
+            // The items do not show that an address asks for discovery tags.
+            if *prefix == unified::R2AddressPrefix::PirDiscovery {
+                return !has_hybrid;
+            }
             // Expiry already requires Revision 2, and an unknown receiver defaults to
             // `tu` in that revision. Recording `tu` in this case would make a freshly
             // pruned address compare unequal to the same address decoded from its string.
@@ -307,7 +322,8 @@ impl UnifiedAddress {
         }
     }
 
-    /// Constructs a standalone Revision 2 hybrid Ironwood address.
+    /// Constructs a standalone Revision 2 hybrid Ironwood address. It has the PIR discovery
+    /// prefix (`zpir`) if the receiver requests discovery tags.
     #[cfg(feature = "hybrid-kem")]
     pub fn from_pq_hybrid_ironwood_receiver(receiver: crate::hybrid::PQHybridIronwood) -> Self {
         Self {
@@ -646,7 +662,13 @@ impl UnifiedAddress {
     /// Producer.
     fn to_container(&self, revision: Revision) -> Result<unified::Address, unified::ParseError> {
         let items = self.container_items();
-        match (revision, self.decoded_r2_prefix) {
+        let prefix = self.decoded_r2_prefix;
+        #[cfg(feature = "hybrid-kem")]
+        let prefix = match self.pq_hybrid_ironwood() {
+            Some(r) if r.pir_discovery() => Some(unified::R2AddressPrefix::PirDiscovery),
+            _ => prefix,
+        };
+        match (revision, prefix) {
             (Revision::R2, Some(prefix)) => unified::Address::from_decoded_r2_items(prefix, items),
             _ => unified::Address::try_from_decoded_items(revision, items),
         }
