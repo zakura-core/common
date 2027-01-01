@@ -253,7 +253,7 @@ impl KeySwitchValidityKey {
     }
 
     /// Returns whether `validity` alone holds, which doesn't authorize the key switch.
-    fn verify_validity(
+    pub(super) fn verify_validity(
         &self,
         instance: &KeySwitchInstance,
         commitment: &KeyCommitment,

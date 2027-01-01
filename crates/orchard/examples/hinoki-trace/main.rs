@@ -1,4 +1,6 @@
 //! Generate synthetic, private serial host captures. Never publish the output directory.
+use orchard::TracePaymentAuthorization::{Bonsai, SpendingKey};
+use rand_chacha::ChaCha12Rng;
 use serde_json::json;
 use std::{env, fs, path::PathBuf};
 
@@ -37,10 +39,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Err("--compare-sink requires prove or bundle".into());
     }
     let circuit = circuit.ok_or("missing --circuit")?;
-    let recipe = match circuit.as_str() {
-        "js2" => orchard::trace_js::<rand_chacha::ChaCha12Rng>,
-        "ks-auth" => orchard::trace_ks,
-        _ => return Err("unknown circuit".into()),
+    let recipe: fn(usize, bool) -> Result<Vec<u8>, String> = match circuit.as_str() {
+        "payment2-sk" => |case, prove| orchard::trace_payment::<ChaCha12Rng, 2>(case, prove, SpendingKey),
+        "payment2-bonsai" => |case, prove| orchard::trace_payment::<ChaCha12Rng, 2>(case, prove, Bonsai),
+        "payment5-sk" => |case, prove| orchard::trace_payment::<ChaCha12Rng, 5>(case, prove, SpendingKey),
+        "payment5-bonsai" => |case, prove| orchard::trace_payment::<ChaCha12Rng, 5>(case, prove, Bonsai),
+        "ks-auth" => |case, prove| orchard::trace_ks(case, prove).map_err(str::to_owned),
+        "ks-validity" => orchard::trace_ks_validity::<ChaCha12Rng>,
+        "ks-orchard" => orchard::trace_ks_orchard::<ChaCha12Rng>,
+        "js2" => |case, prove| orchard::trace_js::<ChaCha12Rng>(case, prove).map_err(str::to_owned),
+        _ => return Err("expected payment2-sk, payment2-bonsai, payment5-sk, payment5-bonsai, ks-auth, ks-validity, ks-orchard or js2".into()),
     };
     let out = out.ok_or("missing --out")?;
     if out.exists() {

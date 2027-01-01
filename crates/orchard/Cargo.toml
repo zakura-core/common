@@ -49,6 +49,7 @@ zcash_note_encryption = { workspace = true, features = ["alloc"] }
 zcash_spec = "0.2.1"
 zeroize = { version = "1.4", default-features = false }
 zip32 = { version = "0.2.0", default-features = false, optional = true }
+zpq-blake2-144 = { version = "=0.1.0-alpha.1", default-features = false, features = ["sign"], optional = true }
 
 [dev-dependencies]
 zpq-blake2-144 = { version = "=0.1.0-alpha.1", default-features = false, features = ["sign"] }
@@ -73,7 +74,13 @@ libc = "0.2"
 pprof = { version = "0.15", features = ["criterion", "flamegraph"] }
 
 [features]
-hinoki-trace = ["pq-shielded-proofs", "circuit", "zip32-addresses", "hinoki/hinoki-trace"]
+hinoki-trace = [
+    "pq-shielded-proofs",
+    "circuit",
+    "zip32-addresses",
+    "hinoki/hinoki-trace",
+    "dep:zpq-blake2-144",
+]
 backend-halo2 = ["dep:orchard-legacy"]
 # Wallet key derivation and spending transaction construction, enabled by default.
 wallet = ["dep:zip32"]
