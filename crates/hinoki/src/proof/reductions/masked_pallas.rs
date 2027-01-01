@@ -108,10 +108,10 @@ impl Layout {
         // replaces individual sacrifices (4M + 3 vs 6M pads) and reduces all
         // triple checks to two opened evaluations `(u, v)` with no sumcheck
         // rounds. Compared with the earlier inner-product sumcheck batcher
-        // (3M + 2*ceil(log2(M)) + 6 pads, 2*ceil(log2(M)) + 2 proof fields),
-        // BBCGI19 trades ~M extra committed Pallas pads for a constant 2-field
-        // proof and zero extra sumcheck nonces (strictly smaller proofs for all
-        // M >= 2, and fewer pads for M <= 11).
+        // (3M + 2*ceil(log2(M)) + 6 pads, 2*ceil(log2(M)) + 4 proof fields),
+        // BBCGI19 sends two proof fields for the whole batch. Where both
+        // schemes batch, BBCGI19 uses fewer pads through M = 10, the same
+        // number at M = 11, and more from M = 12 onward.
         self.products >= 2
     }
 
@@ -528,11 +528,12 @@ fn weighted_sum(weights: &[Fp], values: &[Fp]) -> Fp {
     #[cfg(feature = "multicore")]
     {
         use crate::multicore::prelude::*;
-        const VALUES_PER_PIECE: usize = 1 << 12;
+        let workers = crate::multicore::current_num_threads();
         let len = weights.len().min(values.len());
-        if len >= 4 * VALUES_PER_PIECE && crate::multicore::current_num_threads() > 1 {
-            return (weights[..len].par_chunks(VALUES_PER_PIECE))
-                .zip(values[..len].par_chunks(VALUES_PER_PIECE))
+        if len >= (1 << 12) && workers > 1 {
+            let chunk = len.div_ceil(workers).max(1024);
+            return (weights[..len].par_chunks(chunk))
+                .zip(values[..len].par_chunks(chunk))
                 .map(sum)
                 .reduce(|| Fp::ZERO, |a, b| a + b);
         }

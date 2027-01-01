@@ -412,7 +412,13 @@ impl<'a> State<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{binary_field::dot, pcs::Wire, transcript::Blake2sTranscript};
+    use crate::{
+        BinaryCircuitBuilder,
+        binary_field::dot,
+        pcs::{MaskedCircuit, PACKING_LOG, Wire},
+        proof::reductions::binary_sumcheck::masked_circuit,
+        transcript::Blake2sTranscript,
+    };
 
     fn accepts(pads: &[F], incorrect_product: bool) -> bool {
         let layout = Layout {
@@ -524,7 +530,72 @@ mod tests {
     }
 
     #[test]
-    fn batched_triples_reject_tampered_evaluations_and_match_compact_and_circuit_lengths() {
+    fn circuit_proof_len_matches_the_binary_gate_stream() {
+        let shape = Shape::new(PACKING_LOG, 0).unwrap();
+        for layers in 1..=3 {
+            let mut builder = BinaryCircuitBuilder::new();
+            let left_input = builder.input().unwrap();
+            let right_input = builder.input().unwrap();
+            let mut left = left_input.clone();
+            let mut right = right_input.clone();
+            for _ in 1..layers {
+                left = builder
+                    .transient(Default::default(), [left, right_input.clone()])
+                    .unwrap();
+                right = builder
+                    .transient(Default::default(), [right, left_input.clone()])
+                    .unwrap();
+            }
+            builder.and(&left, &right).unwrap();
+            let relation = builder.build().unwrap();
+            // A single gate has no initial gate-batching nonce.
+            assert_eq!(relation.gate_count(), 1);
+            assert_eq!(relation.product_count(), 1);
+            let temporary_levels = relation.temporary_levels();
+            assert_eq!(temporary_levels, vec![2; layers - 1]);
+
+            let mut layout = Layout::for_circuit(0);
+            for _ in temporary_levels {
+                layout.extend_circuit(1);
+            }
+            let mut pads: Vec<_> = (1..=layout.words())
+                .map(|i| F::from_bits(i as u128))
+                .collect();
+            layout.prepare(&mut pads);
+            let (_, operands) = relation.evaluate_with_operands(&[true, false]).unwrap();
+            let circuit = MaskedCircuit {
+                relation: &relation,
+                start: 0,
+                separated: None,
+                operands: Some(&operands),
+            };
+
+            for (compact_work, work_bytes) in [(true, size_of::<u16>()), (false, size_of::<u64>())]
+            {
+                let mut exchange = Exchange {
+                    transcript: Blake2sTranscript::with_domain("Binary gate stream length test"),
+                    wire: Wire::new(),
+                    compact_work,
+                };
+                masked_circuit(
+                    &mut exchange,
+                    &circuit,
+                    &shape,
+                    layout,
+                    Some((&operands, &pads)),
+                )
+                .unwrap();
+                assert_eq!(
+                    exchange.into_bytes().len(),
+                    layout.circuit_proof_len(work_bytes),
+                    "{layers} layers with {work_bytes}-byte nonces",
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn batched_triples_reject_tampered_evaluations_and_match_compact_length() {
         let layout = Layout {
             round_words: 3,
             layers: 3,
@@ -562,18 +633,6 @@ mod tests {
         let bytes = prover.into_bytes();
         assert_eq!(bytes.len(), layout.proof_len(size_of::<u16>()));
         assert_eq!(pt, dot(&pads, &pw));
-
-        // Verify round-trip and circuit_proof_len for layers = 1, 2, 3.
-        for layers in [1usize, 2, 3] {
-            let mut circuit = Layout::for_circuit(2);
-            for _ in 1..layers {
-                circuit.extend_circuit(3);
-            }
-            assert_eq!(
-                circuit.circuit_proof_len(size_of::<u16>()),
-                circuit.proof_len(size_of::<u16>()) - (layers / 2) * size_of::<u16>()
-            );
-        }
 
         // Flip a bit in each of the last two announced fields (u and v) and
         // confirm the resulting affine check fails against the committed pads.
