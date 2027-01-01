@@ -412,11 +412,7 @@ impl Layout {
 
 // Each 20-bit digit multiplies the four 32-bit halves of a mix.
 // A lane sums at most 13 such products, so it stays below 2^56.
-#[cfg(all(
-    target_arch = "x86_64",
-    target_feature = "avx2",
-    feature = "experimental-field"
-))]
+#[cfg(hinoki_x86_avx2)]
 mod avx2 {
     use super::{COLUMNS, Fq2, LIMB_MASK, LIMBS};
     use core::arch::x86_64::*;
@@ -487,17 +483,13 @@ mod avx2 {
     }
 }
 
-#[cfg(all(
-    target_arch = "x86_64",
-    target_feature = "avx2",
-    feature = "experimental-field"
-))]
+#[cfg(hinoki_x86_avx2)]
 use avx2::LimbMixes;
 
 // Each 20-bit digit multiplies the four 32-bit halves of a mix using widening
 // 32x32->64 NEON `vmull_u32` / `vmlal_u32` / `vmlal_high_u32`. At most 13
 // products accumulate into each 64-bit lane (< 2^56).
-#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+#[cfg(hinoki_aarch64_neon)]
 mod neon {
     use super::{COLUMNS, Fq2, LIMB_MASK, LIMBS};
     use core::arch::aarch64::*;
@@ -622,27 +614,13 @@ mod neon {
     }
 }
 
-#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+#[cfg(hinoki_aarch64_neon)]
 use neon::LimbMixes;
 
-#[cfg(not(any(
-    all(
-        target_arch = "x86_64",
-        target_feature = "avx2",
-        feature = "experimental-field"
-    ),
-    all(target_arch = "aarch64", target_feature = "neon")
-)))]
+#[cfg(not(any(hinoki_x86_avx2, hinoki_aarch64_neon)))]
 struct LimbMixes([[u128; 2]; COLUMNS]);
 
-#[cfg(not(any(
-    all(
-        target_arch = "x86_64",
-        target_feature = "avx2",
-        feature = "experimental-field"
-    ),
-    all(target_arch = "aarch64", target_feature = "neon")
-)))]
+#[cfg(not(any(hinoki_x86_avx2, hinoki_aarch64_neon)))]
 impl LimbMixes {
     fn new(mixes: &[Fq2; COLUMNS]) -> Self {
         Self(mixes.map(Fq2::coordinates))
@@ -655,17 +633,7 @@ impl LimbMixes {
     }
 }
 
-#[cfg(any(
-    test,
-    not(any(
-        all(
-            target_arch = "x86_64",
-            target_feature = "avx2",
-            feature = "experimental-field"
-        ),
-        all(target_arch = "aarch64", target_feature = "neon")
-    ))
-))]
+#[cfg(any(test, not(any(hinoki_x86_avx2, hinoki_aarch64_neon))))]
 #[inline]
 fn limb_weight(digits: &[u32; LIMBS], mixes: &[[u128; 2]; COLUMNS], start: usize) -> Fq2 {
     let mut weighted = [0; 2];

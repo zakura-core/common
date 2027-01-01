@@ -122,7 +122,7 @@ impl Fq2 {
 
     /// Reduce `[(lo0 + (hi0 << 32)), (lo1 + (hi1 << 32))]` directly from
     /// 64-bit lane sums produced by 32x32->64 widening multiply-accumulate.
-    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    #[cfg(hinoki_aarch64_neon)]
     #[inline]
     pub(crate) fn from_shifted_u64s(lo0: u64, hi0: u64, lo1: u64, hi1: u64) -> Self {
         Self([

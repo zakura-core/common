@@ -59,6 +59,8 @@ includes it for the dedicated FROST crate.
 
 - [`zakura-hinoki`](crates/hinoki): experimental Hinoki proof system for Halo 2 circuits; not yet published.
 
+See [CPU backend configuration](docs/cpu-backends.md) for wallet, prover, and device builds.
+
 ## Rust toolchain
 
 [`rust-toolchain.toml`](rust-toolchain.toml) pins the development toolchain to

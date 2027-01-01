@@ -3,21 +3,13 @@
 //! https://www.blake2.net/blake2x.pdf sections 2 and 3.
 use blake2s_simd::{OUTBYTES, Params, State};
 
-#[cfg(all(
-    target_arch = "aarch64",
-    target_feature = "neon",
-    target_endian = "little"
-))]
+#[cfg(hinoki_aarch64_neon)]
 use crate::transcript::blake2s_neon::{
     BATCH_SIZE as BATCH_SIZE_4, BATCH_SIZE_8 as BATCH_SIZE, blake2xs_eight as output_batch,
     blake2xs_four as output_batch_4,
 };
 
-#[cfg(all(
-    target_arch = "x86_64",
-    target_feature = "avx2",
-    feature = "xof-batches"
-))]
+#[cfg(hinoki_x86_avx2)]
 const BATCH_SIZE: usize = 8;
 
 pub(super) const PERSONAL: &[u8; 8] = b"HinokiS1";
@@ -68,11 +60,7 @@ fn output_params(index: u32) -> Params {
 
 // Select SIMD at build time. A runtime check would need a deployment
 // that shares a single binary across CPUs with different capabilities.
-#[cfg(all(
-    target_arch = "x86_64",
-    target_feature = "avx2",
-    feature = "xof-batches"
-))]
+#[cfg(hinoki_x86_avx2)]
 fn output_batch(root: &[u8; OUTBYTES], index: u32, out: &mut [[u8; OUTBYTES]; BATCH_SIZE]) {
     use blake2s_simd::many::{HashManyJob, hash_many};
 
@@ -116,18 +104,7 @@ impl Reader {
         while !out.is_empty() {
             let index = (self.position / OUTBYTES as u64) as u32;
             let start = (self.position % OUTBYTES as u64) as usize;
-            #[cfg(any(
-                all(
-                    target_arch = "aarch64",
-                    target_feature = "neon",
-                    target_endian = "little"
-                ),
-                all(
-                    target_arch = "x86_64",
-                    target_feature = "avx2",
-                    feature = "xof-batches"
-                )
-            ))]
+            #[cfg(any(hinoki_aarch64_neon, hinoki_x86_avx2))]
             if start == 0 && out.len() >= BATCH_SIZE * OUTBYTES {
                 const BATCH_BYTES: usize = BATCH_SIZE * OUTBYTES;
                 let (batches, tail) = out.as_chunks_mut::<BATCH_BYTES>();
@@ -143,11 +120,7 @@ impl Reader {
                 out = tail;
                 continue;
             }
-            #[cfg(all(
-                target_arch = "aarch64",
-                target_feature = "neon",
-                target_endian = "little"
-            ))]
+            #[cfg(hinoki_aarch64_neon)]
             if start == 0 && out.len() >= BATCH_SIZE_4 * OUTBYTES {
                 const BATCH4_BYTES: usize = BATCH_SIZE_4 * OUTBYTES;
                 let (batch, tail) = out.split_at_mut(BATCH4_BYTES);

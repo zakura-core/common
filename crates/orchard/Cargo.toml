@@ -88,9 +88,9 @@ dev-graph = ["orchard-legacy?/dev-graph", "image", "plotters"]
 image = []
 multicore = ["hinoki?/multicore", "orchard-legacy?/multicore", "dep:maybe-rayon", "maybe-rayon/threads"]
 orbits = ["orchard-legacy?/orbits"]
-# Disable automatic x86-64 assembly selection in the proving dependencies.
-portable = ["orchard-legacy?/portable"]
-std = ["corez/std", "orchard-legacy?/std"]
+# Select the portable CPU backends in the proving dependencies.
+portable = ["orchard-legacy?/portable", "hinoki?/portable"]
+std = ["corez/std", "orchard-legacy?/std", "hinoki?/std"]
 test-dependencies = ["wallet", "orchard-legacy?/test-dependencies", "proptest", "rand/std", "rand/std_rng"]
 # Enables witness replacement in the Recovery circuit tests, and checks of a witness
 # against the compiled relation without a proof.

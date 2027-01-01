@@ -4,59 +4,29 @@
 use alloc::{vec, vec::Vec};
 use core::ops::{Add, AddAssign, Mul, MulAssign, Sub};
 
-#[cfg(all(
-    target_arch = "aarch64",
-    target_feature = "aes",
-    target_endian = "little"
-))]
+#[cfg(hinoki_aarch64_pmull)]
 use crate::binary_field_aarch64 as aarch64;
-#[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
+#[cfg(hinoki_x86_pclmul)]
 use crate::binary_field_x86 as x86;
 
 #[inline(always)]
 pub(crate) const fn opt_f_enabled() -> bool {
-    #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
-    {
-        use_opt_pclmul128()
-    }
-    #[cfg(all(
-        target_arch = "aarch64",
-        target_feature = "aes",
-        target_endian = "little"
-    ))]
-    {
-        use_opt_aarch64()
-    }
-    #[cfg(not(any(
-        all(target_arch = "x86_64", feature = "experimental-field"),
-        all(
-            target_arch = "aarch64",
-            target_feature = "aes",
-            target_endian = "little"
-        )
-    )))]
-    {
-        false
-    }
+    cfg!(any(hinoki_aarch64_pmull, hinoki_x86_pclmul))
 }
 
-#[cfg(all(
-    target_arch = "aarch64",
-    target_feature = "aes",
-    target_endian = "little"
-))]
+#[cfg(hinoki_aarch64_pmull)]
 #[inline(always)]
 const fn use_opt_aarch64() -> bool {
     true
 }
 
-#[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
+#[cfg(hinoki_x86_pclmul)]
 #[inline(always)]
 const fn use_opt_pclmul128() -> bool {
     cfg!(target_feature = "pclmulqdq")
 }
 
-#[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
+#[cfg(hinoki_x86_pclmul)]
 #[inline(always)]
 const fn use_opt_vpclmul256() -> bool {
     // The 256-bit kernels also call 128-bit helpers for tails and reduction.
@@ -89,14 +59,7 @@ impl F128 {
 
     /// The bytes that [`Self::to_bytes`] gives for each of `fields` in turn,
     /// read from where the fields lie.
-    #[cfg(any(
-        all(
-            target_arch = "aarch64",
-            target_feature = "neon",
-            target_endian = "little"
-        ),
-        all(target_arch = "x86_64", feature = "merkle-batches")
-    ))]
+    #[cfg(any(hinoki_aarch64_neon, hinoki_x86_avx2))]
     #[allow(unsafe_code)]
     pub(crate) fn slice_bytes(fields: &[Self]) -> &[u8] {
         // SAFETY: the type is a transparent `u128`, which has no padding and
@@ -132,16 +95,12 @@ impl F128 {
     #[inline(always)]
     #[allow(unsafe_code)]
     pub(crate) fn square(self) -> Self {
-        #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
+        #[cfg(hinoki_x86_pclmul)]
         if use_opt_pclmul128() {
             // SAFETY: `use_opt_pclmul128()` requires PCLMULQDQ at build time.
             return Self(unsafe { x86::square_128(self.0) });
         }
-        #[cfg(all(
-            target_arch = "aarch64",
-            target_feature = "aes",
-            target_endian = "little"
-        ))]
+        #[cfg(hinoki_aarch64_pmull)]
         if use_opt_aarch64() {
             // SAFETY: target guarantees little-endian AArch64 NEON + AES/PMULL.
             return Self(unsafe { aarch64::square_128(self.0) });
@@ -157,16 +116,12 @@ impl F128 {
     #[allow(unsafe_code)]
     pub(crate) fn inverse(self) -> Self {
         assert_ne!(self, Self::ZERO);
-        #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
+        #[cfg(hinoki_x86_pclmul)]
         if use_opt_pclmul128() {
             // SAFETY: `use_opt_pclmul128()` requires PCLMULQDQ at build time.
             return Self(unsafe { x86::inverse_128(self.0) });
         }
-        #[cfg(all(
-            target_arch = "aarch64",
-            target_feature = "aes",
-            target_endian = "little"
-        ))]
+        #[cfg(hinoki_aarch64_pmull)]
         if use_opt_aarch64() {
             // SAFETY: target guarantees little-endian AArch64 NEON + AES/PMULL.
             return Self(unsafe { aarch64::inverse_128(self.0) });
@@ -214,16 +169,12 @@ impl Mul for F128 {
     #[inline(always)]
     #[allow(unsafe_code)]
     fn mul(self, rhs: Self) -> Self {
-        #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
+        #[cfg(hinoki_x86_pclmul)]
         if use_opt_pclmul128() {
             // SAFETY: `use_opt_pclmul128()` requires PCLMULQDQ at build time.
             return Self(unsafe { x86::mul_128(self.0, rhs.0) });
         }
-        #[cfg(all(
-            target_arch = "aarch64",
-            target_feature = "aes",
-            target_endian = "little"
-        ))]
+        #[cfg(hinoki_aarch64_pmull)]
         if use_opt_aarch64() {
             // SAFETY: target guarantees little-endian AArch64 NEON + AES/PMULL.
             return Self(unsafe { aarch64::mul_128(self.0, rhs.0) });
@@ -239,11 +190,7 @@ impl MulAssign for F128 {
     }
 }
 
-#[cfg(not(all(
-    target_arch = "aarch64",
-    target_feature = "aes",
-    target_endian = "little"
-)))]
+#[cfg(not(hinoki_aarch64_pmull))]
 #[inline(always)]
 fn product_parts(left: F128, right: F128) -> [u128; 3] {
     let a = left.0 as u64;
@@ -253,11 +200,7 @@ fn product_parts(left: F128, right: F128) -> [u128; 3] {
     [carryless(a, c), carryless(a ^ b, c ^ d), carryless(b, d)]
 }
 
-#[cfg(not(all(
-    target_arch = "aarch64",
-    target_feature = "aes",
-    target_endian = "little"
-)))]
+#[cfg(not(hinoki_aarch64_pmull))]
 #[inline(always)]
 fn reduce_product([low, middle, high]: [u128; 3]) -> u128 {
     let cross = middle ^ low ^ high;
@@ -266,11 +209,7 @@ fn reduce_product([low, middle, high]: [u128; 3]) -> u128 {
 
 // Use both NEON limbs directly for carryless multiplication. In particular,
 // PMULL2 reads the upper limbs without moving them through scalar registers.
-#[cfg(all(
-    target_arch = "aarch64",
-    target_feature = "aes",
-    target_endian = "little"
-))]
+#[cfg(hinoki_aarch64_pmull)]
 #[inline(always)]
 #[allow(unsafe_code)]
 fn product_parts(left: F128, right: F128) -> [u128; 3] {
@@ -296,11 +235,7 @@ fn product_parts(left: F128, right: F128) -> [u128; 3] {
     }
 }
 
-#[cfg(all(
-    target_arch = "aarch64",
-    target_feature = "aes",
-    target_endian = "little"
-))]
+#[cfg(hinoki_aarch64_pmull)]
 #[inline(always)]
 #[allow(unsafe_code)]
 fn reduce_product(parts: [u128; 3]) -> u128 {
@@ -312,21 +247,17 @@ fn reduce_product(parts: [u128; 3]) -> u128 {
 #[inline(always)]
 #[allow(unsafe_code)]
 pub(crate) fn independent_products<const N: usize>(a: [F128; N], b: [F128; N]) -> [F128; N] {
-    #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
+    #[cfg(hinoki_x86_pclmul)]
     if N >= 2 && use_opt_vpclmul256() {
         // SAFETY: `use_opt_vpclmul256()` requires all three target features.
         return unsafe { x86::independent_products_256::<N>(a, b) };
     }
-    #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
+    #[cfg(hinoki_x86_pclmul)]
     if use_opt_pclmul128() {
         // SAFETY: `use_opt_pclmul128()` requires PCLMULQDQ at build time.
         return unsafe { x86::independent_products_128::<N>(a, b) };
     }
-    #[cfg(all(
-        target_arch = "aarch64",
-        target_feature = "aes",
-        target_endian = "little"
-    ))]
+    #[cfg(hinoki_aarch64_pmull)]
     if use_opt_aarch64() {
         // SAFETY: target guarantees little-endian AArch64 NEON + AES/PMULL.
         return unsafe { aarch64::independent_products::<N>(a, b) };
@@ -340,11 +271,7 @@ pub(crate) fn independent_products<const N: usize>(a: [F128; N], b: [F128; N]) -
 #[inline(always)]
 #[allow(unsafe_code)]
 pub(super) fn low_limb_products<const N: usize>(a: [F128; N], low: u64) -> [F128; N] {
-    #[cfg(all(
-        target_arch = "aarch64",
-        target_feature = "aes",
-        target_endian = "little"
-    ))]
+    #[cfg(hinoki_aarch64_pmull)]
     if use_opt_aarch64() {
         // SAFETY: target guarantees little-endian AArch64 NEON + AES/PMULL.
         return unsafe { aarch64::low_limb_products::<N>(a, low) };
@@ -352,11 +279,7 @@ pub(super) fn low_limb_products<const N: usize>(a: [F128; N], low: u64) -> [F128
     a.map(|a| F128(low_limb_product(a.0, low)))
 }
 
-#[cfg(not(all(
-    target_arch = "aarch64",
-    target_feature = "aes",
-    target_endian = "little"
-)))]
+#[cfg(not(hinoki_aarch64_pmull))]
 #[inline(always)]
 fn low_limb_product(a: u128, low: u64) -> u128 {
     let lower = carryless(a as u64, low);
@@ -365,11 +288,7 @@ fn low_limb_product(a: u128, low: u64) -> u128 {
     lower ^ (upper << 64) ^ carryless((upper >> 64) as u64, 0x87)
 }
 
-#[cfg(all(
-    target_arch = "aarch64",
-    target_feature = "aes",
-    target_endian = "little"
-))]
+#[cfg(hinoki_aarch64_pmull)]
 #[inline(always)]
 #[allow(unsafe_code)]
 fn low_limb_product(a: u128, low: u64) -> u128 {
@@ -410,7 +329,7 @@ impl ProductSum {
     #[allow(unsafe_code)]
     pub(crate) fn add_pairs(&mut self, a: &[F128], b: &[F128]) {
         assert_eq!(a.len(), b.len());
-        #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
+        #[cfg(hinoki_x86_pclmul)]
         if a.len() >= 2 && use_opt_vpclmul256() {
             // SAFETY: `use_opt_vpclmul256()` requires all three target features.
             unsafe {
@@ -418,7 +337,7 @@ impl ProductSum {
             }
             return;
         }
-        #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
+        #[cfg(hinoki_x86_pclmul)]
         if use_opt_pclmul128() {
             // SAFETY: `use_opt_pclmul128()` requires PCLMULQDQ at build time.
             unsafe {
@@ -426,11 +345,7 @@ impl ProductSum {
             }
             return;
         }
-        #[cfg(all(
-            target_arch = "aarch64",
-            target_feature = "aes",
-            target_endian = "little"
-        ))]
+        #[cfg(hinoki_aarch64_pmull)]
         if use_opt_aarch64() {
             // SAFETY: target guarantees little-endian AArch64 NEON + AES/PMULL.
             unsafe {
@@ -455,7 +370,7 @@ impl ProductSum {
     #[inline(always)]
     #[allow(unsafe_code)]
     pub(crate) fn add(&mut self, left: F128, right: F128) {
-        #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
+        #[cfg(hinoki_x86_pclmul)]
         if use_opt_pclmul128() {
             // SAFETY: `use_opt_pclmul128()` requires PCLMULQDQ at build time.
             unsafe {
@@ -463,11 +378,7 @@ impl ProductSum {
             }
             return;
         }
-        #[cfg(all(
-            target_arch = "aarch64",
-            target_feature = "aes",
-            target_endian = "little"
-        ))]
+        #[cfg(hinoki_aarch64_pmull)]
         if use_opt_aarch64() {
             // SAFETY: target guarantees little-endian AArch64 NEON + AES/PMULL.
             unsafe {
@@ -483,16 +394,12 @@ impl ProductSum {
     #[inline]
     #[allow(unsafe_code)]
     pub(crate) fn sum(self) -> F128 {
-        #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
+        #[cfg(hinoki_x86_pclmul)]
         if use_opt_pclmul128() {
             // SAFETY: `use_opt_pclmul128()` requires PCLMULQDQ at build time.
             return F128(unsafe { x86::reduce_karatsuba_128(self.0) });
         }
-        #[cfg(all(
-            target_arch = "aarch64",
-            target_feature = "aes",
-            target_endian = "little"
-        ))]
+        #[cfg(hinoki_aarch64_pmull)]
         if use_opt_aarch64() {
             // SAFETY: target guarantees little-endian AArch64 NEON + AES/PMULL.
             return F128(unsafe { aarch64::reduce_schoolbook_128(self.0) });
@@ -501,14 +408,7 @@ impl ProductSum {
     }
 
     #[inline(always)]
-    #[cfg(any(
-        all(target_arch = "x86_64", feature = "experimental-field"),
-        all(
-            target_arch = "aarch64",
-            target_feature = "aes",
-            target_endian = "little"
-        )
-    ))]
+    #[cfg(any(hinoki_x86_pclmul, hinoki_aarch64_pmull))]
     pub(crate) fn raw_mut(&mut self) -> &mut [u128; 3] {
         &mut self.0
     }
@@ -516,7 +416,7 @@ impl ProductSum {
 
 /// Multiply the upper half by X^7 + X^2 + X + 1. Fold the spill
 /// into the lower limb before its carryless multiply.
-#[cfg(all(target_arch = "aarch64", target_feature = "aes"))]
+#[cfg(hinoki_aarch64_pmull)]
 #[inline(always)]
 fn reduce(low: u128, high: u128) -> u128 {
     let upper = carryless((high >> 64) as u64, 0x87);
@@ -524,7 +424,7 @@ fn reduce(low: u128, high: u128) -> u128 {
     low ^ lower ^ (upper << 64)
 }
 
-#[cfg(not(all(target_arch = "aarch64", target_feature = "aes")))]
+#[cfg(not(hinoki_aarch64_pmull))]
 /// Reduce the upper half by substituting X^128 = X^7 + X^2 + X + 1
 /// twice. The first substitution leaves at most seven high bits.
 #[inline(always)]
@@ -540,7 +440,7 @@ fn reduce(low: u128, high: u128) -> u128 {
         ^ (spill << 7)
 }
 
-#[cfg(all(target_arch = "aarch64", target_feature = "aes"))]
+#[cfg(hinoki_aarch64_pmull)]
 #[allow(unsafe_code)]
 #[inline(always)]
 fn carryless(a: u64, b: u64) -> u128 {
@@ -548,7 +448,7 @@ fn carryless(a: u64, b: u64) -> u128 {
     unsafe { core::arch::aarch64::vmull_p64(a, b) }
 }
 
-#[cfg(all(target_arch = "x86_64", target_feature = "pclmulqdq"))]
+#[cfg(hinoki_x86_pclmul)]
 #[allow(unsafe_code)]
 #[inline(always)]
 fn carryless(a: u64, b: u64) -> u128 {
@@ -563,11 +463,7 @@ fn carryless(a: u64, b: u64) -> u128 {
 
 #[cfg(any(
     test,
-    not(any(
-        all(target_arch = "aarch64", target_feature = "aes"),
-        all(target_arch = "x86_64", target_feature = "pclmulqdq"),
-        all(target_arch = "arm", not(feature = "std"))
-    ))
+    not(any(hinoki_aarch64_pmull, hinoki_x86_pclmul, hinoki_arm_firmware))
 ))]
 #[inline]
 fn carryless_portable(a: u64, b: u64) -> u128 {
@@ -586,15 +482,11 @@ fn carryless_portable(a: u64, b: u64) -> u128 {
         ^ (((a0 * b3) ^ (a1 * b2) ^ (a2 * b1) ^ (a3 * b0)) & (LANE << 3))
 }
 
-#[cfg(not(any(
-    all(target_arch = "aarch64", target_feature = "aes"),
-    all(target_arch = "x86_64", target_feature = "pclmulqdq"),
-    all(target_arch = "arm", not(feature = "std"))
-)))]
+#[cfg(not(any(hinoki_aarch64_pmull, hinoki_x86_pclmul, hinoki_arm_firmware)))]
 use carryless_portable as carryless;
 
 /// The reduced product of two field elements' bits.
-#[cfg(not(all(target_arch = "arm", not(feature = "std"))))]
+#[cfg(not(hinoki_arm_firmware))]
 #[inline(always)]
 fn product(left: u128, right: u128) -> u128 {
     reduce_product(product_parts(F128(left), F128(right)))
@@ -604,7 +496,7 @@ fn product(left: u128, right: u128) -> u128 {
 /// device's, links from its firmware, which can make them faster on its core
 /// than [`carryless_portable`]. The firmware defines both symbols with these
 /// C signatures.
-#[cfg(all(target_arch = "arm", not(feature = "std")))]
+#[cfg(hinoki_arm_firmware)]
 #[allow(unsafe_code)]
 mod device {
     // The firmware returns `u128` as Rust lowers it, in four registers on Arm.
@@ -633,7 +525,7 @@ mod device {
     }
 }
 
-#[cfg(all(target_arch = "arm", not(feature = "std")))]
+#[cfg(hinoki_arm_firmware)]
 use device::{carryless, product};
 
 pub(super) fn dot(left: &[F128], right: &[F128]) -> F128 {
@@ -692,7 +584,7 @@ pub(crate) fn equality_table(point: &[F128]) -> Vec<F128> {
 pub(crate) fn mul_slices(a: &[F128], b: &[F128], out: &mut [F128]) {
     assert_eq!(a.len(), b.len());
     assert_eq!(a.len(), out.len());
-    #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
+    #[cfg(hinoki_x86_pclmul)]
     if a.len() >= 2 && use_opt_vpclmul256() {
         // SAFETY: `use_opt_vpclmul256()` requires all three target features.
         unsafe {
@@ -700,7 +592,7 @@ pub(crate) fn mul_slices(a: &[F128], b: &[F128], out: &mut [F128]) {
         }
         return;
     }
-    #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
+    #[cfg(hinoki_x86_pclmul)]
     if use_opt_pclmul128() {
         // SAFETY: `use_opt_pclmul128()` requires PCLMULQDQ at build time.
         unsafe {
@@ -708,11 +600,7 @@ pub(crate) fn mul_slices(a: &[F128], b: &[F128], out: &mut [F128]) {
         }
         return;
     }
-    #[cfg(all(
-        target_arch = "aarch64",
-        target_feature = "aes",
-        target_endian = "little"
-    ))]
+    #[cfg(hinoki_aarch64_pmull)]
     if use_opt_aarch64() {
         // SAFETY: target guarantees little-endian AArch64 NEON + AES/PMULL.
         unsafe {
@@ -729,7 +617,7 @@ pub(crate) fn mul_slices(a: &[F128], b: &[F128], out: &mut [F128]) {
 #[allow(unsafe_code)]
 pub(crate) fn mul_assign_slice(a: &mut [F128], b: &[F128]) {
     assert_eq!(a.len(), b.len());
-    #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
+    #[cfg(hinoki_x86_pclmul)]
     if a.len() >= 2 && use_opt_vpclmul256() {
         // SAFETY: `use_opt_vpclmul256()` requires all three target features.
         unsafe {
@@ -737,7 +625,7 @@ pub(crate) fn mul_assign_slice(a: &mut [F128], b: &[F128]) {
         }
         return;
     }
-    #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
+    #[cfg(hinoki_x86_pclmul)]
     if use_opt_pclmul128() {
         // SAFETY: `use_opt_pclmul128()` requires PCLMULQDQ at build time.
         unsafe {
@@ -745,11 +633,7 @@ pub(crate) fn mul_assign_slice(a: &mut [F128], b: &[F128]) {
         }
         return;
     }
-    #[cfg(all(
-        target_arch = "aarch64",
-        target_feature = "aes",
-        target_endian = "little"
-    ))]
+    #[cfg(hinoki_aarch64_pmull)]
     if use_opt_aarch64() {
         // SAFETY: target guarantees little-endian AArch64 NEON + AES/PMULL.
         unsafe {
@@ -766,7 +650,7 @@ pub(crate) fn mul_assign_slice(a: &mut [F128], b: &[F128]) {
 #[allow(unsafe_code)]
 pub(crate) fn square_slice(src: &[F128], dst: &mut [F128]) {
     assert_eq!(src.len(), dst.len());
-    #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
+    #[cfg(hinoki_x86_pclmul)]
     if src.len() >= 2 && use_opt_vpclmul256() {
         // SAFETY: `use_opt_vpclmul256()` requires all three target features.
         unsafe {
@@ -774,7 +658,7 @@ pub(crate) fn square_slice(src: &[F128], dst: &mut [F128]) {
         }
         return;
     }
-    #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
+    #[cfg(hinoki_x86_pclmul)]
     if use_opt_pclmul128() {
         // SAFETY: `use_opt_pclmul128()` requires PCLMULQDQ at build time.
         unsafe {
@@ -782,11 +666,7 @@ pub(crate) fn square_slice(src: &[F128], dst: &mut [F128]) {
         }
         return;
     }
-    #[cfg(all(
-        target_arch = "aarch64",
-        target_feature = "aes",
-        target_endian = "little"
-    ))]
+    #[cfg(hinoki_aarch64_pmull)]
     if use_opt_aarch64() {
         // SAFETY: target guarantees little-endian AArch64 NEON + AES/PMULL.
         unsafe {
@@ -803,7 +683,7 @@ pub(crate) fn square_slice(src: &[F128], dst: &mut [F128]) {
 #[allow(unsafe_code)]
 pub(crate) fn mul_scalar_into(src: &[F128], dst: &mut [F128], scalar: F128) {
     assert_eq!(src.len(), dst.len());
-    #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
+    #[cfg(hinoki_x86_pclmul)]
     if src.len() >= 2 && use_opt_vpclmul256() {
         // SAFETY: `use_opt_vpclmul256()` requires all three target features.
         unsafe {
@@ -811,7 +691,7 @@ pub(crate) fn mul_scalar_into(src: &[F128], dst: &mut [F128], scalar: F128) {
         }
         return;
     }
-    #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
+    #[cfg(hinoki_x86_pclmul)]
     if use_opt_pclmul128() {
         // SAFETY: `use_opt_pclmul128()` requires PCLMULQDQ at build time.
         unsafe {
@@ -819,11 +699,7 @@ pub(crate) fn mul_scalar_into(src: &[F128], dst: &mut [F128], scalar: F128) {
         }
         return;
     }
-    #[cfg(all(
-        target_arch = "aarch64",
-        target_feature = "aes",
-        target_endian = "little"
-    ))]
+    #[cfg(hinoki_aarch64_pmull)]
     if use_opt_aarch64() {
         // SAFETY: target guarantees little-endian AArch64 NEON + AES/PMULL.
         unsafe {
@@ -839,7 +715,7 @@ pub(crate) fn mul_scalar_into(src: &[F128], dst: &mut [F128], scalar: F128) {
 #[inline(never)]
 #[allow(unsafe_code)]
 pub(crate) fn mul_scalar_in_place(data: &mut [F128], scalar: F128) {
-    #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
+    #[cfg(hinoki_x86_pclmul)]
     if data.len() >= 2 && use_opt_vpclmul256() {
         // SAFETY: `use_opt_vpclmul256()` requires all three target features.
         unsafe {
@@ -847,7 +723,7 @@ pub(crate) fn mul_scalar_in_place(data: &mut [F128], scalar: F128) {
         }
         return;
     }
-    #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
+    #[cfg(hinoki_x86_pclmul)]
     if use_opt_pclmul128() {
         // SAFETY: `use_opt_pclmul128()` requires PCLMULQDQ at build time.
         unsafe {
@@ -855,11 +731,7 @@ pub(crate) fn mul_scalar_in_place(data: &mut [F128], scalar: F128) {
         }
         return;
     }
-    #[cfg(all(
-        target_arch = "aarch64",
-        target_feature = "aes",
-        target_endian = "little"
-    ))]
+    #[cfg(hinoki_aarch64_pmull)]
     if use_opt_aarch64() {
         // SAFETY: target guarantees little-endian AArch64 NEON + AES/PMULL.
         unsafe {
@@ -876,7 +748,7 @@ pub(crate) fn mul_scalar_in_place(data: &mut [F128], scalar: F128) {
 #[allow(unsafe_code)]
 pub(crate) fn mul_and_xor_scalar(lo: &mut [F128], hi: &mut [F128], scalar: F128) {
     assert_eq!(lo.len(), hi.len());
-    #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
+    #[cfg(hinoki_x86_pclmul)]
     if lo.len() >= 2 && use_opt_vpclmul256() {
         // SAFETY: `use_opt_vpclmul256()` requires all three target features.
         unsafe {
@@ -884,7 +756,7 @@ pub(crate) fn mul_and_xor_scalar(lo: &mut [F128], hi: &mut [F128], scalar: F128)
         }
         return;
     }
-    #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
+    #[cfg(hinoki_x86_pclmul)]
     if use_opt_pclmul128() {
         // SAFETY: `use_opt_pclmul128()` requires PCLMULQDQ at build time.
         unsafe {
@@ -892,11 +764,7 @@ pub(crate) fn mul_and_xor_scalar(lo: &mut [F128], hi: &mut [F128], scalar: F128)
         }
         return;
     }
-    #[cfg(all(
-        target_arch = "aarch64",
-        target_feature = "aes",
-        target_endian = "little"
-    ))]
+    #[cfg(hinoki_aarch64_pmull)]
     if use_opt_aarch64() {
         // SAFETY: target guarantees little-endian AArch64 NEON + AES/PMULL.
         unsafe {
@@ -916,7 +784,7 @@ pub(crate) fn mul_and_xor_scalar(lo: &mut [F128], hi: &mut [F128], scalar: F128)
 pub(crate) fn mul_add_scalar_into(lo: &[F128], hi: &[F128], out: &mut [F128], scalar: F128) {
     assert_eq!(lo.len(), hi.len());
     assert_eq!(lo.len(), out.len());
-    #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
+    #[cfg(hinoki_x86_pclmul)]
     if lo.len() >= 2 && use_opt_vpclmul256() {
         // SAFETY: `use_opt_vpclmul256()` requires all three target features.
         unsafe {
@@ -924,7 +792,7 @@ pub(crate) fn mul_add_scalar_into(lo: &[F128], hi: &[F128], out: &mut [F128], sc
         }
         return;
     }
-    #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
+    #[cfg(hinoki_x86_pclmul)]
     if use_opt_pclmul128() {
         // SAFETY: `use_opt_pclmul128()` requires PCLMULQDQ at build time.
         unsafe {
@@ -932,11 +800,7 @@ pub(crate) fn mul_add_scalar_into(lo: &[F128], hi: &[F128], out: &mut [F128], sc
         }
         return;
     }
-    #[cfg(all(
-        target_arch = "aarch64",
-        target_feature = "aes",
-        target_endian = "little"
-    ))]
+    #[cfg(hinoki_aarch64_pmull)]
     if use_opt_aarch64() {
         // SAFETY: target guarantees little-endian AArch64 NEON + AES/PMULL.
         unsafe {
@@ -952,7 +816,7 @@ pub(crate) fn mul_add_scalar_into(lo: &[F128], hi: &[F128], out: &mut [F128], sc
 #[inline(never)]
 #[allow(unsafe_code)]
 pub(crate) fn bind_pairs_in_place(values: &mut [F128], x: F128) {
-    #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
+    #[cfg(hinoki_x86_pclmul)]
     if values.len() >= 4 && use_opt_vpclmul256() {
         // SAFETY: `use_opt_vpclmul256()` requires all three target features.
         unsafe {
@@ -960,7 +824,7 @@ pub(crate) fn bind_pairs_in_place(values: &mut [F128], x: F128) {
         }
         return;
     }
-    #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
+    #[cfg(hinoki_x86_pclmul)]
     if use_opt_pclmul128() {
         // SAFETY: `use_opt_pclmul128()` requires PCLMULQDQ at build time.
         unsafe {
@@ -968,11 +832,7 @@ pub(crate) fn bind_pairs_in_place(values: &mut [F128], x: F128) {
         }
         return;
     }
-    #[cfg(all(
-        target_arch = "aarch64",
-        target_feature = "aes",
-        target_endian = "little"
-    ))]
+    #[cfg(hinoki_aarch64_pmull)]
     if use_opt_aarch64() {
         // SAFETY: target guarantees little-endian AArch64 NEON + AES/PMULL.
         unsafe {
@@ -989,7 +849,7 @@ pub(crate) fn bind_pairs_in_place(values: &mut [F128], x: F128) {
 #[allow(unsafe_code)]
 pub(crate) fn bind_halves_in_place(lo: &mut [F128], hi: &[F128], x: F128) {
     assert_eq!(lo.len(), hi.len());
-    #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
+    #[cfg(hinoki_x86_pclmul)]
     if lo.len() >= 2 && use_opt_vpclmul256() {
         // SAFETY: `use_opt_vpclmul256()` requires all three target features.
         unsafe {
@@ -997,7 +857,7 @@ pub(crate) fn bind_halves_in_place(lo: &mut [F128], hi: &[F128], x: F128) {
         }
         return;
     }
-    #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
+    #[cfg(hinoki_x86_pclmul)]
     if use_opt_pclmul128() {
         // SAFETY: `use_opt_pclmul128()` requires PCLMULQDQ at build time.
         unsafe {
@@ -1005,11 +865,7 @@ pub(crate) fn bind_halves_in_place(lo: &mut [F128], hi: &[F128], x: F128) {
         }
         return;
     }
-    #[cfg(all(
-        target_arch = "aarch64",
-        target_feature = "aes",
-        target_endian = "little"
-    ))]
+    #[cfg(hinoki_aarch64_pmull)]
     if use_opt_aarch64() {
         // SAFETY: target guarantees little-endian AArch64 NEON + AES/PMULL.
         unsafe {
@@ -1025,21 +881,17 @@ pub(crate) fn bind_halves_in_place(lo: &mut [F128], hi: &[F128], x: F128) {
 #[allow(unsafe_code)]
 pub(crate) fn sumcheck_dot_round(a: &[F128], b: &[F128]) -> [F128; 2] {
     assert_eq!(a.len(), b.len());
-    #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
+    #[cfg(hinoki_x86_pclmul)]
     if a.len() >= 4 && use_opt_vpclmul256() {
         // SAFETY: `use_opt_vpclmul256()` requires all three target features.
         return unsafe { x86::sumcheck_dot_round_256(a, b) };
     }
-    #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
+    #[cfg(hinoki_x86_pclmul)]
     if use_opt_pclmul128() {
         // SAFETY: `use_opt_pclmul128()` requires PCLMULQDQ at build time.
         return unsafe { x86::sumcheck_dot_round_128(a, b) };
     }
-    #[cfg(all(
-        target_arch = "aarch64",
-        target_feature = "aes",
-        target_endian = "little"
-    ))]
+    #[cfg(hinoki_aarch64_pmull)]
     if use_opt_aarch64() {
         // SAFETY: target guarantees little-endian AArch64 NEON + AES/PMULL.
         return unsafe { aarch64::sumcheck_dot_round(a, b) };
@@ -1063,21 +915,17 @@ pub(crate) fn fold_sumcheck_dot_round(
     at: F128,
 ) -> [F128; 2] {
     assert_eq!(left.len(), right.len());
-    #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
+    #[cfg(hinoki_x86_pclmul)]
     if left.len() >= 8 && use_opt_vpclmul256() {
         // SAFETY: `use_opt_vpclmul256()` requires all three target features.
         return unsafe { x86::fold_sumcheck_dot_round_256(left, right, at) };
     }
-    #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
+    #[cfg(hinoki_x86_pclmul)]
     if use_opt_pclmul128() {
         // SAFETY: `use_opt_pclmul128()` requires PCLMULQDQ at build time.
         return unsafe { x86::fold_sumcheck_dot_round_128(left, right, at) };
     }
-    #[cfg(all(
-        target_arch = "aarch64",
-        target_feature = "aes",
-        target_endian = "little"
-    ))]
+    #[cfg(hinoki_aarch64_pmull)]
     if use_opt_aarch64() {
         // SAFETY: target guarantees little-endian AArch64 NEON + AES/PMULL.
         return unsafe { aarch64::fold_sumcheck_dot_round(left, right, at) };
@@ -1128,21 +976,17 @@ pub(crate) fn fold_sumcheck_dot_round(
 
 #[allow(unsafe_code)]
 pub(crate) fn dot_interleaved_pairs(pairs: &[[F128; 2]], weights: &[F128]) -> [F128; 2] {
-    #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
+    #[cfg(hinoki_x86_pclmul)]
     if pairs.len() >= 2 && weights.len() >= 2 && use_opt_vpclmul256() {
         // SAFETY: `use_opt_vpclmul256()` requires all three target features.
         return unsafe { x86::dot_interleaved_pairs_256(pairs, weights) };
     }
-    #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
+    #[cfg(hinoki_x86_pclmul)]
     if use_opt_pclmul128() {
         // SAFETY: `use_opt_pclmul128()` requires PCLMULQDQ at build time.
         return unsafe { x86::dot_interleaved_pairs_128(pairs, weights) };
     }
-    #[cfg(all(
-        target_arch = "aarch64",
-        target_feature = "aes",
-        target_endian = "little"
-    ))]
+    #[cfg(hinoki_aarch64_pmull)]
     if use_opt_aarch64() {
         // SAFETY: target guarantees little-endian AArch64 NEON + AES/PMULL.
         return unsafe { aarch64::dot_interleaved_pairs(pairs, weights) };
@@ -1160,7 +1004,7 @@ pub(crate) fn dot_interleaved_pairs(pairs: &[[F128; 2]], weights: &[F128]) -> [F
 pub(crate) fn batch_weights_kernel(weights: &mut [F128], gamma: &[F128], rows: &[Vec<F128>]) {
     assert_eq!(gamma.len(), rows.len() + 1);
     assert!(rows.iter().all(|row| row.len() == weights.len()));
-    #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
+    #[cfg(hinoki_x86_pclmul)]
     if weights.len() >= 2 && use_opt_vpclmul256() {
         // SAFETY: `use_opt_vpclmul256()` requires all three target features.
         unsafe {
@@ -1168,7 +1012,7 @@ pub(crate) fn batch_weights_kernel(weights: &mut [F128], gamma: &[F128], rows: &
         }
         return;
     }
-    #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
+    #[cfg(hinoki_x86_pclmul)]
     if use_opt_pclmul128() {
         // SAFETY: `use_opt_pclmul128()` requires PCLMULQDQ at build time.
         unsafe {
@@ -1176,11 +1020,7 @@ pub(crate) fn batch_weights_kernel(weights: &mut [F128], gamma: &[F128], rows: &
         }
         return;
     }
-    #[cfg(all(
-        target_arch = "aarch64",
-        target_feature = "aes",
-        target_endian = "little"
-    ))]
+    #[cfg(hinoki_aarch64_pmull)]
     if use_opt_aarch64() {
         // SAFETY: target guarantees little-endian AArch64 NEON + AES/PMULL.
         unsafe {
@@ -1213,7 +1053,7 @@ pub(crate) fn batch_interleaved_kernel(
             .iter()
             .all(|(outer, powers)| outer.len() >= weights.len() / lanes && powers.len() >= lanes)
     );
-    #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
+    #[cfg(hinoki_x86_pclmul)]
     if lanes >= 2 && lanes.is_multiple_of(2) && use_opt_vpclmul256() {
         // SAFETY: `use_opt_vpclmul256()` requires all three target features.
         unsafe {
@@ -1221,7 +1061,7 @@ pub(crate) fn batch_interleaved_kernel(
         }
         return;
     }
-    #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
+    #[cfg(hinoki_x86_pclmul)]
     if use_opt_pclmul128() {
         // SAFETY: `use_opt_pclmul128()` requires PCLMULQDQ at build time.
         unsafe {
@@ -1229,11 +1069,7 @@ pub(crate) fn batch_interleaved_kernel(
         }
         return;
     }
-    #[cfg(all(
-        target_arch = "aarch64",
-        target_feature = "aes",
-        target_endian = "little"
-    ))]
+    #[cfg(hinoki_aarch64_pmull)]
     if use_opt_aarch64() {
         // SAFETY: target guarantees little-endian AArch64 NEON + AES/PMULL.
         unsafe {
@@ -1267,21 +1103,17 @@ pub(crate) fn gkr_eval_block(
             .into_iter()
             .all(|len| len >= low.len())
     );
-    #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
+    #[cfg(hinoki_x86_pclmul)]
     if low.len() >= 2 && use_opt_vpclmul256() {
         // SAFETY: `use_opt_vpclmul256()` requires all three target features.
         return unsafe { x86::gkr_eval_block_256(low, a0, a1, b0, b1, send_one) };
     }
-    #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
+    #[cfg(hinoki_x86_pclmul)]
     if use_opt_pclmul128() {
         // SAFETY: `use_opt_pclmul128()` requires PCLMULQDQ at build time.
         return unsafe { x86::gkr_eval_block_128(low, a0, a1, b0, b1, send_one) };
     }
-    #[cfg(all(
-        target_arch = "aarch64",
-        target_feature = "aes",
-        target_endian = "little"
-    ))]
+    #[cfg(hinoki_aarch64_pmull)]
     if use_opt_aarch64() {
         // SAFETY: The target guarantees little-endian AArch64 NEON + AES/PMULL.
         // Each input covers the prefix of length `low.len()`.
@@ -1330,25 +1162,21 @@ pub(crate) fn gkr_fold_round_block(
         .into_iter()
         .all(|len| len >= low.len())
     );
-    #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
+    #[cfg(hinoki_x86_pclmul)]
     if low.len() >= 2 && use_opt_vpclmul256() {
         // SAFETY: `use_opt_vpclmul256()` requires all three target features.
         return unsafe {
             x86::gkr_fold_round_block_256(low, a0, a1, b0, b1, a2, a3, b2, b3, challenge, send_one)
         };
     }
-    #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
+    #[cfg(hinoki_x86_pclmul)]
     if use_opt_pclmul128() {
         // SAFETY: `use_opt_pclmul128()` requires PCLMULQDQ at build time.
         return unsafe {
             x86::gkr_fold_round_block_128(low, a0, a1, b0, b1, a2, a3, b2, b3, challenge, send_one)
         };
     }
-    #[cfg(all(
-        target_arch = "aarch64",
-        target_feature = "aes",
-        target_endian = "little"
-    ))]
+    #[cfg(hinoki_aarch64_pmull)]
     if use_opt_aarch64() {
         // SAFETY: The target guarantees little-endian AArch64 NEON + AES/PMULL.
         // Every input and output covers the prefix of length `low.len()`.
@@ -1390,7 +1218,7 @@ pub(crate) fn evaluate_coset_kernel(
         assert!(values.len().is_multiple_of(width));
         assert!(table.len() >= values.len() / width);
     }
-    #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
+    #[cfg(hinoki_x86_pclmul)]
     if use_opt_vpclmul256() {
         // SAFETY: `use_opt_vpclmul256()` requires all three target features.
         unsafe {
@@ -1398,7 +1226,7 @@ pub(crate) fn evaluate_coset_kernel(
         }
         return;
     }
-    #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
+    #[cfg(hinoki_x86_pclmul)]
     if use_opt_pclmul128() {
         // SAFETY: `use_opt_pclmul128()` requires PCLMULQDQ at build time.
         unsafe {
@@ -1406,11 +1234,7 @@ pub(crate) fn evaluate_coset_kernel(
         }
         return;
     }
-    #[cfg(all(
-        target_arch = "aarch64",
-        target_feature = "aes",
-        target_endian = "little"
-    ))]
+    #[cfg(hinoki_aarch64_pmull)]
     if use_opt_aarch64() {
         // SAFETY: The target guarantees little-endian AArch64 NEON + AES/PMULL.
         // The checks above validate the lane count, shifts, block widths, and
@@ -1467,7 +1291,7 @@ pub(crate) fn evaluate_rows_kernel(
     assert_eq!(output.len(), lanes);
     assert!(lanes > 0);
     assert_eq!(Some(coefficients.len()), weights.len().checked_mul(lanes));
-    #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
+    #[cfg(hinoki_x86_pclmul)]
     if lanes >= 2 && use_opt_vpclmul256() {
         // SAFETY: `use_opt_vpclmul256()` requires all three target features.
         unsafe {
@@ -1475,7 +1299,7 @@ pub(crate) fn evaluate_rows_kernel(
         }
         return;
     }
-    #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
+    #[cfg(hinoki_x86_pclmul)]
     if use_opt_pclmul128() {
         // SAFETY: `use_opt_pclmul128()` requires PCLMULQDQ at build time.
         unsafe {
@@ -1483,11 +1307,7 @@ pub(crate) fn evaluate_rows_kernel(
         }
         return;
     }
-    #[cfg(all(
-        target_arch = "aarch64",
-        target_feature = "aes",
-        target_endian = "little"
-    ))]
+    #[cfg(hinoki_aarch64_pmull)]
     if use_opt_aarch64() {
         // SAFETY: target guarantees little-endian AArch64 NEON + AES/PMULL.
         unsafe {
@@ -1513,7 +1333,7 @@ pub(crate) fn word_images_batch(rows: &[Vec<F128>; 6], exponents: &[u64], out: &
     assert!(rows[..5].iter().all(|row| row.len() >= 1 << 11));
     assert!(rows[5].len() >= 1 << 9);
     assert_eq!(exponents.len(), out.len());
-    #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
+    #[cfg(hinoki_x86_pclmul)]
     if exponents.len() >= 2 && use_opt_vpclmul256() {
         // SAFETY: `use_opt_vpclmul256()` requires all three target features.
         unsafe {
@@ -1521,7 +1341,7 @@ pub(crate) fn word_images_batch(rows: &[Vec<F128>; 6], exponents: &[u64], out: &
         }
         return;
     }
-    #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
+    #[cfg(hinoki_x86_pclmul)]
     if use_opt_pclmul128() {
         // SAFETY: `use_opt_pclmul128()` requires PCLMULQDQ at build time.
         unsafe {
@@ -1529,11 +1349,7 @@ pub(crate) fn word_images_batch(rows: &[Vec<F128>; 6], exponents: &[u64], out: &
         }
         return;
     }
-    #[cfg(all(
-        target_arch = "aarch64",
-        target_feature = "aes",
-        target_endian = "little"
-    ))]
+    #[cfg(hinoki_aarch64_pmull)]
     if use_opt_aarch64() {
         // SAFETY: target guarantees little-endian AArch64 NEON + AES/PMULL.
         unsafe {
@@ -1563,21 +1379,17 @@ pub(crate) fn ring_switch_packed_round(
 ) -> [F128; 2] {
     assert!(matches!(width, 1 | 2 | 4 | 8));
     assert!(words.len() <= weights.len() / (64 / width));
-    #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
+    #[cfg(hinoki_x86_pclmul)]
     if use_opt_vpclmul256() {
         // SAFETY: `use_opt_vpclmul256()` requires all three target features.
         return unsafe { x86::ring_switch_packed_round_256(words, weights, lookup, width) };
     }
-    #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
+    #[cfg(hinoki_x86_pclmul)]
     if use_opt_pclmul128() {
         // SAFETY: `use_opt_pclmul128()` requires PCLMULQDQ at build time.
         return unsafe { x86::ring_switch_packed_round_128(words, weights, lookup, width) };
     }
-    #[cfg(all(
-        target_arch = "aarch64",
-        target_feature = "aes",
-        target_endian = "little"
-    ))]
+    #[cfg(hinoki_aarch64_pmull)]
     if use_opt_aarch64() {
         // SAFETY: target guarantees little-endian AArch64 NEON + AES/PMULL.
         return unsafe { aarch64::ring_switch_packed_round(words, weights, lookup, width) };
@@ -1611,25 +1423,21 @@ pub(crate) fn ring_switch_bind_and_packed_round(
 ) -> [F128; 2] {
     assert!(matches!(width, 1 | 2 | 4 | 8));
     assert!(words.len() <= weights.len() / (2 * (u64::BITS as usize / width)));
-    #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
+    #[cfg(hinoki_x86_pclmul)]
     if use_opt_vpclmul256() {
         // SAFETY: `use_opt_vpclmul256()` requires all three target features.
         return unsafe {
             x86::ring_switch_bind_and_packed_round_256(words, weights, x, lookup, width)
         };
     }
-    #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
+    #[cfg(hinoki_x86_pclmul)]
     if use_opt_pclmul128() {
         // SAFETY: `use_opt_pclmul128()` requires PCLMULQDQ at build time.
         return unsafe {
             x86::ring_switch_bind_and_packed_round_128(words, weights, x, lookup, width)
         };
     }
-    #[cfg(all(
-        target_arch = "aarch64",
-        target_feature = "aes",
-        target_endian = "little"
-    ))]
+    #[cfg(hinoki_aarch64_pmull)]
     if use_opt_aarch64() {
         // SAFETY: target guarantees little-endian AArch64 NEON + AES/PMULL.
         return unsafe {
@@ -1657,7 +1465,7 @@ pub(crate) fn gkr_cross_sums_2fold(
     right_sums: &[F128; 8],
     intersections: &[[F128; 8]; 8],
 ) {
-    #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
+    #[cfg(hinoki_x86_pclmul)]
     if use_opt_vpclmul256() {
         // SAFETY: `use_opt_vpclmul256()` requires all three target features.
         unsafe {
@@ -1678,7 +1486,7 @@ pub(crate) fn gkr_cross_sums_2fold(
         }
         return;
     }
-    #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
+    #[cfg(hinoki_x86_pclmul)]
     if use_opt_pclmul128() {
         // SAFETY: `use_opt_pclmul128()` requires PCLMULQDQ at build time.
         unsafe {
@@ -1699,11 +1507,7 @@ pub(crate) fn gkr_cross_sums_2fold(
         }
         return;
     }
-    #[cfg(all(
-        target_arch = "aarch64",
-        target_feature = "aes",
-        target_endian = "little"
-    ))]
+    #[cfg(hinoki_aarch64_pmull)]
     if use_opt_aarch64() {
         // SAFETY: target guarantees little-endian AArch64 NEON + AES/PMULL.
         unsafe {
@@ -1748,7 +1552,7 @@ pub(crate) fn eval_blocks_product_strip(
     assert_eq!(p_w.len(), g_w.len());
     assert_eq!(p_w.len(), left_v.len());
     assert_eq!(p_w.len(), right_v.len());
-    #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
+    #[cfg(hinoki_x86_pclmul)]
     if p_w.len() >= 2 && use_opt_vpclmul256() {
         // SAFETY: `use_opt_vpclmul256()` requires all three target features.
         unsafe {
@@ -1763,7 +1567,7 @@ pub(crate) fn eval_blocks_product_strip(
         }
         return;
     }
-    #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
+    #[cfg(hinoki_x86_pclmul)]
     if use_opt_pclmul128() {
         // SAFETY: `use_opt_pclmul128()` requires PCLMULQDQ at build time.
         unsafe {
@@ -1778,11 +1582,7 @@ pub(crate) fn eval_blocks_product_strip(
         }
         return;
     }
-    #[cfg(all(
-        target_arch = "aarch64",
-        target_feature = "aes",
-        target_endian = "little"
-    ))]
+    #[cfg(hinoki_aarch64_pmull)]
     if use_opt_aarch64() {
         // SAFETY: target guarantees little-endian AArch64 NEON + AES/PMULL.
         unsafe {
@@ -1810,21 +1610,17 @@ pub(crate) fn triple_products_4(
     l_lo: [F128; 4],
     l_hi: F128,
 ) -> ([F128; 4], [F128; 4], [F128; 4]) {
-    #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
+    #[cfg(hinoki_x86_pclmul)]
     if use_opt_vpclmul256() {
         // SAFETY: `use_opt_vpclmul256()` requires all three target features.
         return unsafe { x86::triple_products_4_256(g_lo, g_hi, l_lo, l_hi) };
     }
-    #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
+    #[cfg(hinoki_x86_pclmul)]
     if use_opt_pclmul128() {
         // SAFETY: `use_opt_pclmul128()` requires PCLMULQDQ at build time.
         return unsafe { x86::triple_products_4_128(g_lo, g_hi, l_lo, l_hi) };
     }
-    #[cfg(all(
-        target_arch = "aarch64",
-        target_feature = "aes",
-        target_endian = "little"
-    ))]
+    #[cfg(hinoki_aarch64_pmull)]
     if use_opt_aarch64() {
         // SAFETY: target guarantees little-endian AArch64 NEON + AES/PMULL.
         return unsafe { aarch64::triple_products_4(g_lo, g_hi, l_lo, l_hi) };
@@ -2196,7 +1992,7 @@ mod tests {
         }
     }
 
-    #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
+    #[cfg(hinoki_x86_pclmul)]
     #[test]
     #[allow(unsafe_code)]
     fn x86_backends_match_portable_reference() {
@@ -2265,11 +2061,7 @@ mod tests {
         }
     }
 
-    #[cfg(all(
-        target_arch = "aarch64",
-        target_feature = "aes",
-        target_endian = "little"
-    ))]
+    #[cfg(hinoki_aarch64_pmull)]
     #[test]
     fn aarch64_kernels_match_portable_reference() {
         assert!(opt_f_enabled());
@@ -2591,11 +2383,7 @@ mod tests {
                 got, expected,
                 "evaluate_coset lanes={lanes} stages={stages}"
             );
-            #[cfg(all(
-                target_arch = "aarch64",
-                target_feature = "aes",
-                target_endian = "little"
-            ))]
+            #[cfg(hinoki_aarch64_pmull)]
             {
                 let mut dst = vec![F128(0xdead_beef_cafe_babe_0123_4567_89ab_cdef); n];
                 // SAFETY: target guarantees little-endian AArch64 NEON + AES/PMULL.
@@ -2613,11 +2401,7 @@ mod tests {
         // Dedicated edge-case & randomized coverage for AArch64 fused evaluate_coset_from
         // (covers all SHORT_HIGH/SHORT_LOW const-generic branches, asymmetric ll/lr,
         // unrolled + scalar tail loops, zero/impulse/MAX inputs, and dirty dst buffers).
-        #[cfg(all(
-            target_arch = "aarch64",
-            target_feature = "aes",
-            target_endian = "little"
-        ))]
+        #[cfg(hinoki_aarch64_pmull)]
         {
             let scalar_coset_fft = |src: &[F128],
                                     lanes: usize,
@@ -2936,11 +2720,7 @@ mod tests {
                 });
                 proptest::prop_assert_eq!(value.0, expected);
             }
-            #[cfg(all(
-                target_arch = "aarch64",
-                target_feature = "aes",
-                target_endian = "little"
-            ))]
+            #[cfg(hinoki_aarch64_pmull)]
             {
                 let initial: Vec<F128> = (0..lane_count)
                     .map(|j| F128(scalar.rotate_left((j * 7) as u32) ^ 0x55aa_1234_9876_fedc))

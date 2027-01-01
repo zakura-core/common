@@ -6,6 +6,8 @@ use std::{
 };
 
 const ASM_DIRECTIVE: &str = "cargo:rustc-cfg=pasta_curves_x86_64_asm";
+const AVX2_DIRECTIVE: &str = "cargo:rustc-cfg=pasta_curves_avx2";
+const PREFETCH_DIRECTIVE: &str = "cargo:rustc-cfg=pasta_curves_x86_64_prefetch";
 const BASELINE: [bool; 4] = [false, true, false, false];
 const TARGET_ASM: [bool; 4] = [true, true, false, false];
 const NEVER_ASM: [bool; 4] = [false; 4];
@@ -54,7 +56,7 @@ impl BuildScript {
         script
     }
 
-    fn run(&self, case: &Case<'_>) -> Output {
+    fn run(&self, environment: &[(&str, Option<&str>)]) -> Output {
         let mut command = Command::new(&self.executable);
         command.env_clear().envs([
             ("CARGO_CFG_TARGET_ARCH", "x86_64"),
@@ -64,7 +66,7 @@ impl BuildScript {
             ("TARGET", "x86_64-unknown-linux-gnu"),
             ("CARGO_ENCODED_RUSTFLAGS", ""),
         ]);
-        for &(name, value) in case.environment {
+        for &(name, value) in environment {
             if let Some(value) = value {
                 command.env(name, value);
             } else {
@@ -192,7 +194,7 @@ fn x86_64_assembly_respects_target_features_and_overrides() {
     for (index, &(mode, features)) in modes.iter().enumerate() {
         let script = BuildScript::compile(mode, features);
         for case in &cases {
-            let output = script.run(case);
+            let output = script.run(case.environment);
             let stdout = String::from_utf8_lossy(&output.stdout);
             let stderr = String::from_utf8_lossy(&output.stderr);
             assert!(
@@ -208,4 +210,65 @@ fn x86_64_assembly_respects_target_features_and_overrides() {
             );
         }
     }
+}
+
+#[test]
+fn x86_64_avx2_respects_the_portable_override() {
+    let target_avx2 = [("CARGO_CFG_TARGET_FEATURE", Some("adx,bmi2,avx2"))];
+    for (mode, features, avx2) in [
+        ("default", &[][..], true),
+        ("forced", &["x86_64-asm"][..], true),
+        ("portable", &["portable"][..], false),
+        ("forced-portable", &["x86_64-asm", "portable"][..], false),
+    ] {
+        let output = BuildScript::compile(mode, features).run(&target_avx2);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success(), "{mode}: {output:?}");
+        assert_eq!(
+            stdout.lines().any(|line| line == AVX2_DIRECTIVE),
+            avx2,
+            "{mode}: {stdout}"
+        );
+    }
+}
+
+#[test]
+fn x86_64_prefetch_requires_the_avx512_target_features() {
+    let targets = [
+        ("adx,bmi2,avx2", false),
+        ("adx,bmi2,avx2,avx512ifma,avx512vl", false),
+        ("adx,bmi2,avx2,avx512f,avx512vl", false),
+        ("adx,bmi2,avx2,avx512f,avx512ifma", false),
+        ("adx,bmi2,avx2,avx512f,avx512ifma,avx512vl", true),
+    ];
+    for (mode, features, prefetch_allowed) in [
+        ("default", &[][..], false),
+        ("forced", &["x86_64-asm"][..], true),
+        ("forced-portable", &["x86_64-asm", "portable"][..], false),
+    ] {
+        let script = BuildScript::compile(mode, features);
+        for (target_features, has_avx512_profile) in targets {
+            let output = script.run(&[("CARGO_CFG_TARGET_FEATURE", Some(target_features))]);
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(output.status.success(), "{mode}: {output:?}");
+            assert_eq!(
+                stdout.lines().any(|line| line == PREFETCH_DIRECTIVE),
+                prefetch_allowed && has_avx512_profile,
+                "{mode} on {target_features}: {stdout}"
+            );
+        }
+    }
+}
+
+#[test]
+fn aarch64_assembly_respects_the_portable_override() {
+    let expected = cfg!(all(
+        feature = "aarch64-asm",
+        not(feature = "portable"),
+        target_arch = "aarch64",
+        target_endian = "little",
+        target_pointer_width = "64",
+        any(target_family = "unix", target_os = "none")
+    ));
+    assert_eq!(cfg!(pasta_curves_aarch64_asm), expected);
 }

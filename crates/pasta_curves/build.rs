@@ -1,13 +1,23 @@
 use std::env;
 
 const X86_64_ASM_CFG: &str = "pasta_curves_x86_64_asm";
+const AARCH64_ASM_CFG: &str = "pasta_curves_aarch64_asm";
 const AVX2_CFG: &str = "pasta_curves_avx2";
+const X86_64_PREFETCH_CFG: &str = "pasta_curves_x86_64_prefetch";
 const REQUIRED_X86_64_FEATURES: [&str; 2] = ["adx", "bmi2"];
 
 fn main() {
     println!("cargo:rustc-check-cfg=cfg({X86_64_ASM_CFG})");
+    println!("cargo:rustc-check-cfg=cfg({AARCH64_ASM_CFG})");
     println!("cargo:rustc-check-cfg=cfg({AVX2_CFG})");
+    println!("cargo:rustc-check-cfg=cfg({X86_64_PREFETCH_CFG})");
     println!("cargo:rerun-if-changed=src/asm/pasta_mul-armv8.S");
+
+    // Cargo unifies features across dependents. The portable override
+    // disables every specialized Pasta CPU backend, including forced ones.
+    if cfg!(feature = "portable") {
+        return;
+    }
 
     let x86_64_asm = use_x86_64_asm();
     if x86_64_asm {
@@ -22,6 +32,15 @@ fn main() {
     let forced_x86_64_asm = x86_64_asm && cfg!(feature = "x86_64-asm");
     if is_x86_64() && (target_has_feature("avx2") || forced_x86_64_asm) {
         println!("cargo:rustc-cfg={AVX2_CFG}");
+    }
+    // Keep prepared-table prefetch within the measured x86 CPU profile.
+    // The target must guarantee AVX-512 register support for this profile.
+    if forced_x86_64_asm
+        && ["avx512f", "avx512ifma", "avx512vl"]
+            .into_iter()
+            .all(target_has_feature)
+    {
+        println!("cargo:rustc-cfg={X86_64_PREFETCH_CFG}");
     }
 
     #[cfg(feature = "aarch64-asm")]
@@ -42,11 +61,6 @@ fn target_has_feature(feature: &str) -> bool {
 
 fn use_x86_64_asm() -> bool {
     if !is_x86_64() {
-        return false;
-    }
-
-    // `portable` is a safety override, including under `--all-features`.
-    if cfg!(feature = "portable") {
         return false;
     }
 
@@ -87,5 +101,6 @@ fn build_aarch64_asm() {
         cc::Build::new()
             .file("src/asm/pasta_mul-armv8.S")
             .compile("pasta_curves_aarch64");
+        println!("cargo:rustc-cfg={AARCH64_ASM_CFG}");
     }
 }

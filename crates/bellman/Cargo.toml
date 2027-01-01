@@ -19,7 +19,8 @@ rustdoc-args = ["--cfg", "docsrs"]
 name = "bellman"
 
 [dependencies]
-blake2s_simd = "1"
+# The wallet shares this dependency with Hinoki. Select its kernels by target.
+blake2s_simd = { version = "1", default-features = false }
 ff = { version = "0.14", default-features = false, features = ["std"] }
 group = "0.14"
 pairing = { workspace = true, optional = true }

@@ -18,27 +18,19 @@ use crate::{
     multicore::prelude::*,
 };
 
-#[cfg(all(
-    target_arch = "aarch64",
-    target_feature = "neon",
-    target_endian = "little"
-))]
+#[cfg(hinoki_aarch64_neon)]
 mod batch {
     pub(super) use crate::transcript::blake2s_neon::{
         BATCH_SIZE_8 as BATCH_SIZE, hash_blocks_8 as hash_whole_blocks,
         hash_one_block_8 as hash_one_block, hash_salted_blocks_8 as hash_salted_blocks,
     };
-
-    pub(super) fn enabled() -> bool {
-        true
-    }
 }
 
-#[cfg(all(target_arch = "x86_64", feature = "merkle-batches"))]
+#[cfg(hinoki_x86_avx2)]
 mod batch {
     // Fill all eight AVX2 lanes with independent messages.
     pub(super) use crate::transcript::blake2s_avx2::{
-        BATCH_SIZE, batches as enabled, hash_blocks as hash_whole_blocks, hash_padded,
+        BATCH_SIZE, hash_blocks as hash_whole_blocks, hash_padded,
     };
 }
 
@@ -122,17 +114,9 @@ impl Code {
         // On AArch64 with PMULL, fusing the initial copy directly into the top
         // butterfly stage(s) avoids precomputing and streaming multi-MiB
         // TopStage product tables through L2/L1.
-        #[cfg(all(
-            target_arch = "aarch64",
-            target_feature = "aes",
-            target_endian = "little"
-        ))]
+        #[cfg(hinoki_aarch64_pmull)]
         let top: Option<TopStage> = None;
-        #[cfg(not(all(
-            target_arch = "aarch64",
-            target_feature = "aes",
-            target_endian = "little"
-        )))]
+        #[cfg(not(hinoki_aarch64_pmull))]
         let top = TopStage::new(&basis, message, log, self.log_inv_rate);
         // Pre-allocate the coset subtree levels so each coset encodes, hashes
         // its leaves, and builds its subtree while those hashes stay hot in cache.
@@ -265,11 +249,7 @@ impl Code {
         // splitting `message` into `(lo, hi)` and tiling in 256-row strips:
         // - Computes half as many basis weights (`log - 1` instead of `log`).
         // - Streams `message` from L2 once per worker instead of once per query.
-        #[cfg(all(
-            target_arch = "aarch64",
-            target_feature = "aes",
-            target_endian = "little"
-        ))]
+        #[cfg(hinoki_aarch64_pmull)]
         if top.is_none() && log > 0 {
             const STRIP_ROWS: usize = 256;
             let (lo, hi) = message.split_at(message.len() / 2);
@@ -646,11 +626,7 @@ impl NovelBasis {
         offset: F,
         twiddles: &[Vec<F>],
     ) {
-        #[cfg(all(
-            target_arch = "aarch64",
-            target_feature = "aes",
-            target_endian = "little"
-        ))]
+        #[cfg(hinoki_aarch64_pmull)]
         if self.normalizers.len() <= 32 {
             let mut offset = offset;
             let mut shifts = [F::ZERO; 32];
@@ -782,15 +758,7 @@ struct TopStage {
 impl TopStage {
     /// `None` for a code with too few cosets to share the products, with
     /// a single row in each, or whose upper half is identically zero.
-    #[cfg_attr(
-        all(
-            target_arch = "aarch64",
-            target_feature = "aes",
-            target_endian = "little",
-            not(test)
-        ),
-        allow(dead_code)
-    )]
+    #[cfg_attr(all(hinoki_aarch64_pmull, not(test)), allow(dead_code))]
     fn new(basis: &NovelBasis, message: &[F], log: usize, cosets_log: usize) -> Option<Self> {
         if log == 0 || cosets_log < 2 {
             return None;
@@ -963,12 +931,7 @@ impl TopStage {
 }
 
 /// Enable the batched FFT when the build target guarantees PMULL and EOR3.
-const AARCH64_FFT_BATCHES: bool = cfg!(all(
-    target_arch = "aarch64",
-    target_feature = "aes",
-    target_feature = "sha3",
-    target_endian = "little"
-));
+const AARCH64_FFT_BATCHES: bool = cfg!(all(hinoki_aarch64_pmull, target_feature = "sha3"));
 
 const FFT_BATCH: usize = 4;
 
@@ -1257,15 +1220,8 @@ fn hash_leaves_with_mode(
     leaves: &mut [Hash],
     parallel: bool,
 ) {
-    #[cfg(any(
-        all(
-            target_arch = "aarch64",
-            target_feature = "neon",
-            target_endian = "little"
-        ),
-        all(target_arch = "x86_64", feature = "merkle-batches")
-    ))]
-    if leaves.len() >= batch::BATCH_SIZE && batch::enabled() {
+    #[cfg(any(hinoki_aarch64_neon, hinoki_x86_avx2))]
+    if leaves.len() >= batch::BATCH_SIZE {
         match lanes {
             4 => {
                 return hash_leaves_batched::<4, { padded_leaf_bytes(4) }>(
@@ -1300,26 +1256,12 @@ fn hash_leaves_with_mode(
     }
 }
 
-#[cfg(any(
-    all(
-        target_arch = "aarch64",
-        target_feature = "neon",
-        target_endian = "little"
-    ),
-    all(target_arch = "x86_64", feature = "merkle-batches")
-))]
+#[cfg(any(hinoki_aarch64_neon, hinoki_x86_avx2))]
 const fn padded_leaf_bytes(lanes: usize) -> usize {
     (size_of::<Seed>() + lanes * size_of::<F>()).next_multiple_of(blake2s_simd::BLOCKBYTES)
 }
 
-#[cfg(any(
-    all(
-        target_arch = "aarch64",
-        target_feature = "neon",
-        target_endian = "little"
-    ),
-    all(target_arch = "x86_64", feature = "merkle-batches")
-))]
+#[cfg(any(hinoki_aarch64_neon, hinoki_x86_avx2))]
 /// [`hash_leaves`] for rows that fill whole blocks. `PADDED` is the AVX2
 /// buffer size for a row plus its salt, rounded up to a whole block.
 fn hash_leaves_batched<const LANES: usize, const PADDED: usize>(
@@ -1407,15 +1349,8 @@ fn hash_parents(children: &[Hash]) -> Vec<Hash> {
 
 fn hash_parents_into(children: &[Hash], parents: &mut [Hash], parallel: bool) {
     debug_assert_eq!(parents.len(), children.len() / 2);
-    #[cfg(any(
-        all(
-            target_arch = "aarch64",
-            target_feature = "neon",
-            target_endian = "little"
-        ),
-        all(target_arch = "x86_64", feature = "merkle-batches")
-    ))]
-    if children.len() >= 2 * batch::BATCH_SIZE && batch::enabled() {
+    #[cfg(any(hinoki_aarch64_neon, hinoki_x86_avx2))]
+    if children.len() >= 2 * batch::BATCH_SIZE {
         use blake2s_simd::BLOCKBYTES;
 
         let (parents_batch, parents_tail) = parents.as_chunks_mut::<{ batch::BATCH_SIZE }>();

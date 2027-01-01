@@ -1,6 +1,6 @@
 //! Eight independent BLAKE2s hashes per batch for the fixed opening and
 //! sumcheck work messages, and for the leaves and nodes of a Merkle tree, on
-//! x86-64 CPUs that report AVX2 at runtime.
+//! x86-64 targets that enable AVX2.
 //!
 //! This is the AVX2 counterpart to `blake2s_neon.rs`. It compresses the fixed
 //! first block once, then hashes eight consecutive nonces per compression.
@@ -268,7 +268,7 @@ impl OpeningWork {
 }
 
 pub(crate) fn first_nonce(digest: &[u8; 32], bits: u32, parallel: bool) -> Option<u64> {
-    if !is_x86_feature_detected!("avx2") || !(1..=32).contains(&bits) {
+    if !(1..=32).contains(&bits) {
         return None;
     }
     let work = OpeningWork::new(digest, bits);
@@ -278,7 +278,7 @@ pub(crate) fn first_nonce(digest: &[u8; 32], bits: u32, parallel: bool) -> Optio
             return first_nonce_parallel(&work, bits, threads);
         }
     }
-    // SAFETY: `is_x86_feature_detected!("avx2")` checked above.
+    // SAFETY: the build target guarantees AVX2.
     // Search up to `u64::MAX - 7` aligned by 8, then check final 8 nonces if needed.
     unsafe {
         if let Some(n) = work.search_range(0, u64::MAX - 7, bits, None) {
@@ -337,14 +337,14 @@ fn first_nonce_parallel(work: &OpeningWork, bits: u32, threads: usize) -> Option
                 return;
             }
             let end = start.saturating_add(CHUNK).min(END);
-            // SAFETY: caller verified AVX2.
+            // SAFETY: the build target guarantees AVX2.
             if let Some(found) = unsafe { work.search_range(start, end, bits, Some(&best)) } {
                 best.fetch_min(found, Ordering::Relaxed);
             }
         }
     });
     match best.load(Ordering::Relaxed) {
-        // SAFETY: caller verified AVX2.
+        // SAFETY: the build target guarantees AVX2.
         u64::MAX => unsafe { search_final_group(work, END, bits) },
         found => Some(found),
     }
@@ -353,7 +353,7 @@ fn first_nonce_parallel(work: &OpeningWork, bits: u32, threads: usize) -> Option
 /// The first nonce for the sumcheck work of `proof::reductions::sumcheck::grind`,
 /// whose leading zeros are counted in word 0.
 pub(crate) fn first_sumcheck_nonce(seed: &[u8; 32], bits: u32) -> Option<u64> {
-    if !is_x86_feature_detected!("avx2") || !(1..=32).contains(&bits) {
+    if !(1..=32).contains(&bits) {
         return None;
     }
     const PREFIX_LEN: usize = 8 + SUMCHECK_WORK_DOMAIN.len() + 32;
@@ -379,7 +379,7 @@ pub(crate) fn first_sumcheck_nonce(seed: &[u8; 32], bits: u32) -> Option<u64> {
         core::array::from_fn(|i| u32::from_le_bytes(bytes[4 * i..4 * i + 4].try_into().unwrap()));
     let state = compress_scalar(&h, words[..16].try_into().unwrap(), 64, false);
     let block: [u32; 16] = words[16..].try_into().unwrap();
-    // SAFETY: `is_x86_feature_detected!("avx2")` checked above.
+    // SAFETY: the build target guarantees AVX2.
     unsafe { search_sumcheck_avx2(&state, &block, bits) }
 }
 
@@ -417,12 +417,6 @@ unsafe fn search_sumcheck_avx2(state: &[u32; 8], block: &[u32; 16], bits: u32) -
 
 /// Messages that one call hashes, one in each lane of a vector.
 pub(crate) const BATCH_SIZE: usize = 8;
-
-/// Whether this CPU has the lanes that [`hash_padded`] and [`hash_blocks`]
-/// fill.
-pub(crate) fn batches() -> bool {
-    is_x86_feature_detected!("avx2")
-}
 
 /// Turn eight rows of eight words into the eight columns, and back.
 #[inline(always)]
@@ -534,17 +528,16 @@ unsafe fn hash_lanes(
 }
 
 /// Hash eight equal-length messages padded with zeros to a block boundary.
-/// The CPU must have the lanes that [`batches`] reports.
 pub(crate) fn hash_padded<const PADDED: usize>(
     input: &[[u8; PADDED]; BATCH_SIZE],
     len: usize,
     personal: &[u8; 8],
     out: &mut [[u8; 32]; BATCH_SIZE],
 ) {
-    assert!(batches() && len > 0 && PADDED == len.next_multiple_of(64));
+    assert!(len > 0 && PADDED == len.next_multiple_of(64));
     assert!(len <= u32::MAX as usize);
-    // SAFETY: the CPU has AVX2, and each message has `PADDED` bytes, which
-    // is `len` rounded up to whole blocks.
+    // SAFETY: the build target guarantees AVX2. Each message has `PADDED`
+    // bytes, which is `len` rounded up to whole blocks.
     unsafe {
         hash_lanes(
             input.each_ref().map(|message| message.as_ptr()),
@@ -556,18 +549,17 @@ pub(crate) fn hash_padded<const PADDED: usize>(
 }
 
 /// Hash eight messages of one length, a positive number of whole blocks,
-/// from where they lie. The CPU must have the lanes that [`batches`]
-/// reports.
+/// from where they lie.
 pub(crate) fn hash_blocks(
     input: [&[u8]; BATCH_SIZE],
     personal: &[u8; 8],
     out: &mut [[u8; 32]; BATCH_SIZE],
 ) {
     let len = input[0].len();
-    assert!(batches() && len > 0 && len.is_multiple_of(64) && len <= u32::MAX as usize);
+    assert!(len > 0 && len.is_multiple_of(64) && len <= u32::MAX as usize);
     assert!(input.iter().all(|message| message.len() == len));
-    // SAFETY: the CPU has AVX2, and each message has `len` bytes, a whole
-    // number of blocks.
+    // SAFETY: the build target guarantees AVX2. Each message has `len`
+    // bytes, a whole number of blocks.
     unsafe { hash_lanes(input.map(|message| message.as_ptr()), len, personal, out) }
 }
 
@@ -620,9 +612,6 @@ mod tests {
 
     #[test]
     fn lanes_of_messages_match_the_library_hash() {
-        if !batches() {
-            return;
-        }
         let personal = b"HinokiL1";
         let mut params = blake2s_simd::Params::new();
         params.personal(personal);
@@ -681,9 +670,6 @@ mod tests {
 
     #[test]
     fn all_eight_avx2_lanes_match_library_across_nonce_carries() {
-        if !is_x86_feature_detected!("avx2") {
-            return;
-        }
         for bits in [12, 13, 17, 18, 32] {
             let digest = core::array::from_fn(|i| i as u8);
             let seed = Blake2sTranscript::work_seed(&digest, bits);
@@ -718,9 +704,6 @@ mod tests {
 
     #[test]
     fn avx2_and_parallel_search_return_exact_first_valid_nonce() {
-        if !is_x86_feature_detected!("avx2") {
-            return;
-        }
         for (digest, bits) in [
             ([0u8; 32], 12),
             ([0xff; 32], 13),
@@ -745,9 +728,6 @@ mod tests {
 
     #[test]
     fn sumcheck_avx2_matches_scalar_first_nonce() {
-        if !is_x86_feature_detected!("avx2") {
-            return;
-        }
         for seed in [
             [0u8; 32],
             [0x5a; 32],

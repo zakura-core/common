@@ -1119,7 +1119,7 @@ jobs:
             target: x86_64-unknown-linux-gnu
             rustflags: -C target-feature=+pclmulqdq,+avx2,+vpclmulqdq
             compile_only: true
-          - name: Merkle batches
+          - name: Merkle feature alias on generic x86-64
             os: ubuntu-latest
             target: x86_64-unknown-linux-gnu
             rustflags: ""
@@ -1159,7 +1159,7 @@ jobs:
           --target ${{ matrix.target }}
           ${{ matrix.features }}
       - name: Test BLAKE2Xs batches
-        if: matrix.name == 'Merkle batches'
+        if: matrix.name == 'Merkle feature alias on generic x86-64'
         env:
           RUSTFLAGS: -C target-feature=+avx2
         run: |
@@ -1184,9 +1184,93 @@ jobs:
           RUSTFLAGS: ${{ matrix.rustflags }}
         run: |
           cargo +1.97.0 test --locked --release --no-run -p zakura-hinoki \
-            --features experimental-field --target x86_64-unknown-linux-gnu
+            --target x86_64-unknown-linux-gnu
           cargo +1.97.0 test --locked --release --no-run -p zakura-hinoki \
             --all-features --target x86_64-unknown-linux-gnu
+
+  wallet-backend-test:
+    name: Wallet backends / ${{ matrix.name }}
+    needs: changes
+    if: >-
+      needs.changes.outputs.hinoki == 'true' ||
+      needs.changes.outputs.pasta_curves == 'true' ||
+      needs.changes.outputs.halo2 == 'true' ||
+      needs.changes.outputs.orchard == 'true' ||
+      needs.changes.outputs.librustzcash == 'true'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Generic x86-64
+            os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+          - name: Accelerated x86-64
+            os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            rustflags: -C target-feature=+pclmulqdq,+avx2,+adx,+bmi2
+            check_x86_cpu: true
+          - name: Accelerated x86-64 with portable override
+            os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            rustflags: -C target-feature=+pclmulqdq,+avx2,+adx,+bmi2
+            check_x86_cpu: true
+            portable: true
+          - name: Apple arm64
+            os: macos-15
+            target: aarch64-apple-darwin
+          - name: Apple arm64 without SHA3
+            os: macos-15
+            target: aarch64-apple-darwin
+            rustflags: -C target-feature=-sha3
+          - name: Apple arm64 without AES or SHA3
+            os: macos-15
+            target: aarch64-apple-darwin
+            rustflags: -C target-feature=-aes,-sha3
+          - name: Apple arm64 with portable override
+            os: macos-15
+            target: aarch64-apple-darwin
+            portable: true
+          - name: Generic Linux arm64
+            os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+    env:
+      TARGET: ${{ matrix.target }}
+      RUSTFLAGS: ${{ matrix.rustflags }}
+      CARGO_PROFILE_TEST_DEBUG: 0
+      CARGO_PROFILE_TEST_DEBUG_ASSERTIONS: "true"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@ca36e3307eb02aaffd8a9268ae90e586fd4f461e # zizmor: ignore[impostor-commit,ref-version-mismatch] -- pinned 1.97.0; action uses orphan commits
+        with:
+          targets: ${{ matrix.target }}
+      - name: Check accelerated x86-64 runner support
+        if: matrix.check_x86_cpu
+        run: |
+          for feature in pclmulqdq avx2 adx bmi2; do
+            if ! grep -qw "$feature" /proc/cpuinfo; then
+              echo "::error::The runner requires $feature for this target"
+              exit 1
+            fi
+          done
+      - name: Check the wallet proving feature with defaults disabled
+        env:
+          FEATURES: pq-shielded-transaction${{ matrix.portable && ',portable' || '' }}
+        run: >-
+          cargo +1.97.0 check --locked --target "$TARGET"
+          -p zakura-primitives --no-default-features --features "$FEATURES"
+      - name: Check backend selection, commitments and pinned proofs
+        env:
+          FEATURES: ${{ matrix.portable && 'portable,merkle-batches' || '' }}
+        run: >-
+          cargo +1.97.0 test --locked --target "$TARGET"
+          -p zakura-hinoki --features "$FEATURES" --lib --
+          backend_selection_matches_target
+          shared_top_stage_matches_each_coset_transform
+          pinned_proof answers_are_pinned
 
   hinoki-build:
     name: hinoki / Build ${{ matrix.target }}
@@ -1238,6 +1322,13 @@ jobs:
           --target thumbv7em-none-eabihf
           --no-default-features
           --features zakura-hinoki/device-prover,zakura-halo2-gadgets/unstable-hinoki
+      - name: Build the portable wallet device prover
+        run: >-
+          cargo +1.97.0 build --locked
+          -p zakura-orchard
+          --target thumbv7em-none-eabihf
+          --no-default-features
+          --features key-switch-device,portable
 
   sinsemilla-weighted-test:
     name: sinsemilla / Test weighted Merkle evaluator on Linux
@@ -1439,7 +1530,7 @@ jobs:
           cargo +stable test -p zakura-pasta-curves
           --verbose
           --release
-          --all-features
+          --features aarch64-asm,deferred,multicore,orbits
       - name: Verify working directory is clean
         run: git diff --exit-code
 
@@ -2108,6 +2199,7 @@ jobs:
       - halo2-build
       - hinoki-test
       - hinoki-platform-test
+      - wallet-backend-test
       - hinoki-build
       - hinoki-device-build
       - orchard-test
@@ -2160,6 +2252,7 @@ jobs:
             halo2-build,
             hinoki-test,
             hinoki-platform-test,
+            wallet-backend-test,
             hinoki-build,
             hinoki-device-build,
             orchard-test,

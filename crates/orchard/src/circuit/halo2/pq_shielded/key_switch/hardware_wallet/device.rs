@@ -6,13 +6,14 @@
 //! phone checks it with `KeySwitchAuthKey::verify`.
 //!
 //! The firmware gives the prover more than a [`Device`]. When Hinoki builds without
-//! `std` for 32-bit Arm, as it does for a device, it links its two binary field
+//! `std` for 32-bit Arm, the default configuration links two binary field
 //! multiplications from the firmware, which defines `halo2_hinoki_clmul64` and
 //! `halo2_hinoki_f128_mul` as Hinoki's `binary_field` module declares them. The prover
 //! multiplies values that depend on `sk` with them, and Hinoki expects both to take
 //! constant time. Building this crate links neither, so only the firmware's own build
 //! shows that they are defined, and only a proof that a phone verifies shows that they
 //! multiply correctly.
+//! Orchard's `portable` feature selects Hinoki's Rust arithmetic on the device.
 
 use alloc::{format, string::String, vec, vec::Vec};
 use core::fmt;

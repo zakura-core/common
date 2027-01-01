@@ -31,9 +31,6 @@ rand = { version = "0.10", optional = true, default-features = false }
 rand_core = { version = "0.10", default-features = false }
 tracing = { version = "0.1", optional = true }
 
-[target.'cfg(all(target_arch = "aarch64", target_family = "unix"))'.dependencies]
-pasta_curves = { workspace = true, features = ["default", "aarch64-asm"] }
-
 [dev-dependencies]
 assert_matches = "1.5"
 clap = { version = "4", default-features = false, features = ["error-context", "help", "std", "usage"] }
@@ -56,7 +53,7 @@ nightly = ["beta", "unstable-verifier-fingerprint"]
 # (default-off); without it halo2 keeps the Signed-Booth-only planner and
 # the plain final identity test.
 orbits = ["pasta_curves/orbits"]
-# Disable automatic x86-64 assembly selection in `pasta_curves`.
+# Select the portable arithmetic backend in `pasta_curves`.
 portable = ["pasta_curves/portable"]
 sanity-checks = []
 # Without `std` the crate keeps the circuit API, and with `unstable-hinoki`

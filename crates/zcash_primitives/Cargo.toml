@@ -87,6 +87,7 @@ non-standard-fees = []
 # PCZT construction (`DeferredPcztBuilder`, `Builder::build_for_pczt`, and their
 # result types). Enabled by default; also enabled by `transparent-inputs`.
 pczt = ["wallet", "transparent/pczt"]
+portable = ["orchard/portable"]
 std = [
     "document-features",
     "equihash?/std",
