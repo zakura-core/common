@@ -228,7 +228,9 @@ impl HinokiKey {
             for a in &values {
                 crate::trace::record("run/values", a.to_repr().as_ref());
             }
-            for a in &witness.words {
+            // The trace records the logical grid before power-of-two padding.
+            let logical_words = self.relation.bits.div_ceil(u64::BITS as usize);
+            for a in witness.words.iter().take(logical_words) {
                 crate::trace::record("run/grid", &a.to_le_bytes());
             }
         }

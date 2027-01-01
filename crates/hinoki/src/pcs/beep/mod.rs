@@ -830,7 +830,9 @@ fn random_seed() -> Option<Seed> {
     None
 }
 
-fn random_stream() -> Option<crate::suite::Reader> {
+fn random_stream(_count: usize) -> Option<crate::suite::Reader> {
+    #[cfg(feature = "hinoki-trace")]
+    crate::trace::numbers("run/reads", &[_count]);
     Some(crate::suite::masks(&random_seed()?))
 }
 
@@ -841,14 +843,12 @@ fn random_field(stream: &mut crate::suite::Reader) -> F {
 }
 
 pub(super) fn random_fields(count: usize) -> Option<Vec<F>> {
-    #[cfg(feature = "hinoki-trace")]
-    crate::trace::numbers("run/reads", &[count]);
-    let mut stream = random_stream()?;
+    let mut stream = random_stream(count)?;
     Some((0..count).map(|_| random_field(&mut stream)).collect())
 }
 
-pub(super) fn fill_random_fields(out: &mut [F]) -> Option<()> {
-    let mut stream = random_stream()?;
+fn fill_random_fields(out: &mut [F]) -> Option<()> {
+    let mut stream = random_stream(out.len())?;
     for field in out {
         *field = random_field(&mut stream);
     }

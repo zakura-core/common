@@ -2633,7 +2633,7 @@ pub(crate) struct PendingBits {
 
 #[cfg(feature = "multicore")]
 impl PendingBits {
-    pub(crate) fn into_bits(mut self) -> Bits {
+    pub(in crate::circuit::binary_circuit) fn into_bits(mut self) -> Bits {
         for (start, len, made) in self.blocks {
             made.store(&mut self.bits, start, len);
         }

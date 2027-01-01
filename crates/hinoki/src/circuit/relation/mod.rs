@@ -102,7 +102,7 @@ impl Packed {
         }
     }
 
-    pub(crate) fn with_words(words: usize) -> Self {
+    fn with_words(words: usize) -> Self {
         Self {
             words: vec![0; words],
         }

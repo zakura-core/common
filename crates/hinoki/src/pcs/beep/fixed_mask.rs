@@ -34,6 +34,19 @@ const HOME_GROUPS: usize = (PAD_WORDS - RESERVED_PAD_WORDS) / GROUP_WORDS;
 /// pads of their own.
 const FIRST_BLOCK_PAD: usize = 88;
 
+fn from_packed([lo, hi]: [u64; 2]) -> F {
+    F::from_bits(u128::from(lo) | (u128::from(hi) << 64))
+}
+
+#[cfg(feature = "hinoki-trace")]
+fn trace_masked(data: impl Iterator<Item = F>, message: &[F]) {
+    if crate::trace::enabled() {
+        let bytes: Vec<_> = data.flat_map(F::to_bytes).collect();
+        crate::trace::record("run/data", &bytes);
+        crate::trace::fields("run/masked", message);
+    }
+}
+
 // The pads and the reserve fill whole final-fold blocks at the widest second
 // fold. Each level's code dimension then divides the occupied prefix, and
 // the homes start on a group.
@@ -128,10 +141,7 @@ impl Layout {
             }
         }
         #[cfg(feature = "hinoki-trace")]
-        {
-            crate::trace::fields("run/data", words);
-            crate::trace::fields("run/masked", &message);
-        }
+        trace_masked(words.iter().copied(), &message);
         Some(message)
     }
 
@@ -185,8 +195,8 @@ impl Layout {
             let p_hi = g_end.min(masks_start);
             if p_lo < p_hi {
                 let src = &pairs[p_lo - data_start..p_hi - data_start];
-                for (dst, &[lo, hi]) in message[p_lo..p_hi].iter_mut().zip(src) {
-                    *dst = F::from_bits(u128::from(lo) | (u128::from(hi) << 64)) + pad;
+                for (dst, &pair) in message[p_lo..p_hi].iter_mut().zip(src) {
+                    *dst = from_packed(pair) + pad;
                 }
             }
             let m_lo = g_start.max(masks_start);
@@ -198,6 +208,15 @@ impl Layout {
                 }
             }
         }
+        #[cfg(feature = "hinoki-trace")]
+        trace_masked(
+            pairs
+                .iter()
+                .copied()
+                .map(from_packed)
+                .chain(binary_masks.iter().copied()),
+            &message,
+        );
         Some(message)
     }
 
@@ -382,6 +401,19 @@ mod tests {
         assert!(layout.mask(&words).is_some());
         assert!(layout.extend_weights(&words).is_some());
         assert!(layout.mask(&words[..layout.active - 1]).is_none());
+    }
+
+    #[test]
+    #[cfg(feature = "hinoki-trace")]
+    fn fused_masking_preserves_the_synthetic_trace() {
+        let layout = layout(3, 128);
+        let witness = [1, 2, 3, 4];
+        let masks = [F::from_bits(5)];
+        let data = [from_packed([1, 2]), from_packed([3, 4]), masks[0]];
+        let reference = crate::trace::capture(1, true, || layout.mask(&data).unwrap());
+        let fused =
+            crate::trace::capture(1, true, || layout.mask_witness(&witness, &masks).unwrap());
+        assert_eq!(fused, reference);
     }
 
     #[test]
