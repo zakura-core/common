@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-cd "$(dirname "$0")/.."
-lake build
-lake env python3 scripts/check_pclmul.py
+fv=$(cd "$(dirname "$0")/.." && pwd)
+(
+  cd "$fv"
+  lake env lean --run scripts/Layers.lean
+  lake build
+  lake env python3 scripts/check_pclmul.py
+)
+python3 "$fv/scripts/check_shifted.py" "$@"

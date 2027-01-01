@@ -644,6 +644,10 @@ def semV (m : VMn) (i : Instr) : Option Micro :=
   | .vmovdqu32 | .vmovups => move i 32 false
   | .vmovdqu16 => move i 16 false | .vmovdqu8 => move i 8 false
   | .vmovq => movScalar i 64 false | .vmovd => movScalar i 32 false
+  | .movsd => match i.ops with
+    | [.v d 128, .v s 128] => unmasked i (some { sets := [(Loc.v d 0, .reg (Loc.v s 0)),
+        (Loc.v d 1, .reg (Loc.v d 1))] })
+    | _ => none
   | .vmovsd => if (memOf i.ops).isSome ∧ i.mask = 0 then movScalar i 64 false else none
   | .vmovhps | .vmovhpd => movHalf i 1
   | .vmovlps | .vmovlpd => movHalf i 0
@@ -826,6 +830,7 @@ def semV (m : VMn) (i : Instr) : Option Micro :=
   | .psllw => sse i true (shift · 16 .shl) | .pslld => sse i true (shift · 32 .shl) | .psllq => sse i true (shift · 64 .shl)
   | .psrlw => sse i true (shift · 16 .shr) | .psrld => sse i true (shift · 32 .shr) | .psrlq => sse i true (shift · 64 .shr)
   | .pshufd => sse i false (shuf4 · 32)
+  | .pslldq => sse i true (shiftBytes · true)
   | .punpcklqdq => sse i true (unpack · 64 0) | .punpckhqdq => sse i true (unpack · 64 1)
 
 end Isa.X86

@@ -25,12 +25,39 @@ def pclmulRegister : HRow :=
     ins bs h := vI .pclmulqdq [.v (reg4 h.r (regF bs (h.k + 2))) 128,
       .v (h.rm bs (h.k + 2)).n 128, .imm ((bs.getD (h.k + 3) 0#8).setWidth 64)] }
 
-def legacyRows : List HRow := legacyMoves ++ legacyAlu ++ legacyBits ++ legacyCompiled ++ legacyRare ++ legacyMixed ++ [pclmulRegister]
-def vexRows : List VRow := vexBits ++ vexMoves ++ vexArith ++ vexVMoves ++ vexPerm ++ vexLanes ++ vexProducts ++ vexBlocks ++ vexShuffles ++ vexMasks ++ vexMixed ++ vexDoubles
+/-- Legacy MOVDQA memory transfers, PSLLDQ and MOVSD xmm1, xmm3. -/
+def shiftedLegacy : List HRow := [
+  { is bs h := h.o66 && !h.f2 && !h.f3 && h.op == 0x0f#8 && bs.getD h.k 0#8 == 0x7f#8 &&
+      !(h.rm bs (h.k + 1)).isReg,
+    len bs h := (h.rm bs (h.k + 1)).fin,
+    ins bs h := vI .movdqa [.mem (h.rm bs (h.k + 1)).m, .v (reg4 h.r (regF bs (h.k + 1))) 128] },
+  { is bs h := h.o66 && !h.f2 && !h.f3 && h.op == 0x0f#8 && bs.getD h.k 0#8 == 0x6f#8 &&
+      !(h.rm bs (h.k + 1)).isReg,
+    len bs h := (h.rm bs (h.k + 1)).fin,
+    ins bs h := vI .movdqa [.v (reg4 h.r (regF bs (h.k + 1))) 128, .mem (h.rm bs (h.k + 1)).m] },
+  { is bs h := h.o66 && !h.f2 && !h.f3 && h.op == 0x0f#8 && bs.getD h.k 0#8 == 0x73#8 &&
+      regF bs (h.k + 1) == 7#3 && (h.rm bs (h.k + 1)).isReg,
+    len _ h := h.k + 3,
+    ins bs h := vI .pslldq [.v (h.rm bs (h.k + 1)).n 128,
+      .imm ((bs.getD (h.k + 2) 0#8).setWidth 64)] },
+  { is bs _ := [0xf2,0x0f,0x10,0xcb].isPrefixOf bs,
+    len _ _ := 4, ins _ _ := vI .movsd [.v 1 128,.v 3 128] }]
+
+/-- VPCLMULQDQ and VPSLLDQ with 128- or 256-bit operands.
+The product's immediate follows the complete register or memory operand. -/
+def shiftedVex : List VRow := [
+  { map := 3, pp := 1, op := 0x44, imm := 1,
+    ins bs h := vI .vpclmulqdq (vexOps bs h ++ [.imm ((bs.getD (h.rm bs).fin 0#8).setWidth 64)]) },
+  { map := 1, pp := 1, op := 0x73, reg := some true, digit := some 7, imm := 1,
+    ins bs h := vI .vpslldq (vexShOps bs h) }]
+
+def legacyRows : List HRow := legacyMoves ++ legacyAlu ++ legacyBits ++ legacyCompiled ++ legacyRare ++ legacyMixed ++ [pclmulRegister] ++ shiftedLegacy
+def vexRows : List VRow := vexBits ++ vexMoves ++ vexArith ++ vexVMoves ++ vexPerm ++ vexLanes ++ vexProducts ++ vexBlocks ++ vexShuffles ++ vexMasks ++ vexMixed ++ vexDoubles ++ shiftedVex
 def evexRows : List ERow := evexArith ++ evexBits ++ evexVMoves ++ evexPerm ++ evexLanes ++ evexProducts ++ evexBlocks ++ evexShuffles ++ evexMasks ++ evexMixed
 
 /-- Long no-ops with a segment prefix, as assemblers pad -/
-def longNops : List Bytes := [[0x66, 0x2e, 0x0f, 0x1f, 0x84, 0, 0, 0, 0, 0], [0x66, 0x66, 0x2e, 0x0f, 0x1f, 0x84, 0, 0, 0, 0, 0]]
+def longNops : List Bytes := [[0x66, 0x2e, 0x0f, 0x1f, 0x84, 0, 0, 0, 0, 0], [0x66, 0x66, 0x2e, 0x0f, 0x1f, 0x84, 0, 0, 0, 0, 0],
+  [0x66, 0x66, 0x66, 0x2e, 0x0f, 0x1f, 0x84, 0, 0, 0, 0, 0]]
 
 /-- The first row that fits -/
 def look (bs : Bytes) : Option (Instr × Nat) :=

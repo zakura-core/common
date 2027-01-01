@@ -10,4 +10,4 @@ allowNonModules = true
 [[lean_lib]]
 name = "ZakuraCommon"
 allowNonModules = true
-globs = ["Spec.+", "Machine.+", "Kernels.+", "Audit"]
+globs = ["Spec.+", "Machine.+", "Kernels.+", "Callers.+", "Artifacts.+", "Audit.+", "Audit"]

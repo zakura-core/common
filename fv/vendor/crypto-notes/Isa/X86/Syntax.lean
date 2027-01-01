@@ -61,6 +61,7 @@ inductive VMn where
   | aesenc | aesenclast | aesdec | aesdeclast | aesimc | pclmulqdq
   | paddb | paddw | paddd | paddq | psubb | psubw | psubd | psubq | pmullw
   | psllw | pslld | psllq | psrlw | psrld | psrlq | pshufd | punpcklqdq | punpckhqdq
+  | pslldq | movsd  -- local legacy SSE2 register forms
   deriving DecidableEq, Repr, Inhabited
 
 /-- Pseudo-mnemonics of the assemblers: the instruction and the immediate they stand for. -/
