@@ -83,8 +83,9 @@ unsafe fn mul_vec_128(a: __m128i, b: __m128i, poly: __m128i) -> __m128i {
     }
 }
 
-/// Precompute Kurdi-Moller (ePrint 2025/2171) R/F vectors `(bc0, bc1)` for a
-/// fixed scalar `b`: `c = X^64 * b mod (X^128 + 0x87) = (b0 * X^64) ^ (b1 * 0x87)`,
+/// Precompute shifted-scalar R/F vectors `(bc0, bc1)` for a fixed scalar `b`
+/// (the standard-basis analogue of Tarsha Kurdi & Möller, ePrint 2025/2171,
+/// Lemmas 2-3): `c = X^64 * b mod (X^128 + 0x87) = (b0 * X^64) ^ (b1 * 0x87)`,
 /// `bc0 = [b0, c0]`, `bc1 = [b1, c1]`.
 ///
 /// When `b` is short (`b1 == 0`), `c0 == 0` so `bc0 == b`, allowing `bc0` to
@@ -97,8 +98,8 @@ unsafe fn precompute_rf_128(b: __m128i, poly: __m128i) -> (__m128i, __m128i) {
     (_mm_unpacklo_epi64(b, c), _mm_unpackhi_epi64(b, c))
 }
 
-/// Constant-multiplier 128-bit multiplication via Kurdi-Moller R/F (5 PCLMULs,
-/// 9 instructions, 2 serial PCLMULs deep vs. 13 instructions / 4 deep for Karatsuba).
+/// Constant-multiplier 128-bit multiplication via precomputed shifted-scalar
+/// R/F (5 PCLMULs, 9 instructions, 2 serial PCLMULs deep vs. 13 instructions / 4 deep for Karatsuba).
 #[inline]
 #[target_feature(enable = "pclmulqdq")]
 unsafe fn mul_const_128(a: __m128i, bc0: __m128i, bc1: __m128i, poly: __m128i) -> __m128i {
@@ -1434,8 +1435,8 @@ unsafe fn mul_vec_256(a: __m256i, b: __m256i, poly: __m256i) -> __m256i {
     }
 }
 
-/// Precompute Kurdi-Moller (ePrint 2025/2171) R/F vectors `(bc0, bc1)` per
-/// 128-bit lane for a fixed scalar `b`.
+/// Precompute shifted-scalar R/F vectors `(bc0, bc1)` per 128-bit lane for a
+/// fixed scalar `b` (standard-basis analogue of Tarsha Kurdi & Möller, ePrint 2025/2171).
 #[inline]
 #[target_feature(enable = "avx2,pclmulqdq,vpclmulqdq")]
 unsafe fn precompute_rf_256(b: __m256i, poly: __m256i) -> (__m256i, __m256i) {
@@ -1444,8 +1445,8 @@ unsafe fn precompute_rf_256(b: __m256i, poly: __m256i) -> (__m256i, __m256i) {
     (_mm256_unpacklo_epi64(b, c), _mm256_unpackhi_epi64(b, c))
 }
 
-/// Constant-multiplier 256-bit (2 x GF(2^128)) multiplication via Kurdi-Moller
-/// R/F (5 VPCLMULs, 9 instructions, 2 serial VPCLMULs deep vs. 13 / 4 deep).
+/// Constant-multiplier 256-bit (2 x GF(2^128)) multiplication via precomputed
+/// shifted-scalar R/F (5 VPCLMULs, 9 instructions, 2 serial VPCLMULs deep vs. 13 / 4 deep).
 #[inline]
 #[target_feature(enable = "avx2,pclmulqdq,vpclmulqdq")]
 unsafe fn mul_const_256(a: __m256i, bc0: __m256i, bc1: __m256i, poly: __m256i) -> __m256i {
