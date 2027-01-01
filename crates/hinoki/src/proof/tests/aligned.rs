@@ -408,6 +408,7 @@ fn aligned_key_digests_and_proof_are_fixed() {
     let bytes =
         super::known_answers::check_stored_proof(&key, "aligned.proof", &[&[public]], || {
             key.prove_circuit_with_binary(&cells, &[&[public]], &inputs)
+                .map_err(String::from)
         });
     let proof = HinokiProof::from_bytes(&key, &bytes).unwrap();
     assert!(key.verify(&[&[public]], &proof));

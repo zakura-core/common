@@ -102,7 +102,7 @@ fn separated_binary_claim_binds_halo2_cells() {
     assert_eq!(
         key.prove_circuit_with_binary(&Cells([true, true, false]), &[&zero], &inputs)
             .unwrap_err(),
-        "ring switch failed, as when a binary gate or cell binding does not hold"
+        "ring switch failed, as when a binary gate or cell binding does not hold".into()
     );
 }
 
@@ -371,6 +371,7 @@ fn separated_words_verify_the_pinned_proof() {
     assert_eq!(public, Fp::from(77));
     let bytes = super::known_answers::check_stored_proof(&key, "words.proof", &[&[public]], || {
         key.prove_circuit_with_binary(&cells, &[&[public]], &inputs)
+            .map_err(String::from)
     });
     let proof = HinokiProof::from_bytes(&key, &bytes).unwrap();
     assert!(key.verify(&[&[public]], &proof));
@@ -532,7 +533,7 @@ impl DeviceKeys {
         instance: &[&[Fp]],
         inputs: &[bool],
     ) -> Option<Vec<u8>> {
-        let fixed = |prove: &dyn Fn() -> Result<HinokiProof, String>| {
+        let fixed = |prove: &dyn Fn() -> Result<HinokiProof, crate::ProveError>| {
             with_fixed_randomness(FIXED_RANDOMNESS_KEY, prove)
                 .ok()
                 .map(|proof| proof.to_bytes())
@@ -552,6 +553,7 @@ impl DeviceKeys {
                 with_fixed_randomness(FIXED_RANDOMNESS_KEY, || {
                     self.split
                         .prove_with_device(advice, instance, inputs, TEST_DEVICE)
+                        .map_err(String::from)
                 })
             });
             assert_eq!(lent.ok().map(|proof| proof.to_bytes()), expected);
@@ -678,7 +680,10 @@ fn device_proofs_accept_reloaded_advice_and_report_missing_witness_cells() {
     let error = bound
         .prove_with_device(advice, instance, &[true], TEST_DEVICE)
         .unwrap_err();
-    assert_eq!(error, "missing advice cell required by the witness");
+    assert_eq!(
+        error,
+        crate::ProveError::Failed("missing advice cell required by the witness".into())
+    );
 }
 
 // A device's generator is a device proof's only randomness: without entropy
@@ -868,8 +873,8 @@ fn a_proof_fails_without_the_keys_schedule_frames() {
                 .prove_with_device(advice, &[&public], &inputs, device)
         })
     };
-    let names_the_frame = |proof: Result<HinokiProof, String>| {
-        proof.is_err_and(|error| error.contains("schedule frame"))
+    let names_the_frame = |proof: Result<HinokiProof, crate::ProveError>| {
+        proof.is_err_and(|error| String::from(error).contains("schedule frame"))
     };
     assert!(prove(TEST_DEVICE).is_ok());
     let none = Device {
@@ -1725,6 +1730,7 @@ fn layered_products_verify_the_pinned_proof() {
         inputs[0] = true;
         inputs[2] = true;
         key.prove_circuit_with_binary(&Cells([true, false, false]), &[&public], &inputs)
+            .map_err(String::from)
     });
     let verifier = key.into_verifier();
     let decoded = verifier.decode_proof(&bytes).unwrap();

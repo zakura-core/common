@@ -31,6 +31,8 @@
 )]
 
 extern crate alloc;
+#[cfg(all(not(feature = "std"), any(test, feature = "test-proof-aborts")))]
+extern crate std;
 
 #[cfg(not(any(feature = "std", feature = "device-prover")))]
 compile_error!("Without `std` this crate proves on a device: enable `device-prover`.");
@@ -51,6 +53,7 @@ mod binary_field_aarch64;
 mod binary_field_x86;
 mod circuit;
 mod digest_input;
+mod error;
 #[cfg(feature = "verifier-fingerprint")]
 pub mod fingerprint;
 mod fp64_field;
@@ -80,10 +83,13 @@ pub use circuit::layout::CellAddress;
 pub mod testing;
 #[cfg(feature = "std")]
 pub use circuit::synthesis::{CircuitLayout, advice_column_index};
+pub use error::{ProveError, PublicAbort};
 pub use instance::{InstanceShape, InstanceValue};
 pub use lowmem::DeviceKey;
 #[cfg(feature = "device-prover")]
 pub use lowmem::{Device, DeviceAdvice};
+#[cfg(feature = "test-proof-aborts")]
+pub use pcs::with_zero_opening_coin_once;
 pub use proof::{HinokiKey, HinokiProof, OpeningProfile};
 #[cfg(feature = "std")]
 pub use proof::{HinokiVerifier, KeygenOptions};

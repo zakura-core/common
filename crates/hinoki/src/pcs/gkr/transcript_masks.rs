@@ -333,7 +333,9 @@ impl<'a> State<'a> {
         let [a_alt, b_alt, c_alt] = [c + 1, c + 2, c + 3];
         let tau = exchange.scalar()?;
         if tau == F::ZERO {
-            return None;
+            return exchange
+                .transcript
+                .abort(crate::PublicAbort::ZeroSacrificeChallenge);
         }
         let d = exchange.field(|| {
             let pads = self.pads.unwrap();

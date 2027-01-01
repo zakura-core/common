@@ -1,16 +1,22 @@
 //! Domain-separated BLAKE2s transcripts for the circuit and its opening.
 
-use super::binary_field::F128;
-use alloc::vec::Vec;
+use super::{
+    binary_field::F128,
+    error::{ProveError, PublicAbort},
+};
+use alloc::{string::String, vec::Vec};
 
 #[cfg(feature = "verifier-fingerprint")]
 use crate::fingerprint::capture;
 
-pub(super) struct Blake2sTranscript(
-    blake2s_simd::State,
-    #[cfg(feature = "std")] Option<std::time::Duration>,
-    #[cfg(feature = "verifier-fingerprint")] Option<usize>,
-);
+pub(super) struct Blake2sTranscript {
+    state: blake2s_simd::State,
+    #[cfg(feature = "std")]
+    nonce_search: Option<std::time::Duration>,
+    #[cfg(feature = "verifier-fingerprint")]
+    capture: Option<usize>,
+    abort: Option<PublicAbort>,
+}
 
 #[cfg(all(
     target_arch = "aarch64",
@@ -51,24 +57,39 @@ impl Blake2sTranscript {
             crate::trace::numbers("run/events", &[domain.len()]);
             crate::trace::record("run/events", domain.as_bytes());
         }
-        Self(
-            crate::suite::domain(domain),
+        Self {
+            state: crate::suite::domain(domain),
             #[cfg(feature = "std")]
-            None,
+            nonce_search: None,
             #[cfg(feature = "verifier-fingerprint")]
-            capture::transcript(domain),
-        )
+            capture: capture::transcript(domain),
+            abort: None,
+        }
+    }
+
+    /// Record a public abort alongside the transcript state and return `None`.
+    pub(crate) fn abort<T>(&mut self, reason: PublicAbort) -> Option<T> {
+        self.abort = Some(reason);
+        None
+    }
+
+    /// Report the recorded public abort or the permanent error for this step.
+    pub(crate) fn failure(&self, message: &str) -> ProveError {
+        match self.abort {
+            Some(reason) => ProveError::Retryable(reason),
+            None => ProveError::Failed(String::from(message)),
+        }
     }
 
     fn feed(&mut self, bytes: &[u8]) {
         #[cfg(feature = "verifier-fingerprint")]
-        capture::feed(self.2, bytes);
-        self.0.update(bytes);
+        capture::feed(self.capture, bytes);
+        self.state.update(bytes);
     }
 
     pub(super) fn absorb_slice(&mut self, message: &[u8]) {
         #[cfg(feature = "verifier-fingerprint")]
-        capture::absorb(self.2, message.len());
+        capture::absorb(self.capture, message.len());
         let header = absorb_header(message.len());
         #[cfg(feature = "hinoki-trace")]
         {
@@ -81,12 +102,12 @@ impl Blake2sTranscript {
 
     #[cfg(feature = "verifier-fingerprint")]
     pub(super) fn capture_handle(&self) -> Option<usize> {
-        self.2
+        self.capture
     }
 
     /// The digest of the absorbed messages and sampling steps so far.
     pub(super) fn digest(&self) -> [u8; 32] {
-        *self.0.finalize().as_array()
+        *self.state.finalize().as_array()
     }
 
     /// Absorb the canonical field encodings in a single byte-length frame.
@@ -94,7 +115,7 @@ impl Blake2sTranscript {
         const FIELDS_PER_CHUNK: usize = 32;
         let len = core::mem::size_of_val(fields);
         #[cfg(feature = "verifier-fingerprint")]
-        capture::absorb(self.2, len);
+        capture::absorb(self.capture, len);
         let header = absorb_header(len);
         #[cfg(feature = "hinoki-trace")]
         crate::trace::record("run/events", &header);
@@ -113,10 +134,10 @@ impl Blake2sTranscript {
 
     pub(super) fn fill_sampling_bytes(&mut self, bytes: &mut [u8]) {
         #[cfg(feature = "verifier-fingerprint")]
-        capture::sample(self.2, bytes.len());
+        capture::sample(self.capture, bytes.len());
         self.feed(&[1]);
         self.feed(&(bytes.len() as u64).to_le_bytes());
-        super::suite::expand(&self.0).fill(bytes);
+        super::suite::expand(&self.state).fill(bytes);
         #[cfg(feature = "hinoki-trace")]
         {
             crate::trace::record("run/events", &[1]);
@@ -169,13 +190,13 @@ impl Blake2sTranscript {
 
     #[cfg(feature = "std")]
     pub(super) fn track_nonce_search(&mut self, enabled: bool) {
-        self.1 = enabled.then_some(std::time::Duration::ZERO);
+        self.nonce_search = enabled.then_some(std::time::Duration::ZERO);
     }
 
     /// Report and reset the search time before reusing this transcript.
     #[cfg(feature = "std")]
     pub(super) fn report_nonce_search(&mut self, phase: &str) {
-        if let Some(elapsed) = &mut self.1 {
+        if let Some(elapsed) = &mut self.nonce_search {
             let ns = core::mem::take(elapsed).as_nanos();
             eprintln!("full_bitz nonce_search phase={phase} ns={ns}");
         }
@@ -183,7 +204,7 @@ impl Blake2sTranscript {
 
     pub(super) fn time_nonce_search<T>(&mut self, search: impl FnOnce() -> T) -> T {
         #[cfg(feature = "std")]
-        if let Some(elapsed) = &mut self.1 {
+        if let Some(elapsed) = &mut self.nonce_search {
             let start = std::time::Instant::now();
             let result = search();
             *elapsed += start.elapsed();
@@ -193,7 +214,7 @@ impl Blake2sTranscript {
     }
 
     pub(super) fn grind(&mut self, bits: u32) -> u64 {
-        let digest = self.0.finalize();
+        let digest = self.state.finalize();
         let nonce = self.time_nonce_search(|| {
             Self::first_nonce(digest.as_array(), bits).expect("exhausted proof of work nonce space")
         });
@@ -207,12 +228,12 @@ impl Blake2sTranscript {
     }
 
     pub(super) fn check_work(&mut self, nonce: u64, bits: u32) -> Option<()> {
-        let digest = self.0.finalize();
+        let digest = self.state.finalize();
         let seed = Self::work_seed(digest.as_array(), bits);
         let accepted = Self::valid_work(&seed, nonce, bits);
         #[cfg(feature = "verifier-fingerprint")]
         let _event = capture::work(
-            self.2,
+            self.capture,
             bits,
             nonce,
             digest.as_array(),
@@ -646,7 +667,7 @@ mod tests {
             expected.update(&(message.len() as u64).to_le_bytes());
             expected.update(message);
         }
-        assert_eq!(transcript.0.finalize(), expected.finalize());
+        assert_eq!(transcript.state.finalize(), expected.finalize());
     }
 
     #[test]
@@ -672,7 +693,7 @@ mod tests {
         timed.track_nonce_search(true);
         assert_eq!(timed.grind(4), reference.grind(4));
         timed.report_nonce_search("test");
-        assert_eq!(timed.1, Some(std::time::Duration::ZERO));
+        assert_eq!(timed.nonce_search, Some(std::time::Duration::ZERO));
         assert_eq!(timed.field(), reference.field());
     }
 
@@ -744,10 +765,29 @@ mod tests {
             chunked.absorb_slice(b"before");
             reference.absorb_slice(&bytes);
             chunked.absorb_field_vector(&fields);
-            assert_eq!(reference.0.finalize(), chunked.0.finalize());
+            assert_eq!(reference.state.finalize(), chunked.state.finalize());
             reference.absorb_slice(b"after");
             chunked.absorb_slice(b"after");
             assert_eq!(reference.fields(4), chunked.fields(4));
         }
+    }
+
+    #[test]
+    fn a_public_abort_is_retryable_and_leaves_the_transcript_unchanged() {
+        let mut clean = Blake2sTranscript::with_domain("abort test");
+        let mut aborted = Blake2sTranscript::with_domain("abort test");
+        clean.absorb_slice(b"header");
+        aborted.absorb_slice(b"header");
+        let none: Option<()> = aborted.abort(PublicAbort::ZeroCoin);
+        assert!(none.is_none());
+        assert_eq!(
+            aborted.failure("fallback"),
+            ProveError::Retryable(PublicAbort::ZeroCoin)
+        );
+        assert_eq!(
+            clean.failure("fallback"),
+            ProveError::Failed("fallback".into())
+        );
+        assert_eq!(clean.state.finalize(), aborted.state.finalize());
     }
 }

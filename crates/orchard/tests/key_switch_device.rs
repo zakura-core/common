@@ -26,7 +26,7 @@ use orchard::{
 use orchard::{
     hardware_wallet::{
         KeyCommitmentExtra, KeyCommitmentTrapdoor,
-        device::{Device, KEY, KeySwitchDeviceKey},
+        device::{Device, KEY, KeySwitchDeviceKey, ProveError, PublicAbort},
     },
     keys::SpendingKey,
 };
@@ -101,9 +101,10 @@ fn trapdoor() -> KeyCommitmentTrapdoor {
 }
 
 /// Decodes the shipped key and proves the pinned proof's statement with `device`.
-fn prove(device: Device) -> Result<Vec<u8>, String> {
-    let key = KeySwitchDeviceKey::decode(KEY)?;
-    key.synthesize(&spending_key(), &extra(), &trapdoor(), &[MESSAGE_BYTE; _])?
+fn prove(device: Device) -> Result<Vec<u8>, ProveError> {
+    let key = KeySwitchDeviceKey::decode(KEY).map_err(ProveError::Failed)?;
+    key.synthesize(&spending_key(), &extra(), &trapdoor(), &[MESSAGE_BYTE; _])
+        .map_err(ProveError::Failed)?
         .prove(&key, device)
 }
 
@@ -134,13 +135,29 @@ fn a_device_build_proves_the_pinned_proof() {
         assert!(phone.verify(&commitment, &[MESSAGE_BYTE; _], &pinned));
     }
 
-    // A generator that fails gives no proof, and leaves the next proof as it was.
     let failing = Device {
         fill_random: |_| false,
         ..FIXED
     };
-    assert!(prove(failing).is_err());
-    assert_eq!(prove(FIXED).unwrap(), proof);
+    assert!(matches!(prove(failing), Err(ProveError::Failed(_))));
+
+    // A retryable abort consumes the witness. Synthesize a fresh witness before
+    // calling the device prover again.
+    let key = KeySwitchDeviceKey::decode(KEY).unwrap();
+    let sk = spending_key();
+    let extra = extra();
+    let trapdoor = trapdoor();
+    let first_witness = key
+        .synthesize(&sk, &extra, &trapdoor, &[MESSAGE_BYTE; _])
+        .unwrap();
+    assert!(matches!(
+        hinoki::with_zero_opening_coin_once(|| first_witness.prove(&key, FIXED)),
+        Err(ProveError::Retryable(PublicAbort::ZeroCoin))
+    ));
+    let retry_witness = key
+        .synthesize(&sk, &extra, &trapdoor, &[MESSAGE_BYTE; _])
+        .unwrap();
+    assert_eq!(retry_witness.prove(&key, FIXED).unwrap(), proof);
 
     // A proof that starts while another runs is refused, and leaves that one as it was.
     assert_eq!(prove(NESTING).unwrap(), proof);

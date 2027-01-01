@@ -88,6 +88,7 @@ fn indexed_lookup_answers_are_pinned() {
     );
     check_stored_proof(&key, "indexed_lookup_proof.bin", &[], || {
         key.prove_circuit_with_binary(&circuit, &[], &[])
+            .map_err(String::from)
     });
 }
 
@@ -104,5 +105,6 @@ fn binary_circuit_answers_are_pinned() {
     );
     check_stored_proof(&key, "binary_circuit_proof.bin", &[&public], || {
         key.prove_circuit_with_binary(&cells, &[&public], &inputs)
+            .map_err(String::from)
     });
 }

@@ -209,6 +209,37 @@ impl KeySwitchValidityKey {
         .map(|proof| Proof::new(proof.to_bytes()))
     }
 
+    /// Proves as [`Self::prove`] does, retrying up to `max_attempts` times when
+    /// an attempt ends in a retryable [`hinoki::PublicAbort`].
+    pub fn prove_with_retries(
+        &self,
+        witness: &Witness,
+        extra: &KeyCommitmentExtra,
+        trapdoor: &KeyCommitmentTrapdoor,
+        sighash: [u8; SIGHASH_BYTES],
+        max_attempts: usize,
+    ) -> Result<Proof, super::super::retry::ProveRetryError> {
+        let fvk = witness.viewing_key();
+        let circuit = KeySwitchValidity::new(
+            fvk,
+            extra,
+            trapdoor,
+            witness.one_time_key(),
+            witness.notes(),
+        );
+        let preimages =
+            preimages::capture_validity(witness, commitment_preimage(fvk, extra, trapdoor))
+                .map_err(|err| super::super::retry::ProveRetryError::Failed(err.into()))?;
+        let columns = columns(
+            &witness.instance(sighash),
+            &KeyCommitment::derive(fvk, extra, trapdoor),
+        );
+        super::super::retry::prove_with_retries(max_attempts, || {
+            self.prove_circuit_checked(&circuit, &preimages, &columns)
+                .map(|proof| Proof::new(proof.to_bytes()))
+        })
+    }
+
     /// Returns whether every proof of a key switch holds for one `commitment` and the
     /// digest of one transaction: `authorization`, that the hardware wallet knows the
     /// spending key behind `commitment` and approved the transaction, the validity proof of
@@ -273,13 +304,28 @@ impl KeySwitchValidityKey {
         preimages: &[Vec<u8>],
         columns: &[Vec<Fp>],
     ) -> Result<HinokiProof, String> {
+        self.prove_circuit_checked(circuit, preimages, columns)
+            .map_err(String::from)
+    }
+
+    /// Proves with `preimages`, preserving retryable public aborts.
+    fn prove_circuit_checked(
+        &self,
+        circuit: &KeySwitchValidity,
+        preimages: &[Vec<u8>],
+        columns: &[Vec<Fp>],
+    ) -> Result<HinokiProof, hinoki::ProveError> {
         let instances = instance_refs(columns);
         if !self.accepts(&instances) {
-            return Err("invalid key switch validity public inputs".into());
+            return Err(hinoki::ProveError::Failed(
+                "invalid key switch validity public inputs".into(),
+            ));
         }
+        let paths = paths(&circuit.inputs).map_err(hinoki::ProveError::Failed)?;
         let inputs = self
             .recipe
-            .witness_inputs(&paths(&circuit.inputs)?, preimages, &[])?;
+            .witness_inputs(&paths, preimages, &[])
+            .map_err(|err| hinoki::ProveError::Failed(err.into()))?;
         self.key
             .prove_circuit_with_binary(circuit, &instances, &inputs)
     }

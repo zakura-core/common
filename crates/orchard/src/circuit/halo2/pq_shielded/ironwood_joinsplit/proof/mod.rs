@@ -230,6 +230,18 @@ impl<const N: usize> RecoveryKey<N> {
         self.prove_with_paths(circuit, &instance_refs(&instances), &paths)
     }
 
+    /// Prove with the protocol-derived hash preimages and membership witnesses,
+    /// preserving retryable public aborts.
+    pub(super) fn prove_checked<const BINARY_BLAKE2B: bool>(
+        &self,
+        circuit: &IronwoodJoinSplit<N, BINARY_BLAKE2B>,
+        instance: &Instance<N>,
+    ) -> Result<HinokiProof, hinoki::ProveError> {
+        let instances = instance.to_halo2_instance();
+        let paths = paths(&circuit.inputs).map_err(hinoki::ProveError::Failed)?;
+        self.prove_with_paths_checked(circuit, &instance_refs(&instances), &paths)
+    }
+
     /// Prove with prepared public columns and paths, expanding binary witnesses here.
     pub(super) fn prove_with_paths<const BINARY_BLAKE2B: bool>(
         &self,
@@ -237,10 +249,24 @@ impl<const N: usize> RecoveryKey<N> {
         instances: &[&[Fp]],
         paths: &[RecoveryPath; N],
     ) -> Result<HinokiProof, String> {
+        self.prove_with_paths_checked(circuit, instances, paths)
+            .map_err(String::from)
+    }
+
+    /// Prove with prepared public columns and paths, preserving retryable public aborts.
+    pub(super) fn prove_with_paths_checked<const BINARY_BLAKE2B: bool>(
+        &self,
+        circuit: &IronwoodJoinSplit<N, BINARY_BLAKE2B>,
+        instances: &[&[Fp]],
+        paths: &[RecoveryPath; N],
+    ) -> Result<HinokiProof, hinoki::ProveError> {
         if !self.check_instance(instances) {
-            return Err("invalid Recovery public inputs".into());
+            return Err(hinoki::ProveError::Failed(
+                "invalid Recovery public inputs".into(),
+            ));
         }
-        let inputs = witness_inputs(&self.recipe, circuit, paths)?;
+        let inputs =
+            witness_inputs(&self.recipe, circuit, paths).map_err(hinoki::ProveError::Failed)?;
         self.key
             .prove_circuit_with_binary(circuit, instances, &inputs)
     }

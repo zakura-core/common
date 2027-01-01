@@ -1109,7 +1109,7 @@ mod tests {
             .assert_satisfied();
         let (key, inputs) = key(&circuit, &[], &[SignedSelection::DIGIT]);
         let refusal = key.prove_circuit_with_binary(&circuit, &[], &inputs).err();
-        assert_eq!(refusal.as_deref(), Some(TOO_WIDE));
+        assert_eq!(refusal, Some(hinoki::ProveError::Failed(TOO_WIDE.into())));
     }
 
     /// The points that a digit selects between, each as `(u, v, d u)`: the multiples of

@@ -201,6 +201,24 @@ impl OrchardRecoveryKey {
             .prove(&witness.circuit, &public)
             .map(|proof| proof.to_bytes())
     }
+    #[cfg(feature = "closed-pool-recovery")]
+    /// Proves as [`Self::prove`] does, retrying up to `max_attempts` times when
+    /// an attempt ends in a retryable [`hinoki::PublicAbort`].
+    pub fn prove_with_retries(
+        &self,
+        witness: &OrchardRecoveryWitness,
+        sighash: [u8; 32],
+        max_attempts: usize,
+    ) -> Result<Vec<u8>, super::super::retry::ProveRetryError> {
+        let public = instance(witness.effects, sighash).ok_or_else(|| {
+            super::super::retry::ProveRetryError::Failed("invalid recovery effects".into())
+        })?;
+        super::super::retry::prove_with_retries(max_attempts, || {
+            self.0
+                .prove_checked(&witness.circuit, &public)
+                .map(|proof| proof.to_bytes())
+        })
+    }
     /// Verify using only public transaction data.
     pub fn verify(&self, effects: ClosedPoolStatement, sighash: [u8; 32], bytes: &[u8]) -> bool {
         instance(effects, sighash)

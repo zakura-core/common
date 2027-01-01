@@ -12,6 +12,7 @@ use hinoki::{HinokiKey, HinokiProof, HinokiVerifier, InstanceShape, InstanceValu
 
 #[cfg(feature = "multicore")]
 use super::super::super::ahead::{Ahead, Early, part_builder};
+use super::super::super::retry::{self, ProveRetryError};
 
 use super::{
     super::{
@@ -318,10 +319,18 @@ impl<const N: usize> BonsaiJoinSplitKey<N> {
         sighash: [u8; SIGHASH_BYTES],
         first_input: u16,
     ) -> Result<Proof, String> {
-        if FullViewingKey::from(sk) != *witness.viewing_key() {
-            return Err("the inputs' addresses do not derive from the spending key".into());
-        }
+        Self::check_spending_key(sk, witness)?;
         self.prove_authorized(Some(sk), &NO_SIGNATURE, witness, sighash, first_input)
+    }
+
+    fn check_spending_key(
+        sk: &SpendingKey,
+        witness: &JoinSplitWitness<N>,
+    ) -> Result<(), &'static str> {
+        if FullViewingKey::from(sk) != *witness.viewing_key() {
+            return Err("the inputs' addresses do not derive from the spending key");
+        }
+        Ok(())
     }
 
     /// Proves a payment that `sk` authorizes if it is given, and `authorization` otherwise.
@@ -352,6 +361,78 @@ impl<const N: usize> BonsaiJoinSplitKey<N> {
         .map(|proof| Proof::new(proof.to_bytes()))
     }
 
+    /// Proves as [`Self::prove`] does, retrying up to `max_attempts` times when
+    /// an attempt ends in a retryable [`hinoki::PublicAbort`].
+    pub fn prove_with_retries(
+        &self,
+        authorization: &BonsaiAuthorization,
+        witness: &JoinSplitWitness<N>,
+        sighash: [u8; SIGHASH_BYTES],
+        first_input: u16,
+        max_attempts: usize,
+    ) -> Result<Proof, ProveRetryError> {
+        let fvk = witness.viewing_key();
+        if bonsai_viewing_key(fvk, &authorization.public_key).as_ref() != Some(fvk) {
+            return Err(ProveRetryError::Failed(
+                "the inputs' addresses do not commit to the signing key".into(),
+            ));
+        }
+        self.prove_authorized_with_retries(
+            None,
+            authorization,
+            witness,
+            sighash,
+            first_input,
+            max_attempts,
+        )
+    }
+
+    /// Proves as [`Self::prove_with_spending_key`] does, retrying up to
+    /// `max_attempts` times on a retryable [`hinoki::PublicAbort`].
+    pub fn prove_with_spending_key_and_retries(
+        &self,
+        sk: &SpendingKey,
+        witness: &JoinSplitWitness<N>,
+        sighash: [u8; SIGHASH_BYTES],
+        first_input: u16,
+        max_attempts: usize,
+    ) -> Result<Proof, ProveRetryError> {
+        Self::check_spending_key(sk, witness).map_err(|err| ProveRetryError::Failed(err.into()))?;
+        self.prove_authorized_with_retries(
+            Some(sk),
+            &NO_SIGNATURE,
+            witness,
+            sighash,
+            first_input,
+            max_attempts,
+        )
+    }
+
+    fn prove_authorized_with_retries(
+        &self,
+        sk: Option<&SpendingKey>,
+        authorization: &BonsaiAuthorization,
+        witness: &JoinSplitWitness<N>,
+        sighash: [u8; SIGHASH_BYTES],
+        first_input: u16,
+        max_attempts: usize,
+    ) -> Result<Proof, ProveRetryError> {
+        let by_sk = sk.is_some();
+        let sk = sk.map_or(NO_SPENDING_KEY, |sk| *sk.to_bytes());
+        let fvk = witness.viewing_key();
+        let qk = bonsai_qk(&authorization.public_key);
+        let circuit =
+            BonsaiPayment::new(fvk, by_sk, sk, qk, witness.one_time_key(), witness.notes());
+        let preimages = preimages::capture_payment(witness, &sk, &qk)
+            .map_err(|err| ProveRetryError::Failed(err.into()))?;
+        let signature = signature::witness(authorization, by_sk, &sighash, first_input);
+        let columns = public_inputs(&witness.instance(sighash), first_input);
+        retry::prove_with_retries(max_attempts, || {
+            self.prove_circuit_checked(&circuit, &preimages, &signature, &columns)
+                .map(|proof| Proof::new(proof.to_bytes()))
+        })
+    }
+
     /// Proves with `preimages` as the binary trace's BLAKE2b inputs and `signature` as those
     /// of its signature check.
     fn prove_circuit(
@@ -361,13 +442,29 @@ impl<const N: usize> BonsaiJoinSplitKey<N> {
         signature: &[bool],
         columns: &[Vec<Fp>],
     ) -> Result<HinokiProof, String> {
+        self.prove_circuit_checked(circuit, preimages, signature, columns)
+            .map_err(String::from)
+    }
+
+    /// Proves with `preimages` and `signature`, preserving retryable public aborts.
+    fn prove_circuit_checked(
+        &self,
+        circuit: &BonsaiPayment<N>,
+        preimages: &[Vec<u8>],
+        signature: &[bool],
+        columns: &[Vec<Fp>],
+    ) -> Result<HinokiProof, hinoki::ProveError> {
         let instances = instance_refs(columns);
         if !self.accepts(&instances) {
-            return Err("invalid payment public inputs".into());
+            return Err(hinoki::ProveError::Failed(
+                "invalid payment public inputs".into(),
+            ));
         }
+        let paths = paths(&circuit.inputs).map_err(hinoki::ProveError::Failed)?;
         let inputs = self
             .recipe
-            .witness_inputs(&paths(&circuit.inputs)?, preimages, signature)?;
+            .witness_inputs(&paths, preimages, signature)
+            .map_err(|err| hinoki::ProveError::Failed(err.into()))?;
         self.key
             .prove_circuit_with_binary(circuit, &instances, &inputs)
     }
@@ -1167,9 +1264,19 @@ mod tests {
     #[test]
     fn a_spending_key_pays_without_a_signature() {
         fn check<const N: usize>(key: &BonsaiJoinSplitKey<N>) {
+            // Allow the rejected first attempt and one fresh attempt.
+            const MAX_ATTEMPTS: usize = 2;
             let mut wallet = Wallet::new();
             let witness = wallet.witness();
-            let proof = key.prove_with_spending_key(&wallet.sk, &witness, SIGHASH, 3);
+            let proof = hinoki::with_zero_opening_coin_once(|| {
+                key.prove_with_spending_key_and_retries(
+                    &wallet.sk,
+                    &witness,
+                    SIGHASH,
+                    3,
+                    MAX_ATTEMPTS,
+                )
+            });
             let proof = proof.unwrap();
             assert!(key.verify(&witness.instance(SIGHASH), 3, &proof));
             assert!(!key.verify(&witness.instance(SIGHASH), 4, &proof));

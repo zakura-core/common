@@ -1124,6 +1124,51 @@ struct Transcript<'a> {
     grinding: Option<[Duration; 3]>,
 }
 
+#[cfg(any(test, feature = "test-proof-aborts"))]
+std::thread_local! {
+    static FORCE_ZERO_COIN: core::cell::Cell<Option<usize>> =
+        const { core::cell::Cell::new(None) };
+}
+
+/// Replace the opening coin at `index` with zero once on this thread.
+#[cfg(any(test, feature = "test-proof-aborts"))]
+fn with_zero_coin<T>(index: usize, run: impl FnOnce() -> T) -> T {
+    struct Restore<'a> {
+        cell: &'a core::cell::Cell<Option<usize>>,
+        previous: Option<usize>,
+    }
+
+    impl Drop for Restore<'_> {
+        fn drop(&mut self) {
+            self.cell.set(self.previous);
+        }
+    }
+
+    FORCE_ZERO_COIN.with(|cell| {
+        let previous = cell.replace(Some(index));
+        let _restore = Restore { cell, previous };
+        let result = run();
+        assert!(
+            cell.get().is_none(),
+            "the opening did not check the forced zero"
+        );
+        result
+    })
+}
+
+/// Runs a test with the next BEEP opening challenge on this thread set to zero.
+///
+/// The normal zero check aborts that attempt. The override is consumed once so
+/// subsequent attempts sample their challenges normally.
+///
+/// # Panics
+///
+/// Panics if `run` returns without checking the forced zero.
+#[cfg(feature = "test-proof-aborts")]
+pub fn with_zero_opening_coin_once<T>(run: impl FnOnce() -> T) -> T {
+    with_zero_coin(0, run)
+}
+
 enum Work {
     Fold,
     Batch,
@@ -1184,6 +1229,37 @@ impl<'a> Transcript<'a> {
 
     fn points(&mut self, count: usize) -> Vec<F> {
         self.challenger.fields(count)
+    }
+
+    fn coin(&mut self) -> Option<F> {
+        let mut value = self.challenger.field();
+        self.check_coins(core::slice::from_mut(&mut value))?;
+        Some(value)
+    }
+
+    fn coins(&mut self, count: usize) -> Option<Vec<F>> {
+        let mut values = self.challenger.fields(count);
+        self.check_coins(&mut values)?;
+        Some(values)
+    }
+
+    /// Reject zero opening challenges without resampling.
+    fn check_coins(&mut self, values: &mut [F]) -> Option<()> {
+        #[cfg(any(test, feature = "test-proof-aborts"))]
+        FORCE_ZERO_COIN.with(|remaining| {
+            if let Some(index) = remaining.get() {
+                if let Some(value) = values.get_mut(index) {
+                    *value = F::ZERO;
+                    remaining.set(None);
+                } else {
+                    remaining.set(Some(index - values.len()));
+                }
+            }
+        });
+        if values.contains(&F::ZERO) {
+            return self.challenger.abort(crate::PublicAbort::ZeroCoin);
+        }
+        Some(())
     }
 
     fn positions(&mut self, count: usize, positions: usize) -> Vec<usize> {
@@ -1482,7 +1558,7 @@ fn prove_or_verify(
     let (encoded_pins, _) = binding.values.as_chunks();
     let pin_claims: Vec<_> = encoded_pins.iter().copied().map(F::from_bytes).collect();
     transcript.work(security.batch_work, Work::Batch)?;
-    let gamma = transcript.points(pins.len() + 1);
+    let gamma = transcript.coins(pins.len() + 1)?;
     #[cfg(test)]
     model::step(|| model::Step::Weights(gamma.clone()));
     let mut claim = gamma[0] * target + dot(&gamma[1..], &pin_claims);
@@ -1619,19 +1695,9 @@ fn prove_or_verify(
                 coefficients.map(ProductSum::sum).to_vec()
             })?;
             transcript.work(security.fold_work, Work::Fold)?;
-            let x = transcript.challenger.field();
+            let x = transcript.coin()?;
             #[cfg(test)]
             model::step(|| model::Step::Challenge(x));
-            // At zero a fold keeps the first word of each pair and drops the
-            // second. In the first group of folds that drops the last lane of
-            // every row, which holds the independent pad of each home group.
-            // The folded homes would then repeat pads that mask data words.
-            // Rejecting the challenge is safe: the verifier only becomes
-            // stricter, and an honest prover draws zero with probability
-            // 2^-128 at each fold.
-            if level == 0 && x == F::ZERO {
-                return None;
-            }
             fold_point.push(x);
             // The constant term and quadratic coefficient determine the
             // linear term through h(0) + h(1) = claim.
@@ -1644,7 +1710,7 @@ fn prove_or_verify(
             }
 
             transcript.work(security.batch_work, Work::Batch)?;
-            let gamma = transcript.points(points.len() + 1);
+            let gamma = transcript.coins(points.len() + 1)?;
             #[cfg(test)]
             model::step(|| model::Step::Weights(gamma.clone()));
             claim *= gamma[0];
@@ -1945,7 +2011,7 @@ fn prove_or_verify(
             claim,
         });
         transcript.work(new_security.batch_work, Work::Batch)?;
-        let gamma = transcript.points(1 + pin_claims.len() + indices.len());
+        let gamma = transcript.coins(1 + pin_claims.len() + indices.len())?;
         #[cfg(test)]
         model::step(|| model::Step::Weights(gamma.clone()));
         let (pin_coefficients, query_coefficients) = gamma[1..].split_at(pin_claims.len());
@@ -2047,7 +2113,7 @@ pub(super) fn prove(
     claim: PackedClaim<'_>,
     message: Vec<F>,
     oracle: &Oracle,
-) -> Option<Vec<u8>> {
+) -> Result<Vec<u8>, crate::ProveError> {
     #[cfg(feature = "std")]
     let start = std::env::var_os("HALO2_BITZ_OPENING_TIMINGS")
         .is_some()
@@ -2065,7 +2131,9 @@ pub(super) fn prove(
             .challenger
             .track_nonce_search(std::env::var_os("HALO2_FULL_BITZ_TRACE").is_some());
     }
-    prove_or_verify(policy, claim, &mut transcript, Some(witness))?;
+    if prove_or_verify(policy, claim, &mut transcript, Some(witness)).is_none() {
+        return Err(transcript.challenger.failure("BEEP opening failed"));
+    }
     #[cfg(feature = "std")]
     transcript.challenger.report_nonce_search("beep");
     #[cfg(feature = "std")]
@@ -2081,7 +2149,7 @@ pub(super) fn prove(
     let Wire::Prove(proof) = transcript.wire else {
         unreachable!()
     };
-    Some(proof)
+    Ok(proof)
 }
 
 pub(super) fn verify(policy: &Policy, claim: PackedClaim<'_>, proof: &[u8]) -> bool {
@@ -3258,6 +3326,95 @@ mod tests {
             weights,
             target: dot(&extended, &message),
         };
-        assert!(prove(&policy, claim, message, &oracle).is_none());
+        assert!(matches!(
+            prove(&policy, claim, message, &oracle),
+            Err(crate::ProveError::Failed(_))
+        ));
+    }
+
+    fn coin_blocks(policy: &Policy) -> (Vec<usize>, usize) {
+        let mut cursor = 0usize;
+        let mut starts = Vec::new();
+        // Initial batching scalars: claim + binding pins.
+        starts.push(cursor);
+        cursor += 1 + BINDING_SAMPLES;
+        let mut log = policy.packed_log;
+        for (level, geometry) in policy.levels.iter().enumerate() {
+            let params = policy.params(level, log);
+            let security = policy.security(&params, level);
+            for _ in 0..geometry.lanes_log {
+                log -= 1;
+                // Fold challenge.
+                starts.push(cursor);
+                cursor += 1;
+                // Per-fold batching scalars: claim + DEEP samples.
+                starts.push(cursor);
+                cursor += 1 + security.fold_samples(log);
+            }
+            if level + 1 < policy.levels.len() {
+                let next_params = policy.params(level + 1, log);
+                let next_security = policy.security(&next_params, level + 1);
+                // Level-switch batching scalars: claim + next pins + queries.
+                starts.push(cursor);
+                cursor += 1 + next_security.binding_samples(log) + security.queries;
+            }
+        }
+        (starts, cursor)
+    }
+
+    #[test]
+    fn zero_coin_in_every_block_aborts_prover_and_is_rejected_by_verifier() {
+        let mut stream = Stream(0xc01a);
+        let policy = Policy::new(13, [4, 7], 13, 3, 3_700, Some([12, 10])).unwrap();
+        let (mut starts, total) = coin_blocks(&policy);
+        // Also cover the very last coin in the opening.
+        starts.push(total - 1);
+
+        let words: Vec<_> = (0..policy.data_words).map(|_| stream.random()).collect();
+        let weights = PackedWeights::for_test(policy.data_words, || stream.random());
+        let message = policy.prepare_message(&words).unwrap();
+        let oracle = policy.initial_params().commit(&message, None);
+        let root = oracle.root();
+        let binding = policy.bind(root, &message);
+        let extended = policy
+            .mask_layout()
+            .extend_weights(&weights.clone().into_dense())
+            .unwrap();
+        let target = dot(&extended, &message);
+        let claim = || PackedClaim {
+            root,
+            binding: &binding,
+            context: [5; 32],
+            weights: weights.clone(),
+            target,
+        };
+
+        // Baseline: without forced zeros, proving succeeds and verifies.
+        let clean = prove(&policy, claim(), message.clone(), &oracle).unwrap();
+        assert!(verify(&policy, claim(), &clean));
+
+        // A false claim is a permanent failure, not a retryable abort.
+        let mut bad_claim = claim();
+        bad_claim.target += F::ONE;
+        assert!(matches!(
+            prove(&policy, bad_claim, message.clone(), &oracle),
+            Err(crate::ProveError::Failed(_))
+        ));
+
+        for coin_idx in starts {
+            let err = with_zero_coin(coin_idx, || {
+                prove(&policy, claim(), message.clone(), &oracle)
+            });
+            assert_eq!(
+                err,
+                Err(crate::ProveError::Retryable(crate::PublicAbort::ZeroCoin)),
+                "coin index {coin_idx}"
+            );
+
+            assert!(
+                !with_zero_coin(coin_idx, || verify(&policy, claim(), &clean)),
+                "checked verify accepted zero coin {coin_idx}"
+            );
+        }
     }
 }

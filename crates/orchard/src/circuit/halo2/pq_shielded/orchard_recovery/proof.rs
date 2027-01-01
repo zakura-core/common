@@ -131,6 +131,18 @@ impl OrchardRecoveryKey {
         self.prove_with_bits(circuit, instance, &self.witness_bits(circuit)?)
     }
 
+    /// Prove with the derived binary witness, preserving retryable public aborts.
+    pub(super) fn prove_checked(
+        &self,
+        circuit: &OrchardRecovery,
+        instance: &Instance,
+    ) -> Result<HinokiProof, hinoki::ProveError> {
+        let bits = self
+            .witness_bits(circuit)
+            .map_err(hinoki::ProveError::Failed)?;
+        self.prove_with_bits_checked(circuit, instance, &bits)
+    }
+
     /// Prove with the given witness for the binary relation.
     pub(super) fn prove_with_bits(
         &self,
@@ -138,10 +150,23 @@ impl OrchardRecoveryKey {
         instance: &Instance,
         bits: &[bool],
     ) -> Result<HinokiProof, String> {
+        self.prove_with_bits_checked(circuit, instance, bits)
+            .map_err(String::from)
+    }
+
+    /// Prove with the given witness for the binary relation, preserving retryable public aborts.
+    pub(super) fn prove_with_bits_checked(
+        &self,
+        circuit: &OrchardRecovery,
+        instance: &Instance,
+        bits: &[bool],
+    ) -> Result<HinokiProof, hinoki::ProveError> {
         let instances = instance.to_halo2_instance();
         let instances = instance_refs(&instances);
         if !self.accepts_instance(&instances) {
-            return Err("invalid recovery public inputs".into());
+            return Err(hinoki::ProveError::Failed(
+                "invalid recovery public inputs".into(),
+            ));
         }
         self.key
             .prove_circuit_with_binary(circuit, &instances, bits)

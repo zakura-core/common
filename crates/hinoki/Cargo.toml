@@ -62,6 +62,8 @@ verifier-fingerprint = ["std", "dep:blake3"]
 
 # Check a witness against the compiled relation without a proof, for the tests of circuits.
 test-check = ["std"]
+# Exercise the zero-opening-challenge rejection path in downstream host tests.
+test-proof-aborts = []
 
 # Schedule independent aligned blocks across workers.
 parallel-projection = ["multicore"]

@@ -423,5 +423,37 @@ fn decoded_frames(file: &[u8]) -> Vec<Vec<u8>> {
     frames
 }
 
+#[test]
+fn prove_with_retries_recovers_from_zero_coin_abort() {
+    use crate::circuit::ProveRetryError;
+
+    // The first attempt hits the guard. A second attempt can finish normally.
+    const ONE_ATTEMPT: usize = 1;
+    const TWO_ATTEMPTS: usize = 2;
+
+    let case = Case::vector(0);
+    let auth_key = key();
+    let prove = |max_attempts| {
+        hinoki::with_zero_opening_coin_once(|| {
+            auth_key.prove_with_retries(
+                &case.sk,
+                &case.extra,
+                &case.trapdoor,
+                &case.message,
+                max_attempts,
+            )
+        })
+    };
+    assert!(matches!(
+        prove(ONE_ATTEMPT),
+        Err(ProveRetryError::Exhausted {
+            attempts: ONE_ATTEMPT,
+            last: Some(hinoki::PublicAbort::ZeroCoin),
+        })
+    ));
+    let proof = prove(TWO_ATTEMPTS).expect("the second attempt should produce a proof");
+    assert!(auth_key.verify(&case.commitment, &case.message, &proof));
+}
+
 #[cfg(feature = "test-rigidity")]
 mod statement_tests;

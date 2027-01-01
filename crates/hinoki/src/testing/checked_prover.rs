@@ -10,7 +10,7 @@ impl CheckedProver {
         key: &HinokiKey,
         instance: &[&[Fp]],
         witness: Witness,
-    ) -> Result<HinokiProof, String> {
+    ) -> Result<HinokiProof, crate::ProveError> {
         let checked = key.relation.check_witness(&witness, instance);
         // A device can also fail for want of memory or randomness.
         let device = crate::lowmem::active();

@@ -9,6 +9,7 @@ use pasta_curves::pallas::Base as Fp;
 #[cfg(feature = "multicore")]
 use crate::circuit::binary_circuit::DeferredOperands;
 use crate::{
+    ProveError,
     circuit::{
         binary_circuit::Operands,
         relation::{Packed, Witness},
@@ -60,7 +61,7 @@ impl HinokiKey {
         circuit: &C,
         instance: &[&[Fp]],
         inputs: &[bool],
-    ) -> Result<HinokiProof, String> {
+    ) -> Result<HinokiProof, ProveError> {
         // A stock proof can run while its thread is making a device proof, for
         // example from that proof's circuit.
         #[cfg(feature = "hinoki-trace")]
@@ -112,7 +113,7 @@ impl HinokiKey {
         instance: &[&[Fp]],
         inputs: &[bool],
         synthesize: impl FnOnce() -> Result<A, String>,
-    ) -> Result<HinokiProof, String> {
+    ) -> Result<HinokiProof, ProveError> {
         let witness_words = (1 << self.shape.log_bits()) / 64;
         let evaluate = || {
             let _mode = crate::lowmem::LowMemory::leave();
@@ -192,7 +193,7 @@ impl HinokiKey {
         instance: &[&[Fp]],
         inputs: &[bool],
         advice: impl Fn(usize) -> Option<Fp>,
-    ) -> Result<HinokiProof, String> {
+    ) -> Result<HinokiProof, ProveError> {
         #[cfg(debug_assertions)]
         self.relation.check_copy_advice(instance, &advice)?;
         let witness_words = (1 << self.shape.log_bits()) / 64;
@@ -206,7 +207,7 @@ impl HinokiKey {
         &self,
         instance: &[&[Fp]],
         (witness, values, operands): Witness,
-    ) -> Result<HinokiProof, String> {
+    ) -> Result<HinokiProof, ProveError> {
         let pre = self.prove_through_reduction(instance, witness, values)?;
         self.finish_proof(pre, &operands)
     }
@@ -216,7 +217,7 @@ impl HinokiKey {
         instance: &[&[Fp]],
         mut witness: Packed,
         values: Vec<Fp>,
-    ) -> Result<PreOpening, String> {
+    ) -> Result<PreOpening, ProveError> {
         #[cfg(feature = "hinoki-trace")]
         {
             use ff::PrimeField;
@@ -260,15 +261,16 @@ impl HinokiKey {
         #[cfg(feature = "std")]
         transcript.report_nonce_search("initial");
         let mut batch = self.batch(instance, &mut transcript);
-        let (pallas, bridge) = masked_pallas::prove(
+        let Some((pallas, bridge)) = masked_pallas::prove(
             self.pallas,
             &self.relation,
             &values,
             &mut batch,
             &padding.arithmetic,
             &mut transcript,
-        )
-        .ok_or("masked Pallas gate and lookup checks failed")?;
+        ) else {
+            return Err(transcript.failure("masked Pallas gate and lookup checks failed"));
+        };
         drop(values);
         #[cfg(feature = "std")]
         transcript.report_nonce_search("pallas");
@@ -288,16 +290,15 @@ impl HinokiKey {
         let arithmetic_words = unpadded
             .as_ref()
             .map_or(&witness.words[..active_words], |w| &w.words);
-        let (bits, terminal) = self
-            .bits
-            .prove(
-                &batch.words,
-                arithmetic_words,
-                &witness.words[column_start..column_start + COLUMNS],
-                &padding.rounds,
-                &mut transcript,
-            )
-            .ok_or("masked fp64 bit sumcheck failed")?;
+        let Some((bits, terminal)) = self.bits.prove(
+            &batch.words,
+            arithmetic_words,
+            &witness.words[column_start..column_start + COLUMNS],
+            &padding.rounds,
+            &mut transcript,
+        ) else {
+            return Err(transcript.failure("masked fp64 bit sumcheck failed"));
+        };
         drop(batch);
         #[cfg(feature = "std")]
         transcript.report_nonce_search("bit_sumcheck");
@@ -334,7 +335,11 @@ impl HinokiKey {
         })
     }
 
-    fn finish_proof(&self, pre: PreOpening, operands: &Operands) -> Result<HinokiProof, String> {
+    fn finish_proof(
+        &self,
+        pre: PreOpening,
+        operands: &Operands,
+    ) -> Result<HinokiProof, ProveError> {
         let opening = self
             .opening(pre.root, &pre.binding, pre.context, Some(operands))
             .prove_opening(pre.reduced, &pre.witness, pre.commitment)?;

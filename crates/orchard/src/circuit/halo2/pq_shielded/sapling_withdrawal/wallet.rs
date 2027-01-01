@@ -293,6 +293,35 @@ impl SaplingRecoveryKey {
             .prove(&witness.circuit, &public)
             .map(|proof| proof.to_bytes())
     }
+    #[cfg(feature = "closed-pool-recovery")]
+    /// Proves as [`Self::prove`] does, retrying up to `max_attempts` times when
+    /// an attempt ends in a retryable [`hinoki::PublicAbort`].
+    pub fn prove_with_retries(
+        &self,
+        witness: &SaplingRecoveryWitness,
+        pre_quantum_spend_limit: PreQuantumSpendLimit,
+        sighash: [u8; 32],
+        max_attempts: usize,
+    ) -> Result<Vec<u8>, super::super::retry::ProveRetryError> {
+        let public =
+            instance(witness.effects, pre_quantum_spend_limit, sighash).ok_or_else(|| {
+                super::super::retry::ProveRetryError::Failed("invalid recovery effects".into())
+            })?;
+        let authority = known(witness.circuit.authority.as_ref())
+            .map_err(|err| super::super::retry::ProveRetryError::Failed(err.into()))?;
+        if matches!(authority, SpendAuthority::Underived(_))
+            && witness.effects.balance.unsigned_abs() > pre_quantum_spend_limit.zatoshis()
+        {
+            return Err(super::super::retry::ProveRetryError::Failed(
+                "a key without its parent is over the pre-quantum spend limit".into(),
+            ));
+        }
+        super::super::retry::prove_with_retries(max_attempts, || {
+            self.0
+                .prove_checked(&witness.circuit, &public)
+                .map(|proof| proof.to_bytes())
+        })
+    }
     /// Verify using only public transaction data and the limit that consensus sets.
     ///
     /// Up to a balance of `pre_quantum_spend_limit`, the proof shows a spend authorizing key

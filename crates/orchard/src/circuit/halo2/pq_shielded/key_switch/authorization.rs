@@ -136,6 +136,28 @@ impl KeySwitchAuthKey {
             &instance(&commitment, message),
         )
         .map(|proof| KeySwitchAuthProof(proof.to_bytes()))
+        .map_err(String::from)
+    }
+
+    /// Proves as [`Self::prove`] does, retrying up to `max_attempts` times when
+    /// an attempt ends in a retryable [`hinoki::PublicAbort`].
+    pub fn prove_with_retries(
+        &self,
+        sk: &SpendingKey,
+        extra: &KeyCommitmentExtra,
+        trapdoor: &KeyCommitmentTrapdoor,
+        message: &[u8; KEY_SWITCH_AUTH_MESSAGE_BYTES],
+        max_attempts: usize,
+    ) -> Result<KeySwitchAuthProof, super::super::retry::ProveRetryError> {
+        let fvk = FullViewingKey::from(sk);
+        let commitment = KeyCommitment::derive(&fvk, extra, trapdoor);
+        let circuit = KeySwitchAuth::new(sk, extra, trapdoor);
+        let preimages = preimages(sk, &fvk, extra, trapdoor);
+        let instance = instance(&commitment, message);
+        super::super::retry::prove_with_retries(max_attempts, || {
+            self.prove_with_preimages(&circuit, &preimages, &instance)
+                .map(|proof| KeySwitchAuthProof(proof.to_bytes()))
+        })
     }
 
     /// Returns whether `proof` shows knowledge of a spending key whose keys, with
@@ -165,7 +187,7 @@ impl KeySwitchAuthKey {
         circuit: &KeySwitchAuth,
         preimages: &[Vec<u8>],
         instance: &[Vec<Fp>],
-    ) -> Result<HinokiProof, String> {
+    ) -> Result<HinokiProof, hinoki::ProveError> {
         self.key.prove_circuit_with_binary(
             circuit,
             &instance_refs(instance),
