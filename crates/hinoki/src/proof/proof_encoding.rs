@@ -16,6 +16,23 @@ use super::{
 impl HinokiProof {
     /// Serialize the masked proof.
     pub fn to_bytes(&self) -> Vec<u8> {
+        #[cfg(feature = "hinoki-trace")]
+        {
+            let mut bits = Vec::new();
+            self.bits.write(&mut bits);
+            for section in [
+                &self.root.0[..],
+                &self.binding.values[..],
+                &self.nonce.to_le_bytes()[..],
+                &self.pallas,
+                &bits,
+                &self.opening.reduction,
+                &self.opening.opening,
+            ] {
+                crate::trace::numbers("run/wire", &[section.len()]);
+                crate::trace::record("run/wire", section);
+            }
+        }
         let mut bytes = self.root.0.to_vec();
         bytes.extend_from_slice(&self.binding.values);
         bytes.extend_from_slice(&self.nonce.to_le_bytes());

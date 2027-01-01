@@ -1,5 +1,17 @@
 # Fold work with a raised agreement, for the 5×5 Bonsai payment
 
+> **Superseded.** Since
+> [#1476](https://github.com/zakura-core/common/pull/1476) every key with
+> Johnson slacks takes the largest raise that costs it no query, at both
+> levels. It sizes its DEEP samples from the mutual correlated agreement count
+> of Dao, Kominers and Thaler (ePrint 2026/2056) with the second part of BEEP
+> Theorem 3.4. The 5×5 key now does 14 bits of fold work at the first level
+> and draws three DEEP samples a fold, and the 64 rows of its profile no
+> longer change its schedule. The rule, the numbers and the scope below are
+> those before that change, and the Lean files named under
+> [What the rule rests on](#what-the-rule-rests-on) argue that earlier rule,
+> with six DEEP samples and a raise at the first level alone.
+
 A fold of the first BEEP level of a 5×5 payment does 15 bits of proof of
 work where one agreement threshold for the level needs 19. Each of the
 level's four folds asks 64 more agreeing rows of its output than of its

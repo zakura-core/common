@@ -1182,6 +1182,42 @@ impl BinaryCircuit {
 
     /// [`Self::absorb`], to a writer that may be a recording.
     pub(crate) fn absorb_into(&self, hash: &mut crate::transcript::BufferedHasher<'_>) {
+        #[cfg(feature = "hinoki-trace")]
+        if crate::trace::enabled() {
+            use crate::trace::{numbers, record};
+            numbers(
+                "compile/counts",
+                &[
+                    self.bits,
+                    self.inputs.len(),
+                    self.derived_count(),
+                    self.gate_count(),
+                    self.product_count(),
+                    self.temporary_count(),
+                ],
+            );
+            for (path, is_gate) in [("compile/derived", false), ("compile/gates", true)] {
+                let mut sink = crate::transcript::BufferedHasher::recording();
+                let mut section = ChunkedSection::new(&mut sink);
+                section.capture = Some(path);
+                if is_gate {
+                    self.absorb_gates(&mut section);
+                } else {
+                    self.absorb_derived(&mut section);
+                }
+                section.finish();
+            }
+            let mut inputs = Vec::new();
+            for slot in &self.inputs {
+                inputs.extend_from_slice(&slot.to_le_bytes());
+            }
+            record("compile/inputs", &inputs);
+            let mut adds = Vec::new();
+            for a in &self.additions {
+                a.encode(&mut adds);
+            }
+            record("compile/additions", &adds);
+        }
         #[cfg(feature = "std")]
         if let Some(plan) = self.projection.as_ref() {
             plan.absorb_alignment(hash);

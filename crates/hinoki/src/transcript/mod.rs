@@ -44,6 +44,13 @@ impl Blake2sTranscript {
     }
 
     pub(super) fn with_domain(domain: &str) -> Self {
+        #[cfg(feature = "hinoki-trace")]
+        crate::trace::record("run/events", &[2]);
+        #[cfg(feature = "hinoki-trace")]
+        {
+            crate::trace::numbers("run/events", &[domain.len()]);
+            crate::trace::record("run/events", domain.as_bytes());
+        }
         Self(
             crate::suite::domain(domain),
             #[cfg(feature = "std")]
@@ -62,7 +69,13 @@ impl Blake2sTranscript {
     pub(super) fn absorb_slice(&mut self, message: &[u8]) {
         #[cfg(feature = "verifier-fingerprint")]
         capture::absorb(self.2, message.len());
-        self.feed(&absorb_header(message.len()));
+        let header = absorb_header(message.len());
+        #[cfg(feature = "hinoki-trace")]
+        {
+            crate::trace::record("run/events", &header);
+            crate::trace::record("run/events", message);
+        }
+        self.feed(&header);
         self.feed(message);
     }
 
@@ -82,13 +95,18 @@ impl Blake2sTranscript {
         let len = core::mem::size_of_val(fields);
         #[cfg(feature = "verifier-fingerprint")]
         capture::absorb(self.2, len);
-        self.feed(&absorb_header(len));
+        let header = absorb_header(len);
+        #[cfg(feature = "hinoki-trace")]
+        crate::trace::record("run/events", &header);
+        self.feed(&header);
         let mut encoded = [[0; size_of::<F128>()]; FIELDS_PER_CHUNK];
         for chunk in fields.chunks(FIELDS_PER_CHUNK) {
             let used = &mut encoded[..chunk.len()];
             for (bytes, field) in used.iter_mut().zip(chunk) {
                 *bytes = field.to_bytes();
             }
+            #[cfg(feature = "hinoki-trace")]
+            crate::trace::record("run/events", used.as_flattened());
             self.feed(used.as_flattened());
         }
     }
@@ -99,6 +117,12 @@ impl Blake2sTranscript {
         self.feed(&[1]);
         self.feed(&(bytes.len() as u64).to_le_bytes());
         super::suite::expand(&self.0).fill(bytes);
+        #[cfg(feature = "hinoki-trace")]
+        {
+            crate::trace::record("run/events", &[1]);
+            crate::trace::numbers("run/events", &[bytes.len()]);
+            crate::trace::record("run/events", bytes);
+        }
         self.feed(bytes);
     }
 
@@ -129,7 +153,7 @@ impl Blake2sTranscript {
             target_feature = "neon",
             target_endian = "little"
         ))]
-        if (12..=32).contains(&bits) {
+        if (4..=32).contains(&bits) {
             return blake2s_neon::first_nonce(digest, bits);
         }
         // The AVX2 search declines when the CPU lacks AVX2.
@@ -313,6 +337,8 @@ impl Drop for BufferedHasher<'_> {
 /// [`ChunkedSection::PERSONAL`]. Whole chunks have one length, so a worker
 /// hashes several at a time, one in each lane of a vector.
 pub(crate) struct ChunkedSection<'a, 'b> {
+    #[cfg(feature = "hinoki-trace")]
+    pub(crate) capture: Option<&'static str>,
     hash: &'a mut BufferedHasher<'b>,
     // Bytes after the last whole chunk, fewer than a chunk.
     rest: Vec<u8>,
@@ -332,7 +358,7 @@ impl<'a, 'b> ChunkedSection<'a, 'b> {
         target_feature = "neon",
         target_endian = "little"
     ))]
-    const LANES: usize = blake2s_neon::BATCH_SIZE;
+    const LANES: usize = blake2s_neon::BATCH_SIZE_8;
     #[cfg(target_arch = "x86_64")]
     const LANES: usize = blake2s_simd::many::MAX_DEGREE;
     #[cfg(not(any(
@@ -347,6 +373,8 @@ impl<'a, 'b> ChunkedSection<'a, 'b> {
 
     pub(crate) fn new(hash: &'a mut BufferedHasher<'b>) -> Self {
         Self {
+            #[cfg(feature = "hinoki-trace")]
+            capture: None,
             hash,
             rest: Vec::new(),
             len: 0,
@@ -367,12 +395,28 @@ impl<'a, 'b> ChunkedSection<'a, 'b> {
             target_feature = "neon",
             target_endian = "little"
         ))]
-        if let Ok(chunks) = <[&[u8]; blake2s_neon::BATCH_SIZE]>::try_from(chunks)
-            && chunks.iter().all(|chunk| chunk.len() == Self::CHUNK)
-        {
-            let mut out = [[0; 32]; blake2s_neon::BATCH_SIZE];
-            blake2s_neon::hash_blocks(chunks, Self::PERSONAL, &mut out);
-            return out.to_vec();
+        if chunks.iter().all(|chunk| chunk.len() == Self::CHUNK) {
+            if let Ok(chunks) = <[&[u8]; blake2s_neon::BATCH_SIZE_8]>::try_from(chunks) {
+                let mut out = [[0; 32]; blake2s_neon::BATCH_SIZE_8];
+                blake2s_neon::hash_blocks_8(chunks, Self::PERSONAL, &mut out);
+                return out.to_vec();
+            }
+            if chunks.len() >= blake2s_neon::BATCH_SIZE {
+                let mut out = Vec::with_capacity(chunks.len());
+                let mut batch = [[0; 32]; blake2s_neon::BATCH_SIZE];
+                blake2s_neon::hash_blocks(
+                    chunks[..blake2s_neon::BATCH_SIZE].try_into().unwrap(),
+                    Self::PERSONAL,
+                    &mut batch,
+                );
+                out.extend_from_slice(&batch);
+                out.extend(
+                    chunks[blake2s_neon::BATCH_SIZE..]
+                        .iter()
+                        .map(|chunk| *params.hash(chunk).as_array()),
+                );
+                return out;
+            }
         }
         // The library fills the lanes of an x86-64 CPU that reports AVX2 or
         // SSE4.1, and hashes one message at a time on any other.
@@ -393,6 +437,12 @@ impl<'a, 'b> ChunkedSection<'a, 'b> {
 
     /// Append `pieces`, one after another, and hash the chunks they complete.
     pub(crate) fn update<P: AsRef<[u8]> + Sync>(&mut self, pieces: &[P]) {
+        #[cfg(feature = "hinoki-trace")]
+        if let Some(path) = self.capture {
+            for p in pieces {
+                crate::trace::record(path, p.as_ref());
+            }
+        }
         use alloc::borrow::Cow;
         let parts = || core::iter::once(&self.rest[..]).chain(pieces.iter().map(P::as_ref));
         // Where each part starts in the bytes not yet hashed.

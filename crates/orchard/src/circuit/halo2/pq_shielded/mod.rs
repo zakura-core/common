@@ -58,3 +58,6 @@ pub use orchard_recovery::wallet::OrchardRecoveryWitness;
 pub use sapling_withdrawal::wallet::SaplingRecoveryKey;
 #[cfg(feature = "closed-pool-recovery")]
 pub use sapling_withdrawal::wallet::SaplingRecoveryWitness;
+
+#[cfg(feature = "hinoki-trace")]
+pub use ironwood_joinsplit::trace_js;

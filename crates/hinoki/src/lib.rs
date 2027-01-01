@@ -86,3 +86,6 @@ pub use lowmem::{Device, DeviceAdvice};
 pub use proof::{HinokiKey, HinokiProof, OpeningProfile};
 #[cfg(feature = "std")]
 pub use proof::{HinokiVerifier, KeygenOptions};
+
+#[cfg(feature = "hinoki-trace")]
+pub mod trace;
