@@ -26,7 +26,7 @@ use crate::{
 mod batch {
     pub(super) use crate::transcript::blake2s_neon::{
         BATCH_SIZE_8 as BATCH_SIZE, hash_blocks_8 as hash_whole_blocks,
-        hash_padded_8 as hash_padded, hash_salted_blocks_8 as hash_salted_blocks,
+        hash_one_block_8 as hash_one_block, hash_salted_blocks_8 as hash_salted_blocks,
     };
 
     pub(super) fn enabled() -> bool {
@@ -1026,34 +1026,19 @@ fn hash_leaves_with_mode(
         all(target_arch = "x86_64", feature = "merkle-batches")
     ))]
     if leaves.len() >= batch::BATCH_SIZE && batch::enabled() {
-        match (lanes, salts) {
-            (4, None) => {
-                return hash_leaves_batched::<4, { padded_leaf_bytes(0, 4) }>(
+        match lanes {
+            4 => {
+                return hash_leaves_batched::<4, { padded_leaf_bytes(4) }>(
                     codeword, salts, leaves, parallel,
                 );
             }
-            (8, None) => {
-                return hash_leaves_batched::<8, { padded_leaf_bytes(0, 8) }>(
+            8 => {
+                return hash_leaves_batched::<8, { padded_leaf_bytes(8) }>(
                     codeword, salts, leaves, parallel,
                 );
             }
-            (16, None) => {
-                return hash_leaves_batched::<16, { padded_leaf_bytes(0, 16) }>(
-                    codeword, salts, leaves, parallel,
-                );
-            }
-            (4, Some(_)) => {
-                return hash_leaves_batched::<4, { padded_leaf_bytes(size_of::<Seed>(), 4) }>(
-                    codeword, salts, leaves, parallel,
-                );
-            }
-            (8, Some(_)) => {
-                return hash_leaves_batched::<8, { padded_leaf_bytes(size_of::<Seed>(), 8) }>(
-                    codeword, salts, leaves, parallel,
-                );
-            }
-            (16, Some(_)) => {
-                return hash_leaves_batched::<16, { padded_leaf_bytes(size_of::<Seed>(), 16) }>(
+            16 => {
+                return hash_leaves_batched::<16, { padded_leaf_bytes(16) }>(
                     codeword, salts, leaves, parallel,
                 );
             }
@@ -1083,8 +1068,8 @@ fn hash_leaves_with_mode(
     ),
     all(target_arch = "x86_64", feature = "merkle-batches")
 ))]
-const fn padded_leaf_bytes(salt: usize, lanes: usize) -> usize {
-    (salt + lanes * size_of::<F>()).next_multiple_of(blake2s_simd::BLOCKBYTES)
+const fn padded_leaf_bytes(lanes: usize) -> usize {
+    (size_of::<Seed>() + lanes * size_of::<F>()).next_multiple_of(blake2s_simd::BLOCKBYTES)
 }
 
 #[cfg(any(
@@ -1095,40 +1080,25 @@ const fn padded_leaf_bytes(salt: usize, lanes: usize) -> usize {
     ),
     all(target_arch = "x86_64", feature = "merkle-batches")
 ))]
-/// [`hash_leaves`] for a batch of rows at a time. `PADDED` is the byte length
-/// of a row and its salt, rounded up to a whole block.
+/// [`hash_leaves`] for rows that fill whole blocks. `PADDED` is the AVX2
+/// buffer size for a row plus its salt, rounded up to a whole block.
 fn hash_leaves_batched<const LANES: usize, const PADDED: usize>(
     codeword: &[F],
     salts: Option<&[Seed]>,
     leaves: &mut [Hash],
     parallel: bool,
 ) {
+    const { assert!((LANES * size_of::<F>()).is_multiple_of(blake2s_simd::BLOCKBYTES)) };
     assert_eq!(codeword.len(), leaves.len() * LANES);
     if let Some(salts) = salts {
         assert_eq!(salts.len(), leaves.len());
     }
-    let (salt_bytes, personal) = match salts {
-        Some(_) => (size_of::<Seed>(), SALTED_LEAF_PERSONAL),
-        None => (0, LEAF_PERSONAL),
-    };
-    let salt = |row: usize| salts.map(|salts| &salts[row]);
     let (rows, row_tail) = codeword
         .as_chunks::<LANES>()
         .0
         .as_chunks::<{ batch::BATCH_SIZE }>();
     let (leaves, leaf_tail) = leaves.as_chunks_mut::<{ batch::BATCH_SIZE }>();
     let tail_start = rows.len() * batch::BATCH_SIZE;
-    // A row without a salt that fills whole blocks is hashed where it lies:
-    // its bytes in memory are the bytes that a leaf hashes.
-    let in_place =
-        salts.is_none() && (LANES * size_of::<F>()).is_multiple_of(blake2s_simd::BLOCKBYTES);
-    #[cfg(all(
-        target_arch = "aarch64",
-        target_feature = "neon",
-        target_endian = "little"
-    ))]
-    let salted_in_place =
-        salts.is_some() && (LANES * size_of::<F>()).is_multiple_of(blake2s_simd::BLOCKBYTES);
     let hash_group = |(group, (out, rows)): (
         usize,
         (
@@ -1136,33 +1106,35 @@ fn hash_leaves_batched<const LANES: usize, const PADDED: usize>(
             &[[F; LANES]; batch::BATCH_SIZE],
         ),
     )| {
-        if in_place {
+        let Some(salts) = salts else {
             let input = rows.each_ref().map(|row| F::slice_bytes(row));
-            return batch::hash_whole_blocks(input, personal, out);
-        }
-        #[cfg(all(
-            target_arch = "aarch64",
-            target_feature = "neon",
-            target_endian = "little"
-        ))]
-        if salted_in_place {
-            let group_salts: &[Seed; batch::BATCH_SIZE] = salts.unwrap()
-                [group * batch::BATCH_SIZE..(group + 1) * batch::BATCH_SIZE]
-                .try_into()
-                .unwrap();
+            return batch::hash_whole_blocks(input, LEAF_PERSONAL, out);
+        };
+
+        let start = group * batch::BATCH_SIZE;
+        let group_salts = &salts[start..start + batch::BATCH_SIZE];
+        #[cfg(target_arch = "aarch64")]
+        {
             let input = rows.each_ref().map(|row| F::slice_bytes(row));
-            return batch::hash_salted_blocks(group_salts, input, personal, out);
+            batch::hash_salted_blocks(
+                group_salts.try_into().unwrap(),
+                input,
+                SALTED_LEAF_PERSONAL,
+                out,
+            );
         }
-        let input: [[u8; PADDED]; batch::BATCH_SIZE] = core::array::from_fn(|i| {
-            let mut bytes = [0; PADDED];
-            if let Some(salt) = salt(group * batch::BATCH_SIZE + i) {
-                bytes[..salt_bytes].copy_from_slice(salt);
-            }
-            bytes[salt_bytes..salt_bytes + LANES * size_of::<F>()]
-                .copy_from_slice(F::slice_bytes(&rows[i]));
-            bytes
-        });
-        batch::hash_padded(&input, salt_bytes + LANES * size_of::<F>(), personal, out);
+        #[cfg(target_arch = "x86_64")]
+        {
+            let salt_bytes = size_of::<Seed>();
+            let len = salt_bytes + LANES * size_of::<F>();
+            let input: [[u8; PADDED]; batch::BATCH_SIZE] = core::array::from_fn(|i| {
+                let mut bytes = [0; PADDED];
+                bytes[..salt_bytes].copy_from_slice(&group_salts[i]);
+                bytes[salt_bytes..len].copy_from_slice(F::slice_bytes(&rows[i]));
+                bytes
+            });
+            batch::hash_padded(&input, len, SALTED_LEAF_PERSONAL, out);
+        }
     };
     const PAR_GROUPS: usize = 32;
     if parallel && leaves.len() >= 2 * PAR_GROUPS && crate::multicore::current_num_threads() > 1 {
@@ -1183,7 +1155,7 @@ fn hash_leaves_batched<const LANES: usize, const PADDED: usize>(
         leaves.iter_mut().zip(rows).enumerate().for_each(hash_group);
     }
     for (i, (leaf, row)) in leaf_tail.iter_mut().zip(row_tail).enumerate() {
-        *leaf = hash_leaf(row, salt(tail_start + i));
+        *leaf = hash_leaf(row, salts.map(|salts| &salts[tail_start + i]));
     }
 }
 
@@ -1213,7 +1185,11 @@ fn hash_parents_into(children: &[Hash], parents: &mut [Hash], parallel: bool) {
             &[Hash; 2 * batch::BATCH_SIZE],
         )| {
             let blocks = children.as_flattened().as_chunks::<BLOCKBYTES>().0;
-            batch::hash_padded(blocks.try_into().unwrap(), BLOCKBYTES, NODE_PERSONAL, out);
+            let input = blocks.try_into().unwrap();
+            #[cfg(target_arch = "aarch64")]
+            batch::hash_one_block(input, NODE_PERSONAL, out);
+            #[cfg(target_arch = "x86_64")]
+            batch::hash_padded(input, BLOCKBYTES, NODE_PERSONAL, out);
         };
         const PAR_GROUPS: usize = 32;
         if parallel
