@@ -1619,12 +1619,12 @@ fn prove_or_verify(
                 }
                 None => dense.take()?,
             };
-            if dot(&weights, &message) != claim {
+            if dot(&weights[..used_words], &message[..used_words]) != claim {
                 #[cfg(test)]
                 model::fail("claim");
                 return None;
             }
-            (None, Some(message))
+            (None, Some((message, used_words)))
         } else {
             let new_params = policy.params(level + 1, log);
             let new_security = policy.security(&new_params, level + 1);
@@ -1676,12 +1676,23 @@ fn prove_or_verify(
         let width = params.lanes();
         let fold_basis = equality_table(&fold_point);
         let query_values = || witness.as_ref().unwrap().oracle().rows(&indices);
-        let opened = if let Some(message) = &final_message {
+        let opened = if let Some((message, used_words)) = &final_message {
+            let expected: Vec<F> = if witness.is_none() {
+                let used = &message[..*used_words];
+                let mut scratch = vec![F::ZERO; 1 << log];
+                indices
+                    .iter()
+                    .map(|&idx| {
+                        basis.scaled_at_into(log, F::from_bits(idx as u128), F::ONE, &mut scratch);
+                        dot(used, &scratch[..*used_words])
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            };
             transcript
                 .wire
-                .final_rows(security.queries, &fold_basis, query_values, |j| {
-                    dot(message, &basis.at(log, F::from_bits(indices[j] as u128)))
-                })?
+                .final_rows(security.queries, &fold_basis, query_values, |j| expected[j])?
         } else {
             transcript.fields(security.queries * width, query_values)?
         };
@@ -1749,7 +1760,7 @@ fn prove_or_verify(
             return None;
         }
         #[cfg(test)]
-        if let Some(message) = &final_message {
+        if let Some((message, _)) = &final_message {
             model::step(|| model::Step::Last {
                 message: message.clone(),
                 opened: opened.clone(),
@@ -1775,12 +1786,14 @@ fn prove_or_verify(
                 message: witness.as_ref().unwrap().message.clone(),
             }));
         }
-        if let Some(message) = final_message {
+        if let Some((message, used_words)) = final_message {
+            let mut scratch = vec![F::ZERO; 1 << log];
             return indices
                 .iter()
                 .zip(folded_queries)
                 .all(|(&i, expected)| {
-                    dot(&message, &basis.at(log, F::from_bits(i as u128))) == expected
+                    basis.scaled_at_into(log, F::from_bits(i as u128), F::ONE, &mut scratch);
+                    dot(&message[..used_words], &scratch[..used_words]) == expected
                 })
                 .then_some(());
         }

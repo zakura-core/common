@@ -39,27 +39,49 @@ fn is_prime(n: u64) -> bool {
     }
     let twos = (n - 1).trailing_zeros();
     let odd = (n - 1) >> twos;
+    // `n` is odd and > 37, so Montgomery reduction avoids 128-bit software
+    // division inside the Miller-Rabin exponentiation loop.
+    let mut inv = 1u64;
+    for _ in 0..6 {
+        inv = inv.wrapping_mul(2u64.wrapping_sub(n.wrapping_mul(inv)));
+    }
+    let neg_inv = inv.wrapping_neg();
+    let mont_mul = |a: u64, b: u64| -> u64 {
+        let value = u128::from(a) * u128::from(b);
+        let correction = u128::from((value as u64).wrapping_mul(neg_inv)) * u128::from(n);
+        let (sum, carry) = value.overflowing_add(correction);
+        let high = (sum >> 64) as u64;
+        if carry || high >= n {
+            high.wrapping_sub(n)
+        } else {
+            high
+        }
+    };
+    let one = n.wrapping_neg() % n;
+    let minus_one = n - one;
+    let r_squared = mul_mod(one, one, n);
     // Deterministic Miller–Rabin bases for unsigned 64-bit integers.
     'base: for a in [2, 325, 9_375, 28_178, 450_775, 9_780_504, 1_795_265_022] {
-        let mut a = a % n;
+        let a = a % n;
         if a == 0 {
             continue;
         }
-        let mut x = 1;
+        let mut base = mont_mul(a, r_squared);
+        let mut x = one;
         let mut exponent = odd;
         while exponent != 0 {
             if exponent & 1 != 0 {
-                x = mul_mod(x, a, n);
+                x = mont_mul(x, base);
             }
-            a = mul_mod(a, a, n);
+            base = mont_mul(base, base);
             exponent >>= 1;
         }
-        if x == 1 || x == n - 1 {
+        if x == one || x == minus_one {
             continue;
         }
         for _ in 1..twos {
-            x = mul_mod(x, x, n);
-            if x == n - 1 {
+            x = mont_mul(x, x);
+            if x == minus_one {
                 continue 'base;
             }
         }
@@ -226,6 +248,72 @@ impl Sum {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn montgomery_is_prime_matches_division_reference() {
+        fn is_prime_ref(n: u64) -> bool {
+            if n < 2 {
+                return false;
+            }
+            for small in [2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37] {
+                if n.is_multiple_of(small) {
+                    return n == small;
+                }
+            }
+            let twos = (n - 1).trailing_zeros();
+            let odd = (n - 1) >> twos;
+            'base: for a in [2, 325, 9_375, 28_178, 450_775, 9_780_504, 1_795_265_022] {
+                let mut a = a % n;
+                if a == 0 {
+                    continue;
+                }
+                let mut x = 1;
+                let mut exponent = odd;
+                while exponent != 0 {
+                    if exponent & 1 != 0 {
+                        x = mul_mod(x, a, n);
+                    }
+                    a = mul_mod(a, a, n);
+                    exponent >>= 1;
+                }
+                if x == 1 || x == n - 1 {
+                    continue;
+                }
+                for _ in 1..twos {
+                    x = mul_mod(x, x, n);
+                    if x == n - 1 {
+                        continue 'base;
+                    }
+                }
+                return false;
+            }
+            true
+        }
+        for n in [
+            0u64,
+            1,
+            2,
+            3,
+            37,
+            39,
+            41,
+            561,
+            341_550_071_728_321,
+            (1u64 << 63) | 1,
+            u64::MAX - 58,
+            u64::MAX,
+        ] {
+            assert_eq!(is_prime(n), is_prime_ref(n), "n={n}");
+        }
+        let mut state = 0x9e37_79b9_7f4a_7c15u64;
+        for _ in 0..2_000 {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            let n = state | (1u64 << 63) | 1;
+            assert_eq!(is_prime(n), is_prime_ref(n), "n={n}");
+        }
+    }
 
     #[test]
     fn samples_distinct_primes_from_the_transcript() {

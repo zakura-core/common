@@ -499,28 +499,40 @@ impl Code {
     }
 }
 
+const MAX_CACHED_NOVEL_BASIS_LOG: usize = 32;
+
+static CACHED_NOVEL_BASIS: LazyLock<(
+    [F; MAX_CACHED_NOVEL_BASIS_LOG],
+    [F; MAX_CACHED_NOVEL_BASIS_LOG],
+)> = LazyLock::new(|| {
+    let mut normalizers = [F::ZERO; MAX_CACHED_NOVEL_BASIS_LOG];
+    let mut inverses = [F::ZERO; MAX_CACHED_NOVEL_BASIS_LOG];
+    for i in 0..MAX_CACHED_NOVEL_BASIS_LOG {
+        let mut value = F::from_bits(1 << i);
+        for &norm in &normalizers[..i] {
+            value *= value + norm;
+        }
+        normalizers[i] = value;
+        inverses[i] = value.inverse();
+    }
+    (normalizers, inverses)
+});
+
 /// The normalized subspace polynomial S_i is zero on the span of
 /// 1, X, ..., X^(i-1), and S_i(X^i) is one. The basis polynomial with index j
 /// is the product of S_i over the set bits i of j.
 pub(super) struct NovelBasis {
-    normalizers: Vec<F>,
-    inverses: Vec<F>,
+    normalizers: &'static [F],
+    inverses: &'static [F],
 }
 
 impl NovelBasis {
     pub(super) fn new(log: usize) -> Self {
-        let mut normalizers = Vec::with_capacity(log);
-        for i in 0..log {
-            let mut value = F::from_bits(1 << i);
-            for &norm in &normalizers {
-                value *= value + norm;
-            }
-            normalizers.push(value);
-        }
-        let inverses = normalizers.iter().map(|v| v.inverse()).collect();
+        assert!(log <= MAX_CACHED_NOVEL_BASIS_LOG);
+        let (normalizers, inverses) = &*CACHED_NOVEL_BASIS;
         Self {
-            normalizers,
-            inverses,
+            normalizers: &normalizers[..log],
+            inverses: &inverses[..log],
         }
     }
 
@@ -567,7 +579,7 @@ impl NovelBasis {
         let mut value = point;
         self.inverses[..log]
             .iter()
-            .zip(&self.normalizers)
+            .zip(self.normalizers)
             .map(move |(&inverse, &norm)| {
                 let factor = value * inverse;
                 value *= value + norm;
@@ -658,7 +670,7 @@ impl NovelBasis {
             for ((slot, &norm), &inv) in shifts
                 .iter_mut()
                 .zip(self.normalizers.iter())
-                .zip(&self.inverses)
+                .zip(self.inverses)
             {
                 *slot = offset * inv;
                 offset *= offset + norm;
@@ -695,7 +707,7 @@ impl NovelBasis {
             for ((slot, &norm), &inv) in shifts
                 .iter_mut()
                 .zip(self.normalizers.iter())
-                .zip(&self.inverses)
+                .zip(self.inverses)
             {
                 *slot = offset * inv;
                 offset *= offset + norm;
@@ -706,7 +718,7 @@ impl NovelBasis {
         let shifts: Vec<_> = self
             .normalizers
             .iter()
-            .zip(&self.inverses)
+            .zip(self.inverses)
             .map(|(&norm, &inverse)| {
                 let shift = offset * inverse;
                 offset *= offset + norm;
@@ -2002,7 +2014,7 @@ mod tests {
             let mut out = src.to_vec();
             let mut shift = offset;
             let mut shifts = Vec::with_capacity(twiddles.len());
-            for (&norm, &inv) in basis.normalizers.iter().zip(&basis.inverses) {
+            for (&norm, &inv) in basis.normalizers.iter().zip(basis.inverses) {
                 shifts.push(shift * inv);
                 shift *= shift + norm;
             }
