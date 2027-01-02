@@ -599,13 +599,15 @@ impl Plan {
         #[cfg(feature = "benchmark-slab-layout")]
         if let Some(slabs) = &self.alignment.as_ref()?.slabs {
             let tables = [Table(g.0, g.1), Table(l.0, l.1)];
+            // Slab templates have their own lanes. The ordinary import
+            // schedule uses the witness template's lane indices.
             if let Some((lo, hi, left, right)) = hidden {
                 let kept = weights.map(|w| w.templates.as_slice());
                 let templates = slabs.templates(self, tables, (Table(lo, hi), left, right), kept);
-                return self.project_with(g, l, shared, hidden, templates, Templates::Layered);
+                return self.project_with(g, l, shared, hidden, &[], templates, Templates::Layered);
             }
             let templates = slabs.ordinary_templates(self, tables[0], tables[1]);
-            return self.project_with(g, l, shared, None, templates, Templates::Ordinary);
+            return self.project_with(g, l, shared, None, &[], templates, Templates::Ordinary);
         }
         // Choose the width once per proof. Ordinary circuits never allocate
         // or evaluate the four additional terms for temporary products.
