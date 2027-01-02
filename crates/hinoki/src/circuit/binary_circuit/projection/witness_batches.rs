@@ -181,8 +181,10 @@ impl Plan {
         if words.len() != self.blocks.len() || u32::try_from(self.blocks.len()).is_err() {
             return None;
         }
-        // Only aligned blocks after the word additions can be packed.
-        // Blocks with word programs run as individual jobs.
+        // Only aligned blocks after the word additions can be packed. Copies
+        // of one block in a wave are packed whether or not the block has a
+        // word program: a word of lanes takes one pass over its steps, and a
+        // program takes one for each copy.
         let first = if self.temporaries == 0 || !self.is_aligned() {
             self.blocks.len()
         } else {
@@ -242,8 +244,7 @@ impl Plan {
                 waves.push(Vec::new());
             }
             waves[wave].push(i);
-            let packs =
-                i >= first && block.hidden_len != 0 && self.grouped(i) && words[i].is_none();
+            let packs = i >= first && block.hidden_len != 0 && self.grouped(i);
             representative.push(if packs {
                 *shapes.entry(Arc::as_ptr(&block.shape)).or_insert(i)
             } else {

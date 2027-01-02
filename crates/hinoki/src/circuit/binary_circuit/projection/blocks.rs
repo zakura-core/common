@@ -3603,6 +3603,11 @@ mod tests {
                 {
                     let words = plan.words(&circuit.additions);
                     let jobs = plan.witness_jobs(&circuit.additions, words).unwrap();
+                    // Copies of a block are packed though it has a program.
+                    assert!((0..jobs.jobs()).any(|job| {
+                        let blocks = jobs.blocks(job);
+                        blocks.len() >= 8 && blocks.iter().all(|&block| words[block].is_some())
+                    }));
                     let mut made = circuit.input_bits(&inputs).unwrap();
                     let made_operands = plan.evaluate_jobs(&mut made, words, jobs);
                     assert_eq!(made.unpack(circuit.bits), expected.unpack(circuit.bits));
