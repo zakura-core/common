@@ -10,6 +10,18 @@ internal implementation details are not tracked here.
 
 ## [Unreleased]
 
+## [8.0.0-alpha.14] - 2027-01-01
+
+### Changed
+
+- The provisional prefix of a PIR discovery address is `zd` (`zdtest`, `zdregtest`) and no longer
+  `zpir` (`zpirtest`, `zpirregtest`). Issue experimental `zpir` addresses again. `zu` addresses are
+  unchanged ([#1519](https://github.com/zakura-core/common/pull/1519)).
+- The encoding of a PIR discovery address has a byte of flags after the scheme, for later changes to
+  how the sender makes the discovery tag. No flag is defined, and an address with one is rejected.
+  The bytes of a receiver are unchanged
+  ([#1519](https://github.com/zakura-core/common/pull/1519)).
+
 ## [8.0.0-alpha.13] - 2027-01-01
 
 ### Added
