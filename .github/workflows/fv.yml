@@ -1,11 +1,12 @@
 name: Common machine proofs
 
+# Any workspace change can affect the linked layout, including a transitive
+# dependency or build script. Check the merge result as well as the PR.
 on:
   pull_request:
-    paths: ["fv/**", ".github/workflows/fv.yml"]
+  merge_group:
   push:
     branches: [main]
-    paths: ["fv/**", ".github/workflows/fv.yml"]
   workflow_dispatch:
 
 permissions:
@@ -17,14 +18,53 @@ concurrency:
 
 jobs:
   verify:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    name: Common / Check and run ${{ matrix.backend }}
+    strategy:
+      fail-fast: false
+      matrix:
+        backend: [avx2, pclmul]
+    # Keep forks and merge queues on GitHub-hosted machines. The optional
+    # AVX2 runner is the same trusted label used by hinoki-field-256.yml.
+    runs-on: >-
+      ${{ matrix.backend == 'avx2' && vars.HINOKI_VPCLMUL_RUNNER != '' &&
+          (github.event_name == 'push' || github.event_name == 'workflow_dispatch' ||
+           github.event.pull_request.head.repo.full_name == github.repository) &&
+          fromJSON(format('["self-hosted","linux","x64","{0}"]', vars.HINOKI_VPCLMUL_RUNNER)) ||
+          'ubuntu-24.04' }}
+    # Every job replays the complete Lean audit on a cold toolchain.
+    timeout-minutes: 120
+    # Host startup objects and the lengths of source paths embedded in Rust
+    # diagnostics can change RIP-relative offsets in the release executable.
+    container:
+      image: registry.fedoraproject.org/fedora@sha256:024ca3174951235b039b6103d7d99011f65d740c0d641645f76ce16056c76fa8 # Fedora 45
+    env:
+      CARGO_HOME: /rust/deps/.cargo
+      RUSTUP_HOME: /rust/deps/.rustup
+      BACKEND: ${{ matrix.backend }}
+    defaults:
+      run:
+        shell: bash
     steps:
+      - name: Install the release linker and build tools
+        run: |
+          dnf -y --setopt=install_weak_deps=False install git gcc binutils rustup python3 tar gzip zstd curl-minimal
+          if [[ "$BACKEND" == pclmul ]]; then
+            dnf -y --setopt=install_weak_deps=False install qemu-user-static-x86
+          fi
+          rpm -q gcc glibc-devel binutils rustup
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Install the pinned Lean toolchain
+
+      - name: Install the repository Rust and Lean toolchains
         run: |
+          rust=$(python3 -c 'import tomllib; print(tomllib.load(open("rust-toolchain.toml", "rb"))["toolchain"]["channel"])')
+          # Fedora packages the installer. It creates rustup under CARGO_HOME.
+          rustup-init -y --no-modify-path --profile minimal --default-toolchain "$rust" --component rust-src
+          rustc_path=$("$CARGO_HOME/bin/rustup" which --toolchain "$rust" rustc)
+          dirname "$rustc_path" >> "$GITHUB_PATH"
+
           cd "$RUNNER_TEMP"
           curl --fail --location --retry 3 --proto '=https' --output elan.tar.gz \
             https://github.com/leanprover/elan/releases/download/v4.2.3/elan-x86_64-unknown-linux-gnu.tar.gz
@@ -33,5 +73,41 @@ jobs:
           ./elan-init -y --no-modify-path --default-toolchain none
           echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
           "$HOME/.elan/bin/elan" toolchain install "$(cat "$GITHUB_WORKSPACE/fv/lean-toolchain")"
-      - name: Check proofs and linked instruction bytes
+
+      - name: Verify the machine proofs and both release images
         run: ./fv/scripts/check.sh
+
+      - name: Exercise the fallback without AVX
+        if: matrix.backend == 'pclmul'
+        run: |
+          RAYON_NUM_THREADS=1 qemu-x86_64-static -cpu qemu64,+pclmulqdq,-avx,-avx2,-vpclmulqdq,-bmi1 \
+            target/fv-release/hinoki-self-check-pclmul
+
+      - name: Require native CPU and OS support before execution
+        run: |
+          cat > "$RUNNER_TEMP/cpu.rs" <<'RS'
+          fn main() {
+              assert!(std::is_x86_feature_detected!("pclmulqdq"), "runner needs PCLMULQDQ");
+              if std::env::args().nth(1).as_deref() == Some("avx2") {
+                  assert!(std::is_x86_feature_detected!("avx2"), "runner needs AVX2");
+                  assert!(std::is_x86_feature_detected!("vpclmulqdq"), "runner needs VPCLMULQDQ");
+              }
+          }
+          RS
+          rustc "$RUNNER_TEMP/cpu.rs" -o "$RUNNER_TEMP/cpu"
+          "$RUNNER_TEMP/cpu" "$BACKEND"
+
+      - name: Run the checked executable and matching Hinoki tests
+        run: |
+          "target/fv-release/hinoki-self-check-$BACKEND"
+          config=()
+          case "$BACKEND" in
+            avx2) export RUSTFLAGS='-C target-feature=+pclmulqdq,+avx2,+vpclmulqdq' CARGO_TARGET_DIR=target/fv-avx2 ;;
+            pclmul)
+              export RUSTFLAGS='-C target-feature=+pclmulqdq' CARGO_TARGET_DIR=target/fv-pclmul
+              config=(--config profile.release.package.zakura-hinoki.codegen-units=20)
+              ;;
+            *) exit 1 ;;
+          esac
+          cargo "${config[@]}" test --locked --release -p zakura-hinoki --lib \
+            --features experimental-field --target x86_64-unknown-linux-gnu
