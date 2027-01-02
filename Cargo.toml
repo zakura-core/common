@@ -70,6 +70,7 @@ members = [
     "crates/reddsa-frost",
     "crates/redjubjub",
     "crates/sapling-crypto",
+    "crates/simd",
     "crates/sinsemilla",
     "crates/zcash_address",
     "crates/zcash_keys",
@@ -125,6 +126,7 @@ zakura-recovery-primitives = { version = "8.0.0-alpha.14", path = "crates/recove
 reddsa = { package = "zakura-reddsa", version = "8.0.0-alpha.14", path = "crates/reddsa", default-features = false }
 redjubjub = { package = "zakura-redjubjub", version = "8.0.0-alpha.14", path = "crates/redjubjub", default-features = false }
 sapling = { package = "zakura-sapling-crypto", version = "8.0.0-alpha.14", path = "crates/sapling-crypto", default-features = false }
+zakura-simd = { version = "0.1.0", path = "crates/simd", default-features = false }
 sinsemilla = { package = "zakura-sinsemilla", version = "8.0.0-alpha.14", path = "crates/sinsemilla", default-features = false }
 zcash_address = { package = "zakura-address", version = "8.0.0-alpha.14", path = "crates/zcash_address", default-features = false }
 zcash_note_encryption = { package = "zakura-note-encryption", version = "8.0.0-alpha.14", path = "crates/zcash_note_encryption", default-features = false }
@@ -167,6 +169,9 @@ opt-level = 3
 opt-level = 3
 
 [profile.test.package.zakura-hinoki]
+opt-level = 3
+
+[profile.test.package.zakura-simd]
 opt-level = 3
 
 # Orchard instantiates the recovery gadgets. In unoptimized tests their

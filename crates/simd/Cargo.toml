@@ -1,0 +1,26 @@
+[package]
+name = "zakura-simd"
+version = "0.1.0"
+authors.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+readme.workspace = true
+description = "Token-based portable and target-specialized SIMD abstractions with cross-platform emulation"
+keywords = ["zakura", "zcash", "simd", "cryptography"]
+categories = ["hardware-support", "cryptography", "no-std"]
+
+[features]
+default = ["std"]
+std = []
+
+[dependencies]
+
+[dev-dependencies]
+proptest = { workspace = true }
+sha2 = "0.10"
+
+[lib]
+name = "zakura_simd"
+bench = false

@@ -30,6 +30,7 @@ ruzstd = { version = "0.9.1", default-features = false }
 serde = { version = "1", default-features = false, features = ["alloc", "derive"], optional = true }
 # The device prover's statics and lazily built tables in a build without std.
 spin = { version = "0.9", default-features = false, features = ["lazy", "mutex", "spin_mutex"], optional = true }
+zakura-simd = { workspace = true }
 zstd = { version = "0.13", optional = true }
 
 [dev-dependencies]
@@ -40,7 +41,7 @@ hinoki-trace = ["std"]
 default = ["multicore", "std"]
 multicore = ["std", "halo2_proofs/multicore", "dep:maybe-rayon", "maybe-rayon/threads"]
 # Without `std` only the device prover is built, on `core` and `alloc`.
-std = ["blake2s_simd/std", "blake3?/std", "ff/std", "halo2_proofs/std", "rand/sys_rng"]
+std = ["blake2s_simd/std", "blake3?/std", "ff/std", "halo2_proofs/std", "rand/sys_rng", "zakura-simd/std"]
 
 # Batch binary field arithmetic when the x86-64 build target guarantees SIMD.
 experimental-field = ["std"]
