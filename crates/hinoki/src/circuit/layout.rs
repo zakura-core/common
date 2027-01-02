@@ -814,6 +814,9 @@ fn zero_at(column: &[u32], row: usize) -> bool {
 /// a range check, kept or not, with the numbers that the gate allows.
 type Kept = (Vec<(usize, Gate)>, Vec<(Cell, u16)>);
 
+/// The number of distinct gate queries whose zero-based indices fit in u16.
+const MAX_GATE_QUERIES: usize = u16::MAX as usize + 1;
+
 /// The first leaf of a gate on a row that is each cell, by the cell. A gate
 /// may have a hundred leaves, and looking through the ones before for
 /// each takes their number squared.
@@ -1069,6 +1072,15 @@ impl Layout {
                 (leaves, Kinds::default())
             })
             .collect();
+        // Leaf indices are stored in u16 throughout specialization and
+        // relation compilation. Reject the first unrepresentable index rather
+        // than letting it alias an earlier query.
+        if kinds
+            .iter()
+            .any(|(leaves, _)| leaves.len() > MAX_GATE_QUERIES)
+        {
+            return Err("gate has too many distinct queries");
+        }
         // Which kind of row a row is depends on a fixed leaf only through
         // its value. So the values of each column that a gate reads are
         // numbered once, zero as zero, and a row is asked for a number in
@@ -1794,7 +1806,8 @@ impl Layout {
                                     shared = true;
                                     first_leaves.clear();
                                 }
-                                let first = first_leaves.first(cell, leaf as u16);
+                                let leaf = u16::try_from(leaf).expect("gate query count checked");
+                                let first = first_leaves.first(cell, leaf);
                                 key.push(u32::from(first) << 1 | 1);
                                 cells.push(cell);
                             }
@@ -1819,7 +1832,10 @@ impl Layout {
                                         let (shape, distinct) = Shape::of(expression);
                                         let leaf = |cell: &Cell| {
                                             let leaf = cells.iter().position(|other| other == cell);
-                                            leaf.expect("a cell of a gate is a leaf of it") as u16
+                                            u16::try_from(
+                                                leaf.expect("a cell of a gate is a leaf of it"),
+                                            )
+                                            .expect("gate query count checked")
                                         };
                                         Kind::Shape(
                                             Arc::new(shape),

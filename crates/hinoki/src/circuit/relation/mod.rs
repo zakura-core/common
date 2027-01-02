@@ -2357,7 +2357,8 @@ impl Compiler {
         order.sort_unstable();
         for (&cell, &place) in cells.iter().zip(order.iter()) {
             key.push(u8::from(self.has_slot(cell)));
-            key.extend_from_slice(&(place as u16).to_le_bytes());
+            let number = u16::try_from(place as u32).expect("gate cell count checked");
+            key.extend_from_slice(&number.to_le_bytes());
         }
         if let Some(compiled) = asked.get(&key[..]) {
             return Some((compiled.clone(), own.into_boxed_slice()));

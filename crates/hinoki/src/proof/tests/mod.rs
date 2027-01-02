@@ -279,6 +279,80 @@ impl<const LINEAR: bool> Circuit<Fp> for NoProductCircuit<LINEAR> {
     }
 }
 
+/// A gate with `QUERIES` distinct public queries, of which all but the first
+/// and last have zero coefficients. Keeping the zero terms makes this test the
+/// same shape as a circuit whose generated expression happens to cancel them.
+struct ManyGateQueries<const QUERIES: usize>;
+
+impl<const QUERIES: usize> Circuit<Fp> for ManyGateQueries<QUERIES> {
+    type Config = (Column<Instance>, Selector);
+    type FloorPlanner = SimpleFloorPlanner;
+
+    fn without_witnesses(&self) -> Self {
+        Self
+    }
+
+    fn configure(cs: &mut ConstraintSystem<Fp>) -> Self::Config {
+        let public = cs.instance_column();
+        let selector = cs.selector();
+        cs.create_gate("many distinct queries", |meta| {
+            let q = meta.query_selector(selector);
+            let mut level: Vec<_> = (0..QUERIES)
+                .map(|rotation| {
+                    let value = meta.query_instance(public, Rotation(rotation as i32));
+                    match rotation {
+                        0 => value,
+                        last if last + 1 == QUERIES => -value,
+                        _ => value * Fp::ZERO,
+                    }
+                })
+                .collect();
+            // Keep the expression shallow enough to traverse and drop safely.
+            while level.len() > 1 {
+                level = level
+                    .chunks(2)
+                    .map(|pair| match pair {
+                        [left, right] => left.clone() + right.clone(),
+                        [last] => last.clone(),
+                        _ => unreachable!(),
+                    })
+                    .collect();
+            }
+            [q * level.pop().expect("at least one query")]
+        });
+        (public, selector)
+    }
+
+    fn synthesize(
+        &self,
+        (_, selector): Self::Config,
+        mut layouter: impl Layouter<Fp>,
+    ) -> Result<(), Error> {
+        layouter.assign_region(
+            || "enable gate",
+            |mut region| selector.enable(&mut region, 0),
+        )
+    }
+}
+
+fn many_gate_queries_key<const QUERIES: usize>() -> Result<HinokiKey, String> {
+    HinokiKey::from_circuit_with_separated_binary(
+        17,
+        &ManyGateQueries::<QUERIES>,
+        b"gate query index boundary",
+        InstanceShape::unbounded([QUERIES]),
+        BinaryCircuit::default(),
+        OpeningProfile {
+            ladder: "beep-mask-pallas-compact:6-8",
+            row_log: Some(16),
+            recursive_k: 3,
+            query_grinding: 0,
+            final_log: 0,
+            fold_raise: 0,
+        },
+    )
+}
+
 #[test]
 fn circuit_layout_reports_assigned_advice_locations() {
     let circuit = StaticCircuit;
@@ -294,6 +368,47 @@ fn circuit_layout_reports_assigned_advice_locations() {
             (0, "static rows".to_owned(), (0, 1)),
         ]
     );
+}
+
+#[test]
+fn largest_gate_query_set_with_representable_indices_compiles() {
+    // Selector compression adds one fixed query to these public queries.
+    const QUERIES: usize = u16::MAX as usize;
+    assert!(many_gate_queries_key::<QUERIES>().is_ok());
+}
+
+#[test]
+fn first_unrepresentable_gate_query_set_is_rejected() {
+    // This many public queries plus the compressed selector need the first
+    // leaf index that u16 cannot represent.
+    const QUERIES: usize = u16::MAX as usize + 1;
+    assert_eq!(
+        many_gate_queries_key::<QUERIES>().err().as_deref(),
+        Some("gate has too many distinct queries")
+    );
+}
+
+#[test]
+fn oversized_gate_query_set_cannot_prove_a_false_statement() {
+    const QUERIES: usize = u16::MAX as usize + 2;
+    match many_gate_queries_key::<QUERIES>() {
+        Err(error) => assert_eq!(error, "gate has too many distinct queries"),
+        Ok(key) => {
+            // Native Halo 2 evaluates this gate as 0 - 1. Truncating the last
+            // leaf index to u16 instead aliases it to the first query.
+            let mut public = vec![Fp::ZERO; QUERIES];
+            public[QUERIES - 1] = Fp::ONE;
+            let instance: &[&[Fp]] = &[&public];
+            if let Ok(proof) =
+                key.prove_circuit_with_binary(&ManyGateQueries::<QUERIES>, instance, &[])
+            {
+                assert!(
+                    !key.verify(instance, &proof),
+                    "a false statement was accepted after a gate query index wrapped"
+                );
+            }
+        }
+    }
 }
 
 #[test]
