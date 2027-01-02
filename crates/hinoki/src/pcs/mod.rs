@@ -207,12 +207,17 @@ impl BinaryMasks {
         self.circuit.as_mut().unwrap().extend_circuit(arity);
     }
 
-    /// Whether the binary circuit's largest challenge keeps its work nonce
-    /// within a compact opening's sixteen bits. Only deeply nested temporary
-    /// products grow that challenge (`max(layers + 3, 2 * layers)`).
+    /// Validate every challenge family. A root or gate index has at most
+    /// usize::BITS coordinates. GKR and the binary circuit also batch checks
+    /// across layers, independently of their index arities.
     pub(super) fn fits_compact_work(self) -> bool {
-        self.circuit
-            .is_none_or(|circuit| work_bits(circuit.max_work_degree()) <= COMPACT_WORK_BITS)
+        let largest = self
+            .gkr
+            .max_work_degree()
+            .max(self.circuit.map_or(0, CircuitMasks::max_work_degree))
+            .max(ring_switch::LANES)
+            .max(usize::BITS as usize);
+        work_bits(largest) <= MAX_COMPACT_WORK_BITS
     }
 
     pub(super) fn new(layout: bitz::Layout, binary_arity: Option<usize>) -> Self {
@@ -235,16 +240,12 @@ impl BinaryMasks {
         binary_gates: usize,
         compact_work: bool,
     ) -> (usize, usize) {
-        let work_bytes = if compact_work {
-            size_of::<u16>()
-        } else {
-            size_of::<u64>()
-        };
+        let work_bytes = nonce_bytes(compact_work, work_bits(1));
         // The root challenge always has coordinates. The binary gate
         // challenge has coordinates only when batching multiple gates.
-        let reduction = layout.integer_bytes() + work_bytes + self.gkr.proof_len(work_bytes);
+        let reduction = layout.integer_bytes() + work_bytes + self.gkr.proof_len(compact_work);
         let binary = self.circuit.map_or(0, |circuit| {
-            usize::from(binary_gates > 1) * work_bytes + circuit.circuit_proof_len(work_bytes)
+            usize::from(binary_gates > 1) * work_bytes + circuit.circuit_proof_len(compact_work)
         });
         (
             reduction,
@@ -555,10 +556,18 @@ pub(crate) fn packed_weights(
         .map(ring_switch::PackedWeights::into_dense)
 }
 
-// A compact nonce has sixteen bits. The first nonce with b bits of work
-// exceeds them with probability about exp(-2^(16 - b)), or exp(-32) at
-// eleven bits.
-const COMPACT_WORK_BITS: u32 = 11;
+// Leave seven bits between work and nonce width. Exhaustion then has
+// probability at most exp(-128) per challenge under independent trials.
+const SHORT_WORK_BITS: u32 = 9;
+const MAX_COMPACT_WORK_BITS: u32 = SHORT_WORK_BITS + 8;
+
+fn nonce_bytes(compact: bool, bits: u32) -> usize {
+    if compact {
+        size_of::<u16>() + usize::from(bits > SHORT_WORK_BITS)
+    } else {
+        size_of::<u64>()
+    }
+}
 
 /// Grind ceil(log2(3k)) bits for a block of k coordinates, where k is at
 /// least one. The optimistic algebraic term is bounded by 3k / 2^128.
@@ -676,28 +685,26 @@ impl Exchange<'_> {
         }
         debug_assert!(degree > 0);
         let bits = work_bits(degree);
+        if self.compact_work && bits > MAX_COMPACT_WORK_BITS {
+            return None;
+        }
+        let width = nonce_bytes(self.compact_work, bits);
+        // Work always absorbs a canonical u64. Only the wire omits high zeros.
         match &mut self.wire {
             Wire::Prove(bytes) => {
-                let nonce = self.transcript.grind(bits);
-                if self.compact_work {
-                    // The local challenge work is small enough for a u16 nonce.
-                    // The transcript still absorbs the nonce as a u64.
-                    bytes.extend_from_slice(&u16::try_from(nonce).ok()?.to_le_bytes());
-                } else {
-                    bytes.extend_from_slice(&nonce.to_le_bytes());
+                let nonce = self.transcript.grind(bits).to_le_bytes();
+                if nonce[width..].iter().any(|&b| b != 0) {
+                    return None;
                 }
+                bytes.extend_from_slice(&nonce[..width]);
             }
             Wire::Verify(bytes) => {
-                let nonce = if self.compact_work {
-                    let (nonce, rest) = bytes.split_at_checked(2)?;
-                    *bytes = rest;
-                    u64::from(u16::from_le_bytes(nonce.try_into().ok()?))
-                } else {
-                    let (nonce, rest) = bytes.split_at_checked(8)?;
-                    *bytes = rest;
-                    u64::from_le_bytes(nonce.try_into().ok()?)
-                };
-                self.transcript.check_work(nonce, bits)?;
+                let (nonce, rest) = bytes.split_at_checked(width)?;
+                *bytes = rest;
+                let mut padded = [0; size_of::<u64>()];
+                padded[..width].copy_from_slice(nonce);
+                self.transcript
+                    .check_work(u64::from_le_bytes(padded), bits)?;
             }
         };
         Some(self.transcript.fields(coordinates))
@@ -821,6 +828,28 @@ impl BitLinearMap {
 #[cfg(test)]
 mod opening_tests {
     use super::*;
+
+    #[test]
+    fn compact_nonce_width_follows_work_and_rejects_short_reads() {
+        for (degree, bits, width) in [(170, 9, 2), (171, 10, 3), (342, 11, 3)] {
+            assert_eq!(work_bits(degree), bits);
+            let exchange = |wire| Exchange {
+                transcript: Blake2sTranscript::new(),
+                wire,
+                compact_work: true,
+            };
+            let mut prover = exchange(Wire::new());
+            let field = prover.scalar_with_work(degree).unwrap();
+            let digest = prover.transcript.digest();
+            let bytes = prover.into_bytes();
+            assert_eq!(bytes.len(), width);
+            let mut verifier = exchange(Wire::Verify(&bytes));
+            assert_eq!(verifier.scalar_with_work(degree), Some(field));
+            assert_eq!(verifier.completed_verifier_digest(), Some(digest));
+            let mut short = exchange(Wire::Verify(&bytes[..width - 1]));
+            assert!(short.scalar_with_work(degree).is_none());
+        }
+    }
 
     #[test]
     fn reduction_digest_binds_one_ordered_frame_and_the_canonical_nonce() {

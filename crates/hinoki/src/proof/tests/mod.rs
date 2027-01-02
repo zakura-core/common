@@ -607,7 +607,8 @@ fn key_digest_binds_the_domain_and_opening_parameters() {
         ladder: "beep-mask-pallas-compact:6-8",
         row_log: Some(16),
         recursive_k: 3,
-        query_grinding: 0,
+        // With five bits of work a 16-row raise keeps the same queries.
+        query_grinding: 5,
         final_log: 0,
         fold_raise: 0,
     };
@@ -699,6 +700,18 @@ fn key_digest_binds_the_domain_and_opening_parameters() {
         .unwrap();
     assert!(others[6].verify(instance, &proof));
     assert!(!others[5].verify(instance, &proof));
+    // The policies have identical frames and schedules. Even replaying the
+    // very same root and binding must give distinct initial work challenges.
+    let initial = |key: &HinokiKey| {
+        let mut transcript = key.transcript(instance, proof.root, &proof.binding);
+        transcript.absorb_slice(TRANSCRIPT_TAG);
+        transcript.digest()
+    };
+    assert_ne!(initial(&others[5]), initial(&others[6]));
+    assert!(pinned.compact_work);
+    if let Some(prefix) = &pinned.prefix {
+        assert_eq!(prefix.digest(), pinned.circuit_prefix().digest());
+    }
 
     // A raise needs the finite bounds of the slacks, and a key whose
     // queries it would add to is not made.
@@ -782,7 +795,8 @@ fn compact_beep_round_trips_and_binds_the_root_and_binding_values() {
         ladder: "beep-mask-pallas-compact:6-7",
         row_log: Some(16),
         recursive_k: 4,
-        query_grinding: 0,
+        // Leave room for the extra queries in the fixed pad budget.
+        query_grinding: 5,
         final_log: 0,
         fold_raise: 0,
     };
@@ -1032,8 +1046,8 @@ fn private_advice_inlining_keeps_the_public_increment_constraint() {
     assert_eq!(
         key.key_digest(),
         [
-            196, 23, 1, 64, 165, 209, 37, 185, 221, 159, 97, 85, 161, 213, 53, 112, 228, 179, 227,
-            62, 231, 67, 161, 228, 245, 168, 193, 66, 39, 6, 212, 225
+            191, 13, 222, 129, 63, 190, 83, 65, 101, 137, 113, 217, 209, 82, 41, 145, 216, 122,
+            235, 45, 50, 122, 89, 179, 36, 11, 145, 94, 100, 128, 43, 111
         ]
     );
     // The private value a = p + 1 disappears. The verifier still checks (p + 1) * p = 6.

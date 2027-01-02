@@ -53,7 +53,7 @@ use self::reductions::{
 };
 
 // Bind the opening transcript version to the verifier key identity.
-const TRANSCRIPT_TAG: &[u8] = b"Halo2 BitZ masked BEEP bridge v2";
+const TRANSCRIPT_TAG: &[u8] = b"Halo2 BitZ masked BEEP bridge v3";
 pub(crate) const KEY_DIGEST_DOMAIN: &str = "zcash/halo2-hinoki/key/v3";
 
 // A change to the masked Pallas transcript must also change the verifier key
@@ -96,6 +96,8 @@ pub struct HinokiKey {
     pub(crate) advice_selection: AdviceSelection,
     pub(crate) domain: &'static [u8],
     digest: [u8; 32],
+    pub(crate) compact_work: bool,
+    prefix: Option<Blake2sTranscript>,
     pub(crate) shape: Shape,
     pub(crate) beep: Policy,
     pub(crate) binary_masks: BinaryMasks,
@@ -120,6 +122,9 @@ struct KeyFields {
     #[serde(skip)]
     domain: &'static [u8],
     digest: [u8; 32],
+    compact_work: bool,
+    #[serde(skip)]
+    prefix: Option<Blake2sTranscript>,
     shape: Shape,
     beep: Policy,
     binary_masks: BinaryMasks,
@@ -206,6 +211,7 @@ impl HinokiKey {
         h.update(&[self.shape.log_rows() as u8, self.shape.log_bits() as u8]);
         self.beep.update_key_digest(h);
         h.update(&WORK_BITS.to_le_bytes());
+        h.update(&[u8::from(self.compact_work)]);
     }
 
     /// The domain, digests and opening parameters recorded in a fixture.
@@ -220,7 +226,7 @@ impl HinokiKey {
             beep_frame: self.beep.frame(),
             packed_words: self.packed_words(),
             data_words: self.beep.data_words(),
-            compact_work: self.relation.compact_opening_work(),
+            compact_work: self.compact_work,
         }
     }
 
@@ -263,17 +269,32 @@ impl HinokiKey {
             root,
             binding,
             context,
-            compact_work: self.relation.compact_opening_work(),
+            compact_work: self.compact_work,
             binary_masks: self.binary_masks,
             binary_circuit: self.masked_circuit(operands),
         }
     }
 
-    fn transcript(&self, instance: &[&[Fp]], root: Root, binding: &Binding) -> Blake2sTranscript {
+    fn circuit_prefix(&self) -> Blake2sTranscript {
         let mut transcript = Blake2sTranscript::new();
         transcript.absorb_slice(self.domain);
         transcript.absorb_slice(&self.digest);
         transcript.absorb_slice(&(self.shape.log_rows() as u64).to_le_bytes());
+        transcript.absorb_slice(&self.key_digest());
+        self.beep.absorb_parameters(&mut transcript);
+        transcript
+    }
+
+    pub(crate) fn prepare_prefix(&mut self) {
+        // Instrumented builds must record the prefix with each transcript.
+        #[cfg(not(any(feature = "verifier-fingerprint", feature = "hinoki-trace")))]
+        {
+            self.prefix = Some(self.circuit_prefix());
+        }
+    }
+
+    fn transcript(&self, instance: &[&[Fp]], root: Root, binding: &Binding) -> Blake2sTranscript {
+        let mut transcript = self.prefix.clone().unwrap_or_else(|| self.circuit_prefix());
         for column in instance {
             transcript.absorb_slice(&(column.len() as u64).to_le_bytes());
             for value in *column {
@@ -281,7 +302,6 @@ impl HinokiKey {
             }
         }
         transcript.absorb_slice(&root.0);
-        transcript.absorb_slice(&self.beep.frame());
         transcript.absorb_slice(b"masked binary reduction v1");
         binding.absorb(&mut transcript);
         transcript

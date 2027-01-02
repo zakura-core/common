@@ -54,8 +54,7 @@ pub(crate) enum Additions {
     /// rest with a gate for each carry ([`CapturedHash::bind`]).
     Words(usize),
     /// Every second carry as a temporary product, which takes no committed bit
-    /// ([`CapturedHash::bind_temporary`]). Only a payment takes these: a prover
-    /// of another statement may have no temporary products.
+    /// ([`CapturedHash::bind_temporary`]).
     TemporaryCarries,
 }
 
@@ -79,8 +78,10 @@ pub(crate) fn compile<const N: usize>(
     signature_cells: Option<&[CellAddress; bonsai_payment::CELLS]>,
 ) -> Result<(BinaryCircuit, Recipe), &'static str> {
     distinct_cells(&leaves, &roots)?;
-    // A payment is the statement with a signature check.
-    let paths = paths::<N>(circuit, signature_cells.is_some())?;
+    let paths = paths::<N>(
+        circuit,
+        signature_cells.is_some() || additions == Additions::TemporaryCarries,
+    )?;
     compile_after(
         paths,
         || None,
@@ -192,12 +193,10 @@ pub(crate) struct Paths(Builder);
 
 /// Build the [`Paths`] of `N` notes in `circuit`.
 ///
-/// `payment` says whether these are the paths of a payment, whose node
-/// hashes use temporary carries. It is a fact of the statement, and
-/// [`compile_after`] must be told of a signature check exactly when it is set.
+/// The caller selects the carry layout before building any paths.
 pub(crate) fn paths<const N: usize>(
     circuit: BinaryCircuitBuilder,
-    payment: bool,
+    temporary_carries: bool,
 ) -> Result<Paths, &'static str> {
     // [`compile_after`] names the cells. Until then each binding has a
     // cell of its own that no circuit has.
@@ -214,7 +213,7 @@ pub(crate) fn paths<const N: usize>(
     // word-addition budget only after all membership paths are complete.
     let mut builder = Builder {
         circuit: configured(circuit),
-        temporary_carries: payment,
+        temporary_carries,
     };
     for (leaf, roots) in leaves.into_iter().zip(roots) {
         let digest = builder.padded_root(leaf)?;
@@ -241,13 +240,12 @@ pub(crate) fn compile_after<const N: usize>(
     additions: Additions,
     signature_cells: Option<&[CellAddress; bonsai_payment::CELLS]>,
 ) -> Result<(BinaryCircuit, Recipe), &'static str> {
-    if additions == Additions::TemporaryCarries && signature_cells.is_none() {
-        return Err("only the hashes of a payment take temporary carries");
-    }
     distinct_cells(&leaves, &roots)?;
     let Paths(mut builder) = paths;
-    if builder.temporary_carries != signature_cells.is_some() {
-        return Err("only the paths of a payment use temporary carries");
+    if builder.temporary_carries
+        != (signature_cells.is_some() || additions == Additions::TemporaryCarries)
+    {
+        return Err("membership path carry layout differs from the hash layout");
     }
     // A path binds its leaf cells and then the limbs of its root.
     let cells: Vec<CellAddress> = (leaves.iter().zip(&roots))
@@ -504,32 +502,8 @@ mod tests {
         assert!(recipe.witness_inputs(&[], &protocol[..1], &[]).is_err());
     }
 
-    /// A statement without a signature check is one whose prover may have no
-    /// temporary products, such as a key switch's. Its hashes keep their layout.
     #[test]
-    fn only_a_payment_takes_hashes_with_temporary_carries() {
-        let compile = |additions| {
-            compile::<NOTES>(
-                BinaryCircuitBuilder::new().with_constant_folding(),
-                array::from_fn(|note| array::from_fn(|i| (LEAF_COLUMN, note * LEAF_FIELDS + i))),
-                array::from_fn(|note| array::from_fn(|i| (ROOT_COLUMN, note * ROOT_LIMBS + i))),
-                &[],
-                additions,
-                None,
-            )
-        };
-        assert_eq!(
-            compile(Additions::TemporaryCarries).unwrap_err(),
-            "only the hashes of a payment take temporary carries"
-        );
-        assert!(compile(Additions::Words(0)).is_ok());
-    }
-
-    /// Temporary carries are for the paths of a payment, which is the
-    /// statement with a signature check. A circuit that has one without the
-    /// other is refused, so no other key can come to use them.
-    #[test]
-    fn only_a_payment_takes_paths_with_temporary_carries() {
+    fn paths_must_match_the_selected_carry_layout() {
         let leaves: [[CellAddress; LEAF_FIELDS]; NOTES] =
             array::from_fn(|note| array::from_fn(|i| (LEAF_COLUMN, 8 * note + i)));
         let roots: [[CellAddress; ROOT_LIMBS]; NOTES] =
@@ -549,7 +523,7 @@ mod tests {
                 signature,
             )
         };
-        let refused = "only the paths of a payment use temporary carries";
+        let refused = "membership path carry layout differs from the hash layout";
         assert_eq!(finish(build(false), Some(&signature)).unwrap_err(), refused);
         assert_eq!(finish(build(true), None).unwrap_err(), refused);
         let ordinary = finish(build(false), None).unwrap().0;

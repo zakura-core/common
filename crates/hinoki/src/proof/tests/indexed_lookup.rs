@@ -261,8 +261,8 @@ fn device_key_proves_lookups_as_the_stock_key() {
 #[test]
 fn temporary_products_round_trip_with_compact_opening_work() {
     let circuit = MixedLookups::valid();
-    // Indexed tables select compact opening nonces. Exercise their byte count
-    // with the extra initial field and a round of temporary products.
+    // Exercise the compact byte count with both indexed lookups and a
+    // layer of temporary products.
     let mut builder = BinaryCircuit::builder();
     let a = builder.input().unwrap();
     let b = builder.input().unwrap();
@@ -271,21 +271,35 @@ fn temporary_products_round_trip_with_compact_opening_work() {
         .unwrap();
     let y = builder.transient(b.clone(), [a, b]).unwrap();
     builder.and(&x, &y).unwrap();
-    let layered = mixed_lookups_key(&circuit.without_witnesses(), builder.build().unwrap());
-    assert!(layered.relation.compact_opening_work());
+    let mut layered = mixed_lookups_key(&circuit.without_witnesses(), builder.build().unwrap());
+    assert!(layered.compact_work);
+    assert!(layered.relation.bit_products.is_empty());
+    assert!(!layered.relation.lookup_products().is_empty());
     let proof = layered
         .prove_circuit_with_binary(&circuit, &[], &[true, false])
         .unwrap();
     let bytes = proof.to_bytes();
+    // Keep the transcript and all ordinary gates fixed. Changing only the
+    // packed lookup addresses must change the verifier's opening claim.
+    let reverse_lookups = |key: &mut HinokiKey| {
+        key.relation
+            .separated_binary
+            .as_mut()
+            .unwrap()
+            .lookup_products
+            .reverse();
+    };
+    reverse_lookups(&mut layered);
+    assert!(!layered.verify(&[], &proof));
+    reverse_lookups(&mut layered);
     let verifier = layered.into_verifier();
     let decoded = verifier.decode_proof(&bytes).unwrap();
     assert!(verifier.verify(&[], &decoded));
     assert!(verifier.decode_proof(&bytes[..bytes.len() - 1]).is_none());
 }
 
-// A compact opening keeps each work nonce in sixteen bits. With BBCGI19 triple
-// batching, the largest work degree grows as `2 * (levels + 1)` with every
-// nested level, so key generation stops before its nonce would often need more.
+// Both BBCGI19 challenges outgrow two bytes at this depth. Even at the
+// old cutoff a three-byte nonce leaves ample headroom.
 #[test]
 fn compact_opening_work_bounds_nested_temporaries() {
     let circuit = MixedLookups::valid();
@@ -300,16 +314,14 @@ fn compact_opening_work_bounds_nested_temporaries() {
         builder.assign(carry, None).unwrap();
         try_mixed_lookups_key(&circuit.without_witnesses(), builder.build().unwrap())
     };
-    let key = chain(340).unwrap();
-    assert!(key.relation.compact_opening_work());
+    let key = chain(341).unwrap();
+    assert!(key.compact_work);
     let proof = key
         .prove_circuit_with_binary(&circuit, &[], &[true, false])
         .unwrap();
     assert!(key.verify(&[], &proof));
-    assert_eq!(
-        chain(341).unwrap_err(),
-        "temporary products nest too deeply for compact opening work"
-    );
+    let bytes = proof.to_bytes();
+    assert!(key.verify(&[], &HinokiProof::from_bytes(&key, &bytes).unwrap()));
 }
 
 #[derive(Clone)]

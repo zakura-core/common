@@ -1563,8 +1563,14 @@ impl Relation {
         Ok(c.relation)
     }
 
-    pub(crate) fn compact_opening_work(&self) -> bool {
-        !self.selections.is_empty()
+    pub(crate) fn lookup_products(&self) -> &[[u32; 3]] {
+        self.separated_binary
+            .as_ref()
+            .map_or(&[], |p| &p.lookup_products)
+    }
+
+    pub(crate) fn binary_gates(&self) -> usize {
+        self.binary.gate_count() + self.lookup_products().len()
     }
 
     /// Check the public inputs against their declared lengths and value bounds.
@@ -2151,7 +2157,9 @@ impl Compiler {
     /// bit products that it sorts, and the slots, which it does not read.
     /// A caller that has the three apart can order the products, sort the
     /// bit products and move the slots at a time.
-    fn products_and_slots(&mut self) -> (products::Products<'_>, &mut [BitProduct], &mut [Slot]) {
+    fn products_and_slots(
+        &mut self,
+    ) -> (products::Products<'_>, &mut Vec<BitProduct>, &mut [Slot]) {
         let relation = &mut self.relation;
         let products = products::Products {
             degrees: &self.product_degrees,

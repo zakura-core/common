@@ -28,6 +28,7 @@ const FAST_PROFILE: OpeningProfile<'static> = OpeningProfile {
     recursive_k: 3,
     query_grinding: 0,
     final_log: 0,
+    fold_raise: 0,
 };
 
 const RECOVERY_PROFILE: OpeningProfile<'static> = OpeningProfile {
@@ -36,6 +37,7 @@ const RECOVERY_PROFILE: OpeningProfile<'static> = OpeningProfile {
     recursive_k: 3,
     query_grinding: 18,
     final_log: 0,
+    fold_raise: 0,
 };
 
 const INDEXED_LOOKUP_PROOF: &[u8] =

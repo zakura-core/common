@@ -344,7 +344,7 @@ checksum = "a2c754d6c33795a1c324727428e5a7dedb5b06195f9890bdbcba760d3e246563"
 
 [[package]]
 name = "zakura-halo2-proofs"
-version = "8.0.0-alpha.10"
+version = "8.0.0-alpha.14"
 dependencies = [
  "blake2b_simd",
  "ff",
@@ -358,7 +358,7 @@ dependencies = [
 
 [[package]]
 name = "zakura-hinoki"
-version = "0.6.0"
+version = "0.8.0"
 dependencies = [
  "blake2s_simd",
  "blake3",
@@ -383,7 +383,7 @@ dependencies = [
 
 [[package]]
 name = "zakura-pasta-curves"
-version = "8.0.0-alpha.10"
+version = "8.0.0-alpha.14"
 dependencies = [
  "blake2b_simd",
  "cc",

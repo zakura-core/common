@@ -59,6 +59,15 @@ pub(crate) const LIMIT_BITS: usize = BALANCE_BITS as usize - 1;
 /// Three-operand word additions for delegated BLAKE2b PRFexpand calls.
 pub(crate) const PRF_WORD_BUDGET: usize = 1_400;
 
+/// With temporary carries the two-note commitment, including its pads,
+/// fits in 2^15 words. The five-note circuit keeps its word additions.
+const fn recovery_additions(notes: usize) -> binary::Additions {
+    match notes {
+        2 => binary::Additions::TemporaryCarries,
+        _ => binary::Additions::Words(PRF_WORD_BUDGET),
+    }
+}
+
 /// BEEP parameters for every Recovery proof: compact masking for zero knowledge,
 /// with fixed Johnson slacks and 18 bits of query grinding.
 pub(crate) const PROFILE: OpeningProfile<'static> = OpeningProfile {
@@ -126,7 +135,10 @@ impl<const N: usize> RecoveryKey<N> {
     /// The membership paths, built where they are asked for.
     #[cfg(any(test, not(feature = "multicore")))]
     fn paths() -> Result<binary::Paths, &'static str> {
-        binary::paths::<N>(BinaryCircuitBuilder::new().with_constant_folding(), false)
+        binary::paths::<N>(
+            BinaryCircuitBuilder::new().with_constant_folding(),
+            recovery_additions(N) == binary::Additions::TemporaryCarries,
+        )
     }
 
     /// Compile `circuit` without enforcing the pinned digest.
@@ -163,7 +175,10 @@ impl<const N: usize> RecoveryKey<N> {
         // to before would not be one that it waits for.
         let paths = Early::new(|| {
             ahead.wait();
-            binary::paths::<N>(part_builder(blocks), false)
+            binary::paths::<N>(
+                part_builder(blocks),
+                recovery_additions(N) == binary::Additions::TemporaryCarries,
+            )
         });
         std::thread::scope(|scope| {
             ahead.build_on(scope, |announced| binary::announce(blocks, list, announced));
@@ -207,7 +222,7 @@ impl<const N: usize> RecoveryKey<N> {
                     layout.leaves,
                     layout.roots,
                     &layout.hashes,
-                    binary::Additions::Words(PRF_WORD_BUDGET),
+                    recovery_additions(N),
                     None,
                 )?;
                 recipe = Some(made);
@@ -491,7 +506,7 @@ mod tests {
             layout.leaves,
             layout.roots,
             &layout.hashes,
-            binary::Additions::Words(PRF_WORD_BUDGET),
+            recovery_additions(NOTES),
             None,
         )
         .unwrap();
@@ -507,9 +522,9 @@ mod tests {
         // Pin the compiled relation separately from the domain and opening parameters.
         // This covers the shared BLAKE2s-256 parent rounds and the captured BLAKE2b-512 calls.
         const CIRCUIT_DIGEST: [u8; 32] = [
-            0x4a, 0x68, 0xab, 0x73, 0x8b, 0x59, 0xf2, 0x8e, 0x4c, 0xff, 0xb5, 0x6b, 0x8d, 0x3e,
-            0x69, 0x38, 0x33, 0x9c, 0xc1, 0x10, 0x3f, 0xcf, 0xd0, 0x6d, 0xe1, 0xa2, 0x3a, 0x81,
-            0xd3, 0x62, 0xea, 0x8c,
+            0xf3, 0xa9, 0x84, 0x27, 0x17, 0xe7, 0xa5, 0xe1, 0x82, 0x1e, 0x21, 0xd0, 0x67, 0x6c,
+            0x48, 0x10, 0xa4, 0x9a, 0x72, 0x89, 0x02, 0x9f, 0xf1, 0x66, 0x8f, 0xf2, 0x26, 0x8f,
+            0x07, 0x4c, 0x66, 0xdd,
         ];
         let (circuit, _) = join_split_fixture();
         let circuit = circuit.with_blake2b::<true>().without_witnesses();
@@ -566,7 +581,7 @@ mod tests {
                 leaves,
                 roots,
                 &layout.hashes,
-                binary::Additions::Words(PRF_WORD_BUDGET),
+                recovery_additions(NOTES),
                 None,
             );
             assert_eq!(result.unwrap_err(), "repeated recovery leaf or root cell");
@@ -673,7 +688,7 @@ mod tests {
                 layout.leaves,
                 layout.roots,
                 hashes,
-                binary::Additions::Words(PRF_WORD_BUDGET),
+                recovery_additions(NOTES),
                 None,
             )
             .unwrap();

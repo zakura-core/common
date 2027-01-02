@@ -345,6 +345,8 @@ pub(crate) struct SeparatedBinary {
     pub projection_start: usize,
     pub end: usize,
     pub bindings: Vec<BinaryEquality>,
+    /// Packed [left, right, output] addresses of the indexed lookup gates.
+    pub lookup_products: Vec<[u32; 3]>,
 }
 
 impl SeparatedBinary {
@@ -433,6 +435,13 @@ impl SeparatedBinary {
             section.update(&[blocks]);
             section.finish();
         }
+        if !self.lookup_products.is_empty() {
+            hasher.update(b"binary lookup products v1");
+            number(hasher, self.lookup_products.len());
+            for &bit in self.lookup_products.as_flattened() {
+                hasher.update(&bit.to_le_bytes());
+            }
+        }
         number(hasher, self.bindings.len());
         for binding in &self.bindings {
             number(hasher, binding.start);
@@ -489,8 +498,7 @@ impl Compiler {
     /// Once the bound cells are read and the word additions are bound, the
     /// relation has all its slots and products. Where the slots go reads
     /// and writes the slots alone, and the order of the products nothing of
-    /// the slots, so the two are worked out at a time, and the bit products
-    /// are sorted beside both.
+    /// the slots, so the two are worked out at a time.
     pub(super) fn bind_separated_binary_and_order(
         &mut self,
         binary: &BinaryCircuit,
@@ -502,15 +510,23 @@ impl Compiler {
         // The check reads how many slots there are and not where they are.
         let step_order = self.check_step_order();
         let (products, bit_products, slots) = self.products_and_slots();
-        let order = || {
-            crate::multicore::join(
-                || products.order(),
-                || super::products::order_bit_products(bit_products),
-            );
-        };
         let place = || Self::place_slots(slots, binary, unplaced, rows);
-        let (placed, ()) = crate::multicore::join(place, order);
-        self.set_placed(placed?);
+        let (placed, ()) = crate::multicore::join(place, || products.order());
+        let mut placed = placed?;
+        // Both inputs and the result are one-bit slots. Their Boolean product
+        // is identical in Pallas and GF(2^128). Move only the checks, keeping
+        // witness evaluation in dependency order and sharing the packed bits.
+        let layout = &mut placed.separated;
+        for product in core::mem::take(bit_products) {
+            let bits = [product.left, product.right, product.output].map(|var| {
+                let slot = slots[var as usize];
+                debug_assert_eq!(slot.width(), 1);
+                layout.projection_start = layout.projection_start.min(slot.bit());
+                slot.bit() as u32
+            });
+            layout.lookup_products.push(bits);
+        }
+        self.set_placed(placed);
         step_order
     }
 
@@ -711,6 +727,7 @@ impl Compiler {
                 projection_start,
                 end,
                 bindings,
+                lookup_products: Vec::new(),
             },
         })
     }

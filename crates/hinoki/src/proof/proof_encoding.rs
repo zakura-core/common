@@ -59,8 +59,8 @@ impl HinokiProof {
         let ring_switch = reduction + self.opening.reduction.len() + stream_length;
         let (_, prefix) = key.binary_masks.proof_lengths(
             key.opening,
-            key.relation.binary.gate_count(),
-            key.relation.compact_opening_work(),
+            key.relation.binary_gates(),
+            key.compact_work,
         );
         match stage {
             Stage::Instance => None,
@@ -94,8 +94,8 @@ impl HinokiProof {
         let opening = read_stream(&mut bytes)?;
         let (reduction_len, prefix_len) = key.binary_masks.proof_lengths(
             key.opening,
-            key.relation.binary.gate_count(),
-            key.relation.compact_opening_work(),
+            key.relation.binary_gates(),
+            key.compact_work,
         );
         let beep_len = opening.len().checked_sub(prefix_len)?;
         if !bytes.is_empty()

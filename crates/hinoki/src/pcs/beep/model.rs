@@ -1238,7 +1238,7 @@ fn the_reference_basis_is_the_tensor_of_its_factors() {
 /// Eight lanes in the second level's rows, and a first level of sixteen.
 #[test]
 fn the_prover_computes_the_maps_of_the_model() {
-    let policy = Policy::new(13, [4, 7], 13, 3, 3_700, Some([12, 10])).unwrap();
+    let policy = Policy::new(13, [4, 7], 18, 3, 3_700, Some([12, 10])).unwrap();
     let counts = check::<12>(policy, 11);
     // One draw for the binding points, one for the first batch, three a
     // fold, three for the switch and one for the last check.
@@ -1323,14 +1323,14 @@ fn the_payment_policies_have_their_list_bounds_and_schedules() {
         assert_eq!(key.agreement, [57_523, 7_315]);
         assert_eq!(key.list, [6_233, 454]);
     }
-    for (size, expected_work) in [(fixture, [15, 12]), (size(&payment5(97_792)), [14, 12])] {
+    for size in [fixture, size(&payment5(97_792))] {
         // DKT26 Theorem 4.4 cuts DEEP samples to three at every fold of both levels.
         assert_eq!(size.deep, [[3; 4], [3; 4]]);
-        assert_eq!(size.queries, [35, 27]);
+        assert_eq!(size.queries, [37, 28]);
         assert_eq!(size.pins, 2);
         // Automatic lossless per-fold raises tighten both levels' fold work.
-        assert_eq!(size.fold_work, expected_work);
-        assert_eq!(size.batch_work, [13, 9]);
+        assert_eq!(size.fold_work, [19, 18]);
+        assert_eq!(size.batch_work, [18, 14]);
     }
 
     // The payment of 2 notes.
@@ -1339,9 +1339,9 @@ fn the_payment_policies_have_their_list_bounds_and_schedules() {
     assert_eq!(plain.degree[0], 3_984);
     assert_eq!((plain.agreement[0], plain.list[0]), (32_333, 5_702));
     assert_eq!(plain.deep[0], [3, 3, 3, 3]);
-    assert_eq!(plain.queries, [37, 28]);
-    assert_eq!(plain.fold_work[0], 14);
-    assert_eq!(size(&two.with_fold_raise(64).unwrap()).fold_work[0], 14);
+    assert_eq!(plain.queries, [39, 29]);
+    assert_eq!(plain.fold_work[0], 19);
+    assert_eq!(size(&two.with_fold_raise(64).unwrap()).fold_work[0], 19);
 }
 
 /// An opening at the size of the key of the payment of 5 notes, with its
@@ -1352,10 +1352,10 @@ fn the_prover_computes_the_maps_of_the_model_at_the_payment_key_s_size() {
     let policy = payment5(97_792);
     let counts = check::<12>(policy, 14);
     assert_eq!(counts.deep, [vec![3; 4], vec![3; 4]]);
-    assert_eq!(counts.rows, [35, 27]);
+    assert_eq!(counts.rows, [37, 28]);
     assert_eq!(counts.pins, 2);
-    // The claim, two pins and 35 rows.
-    assert_eq!(counts.switch, 38);
+    // The claim, two pins and 37 rows.
+    assert_eq!(counts.switch, 40);
     // Thirty draws a verification, twenty of them behind a nonce check.
     assert_eq!((counts.points, counts.gated), (30, 20));
 }
@@ -1399,6 +1399,6 @@ fn the_last_check_refuses_another_final_message() {
 fn the_low_memory_prover_computes_the_maps_of_the_model() {
     let _mode = crate::lowmem::LowMemory::enter_for_test();
     assert!(crate::lowmem::active());
-    let policy = Policy::new(13, [4, 7], 13, 3, 3_700, Some([12, 10])).unwrap();
+    let policy = Policy::new(13, [4, 7], 18, 3, 3_700, Some([12, 10])).unwrap();
     check::<12>(policy, 16);
 }

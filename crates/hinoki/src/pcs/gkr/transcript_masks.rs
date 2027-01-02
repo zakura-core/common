@@ -141,26 +141,27 @@ impl Layout {
 
     // Each circuit layer starts with a scalar without a nonce. The generic
     // layout pairs round messages across layers, so undo its extra pairs.
-    pub(in crate::pcs) fn circuit_proof_len(self, work_bytes: usize) -> usize {
-        self.proof_len(work_bytes) - (self.layers / 2) * work_bytes
+    pub(in crate::pcs) fn circuit_proof_len(self, compact: bool) -> usize {
+        self.proof_len(compact) - (self.layers / 2) * crate::pcs::nonce_bytes(compact, 0)
     }
 
-    pub(in crate::pcs) fn proof_len(self, work_bytes: usize) -> usize {
-        let (fields, nonces) = if self.batch_triples() {
-            // Each layer sends two children and samples one interpolation
-            // challenge. Finish samples one BBCGI19 point `rho`, sends two
-            // evaluations `(u, v)`, and batches all checks.
+    pub(in crate::pcs) fn proof_len(self, compact: bool) -> usize {
+        let nonce = |degree| crate::pcs::nonce_bytes(compact, crate::pcs::work_bits(degree));
+        if self.batch_triples() {
+            // Only rho and the final batch of checks can outgrow the scalar width.
             let fields = self.round_words + 2 * self.layers + 2;
-            let nonces = self.round_words / 2 + self.layers + 2;
-            (fields, nonces)
+            let scalars = self.round_words / 2 + self.layers;
+            fields * size_of::<F>()
+                + scalars * nonce(1)
+                + nonce(2 * self.layers)
+                + nonce(self.checks())
         } else {
-            // Single layer sends two children and two sacrifice differences,
-            // plus sacrifice, interpolation, and final batch challenges.
+            // Two children, two sacrifice differences, sacrifice, interpolation
+            // and the final batch. All nonces have the scalar width.
             let fields = self.round_words + 4 * self.layers;
             let nonces = self.round_words / 2 + 2 * self.layers + 1;
-            (fields, nonces)
-        };
-        fields * size_of::<F>() + nonces * work_bytes
+            fields * size_of::<F>() + nonces * nonce(1)
+        }
     }
 
     pub(crate) fn for_circuit(arity: usize) -> Self {
@@ -495,7 +496,7 @@ mod tests {
                 }
                 let (pt, pw) = state.finish(&mut prover, Affine::public(F::ZERO)).unwrap();
                 let bytes = prover.into_bytes();
-                assert_eq!(bytes.len(), layout.proof_len(size_of::<u64>()));
+                assert_eq!(bytes.len(), layout.proof_len(false));
 
                 let mut verifier = exchange(Wire::Verify(&bytes));
                 let mut vstate = State::new(layout, None);
@@ -587,7 +588,7 @@ mod tests {
                 .unwrap();
                 assert_eq!(
                     exchange.into_bytes().len(),
-                    layout.circuit_proof_len(work_bytes),
+                    layout.circuit_proof_len(compact_work),
                     "{layers} layers with {work_bytes}-byte nonces",
                 );
             }
@@ -631,7 +632,7 @@ mod tests {
         }
         let (pt, pw) = state.finish(&mut prover, Affine::public(F::ZERO)).unwrap();
         let bytes = prover.into_bytes();
-        assert_eq!(bytes.len(), layout.proof_len(size_of::<u16>()));
+        assert_eq!(bytes.len(), layout.proof_len(true));
         assert_eq!(pt, dot(&pads, &pw));
 
         // Flip a bit in each of the last two announced fields (u and v) and
