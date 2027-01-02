@@ -17,15 +17,15 @@ from payment_timings import (BUILD_NOISE, OPERATIONS, ROUNDS, SIZES, measure_cha
                              summarize)
 
 # What readers call the machines and builds of the workflow.
-MACHINES = {"skylake": "Skylake", "zen5": "Zen 5"}
+MACHINES = {"ice-lake": "Ice Lake", "skylake": "Skylake", "zen5": "Zen 5"}
 BUILDS = {"shipped": "default build", "tuned": "all speedups"}
 SETUPS = len(MACHINES) * len(BUILDS)
 # The times on this many threads are always visible.
 SHOWN_THREADS = 4
 
 EXPLANATION = f"""\
-• *Skylake* is an older, slower server (Intel, 2017). *Zen 5* is a newer, faster one (AMD, \
-2024). The timings use 4 vCPUs of each.
+• *Skylake* is an older, slower server (Intel, 2017), and *Zen 5* a newer, faster one (AMD, \
+2024). *Ice Lake* is between them (Intel, 2021). The timings use 4 vCPUs of each.
 • *Default build* is what a node or a wallet gets from a plain release build. *All speedups* \
 adds the optional faster code and the newer instructions of the CPU.
 • A *2x2* payment spends 2 notes and creates 2, and a *5x5* payment 5 and 5. The sender \
@@ -199,6 +199,7 @@ def main(argv=None):
     parser.add_argument("--dry-run", action="store_true", help="print the message only")
     args = parser.parse_args(argv)
 
+    # By name, which puts the Ice Lake first. Its times matter most.
     reports = [json.loads(path.read_text()) for path in sorted(args.timings.rglob("samples.json"))]
     trigger = describe_trigger(json.loads(args.event.read_text()), args.repository_url)
     body = message(reports, trigger, args.run_url, args.failed)
