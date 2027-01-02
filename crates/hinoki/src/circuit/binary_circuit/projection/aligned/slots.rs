@@ -1,7 +1,7 @@
 //! Put the repeated, binary-only slots first. All remaining slots retain
 //! their relative order, including every arithmetic word-addition interval.
 use super::super::transpose;
-use super::{Components, F, Plan, ProductSum, Table, Template, Templates, Weights};
+use super::{Components, F, Plan, ProductSum, Table, Template, Templates};
 use crate::circuit::binary_circuit::{Bits, NO_ALIGNED_GROUP};
 use crate::multicore::{TheBestReduce, prelude::*};
 use std::ops::Range;
@@ -590,15 +590,25 @@ impl Shared {
                 pos += count;
             }
         }
+        if self.updates.is_empty() {
+            return result.sum();
+        }
+        // Corrections in the same column share its equality weight. Fold
+        // the row products first, then apply the column weight once.
+        let row_log = rows.len().ilog2();
+        let row_mask = rows.len() - 1;
+        let mut corrections = Vec::with_capacity(columns.len());
+        corrections.resize_with(columns.len(), ProductSum::default);
         for (id, updates) in &self.updates {
             let first = address(plan.blocks[*id].slots.start);
             let stride = layout.positions[*id].width;
             for &(register, weight) in updates {
-                result.add(
-                    weight,
-                    Table(rows, columns).at(first + (register - 1) * stride),
-                );
+                let bit = first + (register - 1) * stride;
+                corrections[bit >> row_log].add(weight, rows[bit & row_mask]);
             }
+        }
+        for (correction, &column) in corrections.into_iter().zip(columns) {
+            result.add(correction.sum(), column);
         }
         result.sum()
     }
