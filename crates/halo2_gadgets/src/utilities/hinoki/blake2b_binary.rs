@@ -1157,42 +1157,51 @@ mod capture_tests {
     const LANES: usize = 2;
     /// Three bytes whose six nibbles all differ.
     const MESSAGE: [u8; 3] = [0x21, 0x43, 0x65];
+    /// Ironwood's external rivk prefix contains the key and domain byte.
+    const KEY_BYTES: usize = 32;
+    const RIVK_PREFIX_BYTES: usize = KEY_BYTES + 1;
+    const RIVK_MESSAGE_BYTES: usize = RIVK_PREFIX_BYTES + 2 * KEY_BYTES;
+    const LEGACY_DOMAIN: u8 = 0x08;
+    const BONSAI_DOMAIN: u8 = 0x0e;
+    const RIVK_DOMAIN_OFFSET: usize = KEY_BYTES * u8::BITS as usize;
+    const RIVK_SUFFIX: FinalBlockSuffix = FinalBlockSuffix::new(
+        RIVK_PREFIX_BYTES,
+        RIVK_DOMAIN_OFFSET + (BONSAI_DOMAIN & !LEGACY_DOMAIN).trailing_zeros() as usize,
+    );
 
     #[test]
     fn one_final_block_hashes_the_selected_message_length() {
-        // The key and domain are a shared prefix. Each optional field
-        // element is the same size as the key.
-        const KEY_BYTES: usize = 32;
-        const PREFIX_BYTES: usize = KEY_BYTES + 1;
-        const MESSAGE_BYTES: usize = PREFIX_BYTES + 2 * KEY_BYTES;
-        const DOMAIN_BIT: usize = 1;
-        const LEGACY_DOMAIN: u8 = 0x08;
-        const BONSAI_DOMAIN: u8 = 0x0e;
-        let suffix = FinalBlockSuffix::new(PREFIX_BYTES, KEY_BYTES * 8 + DOMAIN_BIT);
+        const MESSAGE_BITS: usize = RIVK_MESSAGE_BYTES * u8::BITS as usize;
         for layout in [CompressionLayout::Standard, temporary::FULL] {
             let mut builder = BinaryCircuitBuilder::new()
                 .with_constant_folding()
                 .with_compression_blocks()
                 .require_aligned_projection();
-            let wires: Vec<_> = (0..MESSAGE_BYTES * 8)
+            let wires: Vec<_> = (0..MESSAGE_BITS)
                 .map(|_| builder.input().unwrap())
                 .collect();
-            let digest =
-                hash_in(&mut builder, PERSONALIZATION, &wires, layout, Some(suffix)).unwrap();
+            let digest = hash_in(
+                &mut builder,
+                PERSONALIZATION,
+                &wires,
+                layout,
+                Some(RIVK_SUFFIX),
+            )
+            .unwrap();
             let digest_slots: Vec<_> = digest
                 .iter()
                 .flatten()
                 .map(|wire| builder.wire_index(wire).unwrap())
                 .collect();
             let compiled = builder.build().unwrap();
-            assert_eq!(compiled.input_count(), MESSAGE_BYTES * 8);
+            assert_eq!(compiled.input_count(), MESSAGE_BITS);
             // Use identical nonzero suffix bytes for both children to
             // check that the short one masks them and sets its own count.
             for (domain, len) in [
-                (LEGACY_DOMAIN, PREFIX_BYTES),
-                (BONSAI_DOMAIN, MESSAGE_BYTES),
+                (LEGACY_DOMAIN, RIVK_PREFIX_BYTES),
+                (BONSAI_DOMAIN, RIVK_MESSAGE_BYTES),
             ] {
-                let mut bytes = [0xa5; MESSAGE_BYTES];
+                let mut bytes = [0xa5; RIVK_MESSAGE_BYTES];
                 bytes[KEY_BYTES] = domain;
                 let witness = compiled
                     .evaluate(&message_bits(&bytes).collect::<Vec<_>>())
@@ -1424,6 +1433,56 @@ mod capture_tests {
         }
     }
 
+    /// Captures a spending-key hash over the short prefix of a full message.
+    struct CapturedShortHash([u8; RIVK_MESSAGE_BYTES]);
+
+    impl Claims for CapturedShortHash {
+        fn instance(&self) -> Vec<pallas::Base> {
+            digest_words(&self.0[..RIVK_PREFIX_BYTES])
+                .into_iter()
+                .map(pallas::Base::from)
+                .collect()
+        }
+    }
+
+    impl Circuit<pallas::Base> for CapturedShortHash {
+        type Config = <Captured as Circuit<pallas::Base>>::Config;
+        type FloorPlanner = SimpleFloorPlanner;
+
+        fn without_witnesses(&self) -> Self {
+            Self([0; RIVK_MESSAGE_BYTES])
+        }
+
+        fn configure(meta: &mut ConstraintSystem<pallas::Base>) -> Self::Config {
+            Captured::configure(meta)
+        }
+
+        fn synthesize(
+            &self,
+            (lanes, digests): Self::Config,
+            mut layouter: impl Layouter<pallas::Base>,
+        ) -> Result<(), Error> {
+            lanes[0].load_table(&mut layouter)?;
+            let bytes = self.0.map(Value::known);
+            let words = layouter.assign_region(
+                || "captured short hash",
+                |mut region| {
+                    let mut hasher = Blake2bHasher::new(&lanes[0], &mut region)?;
+                    let preimage = hasher.assign_preimage(&bytes)?;
+                    let cells: Vec<_> = preimage
+                        .iter()
+                        .map(|nibble| nibble.cell().clone())
+                        .collect();
+                    hasher.hash_with_suffix(PERSONALIZATION, &cells, RIVK_SUFFIX)
+                },
+            )?;
+            for (row, word) in words.iter().enumerate() {
+                layouter.constrain_instance(word.cell(), digests, row)?;
+            }
+            Ok(())
+        }
+    }
+
     /// The hashes that a circuit captures. Every test circuit configures its columns
     /// as [`Captured`] does.
     fn captured(circuit: &impl Circuit<pallas::Base>) -> Vec<CapturedHash> {
@@ -1443,12 +1502,16 @@ mod capture_tests {
     }
 
     fn key(circuit: &impl Claims, hashes: &[CapturedHash]) -> Result<HinokiKey, String> {
+        key_with_binary(circuit, bind(hashes))
+    }
+
+    fn key_with_binary(circuit: &impl Claims, binary: BinaryCircuit) -> Result<HinokiKey, String> {
         HinokiKey::from_circuit_with_separated_binary(
             ROW_LOG,
             circuit,
             DOMAIN,
             InstanceShape::new([vec![InstanceValue::Field; circuit.instance().len()]]),
-            bind(hashes),
+            binary,
             PROFILE,
         )
     }
@@ -1459,6 +1522,43 @@ mod capture_tests {
         let instance = circuit.instance();
         key.prove_circuit_with_binary(circuit, &[&instance], inputs)
             .is_ok_and(|proof| key.verify(&[&instance], &proof))
+    }
+
+    #[test]
+    fn captured_short_final_block_requires_matching_suffix() {
+        // Keep the suffix nonzero so the binding must omit it.
+        let mut message = [0xa5; RIVK_MESSAGE_BYTES];
+        message[KEY_BYTES] = LEGACY_DOMAIN;
+        let circuit = CapturedShortHash(message);
+        let [hash]: [CapturedHash; 1] = captured(&circuit).try_into().unwrap();
+        assert_eq!(hash.message_bytes(), RIVK_MESSAGE_BYTES);
+        let inputs: Vec<_> = message_bits(&message).collect();
+
+        let accepts_with_suffix = |suffix| {
+            let mut hash = hash.clone();
+            if let Some(suffix) = suffix {
+                hash.set_suffix(suffix).unwrap();
+            }
+            let mut builder = BinaryCircuitBuilder::new()
+                .with_constant_folding()
+                .require_aligned_projection();
+            hash.bind_temporary(&mut builder).unwrap();
+            let key = key_with_binary(&circuit, builder.build().unwrap()).unwrap();
+            accepts(&key, &circuit, &inputs)
+        };
+        assert!(accepts_with_suffix(Some(RIVK_SUFFIX)));
+        assert!(!accepts_with_suffix(None), "accepted without set_suffix");
+
+        // Select a bit that is set in the spending-key domain, so this binding
+        // computes the digest over all 97 bytes.
+        let full_length_suffix = FinalBlockSuffix::new(
+            RIVK_PREFIX_BYTES,
+            RIVK_DOMAIN_OFFSET + LEGACY_DOMAIN.trailing_zeros() as usize,
+        );
+        assert!(
+            !accepts_with_suffix(Some(full_length_suffix)),
+            "accepted a binding configured to hash the full message"
+        );
     }
 
     #[test]
