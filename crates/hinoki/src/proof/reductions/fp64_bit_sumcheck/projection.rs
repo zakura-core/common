@@ -65,15 +65,22 @@ impl Plan {
         size_of_val(self.instances.as_slice()) + size_of_val(self.templates.as_slice())
     }
 
-    pub(super) fn add(
+    // Replay determines every lane's point on the same grid. Share the
+    // traversal, keeping the challenge-dependent arithmetic lane-local.
+    pub(super) fn evaluate<const N: usize>(
         &self,
-        weights: &[Fp],
-        mixes: &[Fq2; COLUMNS],
-        suffix: &[Fq2],
-        rows: &mut [Fq2Products],
-    ) {
-        let table = LimbMixes::new(mixes);
-        let stride = suffix.len() - 1;
+        weights: [&[Fp]; N],
+        inputs: [(&[Fq2; COLUMNS], &[Fq2]); N],
+    ) -> [Fq2; N] {
+        let tables = inputs.map(|(mixes, _)| LimbMixes::new(mixes));
+        let mut lanes = inputs.map(|(_, point)| {
+            let (low, high) = point.split_at(point.len().div_ceil(2));
+            let suffix = super::low_suffix(&super::eq_table(low));
+            let high = super::eq_table(high);
+            let rows = vec![Fq2Products::default(); high.len()];
+            (suffix, high, rows)
+        });
+        let stride = lanes[0].0.len() - 1;
         let mut pieces = Vec::new();
         let mut scratch = [Fq2::ZERO; LIMBS];
         let mut start = 0;
@@ -87,13 +94,15 @@ impl Plan {
                 while remaining > 0 {
                     let low = bit % stride;
                     let len = remaining.min(stride - low);
-                    let weight = suffix[low] - suffix[low + len].scale_pow2(len as u32);
-                    let weight = if shift == 0 {
-                        weight
-                    } else {
-                        weight.scale_pow2(shift)
-                    };
-                    pieces.push((bit / stride, offset / LIMB_BITS, weight));
+                    let intervals = lanes.each_ref().map(|(suffix, _, _)| {
+                        let weight = suffix[low] - suffix[low + len].scale_pow2(len as u32);
+                        if shift == 0 {
+                            weight
+                        } else {
+                            weight.scale_pow2(shift)
+                        }
+                    });
+                    pieces.push((bit / stride, offset / LIMB_BITS, intervals));
                     bit += len;
                     shift += len as u32;
                     remaining -= len;
@@ -102,15 +111,19 @@ impl Plan {
             let end = template.end as usize;
             let limb_weights = &mut scratch[..width.div_ceil(LIMB_BITS)];
             for instance in &self.instances[start..end] {
-                let weight = &weights[instance.slot as usize];
-                if *weight != Fp::SC_ZERO {
-                    table.fill_slot(&digits(weight), limb_weights);
-                    for &(row, limb, low) in &pieces {
-                        rows[instance.row as usize + row].add(limb_weights[limb], low);
+                for lane in 0..N {
+                    let weight = &weights[lane][instance.slot as usize];
+                    if *weight != Fp::SC_ZERO {
+                        tables[lane].fill_slot(&digits(weight), limb_weights);
+                        for (row, limb, low) in &pieces {
+                            lanes[lane].2[instance.row as usize + row]
+                                .add(limb_weights[*limb], low[lane]);
+                        }
                     }
                 }
             }
             start = end;
         }
+        lanes.map(|(_, high, rows)| super::sum_rows(high, rows))
     }
 }

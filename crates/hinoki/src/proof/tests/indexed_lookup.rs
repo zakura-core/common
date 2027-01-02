@@ -248,6 +248,10 @@ fn split_indexed_tables_round_trip_with_masked_gates() {
     let verifier = key.into_verifier();
     assert_eq!(verifier.key_digest(), digest);
     assert!(verifier.verify(&[], &decoded));
+    let group = [(&[][..], &decoded); 4];
+    assert_eq!(verifier.verify_group(&group), Some([true; 4]));
+    let other = other_key.into_verifier();
+    assert_eq!(other.verify_batch(&group), [false; 4]);
     let mut changed = decoded;
     changed.bits.columns[0] ^= 1;
     assert!(!verifier.verify(&[], &changed));

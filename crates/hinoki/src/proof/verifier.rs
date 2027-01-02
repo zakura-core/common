@@ -46,6 +46,83 @@ impl HinokiVerifier {
         self.0.verify(instance, proof)
     }
 
+    /// Check independently decoded proofs under this key, returning one verdict
+    /// per input in order. Neither the proof format nor the challenges change.
+    ///
+    /// Complete groups of four share circuit walks. An incomplete group, or a
+    /// group that fails during replay, uses scalar verification to isolate errors.
+    /// Scratch storage is bounded by the group size, regardless of block length.
+    pub fn verify_batch(&self, proofs: &[(&[&[Fp]], &HinokiProof)]) -> Vec<bool> {
+        let (groups, tail) = proofs.as_chunks::<4>();
+        let mut results = Vec::with_capacity(proofs.len());
+        let verify = |&(instance, proof): &(&[&[Fp]], &HinokiProof)| self.verify(instance, proof);
+        for group in groups {
+            results.extend(
+                self.verify_group(group)
+                    .unwrap_or_else(|| group.each_ref().map(verify)),
+            );
+        }
+        results.extend(tail.iter().map(verify));
+        results
+    }
+
+    pub(super) fn verify_group<const N: usize>(
+        &self,
+        proofs: &[(&[&[Fp]], &HinokiProof); N],
+    ) -> Option<[bool; N]> {
+        let key = &self.0;
+        let mut transcripts: [_; N] = super::try_lanes(
+            proofs
+                .iter()
+                .map(|&(instance, proof)| key.start_verification(instance, proof)),
+        )?;
+        let mut batches =
+            core::array::from_fn(|i| key.batch_inputs(proofs[i].0, &mut transcripts[i]));
+        let relation = &key.relation;
+        for (i, equation) in relation.equations.iter().enumerate() {
+            let weights = batches.each_ref().map(|b| b.equations[i]);
+            relation.add_scaled_many(
+                batches.each_mut().map(|b| b.words.as_mut_slice()),
+                &equation.linear,
+                weights,
+            );
+        }
+        for product in &relation.bit_products {
+            for batch in &mut batches {
+                batch.words[product.output as usize] -= batch.equations[product.equation as usize];
+            }
+        }
+        let bridges = masked_pallas::verify_many(
+            key.pallas,
+            relation,
+            &mut batches,
+            proofs.map(|(_, p)| p.pallas.as_slice()),
+            &mut transcripts,
+        )?;
+        let terminals = key.bits.verify_many(
+            batches.each_ref().map(|b| b.words.as_slice()),
+            key.shape.log_bits(),
+            proofs.map(|(_, p)| &p.bits),
+            transcripts.each_mut(),
+        )?;
+        drop(batches);
+
+        let openings = core::array::from_fn(|i| {
+            let mut context = [0; 32];
+            transcripts[i].fill_sampling_bytes(&mut context);
+            let proof = proofs[i].1;
+            key.opening(proof.root, &proof.binding, context, None)
+        });
+        let reductions = super::try_lanes((0..N).map(|i| {
+            let proof = proofs[i].1;
+            let (rows, columns) = opening_weights(key, &terminals[i], true);
+            let claim = open_claim(&proof.bits, &terminals[i], &bridges[i], &rows, &columns);
+            openings[i].verify_reduction(key.opening, &claim, &proof.opening)
+        }))?;
+        drop((bridges, terminals));
+        crate::pcs::Opening::verify_many(&openings, reductions, proofs.map(|(_, p)| &p.opening))
+    }
+
     /// Runs [`Self::verify`] on this proof and records what the verifier did, as
     /// [`HinokiKey::capture_verifier`] does for the full key. The two record the same run.
     #[cfg(feature = "verifier-fingerprint")]
@@ -93,7 +170,11 @@ impl HinokiKey {
         self.verify_inner(instance, proof).is_some()
     }
 
-    fn verify_inner(&self, instance: &[&[Fp]], proof: &HinokiProof) -> Option<()> {
+    fn start_verification(
+        &self,
+        instance: &[&[Fp]],
+        proof: &HinokiProof,
+    ) -> Option<crate::transcript::Blake2sTranscript> {
         #[cfg(feature = "verifier-fingerprint")]
         capture::stage(Stage::Instance);
         self.accepts_instance(instance).then_some(())?;
@@ -104,6 +185,11 @@ impl HinokiKey {
         check_work(&mut transcript, proof.nonce)?;
         #[cfg(feature = "verifier-fingerprint")]
         capture::stage(Stage::PallasReduction);
+        Some(transcript)
+    }
+
+    fn verify_inner(&self, instance: &[&[Fp]], proof: &HinokiProof) -> Option<()> {
+        let mut transcript = self.start_verification(instance, proof)?;
         let mut batch = self.batch(instance, &mut transcript);
         let bridge = masked_pallas::verify(
             self.pallas,

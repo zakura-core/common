@@ -12,6 +12,7 @@ mod execute;
 mod schedule;
 mod witness_batches;
 
+pub(crate) use aligned::batch::ProjectionInput;
 #[cfg(feature = "parallel-projection")]
 pub(super) use aligned::parallel::Tail;
 pub(crate) use aligned::slots::{BytePatterns, SlotOrder};

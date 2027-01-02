@@ -258,12 +258,16 @@ impl Plan {
 pub(super) trait Coefficient:
     Copy + std::ops::Add<Output = Self> + std::ops::AddAssign
 {
-    fn gate(x: F) -> Self;
-    fn left(x: F) -> Self;
-    fn right(x: F) -> Self;
+    type Value: Weight;
+
+    fn gate(x: Self::Value) -> Self;
+    fn left(x: Self::Value) -> Self;
+    fn right(x: Self::Value) -> Self;
 }
 
 impl Coefficient for F {
+    type Value = F;
+
     fn gate(x: F) -> Self {
         x
     }
@@ -279,6 +283,8 @@ impl Coefficient for F {
 pub(super) struct Components<const N: usize>(pub(super) [F; N]);
 
 impl<const N: usize> Coefficient for Components<N> {
+    type Value = F;
+
     fn gate(x: F) -> Self {
         let mut terms = [F::ZERO; N];
         terms[0] = x;
@@ -324,7 +330,13 @@ fn scatter<C: Coefficient>(code: &mut &[u32], work: &mut [C], weight: C) -> bool
 // Keep the updates in gate order. The two products are independent even
 // when their inputs or outputs contribute to the same register.
 #[inline(always)]
-fn add_compact<C: Coefficient>(work: &mut [C], short: &[u32], g: F, l: F, r: F) {
+fn add_compact<C: Coefficient>(
+    work: &mut [C],
+    short: &[u32],
+    g: C::Value,
+    l: C::Value,
+    r: C::Value,
+) {
     let (g, l, r) = (C::gate(g), C::left(l), C::right(r));
     work[(short[0] & !PRODUCT) as usize] += g;
     if short[1] & PRODUCT != 0 {
@@ -348,7 +360,7 @@ fn add_compact<C: Coefficient>(work: &mut [C], short: &[u32], g: F, l: F, r: F) 
 // Coefficients of the previous output and the two advancing registers.
 // l names the left factor, r the right. The new output always receives g.
 #[inline(always)]
-fn run_weights<C: Coefficient>(kind: u32, g: F, l: F, r: F) -> [C; 3] {
+fn run_weights<C: Coefficient>(kind: u32, g: C::Value, l: C::Value, r: C::Value) -> [C; 3] {
     let (g, l, r) = (C::gate(g), C::left(l), C::right(r));
     match kind {
         LEFT_SUM => [l + r, g + r, l],
@@ -381,11 +393,60 @@ fn propagate_fixed<const N: usize, C: Coefficient>(
     *code = rest;
 }
 
-// A batch always starts at the same table index as a scalar lookup.
-pub(super) trait Weights {
-    fn at(&self, i: usize) -> F;
+/// Scalar fields and vectors of independent fields both run the same
+/// bytecode. Scalar weights can use SIMD across adjacent instructions.
+pub(super) trait Weight: Copy + std::ops::Mul<Output = Self> {
+    const ZERO: Self;
 
-    fn four(&self, i: usize) -> [F; 4] {
+    fn products<const K: usize>(a: [Self; K], b: [Self; K]) -> [Self; K] {
+        std::array::from_fn(|i| a[i] * b[i])
+    }
+
+    fn four(
+        gate: &impl Weights<Self>,
+        product: &impl Weights<Self>,
+        i: usize,
+        p: usize,
+    ) -> ([Self; 4], [Self; 4], [Self; 4]) {
+        let gs = gate.four(i);
+        let ls = product.four(p);
+        (gs, ls, Self::products(gs, ls))
+    }
+}
+
+impl Weight for F {
+    const ZERO: F = F::ZERO;
+
+    fn products<const K: usize>(a: [Self; K], b: [Self; K]) -> [Self; K] {
+        independent_products(a, b)
+    }
+
+    #[inline(always)]
+    fn four(
+        gate: &impl Weights<Self>,
+        product: &impl Weights<Self>,
+        i: usize,
+        p: usize,
+    ) -> ([Self; 4], [Self; 4], [Self; 4]) {
+        if crate::binary_field::opt_f_enabled()
+            && let (Some((glo, ghi)), Some((llo, lhi))) =
+                (gate.four_factored(i), product.four_factored(p))
+        {
+            crate::binary_field::triple_products_4(glo, ghi, llo, lhi)
+        } else {
+            let gs = gate.four(i);
+            let ls = product.four(p);
+            let rs = independent_products(gs, ls);
+            (gs, ls, rs)
+        }
+    }
+}
+
+// A batch always starts at the same table index as a scalar lookup.
+pub(super) trait Weights<W: Weight = F> {
+    fn at(&self, i: usize) -> W;
+
+    fn four(&self, i: usize) -> [W; 4] {
         std::array::from_fn(|k| self.at(i + k))
     }
 
@@ -432,8 +493,8 @@ impl Block {
     pub(super) fn evaluate<C: Coefficient>(
         &self,
         work: &mut [C],
-        gate: &impl Weights,
-        product: &impl Weights,
+        gate: &impl Weights<C::Value>,
+        product: &impl Weights<C::Value>,
     ) {
         self.evaluate_at(work, gate, product, self.gate, self.product);
     }
@@ -443,8 +504,8 @@ impl Block {
     pub(super) fn evaluate_at<C: Coefficient>(
         &self,
         work: &mut [C],
-        gate: &impl Weights,
-        product: &impl Weights,
+        gate: &impl Weights<C::Value>,
+        product: &impl Weights<C::Value>,
         mut i: usize,
         mut p: usize,
     ) {
@@ -464,21 +525,10 @@ impl Block {
                     );
                     // Merge each output weight into the next carry update.
                     // The first carry and the final output occur just once.
-                    let mut previous = C::gate(F::ZERO);
+                    let mut previous = C::gate(C::Value::ZERO);
                     let paired = count / 4 * 4;
                     for base in (0..paired).step_by(4) {
-                        let (gs, ls, rs) = if crate::binary_field::opt_f_enabled()
-                            && let (Some((glo, ghi)), Some((llo, lhi))) = (
-                                gate.four_factored(i + base),
-                                product.four_factored(p + base),
-                            ) {
-                            crate::binary_field::triple_products_4(glo, ghi, llo, lhi)
-                        } else {
-                            let gs = gate.four(i + base);
-                            let ls = product.four(p + base);
-                            let rs = independent_products(gs, ls);
-                            (gs, ls, rs)
-                        };
+                        let (gs, ls, rs) = C::Value::four(gate, product, i + base, p + base);
                         for n in 0..4 {
                             let k = base + n;
                             let [carry, x, s] = run_weights::<C>(kind, gs[n], ls[n], rs[n]);
@@ -509,7 +559,7 @@ impl Block {
                 if code.len() >= 8 && code[0] > PRODUCT && code[4] > PRODUCT {
                     let g = [gate.at(i), gate.at(i + 1)];
                     let l = [product.at(p), product.at(p + 1)];
-                    let r = independent_products(g, l);
+                    let r = C::Value::products(g, l);
                     add_compact(work, &code[..4], g[0], l[0], r[0]);
                     add_compact(work, &code[4..8], g[1], l[1], r[1]);
                     i += 2;

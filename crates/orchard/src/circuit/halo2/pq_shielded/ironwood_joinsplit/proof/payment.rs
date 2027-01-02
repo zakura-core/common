@@ -417,6 +417,45 @@ impl<const N: usize> BonsaiJoinSplitVerifier<N> {
                 .decode_proof(proof.as_ref())
                 .is_some_and(|proof| self.0.verify(&instances, &proof))
     }
+
+    /// Verify payments under this key, returning the result of [`Self::verify`]
+    /// for each `(instance, first_input, proof)` in order. As with individual
+    /// verification, the caller must check the transaction context and reject
+    /// repeated nullifiers across payments.
+    pub fn verify_batch(&self, payments: &[(&Instance<N>, u16, &Proof)]) -> Vec<bool> {
+        // Decode just enough inputs for one four-lane Hinoki projection.
+        const GROUP: usize = 4;
+        let mut results = alloc::vec![false; payments.len()];
+        // Limit the number of decoded proofs held at once. A malformed payment
+        // leaves its own result false without affecting the other proofs.
+        for (chunk, out) in payments.chunks(GROUP).zip(results.chunks_mut(GROUP)) {
+            let columns: Vec<_> = chunk
+                .iter()
+                .map(|&(instance, first, _)| public_inputs(instance, first))
+                .collect();
+            let decoded: Vec<_> = columns
+                .iter()
+                .enumerate()
+                .filter_map(|(index, columns)| {
+                    let instances = instance_refs(columns);
+                    if !distinct_nullifiers::<N>(&instances) || !self.0.accepts_instance(&instances)
+                    {
+                        return None;
+                    }
+                    let proof = self.0.decode_proof(chunk[index].2.as_ref())?;
+                    Some((index, instances, proof))
+                })
+                .collect();
+            let batch: Vec<_> = decoded
+                .iter()
+                .map(|(_, instances, proof)| (instances.as_slice(), proof))
+                .collect();
+            for ((index, _, _), valid) in decoded.iter().zip(self.0.verify_batch(&batch)) {
+                out[*index] = valid;
+            }
+        }
+        results
+    }
 }
 
 #[cfg(all(test, feature = "test-rigidity"))]
@@ -936,7 +975,16 @@ mod tests {
         assert!(!verifier.verify(&instance, 1, proof));
         let mut bytes = proof.as_ref().to_vec();
         bytes.pop();
-        assert!(!verifier.verify(&instance, 0, &Proof::new(bytes)));
+        let truncated = Proof::new(bytes);
+        assert!(!verifier.verify(&instance, 0, &truncated));
+        let valid = (&instance, 0, proof);
+        let wrong_position = (&instance, 1, proof);
+        let malformed = (&instance, 0, &truncated);
+        let batch = [valid, wrong_position, valid, valid, malformed, valid];
+        assert_eq!(
+            verifier.verify_batch(&batch),
+            [true, false, true, true, false, true]
+        );
     }
 
     /// A payment spends notes of the external key and of a one-time key together, whichever
@@ -1052,6 +1100,58 @@ mod tests {
         measure::<5>(FIVE_NOTE_CASE);
     }
 
+    /// Compare four independent payments, including public input checks and
+    /// proof decoding on both paths. Alternate the order after warming up.
+    #[test]
+    #[ignore = "collects release-mode batch verification timings"]
+    fn benchmark_bonsai_payment_verification_batch() {
+        use std::time::Instant;
+
+        fn measure<const N: usize>() {
+            let key = BonsaiJoinSplitKey::<N>::new().unwrap();
+            let (mut wallet, authorization) = Wallet::with_bonsai_key();
+            // One full SIMD group per sample, with the two orders equally represented.
+            const GROUP: usize = 4;
+            const SAMPLES: usize = 10;
+            let payments: Vec<_> = (0..GROUP)
+                .map(|_| {
+                    let witness = wallet.witness();
+                    let proof = key.prove(&authorization, &witness, SIGHASH, 0).unwrap();
+                    (witness.instance(SIGHASH), proof)
+                })
+                .collect();
+            let verifier = key.into_verifier();
+            let batch: Vec<_> = payments
+                .iter()
+                .map(|(instance, proof)| (instance, 0, proof))
+                .collect();
+            let time = |batched| {
+                let start = Instant::now();
+                if batched {
+                    assert_eq!(verifier.verify_batch(&batch), [true; GROUP]);
+                } else {
+                    for &(instance, first, proof) in &batch {
+                        assert!(verifier.verify(instance, first, proof));
+                    }
+                }
+                start.elapsed().as_secs_f64() * 1e3 / batch.len() as f64
+            };
+            for sample in 0..=SAMPLES {
+                let first = sample % 2 == 0;
+                let a = time(first);
+                let b = time(!first);
+                let (scalar, batched) = if first { (b, a) } else { (a, b) };
+                if sample != 0 {
+                    std::eprintln!(
+                        "payment notes={N} sample={sample} scalar_ms={scalar:.3} batched_ms={batched:.3}"
+                    );
+                }
+            }
+        }
+        measure::<2>();
+        measure::<5>();
+    }
+
     /// The parts of an honest payment of 2 notes, for tests that change one of them.
     struct Honest {
         witness: JoinSplitWitness<2>,
@@ -1145,6 +1245,10 @@ mod tests {
         let instance = honest.witness.instance(SIGHASH);
         assert!(!key.verify(&instance, 0, &raw));
         assert!(!two_note_verifier().verify(&instance, 0, &raw));
+        assert_eq!(
+            two_note_verifier().verify_batch(&[(&instance, 0, &raw)]),
+            [false]
+        );
     }
 
     #[test]

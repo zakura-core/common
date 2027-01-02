@@ -499,23 +499,91 @@ impl<'a> Exchange<'a> {
     }
 }
 
+struct Projection {
+    point: Vec<Fp>,
+    eta: Fp,
+    factors: Vec<Affine>,
+    claim: Affine,
+}
+
+fn replay(
+    gates: &pallas_gate_sumcheck::Layout,
+    relation: &Relation,
+    values: Option<&[Fp]>,
+    batch: &Batch,
+    exchange: &mut Exchange<'_>,
+) -> Option<Projection> {
+    let claim = exchange.private(values.map(|values| weighted_sum(&batch.words, values)))?;
+    let mut initial = Affine::public(-batch.constant);
+    initial.add_scaled(&claim, -Fp::ONE);
+    let (point, factors) = gates.reduce_masked(relation, batch, values, initial, exchange)?;
+    let eta = exchange.grind()?;
+    Some(Projection {
+        point,
+        eta,
+        factors,
+        claim,
+    })
+}
+
 fn reduce(
     relation: &Relation,
     values: Option<&[Fp]>,
     batch: &mut Batch,
     exchange: &mut Exchange<'_>,
 ) -> Option<Claim> {
-    let linear = exchange.private(values.map(|values| weighted_sum(&batch.words, values)))?;
-    let mut initial = Affine::public(-batch.constant);
-    initial.add_scaled(&linear, -Fp::ONE);
     let gates = pallas_gate_sumcheck::Layout::new(relation);
-    let (point, factors) = gates.reduce_masked(relation, batch, values, initial, exchange)?;
-    let eta = exchange.grind()?;
-    let mut claim = linear;
+    let Projection {
+        point,
+        eta,
+        factors,
+        mut claim,
+    } = replay(&gates, relation, values, batch, exchange)?;
     gates.project_factors(relation, &point, eta, batch, |i, weight| {
         claim.add_scaled(&factors[i], weight)
     });
     exchange.finish(claim)
+}
+
+#[cfg(feature = "std")]
+pub(in crate::proof) fn verify_many<const N: usize>(
+    layout: Layout,
+    relation: &Relation,
+    batches: &mut [Batch; N],
+    bytes: [&[u8]; N],
+    transcripts: &mut [Blake2sTranscript; N],
+) -> Option<[Claim; N]> {
+    use crate::proof::try_lanes;
+    let gates = pallas_gate_sumcheck::Layout::new(relation);
+    let mut exchanges = transcripts
+        .iter_mut()
+        .zip(bytes)
+        .map(|(transcript, wire)| Exchange::new(transcript, layout, Wire::Verify(wire), None))
+        .collect::<Vec<_>>();
+    let mut pending: [_; N] = try_lanes(
+        exchanges
+            .iter_mut()
+            .zip(batches.iter())
+            .map(|(exchange, batch)| replay(&gates, relation, None, batch, exchange)),
+    )?;
+    let points = pending
+        .each_mut()
+        .map(|p| (core::mem::take(&mut p.point), p.eta));
+    gates.project_many(
+        relation,
+        batches,
+        points
+            .each_ref()
+            .map(|(point, eta)| (point.as_slice(), *eta)),
+        |lane, i, weight| {
+            let p = &mut pending[lane];
+            p.claim.add_scaled(&p.factors[i], weight)
+        },
+    );
+    try_lanes(exchanges.into_iter().zip(pending).map(|(mut exchange, p)| {
+        let claim = exchange.finish(p.claim)?;
+        matches!(exchange.wire, Wire::Verify([])).then_some(claim)
+    }))
 }
 
 /// The sum of the values, each times its weight. The products of a piece

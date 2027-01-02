@@ -107,34 +107,45 @@ impl Template {
 
     /// Evaluate each early slot's combination of factor weights once,
     /// then multiply it by the equality weight of each product row.
-    pub(crate) fn add(
+    pub(crate) fn add<const N: usize, W: Words>(
         templates: &[Self],
         relation: &Relation,
-        eq: &[Fp],
-        factors: &[Fp],
-        equations: &[Fp],
-        words: &mut impl Words,
+        eq: [&[Fp]; N],
+        factors: [&[Fp]; N],
+        lanes: &mut [(&[Fp], &mut W); N],
     ) {
         let mut scales = Vec::new();
         for template in templates {
             let early = template.width - template.shape.last.len() - 2;
             scales.clear();
-            scales.resize(early, Fp::ZERO);
+            scales.resize(early, [Fp::ZERO; N]);
             for &(destination, factor, coefficient) in &template.shape.early {
-                scales[destination as usize] +=
-                    relation.scaled_coefficient(coefficient, factors[factor as usize]);
+                for (scale, factors) in scales[destination as usize].iter_mut().zip(factors) {
+                    *scale += relation.scaled_coefficient(coefficient, factors[factor as usize]);
+                }
             }
             let last =
-                relation.scaled_coefficient(template.coefficient, factors[factors.len() - 1]);
+                factors.map(|f| relation.scaled_coefficient(template.coefficient, f[f.len() - 1]));
             for row in template.rows.chunks_exact(template.width) {
-                let w = eq[row[0] as usize];
+                let w = eq.map(|weights| weights[row[0] as usize]);
                 let (slots, tail) = row[2..].split_at(early);
-                for (&slot, &scale) in slots.iter().zip(&scales) {
-                    words.add(slot, || if scale == Fp::ONE { w } else { scale * w });
+                for (&slot, scale) in slots.iter().zip(&scales) {
+                    for lane in 0..N {
+                        lanes[lane].1.add(slot, || {
+                            if scale[lane] == Fp::ONE {
+                                w[lane]
+                            } else {
+                                scale[lane] * w[lane]
+                            }
+                        });
+                    }
                 }
-                let weighted = w * equations[row[1] as usize] * last;
-                for (&slot, &coefficient) in tail.iter().zip(&template.shape.last) {
-                    words.add(slot, || relation.scaled_coefficient(coefficient, weighted));
+                for lane in 0..N {
+                    let (equations, words) = &mut lanes[lane];
+                    let weighted = w[lane] * equations[row[1] as usize] * last[lane];
+                    for (&slot, &coefficient) in tail.iter().zip(&template.shape.last) {
+                        words.add(slot, || relation.scaled_coefficient(coefficient, weighted));
+                    }
                 }
             }
         }

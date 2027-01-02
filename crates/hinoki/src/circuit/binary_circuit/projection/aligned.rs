@@ -1,6 +1,7 @@
 //! Interleave repeated blocks over the low coordinates of both sumchecks.
 //! Only the index assignments are part of the key. All weights are proof-local.
 
+pub(super) mod batch;
 #[cfg(feature = "parallel-projection")]
 pub(super) mod parallel;
 pub(super) mod slots;
@@ -1075,18 +1076,7 @@ impl super::Block {
         hidden: Option<(Table<'_>, [F; 2])>,
     ) -> (Vec<[F; N]>, Vec<F>) {
         let width = position.width;
-        let (gs, gl) = gates.split(width);
-        let (ls, ll) = products.split(width);
-        let (hs, hl) = hidden.map_or_else(Default::default, |(table, _)| table.split(width));
-        let scales = (gs.into_iter().zip(ls).enumerate())
-            .map(|(lane, (x, y))| {
-                let layer = hidden.map(|(_, [left, right])| {
-                    let z = hs[lane];
-                    [left * z, right * z]
-                });
-                Self::scales_of_lane(x, y, layer)
-            })
-            .collect();
+        let (scales, [gl, ll, hl]) = Self::template_tables(width, gates, products, hidden);
         // The first three components seed the gates. The remaining four
         // carry the temporary layer's left factor and weighted right factor.
         components.clear();
@@ -1099,6 +1089,27 @@ impl super::Block {
             position.product / width,
         );
         (scales, hl)
+    }
+
+    fn template_tables<const N: usize>(
+        width: usize,
+        gates: Table<'_>,
+        products: Table<'_>,
+        hidden: Option<(Table<'_>, [F; 2])>,
+    ) -> (Vec<[F; N]>, [Vec<F>; 3]) {
+        let (gs, gl) = gates.split(width);
+        let (ls, ll) = products.split(width);
+        let (hs, hl) = hidden.map_or_else(Default::default, |(table, _)| table.split(width));
+        let scales = (gs.into_iter().zip(ls).enumerate())
+            .map(|(lane, (x, y))| {
+                let layer = hidden.map(|(_, [left, right])| {
+                    let z = hs[lane];
+                    [left * z, right * z]
+                });
+                Self::scales_of_lane(x, y, layer)
+            })
+            .collect();
+        (scales, [gl, ll, hl])
     }
 
     /// The three gate scales and the four scales for a temporary layer.
