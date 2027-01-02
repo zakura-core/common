@@ -238,10 +238,24 @@ pub fn hash_256s_node_at(
     circuit: &mut BinaryCircuitBuilder,
     domain: TreeDomain,
     position: &[BinaryWire; 32],
-    [left, right]: [&[BinaryWire]; 2],
+    children: [&[BinaryWire]; 2],
     has_right: &BinaryWire,
 ) -> Result<[[BinaryWire; 32]; 8], &'static str> {
-    PreparedNode::new(circuit, domain, position, [left, right], has_right)?.compress(circuit)
+    node_256s(circuit, domain, position, children, has_right, false)
+}
+
+/// [`hash_256s_node_at`], with temporary carries in the additions of the
+/// compression if `temporary` is set. The inputs of the compression and its
+/// committed digest are the same either way.
+fn node_256s(
+    circuit: &mut BinaryCircuitBuilder,
+    domain: TreeDomain,
+    position: &[BinaryWire; 32],
+    children: [&[BinaryWire]; 2],
+    has_right: &BinaryWire,
+    temporary: bool,
+) -> Result<[[BinaryWire; 32]; 8], &'static str> {
+    PreparedNode::new(circuit, domain, position, children, has_right)?.compress(circuit, temporary)
 }
 
 /// Route a BLAKE2s authentication path one level toward the root.
@@ -270,6 +284,20 @@ pub fn hash_256s_path_level(
     direction: &BinaryWire,
     digest: &[[BinaryWire; 32]; DIGEST_WORDS],
 ) -> Result<[[BinaryWire; 32]; DIGEST_WORDS], &'static str> {
+    path_level_256s(circuit, domain, position, direction, digest, false)
+}
+
+/// [`hash_256s_path_level`], with temporary carries in the additions of the
+/// compression if `temporary` is set. The preparation, which allocates the
+/// sibling and routes the children, is the same block either way.
+fn path_level_256s(
+    circuit: &mut BinaryCircuitBuilder,
+    domain: TreeDomain,
+    position: &[BinaryWire; 32],
+    direction: &BinaryWire,
+    digest: &[[BinaryWire; 32]; DIGEST_WORDS],
+    temporary: bool,
+) -> Result<[[BinaryWire; 32]; DIGEST_WORDS], &'static str> {
     let (words, _) = domain.personalization.as_chunks::<{ size_of::<u32>() }>();
     let [low, high] = words else {
         unreachable!("BLAKE2s personalization occupies two words");
@@ -286,7 +314,7 @@ pub fn hash_256s_path_level(
     ];
     let mut wires = alloc::vec![BinaryWire::default(); PreparedNode::WIRES];
     circuit.repeated_block_with_inputs(&parameters, &inputs, &mut wires, prepare_path_level)?;
-    PreparedNode::from_wires(wires).compress(circuit)
+    PreparedNode::from_wires(wires).compress(circuit, temporary)
 }
 
 const BLAKE2S_CHILD_BITS: usize = DIGEST_WORDS * u32::BITS as usize;
@@ -395,7 +423,9 @@ impl PreparedNode {
     }
 
     /// Compress the node, and return its digest as [`hash_256s_node_at`]
-    /// does.
+    /// does. With `temporary`, every second carry of an addition is a
+    /// temporary product. That is a parameter of the compression's block,
+    /// so a node with temporary carries is never a copy of one without.
     ///
     /// # Errors
     ///
@@ -403,11 +433,16 @@ impl PreparedNode {
     fn compress(
         self,
         circuit: &mut BinaryCircuitBuilder,
+        temporary: bool,
     ) -> Result<[[BinaryWire; 32]; 8], &'static str> {
         let Self { block, state } = self;
         let mut h: State<32> =
             core::array::from_fn(|word| core::array::from_fn(|bit| state[word * 32 + bit].clone()));
-        let layout = CompressionLayout::Committed;
+        let layout = if temporary {
+            temporary::FULL
+        } else {
+            CompressionLayout::Committed
+        };
         // The gates before the compression are not part of the block that
         // repeats.
         circuit.projection_boundary();
