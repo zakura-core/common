@@ -333,7 +333,7 @@ pub(crate) enum RegionWeights {
 }
 
 impl RegionWeights {
-    fn len(&self) -> usize {
+    pub(crate) fn len(&self) -> usize {
         match self {
             Self::Rows { rows, scales } => rows.len() * scales.len(),
             Self::Each(weights) => weights.len(),
