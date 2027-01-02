@@ -2186,10 +2186,16 @@ impl BinaryWeights<'_> {
             }
         };
         if let Some(bindings) = &self.layout.bindings {
-            bindings.apply(|bit, coefficient| {
-                sums[bit >> row_log].add(coefficient, rows[bit & row_mask]);
+            #[cfg(feature = "std")]
+            let prepared = bindings.evaluate_prepared(rows, columns);
+            #[cfg(not(feature = "std"))]
+            let prepared = None;
+            value += prepared.unwrap_or_else(|| {
+                bindings.apply(|bit, coefficient| {
+                    sums[bit >> row_log].add(coefficient, rows[bit & row_mask]);
+                });
+                fold_columns(&mut sums, columns)
             });
-            value += fold_columns(&mut sums, columns);
         }
         value * self.scale
     }
@@ -2585,6 +2591,9 @@ struct BindingWeights<'a> {
     seed: [u8; 32],
 }
 
+// Sixteen field elements fill eight BLAKE2Xs blocks.
+const BINDING_WEIGHTS_PER_BATCH: usize = 16;
+
 impl<'a> BindingWeights<'a> {
     fn new(placement: &'a SeparatedBinary, transcript: &mut Blake2sTranscript) -> Self {
         // Draw independent coefficients after the witness commitment.
@@ -2606,7 +2615,7 @@ impl<'a> BindingWeights<'a> {
             if let BoundBits::Constant(value) = &binding.bits {
                 weights.set_position(offset);
                 for i in 0..binding.width {
-                    let mut bytes = [0; 16];
+                    let mut bytes = [0; size_of::<Gf>()];
                     weights.fill(&mut bytes);
                     if value[i / 8] >> (i % 8) & 1 != 0 {
                         sum += Gf::from_bytes(bytes);
@@ -2614,9 +2623,50 @@ impl<'a> BindingWeights<'a> {
                 }
             }
             // The stream assigns one field element per bit, including cell bits.
-            offset += binding.width as u64 * 16;
+            offset += binding.width as u64 * size_of::<Gf>() as u64;
         }
         sum
+    }
+
+    #[cfg(feature = "std")]
+    fn evaluate_prepared(&self, rows: &[Gf], columns: &[Gf]) -> Option<Gf> {
+        let (count, positions) = self.placement.prepared_binding_columns()?;
+        let mut values = Vec::with_capacity(count);
+        let mut weights = crate::suite::weights(&self.seed);
+        let mut scratch = [[0; size_of::<Gf>()]; BINDING_WEIGHTS_PER_BATCH];
+        for start in (0..count).step_by(scratch.len()) {
+            let n = (count - start).min(scratch.len());
+            let batch = &mut scratch[..n];
+            let raw = batch.as_flattened_mut();
+            weights.fill(raw);
+            #[cfg(feature = "verifier-fingerprint")]
+            crate::fingerprint::capture::binding_weight(raw);
+            values.extend(batch.iter().copied().map(Gf::from_bytes));
+        }
+        #[cfg(feature = "verifier-fingerprint")]
+        crate::fingerprint::capture::binding_weights_end();
+        const STRIP: usize = 64;
+        let mut field = [Gf::ZERO; STRIP];
+        let mut selectors = [Gf::ZERO; STRIP];
+        let mut result = ProductSum::default();
+        for (column, positions, runs) in positions {
+            let mut column_dot = ProductSum::default();
+            for &(row, source, len) in runs {
+                let row = row as usize;
+                column_dot.add_pairs(&values[source..source + len], &rows[row..row + len]);
+            }
+            for strip in positions.chunks(STRIP) {
+                for ((value, selector), &(row, source)) in
+                    field.iter_mut().zip(&mut selectors).zip(strip)
+                {
+                    *value = values[source];
+                    *selector = rows[row as usize];
+                }
+                column_dot.add_pairs(&field[..strip.len()], &selectors[..strip.len()]);
+            }
+            result.add(column_dot.sum(), columns[column]);
+        }
+        Some(result.sum())
     }
 
     /// Add the witness terms of the bitwise equalities and return their public
@@ -2624,9 +2674,9 @@ impl<'a> BindingWeights<'a> {
     fn apply(&self, mut add_bit: impl FnMut(usize, Gf)) -> Gf {
         let mut constant = Gf::ZERO;
         let mut weights = crate::suite::weights(&self.seed);
-        // Sixteen weights fill eight BLAKE2Xs blocks. Keep the batch across
-        // binding boundaries and request only the weights left in the last batch.
-        let mut batch = [[0; 16]; 16];
+        // Keep the batch across binding boundaries and request only the
+        // weights left in the last batch.
+        let mut batch = [[0; size_of::<Gf>()]; BINDING_WEIGHTS_PER_BATCH];
         let mut next = batch.len();
         let mut remaining: u64 = self.placement.bindings.iter().map(|b| b.width as u64).sum();
         for binding in &self.placement.bindings {

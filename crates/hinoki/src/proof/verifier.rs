@@ -77,6 +77,9 @@ impl HinokiKey {
     /// forward evaluation.
     pub fn into_verifier(mut self) -> HinokiVerifier {
         self.relation.discard_witness_program();
+        if let Some(placement) = &mut self.relation.separated_binary {
+            placement.prepare_bindings(self.shape.log_rows());
+        }
         self.bits.discard_chunk_index();
         self.advice_selection =
             super::AdviceSelection::new(self.relation.rows, 0, core::iter::empty());
