@@ -331,7 +331,7 @@ impl<'a> Projection<'a> {
     }
 }
 
-#[cfg(test)]
+/// Add what the terminal claim gives the slots for a selection.
 pub(super) fn project(
     selection: &SplitSelection,
     point: &[Fp],

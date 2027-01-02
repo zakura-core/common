@@ -489,7 +489,84 @@ impl Layout {
         batch: &mut Batch,
         mut project: impl FnMut(usize, Fp),
     ) {
-        let shared = current_num_threads() > 1;
+        // Several workers project in a function of their own, which leaves
+        // this one as one worker runs it.
+        #[cfg(feature = "multicore")]
+        if current_num_threads() > 1 {
+            return self.project_factors_shared(relation, point, eta, batch, &mut project);
+        }
+        // Absorb the first eta factor in the equality weights. The first
+        // factor can then use its weight directly.
+        let eq = product_weights_scaled(point, product_terms(&self.groups), eta);
+        let mut next = 0;
+        let mut power = Fp::ONE;
+        // What weights the factors of each run of products, and a group's
+        // bit products.
+        let groups: Vec<_> = (self.groups.iter())
+            .map(|group| {
+                let mut weights = Vec::with_capacity(group.degree);
+                for _ in 0..group.degree {
+                    let previous = power;
+                    power *= eta;
+                    weights.push(previous);
+                    project(next, power);
+                    next += 1;
+                }
+                let run = group.run.map(|run| relation.product_run(run));
+                // `zip` drops the terms a short table cannot weight. Slicing
+                // makes that case panic.
+                let (run_weights, bit_weights) =
+                    eq[..group.terms + group.bit_groups].split_at(group.terms);
+                let bits = (group.bit_groups != 0).then_some((weights[0], weights[1], bit_weights));
+                let run = run.map(|run| {
+                    let last = RunWeights::last(run, relation, weights[run.degree - 1]);
+                    (run, RunWeights::new(run_weights, weights, last))
+                });
+                (run, bits)
+            })
+            .collect();
+        // The weights are worked out as they are added to the slots, a job
+        // at a time. Several workers take the jobs, so a long run is cut
+        // into pieces.
+        let equations = &batch.equations;
+        let mut words = batch.words.as_mut_slice();
+        for (run, bits) in &groups {
+            if let Some((run, weights)) = run {
+                Job::Products(*run, weights.eq, weights)
+                    .add::<true>(relation, equations, &mut words);
+            }
+            if let Some((right, left, bit_weights)) = *bits {
+                Job::Bits(right, left, bit_weights).add::<true>(relation, equations, &mut words);
+            }
+        }
+        for selected in &relation.selections {
+            let weights = core::array::from_fn(|_| {
+                power *= eta;
+                project(next, power);
+                next += 1;
+                power
+            });
+            lookup_selection::project(selected, point, weights, batch);
+        }
+        // Fewer projected terminals would leave some prover factors out of
+        // the verifier's claim. Checked once per call.
+        assert_eq!(next, self.terminals, "projected terminal count mismatch");
+    }
+
+    /// [`Self::project_factors`] with several workers. They make the equality
+    /// weights beside the weights that the products of a run share and those
+    /// that the rows of a selection share, and then take the products, the
+    /// bit products and the rows of the selections as jobs.
+    #[cfg(feature = "multicore")]
+    #[inline(never)]
+    fn project_factors_shared(
+        &self,
+        relation: &Relation,
+        point: &[Fp],
+        eta: Fp,
+        batch: &mut Batch,
+        project: &mut dyn FnMut(usize, Fp),
+    ) {
         // The weight of each factor of a group's products, and of the three
         // terminals of each selection. The equality weights take the first
         // factor of eta, so a factor has the weight of the terminal before
@@ -547,14 +624,7 @@ impl Layout {
                 .collect();
             (runs, selections)
         };
-        #[cfg(feature = "multicore")]
-        let (eq, (runs, selections)) = if shared {
-            maybe_rayon::join(equality, prepared)
-        } else {
-            (equality(), prepared())
-        };
-        #[cfg(not(feature = "multicore"))]
-        let (eq, (runs, selections)) = (equality(), prepared());
+        let (eq, (runs, selections)) = maybe_rayon::join(equality, prepared);
 
         // What weights the factors of each run of products, and a group's
         // bit products.
@@ -573,58 +643,41 @@ impl Layout {
         // at a time. Several workers take the jobs, so a long run and the
         // rows of a selection are cut into pieces.
         let equations = &batch.equations;
-        #[cfg(feature = "multicore")]
-        if shared {
-            let mut jobs = Vec::new();
-            for (run, bits) in &groups {
-                if let Some((run, weights)) = run {
-                    const PRODUCTS_PER_JOB: usize = 1 << 11;
-                    let eq = weights.eq.chunks(PRODUCTS_PER_JOB);
-                    jobs.extend(
-                        (run.pieces(PRODUCTS_PER_JOB).zip(eq))
-                            .map(|(run, eq)| Job::Products(run, eq, weights)),
-                    );
-                }
-                if let Some((right, left, bit_weights)) = *bits {
-                    jobs.push(Job::Bits(right, left, bit_weights));
-                }
-            }
-            // The rows of the selections are jobs after those of the groups.
-            const ROWS_PER_JOB: usize = 1 << 8;
-            let rows: Vec<_> = (selections.iter())
-                .flat_map(|selection| {
-                    let rows = selection.rows();
-                    (0..rows)
-                        .step_by(ROWS_PER_JOB)
-                        .map(move |start| (selection, start..rows.min(start + ROWS_PER_JOB)))
-                })
-                .collect();
-            scatter_jobs(
-                &mut batch.words,
-                jobs.len() + rows.len(),
-                |job, words| match job.checked_sub(jobs.len()) {
-                    None => jobs[job].add::<true>(relation, equations, words),
-                    Some(piece) => {
-                        let (selection, rows) = &rows[piece];
-                        selection.add(rows.clone(), equations, words)
-                    }
-                },
-            );
-            return;
-        }
-        let mut words = batch.words.as_mut_slice();
+        let mut jobs = Vec::new();
         for (run, bits) in &groups {
             if let Some((run, weights)) = run {
-                Job::Products(*run, weights.eq, weights)
-                    .add::<true>(relation, equations, &mut words);
+                const PRODUCTS_PER_JOB: usize = 1 << 11;
+                let eq = weights.eq.chunks(PRODUCTS_PER_JOB);
+                jobs.extend(
+                    (run.pieces(PRODUCTS_PER_JOB).zip(eq))
+                        .map(|(run, eq)| Job::Products(run, eq, weights)),
+                );
             }
             if let Some((right, left, bit_weights)) = *bits {
-                Job::Bits(right, left, bit_weights).add::<true>(relation, equations, &mut words);
+                jobs.push(Job::Bits(right, left, bit_weights));
             }
         }
-        for selection in &selections {
-            selection.add(0..selection.rows(), equations, &mut words);
-        }
+        // The rows of the selections are jobs after those of the groups.
+        const ROWS_PER_JOB: usize = 1 << 8;
+        let rows: Vec<_> = (selections.iter())
+            .flat_map(|selection| {
+                let rows = selection.rows();
+                (0..rows)
+                    .step_by(ROWS_PER_JOB)
+                    .map(move |start| (selection, start..rows.min(start + ROWS_PER_JOB)))
+            })
+            .collect();
+        scatter_jobs(
+            &mut batch.words,
+            jobs.len() + rows.len(),
+            |job, words| match job.checked_sub(jobs.len()) {
+                None => jobs[job].add::<true>(relation, equations, words),
+                Some(piece) => {
+                    let (selection, rows) = &rows[piece];
+                    selection.add(rows.clone(), equations, words)
+                }
+            },
+        );
     }
 
     fn degrees(&self) -> impl Iterator<Item = usize> + '_ {
