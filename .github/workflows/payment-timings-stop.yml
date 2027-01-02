@@ -1,0 +1,32 @@
+name: Stop payment timings
+
+# Stops the timings of a pull request that was merged or closed, so that others don't wait for
+# them. Once merged, payment-timings.yml times the change again on main. It doesn't do so for a
+# change to the timings alone, so those paths are missing here too, and that run goes on.
+on:
+  pull_request:
+    branches: [main]
+    types: [closed]
+    paths:
+      - Cargo.lock
+      - Cargo.toml
+      - crates/halo2_gadgets/**
+      - crates/halo2_proofs/**
+      - crates/hinoki/**
+      - crates/orchard/**
+      - crates/pasta_curves/**
+
+permissions: {}
+
+# The group of the pull request's run in payment-timings.yml. Joining it cancels that run.
+concurrency:
+  group: payment-timings-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  stop:
+    name: Stop the timings of a closed pull request
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - run: echo "The timings of this pull request are stopped, if they were still running."
