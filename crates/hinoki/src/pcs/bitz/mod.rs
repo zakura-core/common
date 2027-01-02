@@ -637,29 +637,31 @@ struct PallasBridgeChains {
     target: Canonical,
 }
 
-/// Pure-u64 step for `(2 * r + sub_p * (q - p_mod_q)) mod q` when `2^63 <= q < 2^64`.
-/// Returns `(next_r, q_sub)` where `q_sub in 0..=2`.
+/// Thresholds on `r` for reaching `q` and `2*q` after doubling.
+///
+/// The rows correspond to adding zero or `qp` to `2*r`.
+fn residue_thresholds(q: u64, qp: u64) -> [[u64; 2]; 2] {
+    [[q.div_ceil(2), q], [(q - qp).div_ceil(2), q - qp / 2]]
+}
+
+/// Return the residue and quotient of `2*r + sub_p*qp` modulo `q`.
+/// The caller supplies the corresponding thresholds. The residue fits
+/// in a word after subtracting zero, one, or two copies of `q`.
 #[inline(always)]
-fn step_residue_mod_q(r: u64, sub_p: usize, q: u64, qp: u64) -> (u64, usize) {
-    let (d0, c0) = r.overflowing_add(r);
-    let (mut rem, mut carry) = if sub_p != 0 {
-        let (d1, c1) = d0.overflowing_add(qp);
-        (d1, u8::from(c0) + u8::from(c1))
-    } else {
-        (d0, u8::from(c0))
-    };
-    let mut q_sub = 0usize;
-    if carry != 0 || rem >= q {
-        let (next, borrow) = rem.overflowing_sub(q);
-        rem = next;
-        carry -= u8::from(borrow);
-        q_sub += 1;
-    }
-    if carry != 0 || rem >= q {
-        rem = rem.wrapping_sub(q);
-        q_sub += 1;
-    }
-    (rem, q_sub)
+fn step_residue_mod_q(
+    r: u64,
+    sub_p: usize,
+    q: u64,
+    qp: u64,
+    [first, second]: [u64; 2],
+) -> (u64, usize) {
+    let q_sub = usize::from(r >= first) + usize::from(r >= second);
+    let correction = qp & 0u64.wrapping_sub(sub_p as u64);
+    let residue = r
+        .wrapping_mul(2)
+        .wrapping_add(correction)
+        .wrapping_sub(q.wrapping_mul(q_sub as u64));
+    (residue, q_sub)
 }
 
 fn pallas_bridge_chains_verifier(layout: Layout, claim: &Claim<'_>) -> PallasBridgeChains {
@@ -944,11 +946,13 @@ fn reduce_verifier(
         let mut scale_lo = [F::ZERO; prime_fingerprints::COUNT];
         let mut scale_hi = [F::ZERO; prime_fingerprints::COUNT];
         let mut step_consts = [[F::ONE; 6]; prime_fingerprints::COUNT];
+        let mut thresholds = [[[0; 2]; 2]; prime_fingerprints::COUNT];
         for p_idx in 0..prime_fingerprints::COUNT {
             let prime = primes[p_idx];
             q64[p_idx] = prime.modulus;
             let p_mod_q = prime.residue(modulus);
             q_minus_p64[p_idx] = prime.modulus - p_mod_q;
+            thresholds[p_idx] = residue_thresholds(prime.modulus, q_minus_p64[p_idx]);
             q128[p_idx] = u128::from(prime.modulus);
             p128[p_idx] = u128::from(p_mod_q);
             let qp128 = u128::from(q_minus_p64[p_idx]);
@@ -1084,7 +1088,13 @@ fn reduce_verifier(
                             for (k, chain) in batch.iter().enumerate() {
                                 let idx = base_lane + k;
                                 let sub_p = ((chain.subtracted_p[limb] >> bit) & 1) as usize;
-                                let (next_r, q_sub) = step_residue_mod_q(r[idx], sub_p, q, qp);
+                                let (next_r, q_sub) = step_residue_mod_q(
+                                    r[idx],
+                                    sub_p,
+                                    q,
+                                    qp,
+                                    thresholds[p_idx][sub_p],
+                                );
                                 r[idx] = next_r;
                                 mult[idx] = consts[sub_p * 3 + q_sub];
                             }
@@ -1763,6 +1773,40 @@ fn padding_terms(shape: Shape, start: usize, weights: &[F]) -> Vec<Weights> {
 mod tests {
     use super::*;
     use crate::{pcs::Wire, transcript::Blake2sTranscript};
+
+    #[test]
+    fn residue_thresholds_match_modular_doubling() {
+        let mut state = 0x94d0_49aa_2536_bdf3u64;
+        let mut next = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        for q in [1 << 63, (1 << 63) + 1, u64::MAX - 58, u64::MAX]
+            .into_iter()
+            .chain((0..256).map(|_| next() | (1 << 63)))
+        {
+            for qp in [0, 1, q / 2, q - 1, q] {
+                let thresholds = residue_thresholds(q, qp);
+                for (sub_p, [first, second]) in thresholds.into_iter().enumerate() {
+                    for r in [0, first.saturating_sub(1), first, second - 1, second, q - 1] {
+                        if r >= q {
+                            continue;
+                        }
+                        let doubled = 2 * u128::from(r) + sub_p as u128 * u128::from(qp);
+                        assert_eq!(
+                            step_residue_mod_q(r, sub_p, q, qp, [first, second]),
+                            (
+                                (doubled % u128::from(q)) as u64,
+                                (doubled / u128::from(q)) as usize
+                            ),
+                        );
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn quotient_flags_match_canonical_doublings() {
