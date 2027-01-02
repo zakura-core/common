@@ -547,8 +547,21 @@ impl Layout {
             let mut words = batch.words.as_mut_slice();
             for (run, bits) in &groups {
                 if let Some((run, weights)) = run {
-                    Job::Products(*run, weights.eq, weights)
-                        .add::<true>(relation, equations, &mut words);
+                    #[cfg(feature = "std")]
+                    let grouped = run.add_grouped_weights(
+                        relation,
+                        words,
+                        weights.eq,
+                        equations,
+                        &weights.factors,
+                        &weights.last,
+                    );
+                    #[cfg(not(feature = "std"))]
+                    let grouped = false;
+                    if !grouped {
+                        Job::Products(*run, weights.eq, weights)
+                            .add::<true>(relation, equations, &mut words);
+                    }
                 }
                 if let Some((right, left, bit_weights)) = *bits {
                     Job::Bits(right, left, bit_weights)
