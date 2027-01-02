@@ -5,6 +5,17 @@ use super::super::{Block, PRODUCT};
 use super::{F, Position, take_form};
 use std::{collections::HashMap, sync::Arc};
 
+// Each form starts with its input count. A carry encodes its linear
+// term [x] followed by the two factors [x, y] and [x, z].
+const SUM_WORDS: usize = 1 + 3;
+const CARRY_WORDS: usize = (1 + 1) + 2 * (1 + 2);
+const PAIR_WORDS: usize = SUM_WORDS + CARRY_WORDS;
+
+#[inline]
+fn carry_inputs([_, x, _, _, y, _, _, z]: &[u32; CARRY_WORDS]) -> [u32; 3] {
+    [*x, *y, *z]
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Form {
     SumCarry,
@@ -18,6 +29,9 @@ enum Form {
     Other,
 }
 
+/// Each count is a number of operations, not words. Consume the same
+/// block program in walk_layer order. Fused operations span multiple
+/// derived registers but consume exactly one temporary product.
 #[derive(Debug)]
 pub(super) struct Runs(Vec<(Form, u16)>);
 impl Runs {
@@ -122,18 +136,18 @@ impl Runs {
                     // A three-input sum occupies four words, a carry eight.
                     // The optional four-word prefix can update either source.
                     macro_rules! fused {
-                        ($prefix:literal) => {{
-                            let (head, tail) = code.split_at(count * (12 + $prefix));
+                        ($prefix:expr) => {{
+                            let (head, tail) = code.split_at(count * (PAIR_WORDS + $prefix));
                             code = tail;
-                            for step in head.chunks_exact(12 + $prefix) {
-                                if $prefix == 4 {
+                            for step in head.chunks_exact(PAIR_WORDS + $prefix) {
+                                if $prefix == SUM_WORDS {
                                     at -= 1;
                                     let w = work[at];
-                                    for &idx in &step[1..4] {
+                                    for &idx in &step[1..SUM_WORDS] {
                                         work[idx as usize] += w;
                                     }
                                 }
-                                let [_, x, y, z] = step[$prefix..$prefix + 4] else {
+                                let [_, x, y, z] = step[$prefix..$prefix + SUM_WORDS] else {
                                     unreachable!()
                                 };
                                 at -= 2;
@@ -148,7 +162,7 @@ impl Runs {
                         }};
                     }
                     if kind == Form::LinearSumCarry {
-                        fused!(4);
+                        fused!(SUM_WORDS);
                     } else {
                         fused!(0);
                     }
@@ -158,9 +172,10 @@ impl Runs {
                 Form::Linear3 => linear!(3),
                 Form::Linear4 => linear!(4),
                 Form::Carry => {
-                    let (head, tail) = code.split_at(count * 8);
+                    let (head, tail) = code.split_at(count * CARRY_WORDS);
                     code = tail;
-                    for &[_, x, _, _, y, _, _, z] in head.as_chunks::<8>().0 {
+                    for carry in head.as_chunks::<CARRY_WORDS>().0 {
+                        let [x, y, z] = carry_inputs(carry);
                         at -= 1;
                         k -= 1;
                         let w = work[at];
@@ -192,5 +207,196 @@ impl Runs {
             }
         }
         assert!(code.is_empty() && k == 0 && at == 1 + b.slots.len());
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::super::tests::mixing_blocks;
+    use super::*;
+    use crate::{BinaryCircuitBuilder, BinaryWire};
+    use proptest::{
+        prelude::Rng,
+        test_runner::{RngAlgorithm, TestRng},
+    };
+
+    const SUM: &[u32] = &[3, 1, 2, 3];
+    const CARRY: &[u32] = &[PRODUCT | 1, 1, 2, 1, 2, 2, 1, 3];
+
+    fn program(code: Vec<u32>, count: usize, hidden: usize) -> Block {
+        let circuit = mixing_blocks(1);
+        let mut b = circuit.projection.as_ref().unwrap().blocks[0].clone();
+        b.slots = 0..4;
+        b.imports.clear();
+        b.derived = 0..count;
+        b.hidden_len = hidden;
+        b.layered = code.into();
+        b
+    }
+
+    fn compare(b: &Block, runs: &Runs, rng: &mut TestRng) {
+        let mut field = || F::from_bits(rng.r#gen());
+        let mut actual: Vec<_> = (0..b.work_len()).map(|_| field()).collect();
+        let mut expected = actual.clone();
+        let table: Vec<_> = (0..b.hidden_len).map(|_| [field(), field()]).collect();
+        let weights = |k: usize, w: F| [table[k][0], table[k][1] * w];
+        b.layer_propagate(&mut expected, weights);
+        runs.apply(b, &mut actual, weights);
+        assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn ungrouped_runs_preserve_every_register() {
+        use Form::*;
+        let mut rng = TestRng::from_seed(RngAlgorithm::ChaCha, &[42; 32]);
+        // The middle form updates both sources of the second pair.
+        let pairs = program([SUM, CARRY, &[3, 1, 5, 6], SUM, CARRY].concat(), 5, 2);
+        let runs = Runs::new(&pairs);
+        assert_eq!(runs.0, [(SumCarry, 1), (LinearSumCarry, 1)]);
+        compare(&pairs, &runs, &mut rng);
+
+        // A different third input prevents fusion. Finish with a product
+        // without a linear part to exercise the general decoder.
+        let plain = program(
+            [
+                &[3, 1, 2, 4][..],
+                CARRY,
+                &[1, 2, 2, 1, 3, 4, 1, 2, 3, 4, PRODUCT, 1, 1, 1, 2],
+            ]
+            .concat(),
+            6,
+            2,
+        );
+        let runs = Runs::new(&plain);
+        assert_eq!(
+            runs.0,
+            [
+                (Linear3, 1),
+                (Carry, 1),
+                (Linear1, 1),
+                (Linear2, 1),
+                (Linear4, 1),
+                (Other, 1)
+            ]
+        );
+        compare(&plain, &runs, &mut rng);
+    }
+
+    #[test]
+    fn mixed_programs_reuse_only_the_schedule() {
+        for seed in 0..16 {
+            let mut rng = TestRng::from_seed(RngAlgorithm::ChaCha, &[seed; 32]);
+            let mut code = Vec::new();
+            let mut count = 0;
+            let mut hidden = 0;
+            for _ in 0..64 {
+                let repeats = rng.gen_range(1..=4);
+                let kind = rng.gen_range(0..=6);
+                for _ in 0..repeats {
+                    if kind < 3 {
+                        for _ in 0..kind {
+                            code.extend_from_slice(SUM);
+                            count += 1;
+                        }
+                        code.extend_from_slice(CARRY);
+                        hidden += 1;
+                    } else {
+                        let n = kind - 2;
+                        code.push(n);
+                        code.extend(1..=n);
+                    }
+                    count += 1;
+                }
+            }
+            let b = program(code, count, hidden);
+            let positions = [Position {
+                width: 1,
+                ..Default::default()
+            }; 2];
+            let plans = Runs::prepare(&[b.clone(), b.clone()], &positions);
+            let runs = plans[0].as_ref().unwrap();
+            assert!(Arc::ptr_eq(runs, plans[1].as_ref().unwrap()));
+            for _ in 0..3 {
+                compare(&b, runs, &mut rng);
+            }
+        }
+    }
+
+    #[test]
+    fn long_runs_split_without_losing_a_register() {
+        let limit = usize::from(u16::MAX);
+        let mut code = [1, 2].repeat(limit + 1);
+        code.extend_from_slice(CARRY);
+        let b = program(code, limit + 2, 1);
+        let runs = Runs::new(&b);
+        assert_eq!(
+            runs.0,
+            [
+                (Form::Linear1, u16::MAX),
+                (Form::Linear1, 1),
+                (Form::Carry, 1)
+            ]
+        );
+        compare(
+            &b,
+            &runs,
+            &mut TestRng::from_seed(RngAlgorithm::ChaCha, &[17; 32]),
+        );
+    }
+
+    #[test]
+    fn a_word_addition_projects_fused_carries_across_rows() {
+        let mut builder = BinaryCircuitBuilder::new().require_aligned_projection();
+        let mut word = || {
+            (0..64)
+                .map(|_| builder.input().unwrap())
+                .collect::<Vec<_>>()
+        };
+        let (x, y) = (word(), word());
+        // Eight repeated blocks enable aligned projection. Keep the
+        // addition in its own ungrouped block after them.
+        for _ in 0..8 {
+            builder.projection_boundary();
+            for (a, b) in x.iter().zip(&y) {
+                builder
+                    .assign(a.clone(), Some([a.clone(), b.clone()]))
+                    .unwrap();
+            }
+        }
+        builder.projection_boundary();
+        let mut sum = vec![BinaryWire::constant(false); 64];
+        builder
+            .add_with_temporary_carries(&x, &y, &mut sum)
+            .unwrap();
+        for bit in sum {
+            builder.assign(bit, None).unwrap();
+        }
+        let circuit = builder.build().unwrap();
+        let plan = circuit.projection.as_ref().unwrap();
+        let layout = plan.alignment.as_ref().unwrap();
+        assert!(layout.runs.iter().flatten().any(|runs| {
+            runs.0
+                .iter()
+                .any(|(form, _)| matches!(form, Form::SumCarry | Form::LinearSumCarry))
+        }));
+        // layer_project compares the complete working registers against
+        // the original evaluator, including the unscaled row lookups.
+        let mut rng = TestRng::from_seed(RngAlgorithm::ChaCha, &[9; 32]);
+        for _ in 0..3 {
+            let mut table = |n: usize| {
+                (0..n)
+                    .map(|_| F::from_bits(rng.r#gen()))
+                    .collect::<Vec<_>>()
+            };
+            let lo = table(8);
+            let gates = table(plan.gates.div_ceil(lo.len()));
+            let products = table(plan.products.div_ceil(lo.len()));
+            let hi = table(plan.temporaries.div_ceil(lo.len()));
+            let scales = table(2);
+            let layer = Some((&lo[..], &hi[..], scales[0], scales[1]));
+            let (slots, _) = plan
+                .layer_project((&lo, &gates), (&lo, &products), None, layer, None)
+                .unwrap();
+            assert_eq!(slots.ordered().flatten().count(), circuit.bits);
+        }
     }
 }

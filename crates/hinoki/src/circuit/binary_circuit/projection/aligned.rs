@@ -1023,6 +1023,19 @@ impl Plan {
                         for (reg, w) in std::mem::take(&mut pending[i]) {
                             work[reg] += w;
                         }
+                        // Check the optimized projection on real payment circuits when
+                        // Orchard runs its rigidity tests. Use the original, unscaled
+                        // table here to check row scaling as well as the schedule.
+                        #[cfg(any(test, feature = "test-check"))]
+                        let expected = {
+                            let (lo, hi, left, right) = hidden?;
+                            let mut reference = work.to_vec();
+                            b.layer_propagate(&mut reference, |k, w| {
+                                let q = Table(lo, hi).at(p.hidden + k);
+                                [q * left, q * right * w]
+                            });
+                            reference
+                        };
                         let (lo, left, right) = scaled.as_ref()?;
                         layout.runs[i].as_ref()?.apply(b, work, |k, w| {
                             [
@@ -1030,6 +1043,11 @@ impl Plan {
                                 Table(lo, right).at(p.hidden + k) * w,
                             ]
                         });
+                        #[cfg(any(test, feature = "test-check"))]
+                        assert!(
+                            work == expected,
+                            "projection mismatch in ungrouped block {i}"
+                        );
                         for (&(owner, r), &w) in b.imports.iter().zip(&work[b.imports_start()..]) {
                             layout
                                 .pending_for(&mut pending, owner as usize)
@@ -1372,7 +1390,7 @@ mod tests {
     // before it, so all of them qualify for groups. Adding a fresh word
     // to a sum computed in the same block compiles into one merged carry
     // run per addition.
-    fn mixing_blocks(blocks: usize) -> BinaryCircuit {
+    pub(super) fn mixing_blocks(blocks: usize) -> BinaryCircuit {
         let mut b = BinaryCircuitBuilder::new().require_aligned_projection();
         let mut state: Vec<Vec<BinaryWire>> = (0..5)
             .map(|_| (0..64).map(|_| b.input().unwrap()).collect())
@@ -1399,54 +1417,6 @@ mod tests {
             b.projection_boundary();
         }
         b.build().unwrap()
-    }
-
-    #[test]
-    fn ungrouped_runs_preserve_every_register() {
-        let circuit = mixing_blocks(8);
-        let mut b = circuit.projection.as_ref().unwrap().blocks[0].clone();
-        b.slots = 0..4;
-        b.imports.clear();
-        let mut check = |code: Vec<u32>, count, hidden| {
-            b.derived = 0..count;
-            b.hidden_len = hidden;
-            b.layered = code.into();
-            let plans = Runs::prepare(
-                std::slice::from_ref(&b),
-                &[Position {
-                    width: 1,
-                    ..Default::default()
-                }],
-            );
-            let mut actual: Vec<_> = (0..b.work_len())
-                .map(|i| F::from_bits((i + 1) as u128))
-                .collect();
-            let mut expected = actual.clone();
-            let weights = |k: usize, w: F| {
-                let q = F::from_bits(k as u128 + 3);
-                [q, q * w]
-            };
-            b.layer_propagate(&mut expected, weights);
-            plans[0].as_ref().unwrap().apply(&b, &mut actual, weights);
-            assert_eq!(actual, expected);
-        };
-
-        let carry = &[PRODUCT | 1, 1, 2, 1, 2, 2, 1, 3][..];
-        let sum = &[3, 1, 2, 3][..];
-        // The middle form updates both sources of the second pair.
-        check([sum, carry, &[3, 1, 5, 6], sum, carry].concat(), 5, 2);
-        // A different third input prevents fusion. Mix in ordinary forms
-        // and a product without a linear part to check both cursors.
-        check(
-            [
-                &[3, 1, 2, 4][..],
-                carry,
-                &[1, 2, 2, 1, 3, 4, 1, 2, 3, 4, PRODUCT, 1, 1, 1, 2],
-            ]
-            .concat(),
-            6,
-            2,
-        );
     }
 
     // Weight every gate, left factor and right factor (product weight times
