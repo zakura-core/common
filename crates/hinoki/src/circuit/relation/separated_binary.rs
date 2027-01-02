@@ -345,7 +345,27 @@ pub(crate) struct SeparatedBinary {
     pub projection_start: usize,
     pub end: usize,
     pub bindings: Vec<BinaryEquality>,
+    #[cfg(feature = "std")]
+    #[cfg_attr(any(feature = "device-key", feature = "device-prover"), serde(skip))]
+    prepared_bindings: Option<PreparedBindings>,
 }
+
+#[cfg(feature = "std")]
+struct PreparedBindings {
+    count: usize,
+    columns: Vec<(usize, [usize; 2])>,
+    positions: Vec<BindingPosition>,
+    runs: Vec<BindingRun>,
+}
+
+#[cfg(feature = "std")]
+type BindingPosition = (u32, usize);
+
+#[cfg(feature = "std")]
+type BindingRun = (u32, usize, usize);
+
+#[cfg(feature = "std")]
+type BindingColumn<'a> = (usize, &'a [BindingPosition], &'a [BindingRun]);
 
 impl SeparatedBinary {
     pub fn address(&self, binary_slot: usize) -> usize {
@@ -355,6 +375,71 @@ impl SeparatedBinary {
             .as_ref()
             .map_or(binary_slot, |o| o.index(binary_slot));
         self.addresses.address(binary_slot) as usize
+    }
+
+    /// Organize the terminal binding dot by column once for a verifier key.
+    #[cfg(feature = "std")]
+    pub(crate) fn prepare_bindings(&mut self, log_rows: usize) {
+        if self.bindings.is_empty() {
+            return;
+        }
+        let mut sources = Vec::new();
+        let mut count = 0;
+        for binding in &self.bindings {
+            for bit in 0..binding.width {
+                sources.push((self.address(binding.start + bit), count));
+                if let BoundBits::Cell(slot) = &binding.bits
+                    && bit < slot.width()
+                {
+                    sources.push((slot.bit() + bit, count));
+                }
+                count += 1;
+            }
+        }
+        sources.sort_unstable();
+        let mut columns = Vec::new();
+        let mut positions = Vec::new();
+        let mut runs = Vec::new();
+        let row_mask = (1 << log_rows) - 1;
+        for column in sources.chunk_by(|a, b| a.0 >> log_rows == b.0 >> log_rows) {
+            let first = column[0].0 >> log_rows;
+            for run in column.chunk_by(|a, b| a.0 + 1 == b.0 && a.1 + 1 == b.1) {
+                // Short runs can share a gather with nearby scattered terms.
+                if run.len() >= 4 {
+                    let (bit, sample) = run[0];
+                    runs.push(((bit & row_mask) as u32, sample, run.len()));
+                } else {
+                    positions.extend(
+                        run.iter()
+                            .map(|&(bit, sample)| ((bit & row_mask) as u32, sample)),
+                    );
+                }
+            }
+            columns.push((first, [positions.len(), runs.len()]));
+        }
+        self.prepared_bindings = Some(PreparedBindings {
+            count,
+            columns,
+            positions,
+            runs,
+        });
+    }
+
+    /// The sample count and binding destinations grouped by column, if
+    /// [`Self::prepare_bindings`] compiled a schedule for this key.
+    #[cfg(feature = "std")]
+    pub(crate) fn prepared_binding_columns(
+        &self,
+    ) -> Option<(usize, impl Iterator<Item = BindingColumn<'_>> + '_)> {
+        let plan = self.prepared_bindings.as_ref()?;
+        let mut start = [0; 2];
+        let columns = plan.columns.iter().map(move |&(column, end)| {
+            let positions = &plan.positions[start[0]..end[0]];
+            let runs = &plan.runs[start[1]..end[1]];
+            start = end;
+            (column, positions, runs)
+        });
+        Some((plan.count, columns))
     }
 
     /// Contiguous packed address ranges in packing order. When the prefix
@@ -706,6 +791,7 @@ impl Compiler {
             binary_start,
             separated: SeparatedBinary {
                 addresses: binary_addresses,
+                prepared_bindings: None,
                 order,
                 arithmetic_bits,
                 projection_start,
