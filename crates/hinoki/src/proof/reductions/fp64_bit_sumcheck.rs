@@ -112,6 +112,9 @@ pub(in crate::proof) struct Layout {
     limb_counts: Vec<u8>,
     chunks: BitChunks,
     column_bits: usize,
+    #[cfg(feature = "benchmark-aligned-fp64")]
+    #[cfg_attr(any(feature = "device-key", feature = "device-prover"), serde(skip))]
+    aligned_slots: Vec<bool>,
 }
 
 pub(in crate::proof) struct Proof {
@@ -143,6 +146,8 @@ impl Layout {
             limb_counts,
             chunks,
             column_bits,
+            #[cfg(feature = "benchmark-aligned-fp64")]
+            aligned_slots: Vec::new(),
         })
     }
 
@@ -187,7 +192,30 @@ impl Layout {
             arithmetic_bits.unwrap_or(relation.bits),
             opening.shape.log_bits(),
         );
-        Ok((Self::new(limb_counts, chunks, column_bits)?, opening))
+        let layout = Self::new(limb_counts, chunks, column_bits)?;
+        #[cfg(feature = "benchmark-aligned-fp64")]
+        let layout = if relation
+            .binary
+            .projection
+            .as_ref()
+            .is_some_and(|plan| plan.has_ordinary_slabs())
+        {
+            let aligned_slots = relation
+                .slots
+                .iter()
+                .map(|slot| {
+                    slot.width() == Fp::NUM_BITS as usize
+                        && slot.bit().is_multiple_of(u64::BITS as usize)
+                })
+                .collect();
+            Self {
+                aligned_slots,
+                ..layout
+            }
+        } else {
+            layout
+        };
+        Ok((layout, opening))
     }
 
     #[cfg(feature = "std")]
@@ -352,20 +380,57 @@ impl Layout {
         let table = LimbMixes::new(mixes);
         let mut scratch = [Fq2::ZERO; LIMBS];
         let mut rows = vec![Fq2Products::default(); high.len()];
-        let mut words = self.chunks.intervals();
+        // The aligned full-width slots reuse one dot product per row offset.
+        #[cfg(feature = "benchmark-aligned-fp64")]
+        let mut contracted: Vec<Option<[Fq2; LIMBS]>> = if self.aligned_slots.is_empty() {
+            Vec::new()
+        } else {
+            vec![None; low_len / u64::BITS as usize]
+        };
+        let mut next = 0;
         for (slot, &count) in self.limb_counts.iter().enumerate() {
             let count = usize::from(count);
+            let first = next;
+            next += count;
             if weights[slot] == Fp::SC_ZERO {
-                for _ in 0..count {
-                    words.next().expect("one interval per limb");
-                }
                 continue;
             }
             let digits = digits(&weights[slot]);
+            #[cfg(feature = "benchmark-aligned-fp64")]
+            if self.aligned_slots.get(slot) == Some(&true) {
+                let bit = self.chunks.interval(first).bit;
+                let start = bit & low_mask;
+                if start + Fp::NUM_BITS as usize <= low_len {
+                    let terms = contracted[start / u64::BITS as usize].get_or_insert_with(|| {
+                        let intervals: [Fq2; LIMBS] = core::array::from_fn(|limb| {
+                            let at = start + limb * LIMB_BITS;
+                            if limb == LIMBS - 1 {
+                                last_full[at]
+                            } else {
+                                full[at]
+                            }
+                        });
+                        core::array::from_fn(|digit| {
+                            let mut sum = Fq2Products::default();
+                            for (&mix, &interval) in
+                                mixes[digit..digit + LIMBS].iter().zip(&intervals)
+                            {
+                                sum.add(mix, interval);
+                            }
+                            sum.sum()
+                        })
+                    });
+                    let row = &mut rows[bit >> low_log];
+                    for (&term, digit) in terms.iter().zip(digits) {
+                        row.add_scaled(term, u64::from(digit));
+                    }
+                    continue;
+                }
+            }
             let slot_weights = &mut scratch[..count];
             table.fill_slot(&digits, slot_weights);
-            for &weight in slot_weights.iter() {
-                let word = words.next().expect("one interval per limb");
+            for (limb, &weight) in slot_weights.iter().enumerate() {
+                let word = self.chunks.interval(first + limb);
                 let mut bit = word.bit;
                 let mut remaining = usize::from(word.width);
                 if remaining == 1 {
@@ -827,6 +892,8 @@ fn streamed_limb_weights_match_individual_bits_across_row_boundaries() {
             limb_counts: vec![2, 1, 1],
             chunks: BitChunks::from_intervals(words, 61, log),
             column_bits: 40,
+            #[cfg(feature = "benchmark-aligned-fp64")]
+            aligned_slots: Vec::new(),
         };
         assert_eq!(layout.evaluate_weights(&weights, &mixes, &point), expected);
     }
@@ -912,6 +979,43 @@ fn layout_refuses_intervals_the_limbs_leave_over() {
         Layout::new(vec![2], chunks(), 40).err(),
         Some("fp64 limbs and bit intervals differ in number")
     );
+}
+
+#[cfg(all(test, feature = "benchmark-aligned-fp64"))]
+#[test]
+fn contracted_slots_match_direct_limb_weights() {
+    let log = 16;
+    let width = Fp::NUM_BITS as usize;
+    let mixes =
+        core::array::from_fn(|i| Fq2::from_coordinates([43 * i as u128 + 7, 37 * i as u128 + 13]));
+    let point: Vec<_> = (0..log)
+        .map(|i| Fq2::from_coordinates([11 * i as u128 + 17, 7 * i as u128 + 19]))
+        .collect();
+    // The first two slots reuse one offset. The third crosses into the
+    // next row and the fourth has zero weight.
+    let bits = [0, 256, 576, 1024];
+    let intervals = bits
+        .iter()
+        .flat_map(|&bit| {
+            (0..width).step_by(LIMB_BITS).map(move |offset| {
+                Interval::new(WordShape {
+                    bit: bit + offset,
+                    width: (width - offset).min(LIMB_BITS) as u8,
+                })
+                .unwrap()
+            })
+        })
+        .collect();
+    let mut layout = Layout::new(
+        vec![LIMBS as u8; bits.len()],
+        BitChunks::from_intervals(intervals, bits[3] + width, log),
+        48,
+    )
+    .unwrap();
+    let weights = [Fp::from(47), -Fp::from(13), -Fp::from(7), Fp::SC_ZERO];
+    let direct = layout.evaluate_weights(&weights, &mixes, &point);
+    layout.aligned_slots = vec![true; bits.len()];
+    assert_eq!(layout.evaluate_weights(&weights, &mixes, &point), direct);
 }
 
 /// The round kernels of the small field keep their products unreduced. They

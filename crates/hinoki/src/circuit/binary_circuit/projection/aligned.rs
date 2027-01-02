@@ -182,6 +182,16 @@ impl Plan {
         self.alignment.is_some()
     }
 
+    /// Whether this plan uses benchmark slabs without temporary products.
+    #[cfg(feature = "benchmark-aligned-fp64")]
+    pub(crate) fn has_ordinary_slabs(&self) -> bool {
+        self.temporaries == 0
+            && self
+                .alignment
+                .as_ref()
+                .is_some_and(|layout| layout.slabs.is_some())
+    }
+
     /// Groups formed, blocks in them, and the witness slots of those blocks.
     pub(in crate::circuit::binary_circuit) fn alignment_counts(&self) -> [usize; 3] {
         let Some(layout) = &self.alignment else {
