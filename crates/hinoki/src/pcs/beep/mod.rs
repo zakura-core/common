@@ -1264,8 +1264,8 @@ struct DeferredRow {
 /// and folding are both linear, and folding the low bit of a row of tensor
 /// factors takes one factor r out of it as the scalar (1 - x) + x r. So
 /// only the occupied prefix of the statement's weights has to be folded as
-/// a vector. It starts on a final-fold boundary, so each pair outside that
-/// prefix remains zero.
+/// a vector. The prefix ends on a final-fold boundary, so pairs beyond it
+/// remain zero.
 ///
 /// Let w be the weights that batching every row densely would give after
 /// the folds x_0, ..., x_(d-1), and write F_x for the fold at x. Then
