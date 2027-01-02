@@ -5,12 +5,12 @@
 ///
 /// Every backend implements `Simd` with its native register width in bits:
 ///
-/// | Backend | Bit width | `U8_LANES` | `U16_LANES` | `U32_LANES` | `U64_LANES` |
-/// | --- | --- | --- | --- | --- | --- |
-/// | [`EmulatedScalar`](crate::EmulatedScalar) | 64 | 8 | 4 | 2 | 1 |
-/// | `Neon` / `ArmV9` | 128 | 16 | 8 | 4 | 2 |
-/// | `X86V3` (AVX2) | 256 | 32 | 16 | 8 | 4 |
-/// | `X86V4C` (AVX-512) | 512 | 64 | 32 | 16 | 8 |
+/// | Backend | Bit width | `U8_LANES` | `U16_LANES` | `U32_LANES` | `U64_LANES` | `U128_LANES` |
+/// | --- | --- | --- | --- | --- | --- | --- |
+/// | [`EmulatedScalar`](crate::EmulatedScalar) | 64 | 8 | 4 | 2 | 1 | 1 |
+/// | `Neon` / `NeonSha3` / `ArmV9` | 128 | 16 | 8 | 4 | 2 | 1 |
+/// | `X86V3` (AVX2) / `X86V3C` (AVX2+VPCLMUL+GFNI) | 256 | 32 | 16 | 8 | 4 | 2 |
+/// | `X86V4C` (AVX-512) | 512 | 64 | 32 | 16 | 8 | 4 |
 ///
 /// Because `U8_LANES == 2 * U16_LANES == 4 * U32_LANES == 8 * U64_LANES` holds
 /// on every backend, bitcasts between native vector types are lossless and
@@ -41,6 +41,12 @@ pub trait Simd: Copy + Send + Sync + 'static {
     type U64: Copy + Send + Sync;
     /// Number of `u64` lanes in [`Self::U64`].
     const U64_LANES: usize;
+
+    /// Native-width vector of 128-bit lanes (for `GF(2)[x]` carry-less
+    /// arithmetic and `GF(2^128)` field kernels).
+    type U128: Copy + Send + Sync;
+    /// Number of 128-bit lanes in [`Self::U128`].
+    const U128_LANES: usize;
 
     /// Fixed-width 128-bit vector of four `u32` lanes.
     ///
@@ -566,6 +572,106 @@ pub trait Simd: Copy + Send + Sync + 'static {
     fn u64_select(self, mask: Self::U64, when_true: Self::U64, when_false: Self::U64) -> Self::U64;
 
     // -------------------------------------------------------------------------
+    // Native-width U128 (128-bit lane / GF(2)[x] carry-less) operations
+    // -------------------------------------------------------------------------
+
+    /// Loads `Self::U128_LANES` `u128` values from `input`.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `input.len() < Self::U128_LANES`.
+    fn u128_load(self, input: &[u128]) -> Self::U128;
+
+    /// Stores `Self::U128_LANES` `u128` values into `output`.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `output.len() < Self::U128_LANES`.
+    fn u128_store(self, value: Self::U128, output: &mut [u128]);
+
+    /// Loads `Self::U128_LANES` little-endian `u128` values from `input`.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `input.len() < Self::U128_LANES * 16`.
+    fn u128_load_le(self, input: &[u8]) -> Self::U128;
+
+    /// Stores `Self::U128_LANES` little-endian `u128` values into `output`.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `output.len() < Self::U128_LANES * 16`.
+    fn u128_store_le(self, value: Self::U128, output: &mut [u8]);
+
+    /// Broadcasts `value` to every 128-bit lane.
+    fn u128_splat(self, value: u128) -> Self::U128;
+
+    /// Returns a vector with all 128-bit lanes set to zero.
+    fn u128_zero(self) -> Self::U128;
+
+    /// Lane-wise bitwise XOR across all 128-bit lanes.
+    fn u128_xor(self, a: Self::U128, b: Self::U128) -> Self::U128;
+
+    /// Lane-wise three-way XOR (`a ^ b ^ c`) across all 128-bit lanes.
+    ///
+    /// Uses single-instruction `EOR3` on AArch64 `FEAT_SHA3` (`NativeNeonSha3`
+    /// and `NativeArmV9`) and `VPTERNLOGQ` on `X86V4C`.
+    #[inline(always)]
+    fn u128_eor3(self, a: Self::U128, b: Self::U128, c: Self::U128) -> Self::U128 {
+        self.u128_xor(self.u128_xor(a, b), c)
+    }
+
+    /// Lane-wise carry-less (GF(2)\[x\]) multiplication of the low 64-bit
+    /// halves of each 128-bit lane: `clmul(a.lo, b.lo)` (`PCLMULQDQ` imm `0x00`).
+    fn u128_clmul_lo_lo(self, a: Self::U128, b: Self::U128) -> Self::U128;
+
+    /// Lane-wise carry-less (GF(2)\[x\]) multiplication of the high 64-bit
+    /// halves of each 128-bit lane: `clmul(a.hi, b.hi)` (`PCLMULQDQ` imm `0x11`).
+    fn u128_clmul_hi_hi(self, a: Self::U128, b: Self::U128) -> Self::U128;
+
+    /// Lane-wise carry-less (GF(2)\[x\]) multiplication of the low 64-bit half
+    /// of `a` by the high 64-bit half of `b`: `clmul(a.lo, b.hi)` (`PCLMULQDQ`
+    /// imm `0x10`).
+    fn u128_clmul_lo_hi(self, a: Self::U128, b: Self::U128) -> Self::U128;
+
+    /// Lane-wise carry-less (GF(2)\[x\]) multiplication of the high 64-bit half
+    /// of `a` by the low 64-bit half of `b`: `clmul(a.hi, b.lo)` (`PCLMULQDQ`
+    /// imm `0x01`).
+    fn u128_clmul_hi_lo(self, a: Self::U128, b: Self::U128) -> Self::U128;
+
+    /// Swaps the low and high 64-bit halves within each 128-bit lane: `[hi, lo]`.
+    fn u128_swap64(self, value: Self::U128) -> Self::U128;
+
+    /// Shifts each 128-bit lane left by 64 bits: `[0, lo]`.
+    fn u128_shl64(self, value: Self::U128) -> Self::U128;
+
+    /// Shifts each 128-bit lane right by 64 bits: `[hi, 0]`.
+    fn u128_shr64(self, value: Self::U128) -> Self::U128;
+
+    /// Packs the low 64-bit halves of `a` and `b` within each 128-bit lane:
+    /// `[a.lo, b.lo]`.
+    fn u128_unpack_lo64(self, a: Self::U128, b: Self::U128) -> Self::U128;
+
+    /// Packs the high 64-bit halves of `a` and `b` within each 128-bit lane:
+    /// `[a.hi, b.hi]`.
+    fn u128_unpack_hi64(self, a: Self::U128, b: Self::U128) -> Self::U128;
+
+    /// Extracts even-indexed 128-bit lanes across the concatenation `[a, b]`:
+    /// - 1 lane: `[a[0]]`
+    /// - 2 lanes: `[a[0], b[0]]`
+    /// - 4 lanes: `[a[0], a[2], b[0], b[2]]`
+    fn u128_unzip_even(self, a: Self::U128, b: Self::U128) -> Self::U128;
+
+    /// Extracts odd-indexed 128-bit lanes across the concatenation `[a, b]`:
+    /// - 1 lane: `[b[0]]`
+    /// - 2 lanes: `[a[1], b[1]]`
+    /// - 4 lanes: `[a[1], a[3], b[1], b[3]]`
+    fn u128_unzip_odd(self, a: Self::U128, b: Self::U128) -> Self::U128;
+
+    /// XOR-reduces all 128-bit lanes of `value` into a single `u128`.
+    fn u128_xor_fold(self, value: Self::U128) -> u128;
+
+    // -------------------------------------------------------------------------
     // Zero-cost register bitcasts (little-endian lane layout)
     // -------------------------------------------------------------------------
 
@@ -594,11 +700,43 @@ pub trait Simd: Copy + Send + Sync + 'static {
     fn u64_to_u32(self, value: Self::U64) -> Self::U32;
 }
 
-/// Frontier x86-64 server profile: AVX-512 (F, BW, CD, VL, IFMA) + GFNI +
-/// SHA-NI + PCLMULQDQ + VAES + VPCLMULQDQ + SSE4.2 + BMI2.
+/// Mid-tier x86-64 crypto profile: AVX2 + SSSE3 + SSE4.2 + BMI2 + PCLMULQDQ +
+/// VPCLMULQDQ + GFNI (256-bit registers).
+///
+/// Covers Intel 12th-15th gen consumer CPUs (Alder/Raptor/Meteor/Arrow Lake)
+/// without AVX-512, as well as AMD Zen 4/5 when AVX-512 is masked.
+pub trait X86V3C: Simd {
+    /// Byte-wise GF(2^8) multiplication modulo the AES polynomial `0x11B`
+    /// (`VGF2P8MULB`).
+    fn u8_gf_mul(self, a: Self::U8, b: Self::U8) -> Self::U8;
+
+    /// Byte-wise GF(2) affine transformation (`VGF2P8AFFINEQB`).
+    ///
+    /// Within each 64-bit quadword, `matrix` holds an 8x8 bit matrix (byte `i`
+    /// is row `i`, from least-significant to most-significant byte of the
+    /// quadword), and each byte `x_k` of `x` in that quadword is transformed as:
+    ///
+    /// `out_k.bit[b] = parity(matrix_qword.byte[7 - b] & x_k) ^ ((IMM >> b) & 1)`
+    ///
+    /// for `b in 0..8`, matching Intel SDM `VGF2P8AFFINEQB` /
+    /// `_mm256_gf2p8affine_epi64_epi8` and `_mm512_gf2p8affine_epi64_epi8`.
+    fn u8_gf_affine<const IMM: i32>(self, x: Self::U8, matrix: Self::U8) -> Self::U8;
+
+    /// Performs an independent 16-byte shuffle within each 128-bit lane (`VPSHUFB`).
+    fn u8_shuffle128(self, value: Self::U8, indices: Self::U8) -> Self::U8;
+
+    /// Reinterprets a `U8` register as `U128` (little-endian byte order).
+    fn u8_to_u128(self, value: Self::U8) -> Self::U128;
+
+    /// Reinterprets a `U128` register as `U8` (little-endian byte order).
+    fn u128_to_u8(self, value: Self::U128) -> Self::U8;
+}
+
+/// Frontier x86-64 server profile: [`X86V3C`] plus AVX-512 (F, BW, CD, VL,
+/// IFMA) + SHA-NI + VAES (512-bit registers).
 ///
 /// Targets Intel Ice Lake (2019+) and AMD Zen 4 (2022+) and newer CPUs.
-pub trait X86V4C: Simd {
+pub trait X86V4C: X86V3C {
     /// Two SHA-256 rounds (`SHA256RNDS2`), using the low two `u32` lanes of `k`.
     fn sha256_rounds2(self, a: Self::U32x4, b: Self::U32x4, k: Self::U32x4) -> Self::U32x4;
 
@@ -625,18 +763,11 @@ pub trait X86V4C: Simd {
     /// `acc.wrapping_add((((a & MASK52) as u128 * (b & MASK52) as u128) >> 52) as u64)`.
     fn u64_madd52hi(self, acc: Self::U64, a: Self::U64, b: Self::U64) -> Self::U64;
 
-    /// Byte-wise GF(2^8) multiplication modulo the AES polynomial `0x11B`
-    /// (`VGF2P8MULB`).
-    fn u8_gf_mul(self, a: Self::U8, b: Self::U8) -> Self::U8;
-
     /// Returns a 16-bit equality mask across all 16 `u32` lanes (`VPCMPEQD`).
     fn u32_eq_mask(self, a: Self::U32, b: Self::U32) -> u16;
 
     /// Returns an 8-bit equality mask across all 8 `u64` lanes (`VPCMPEQQ`).
     fn u64_eq_mask(self, a: Self::U64, b: Self::U64) -> u8;
-
-    /// Performs an independent 16-byte shuffle within each 128-bit lane (`VPSHUFB`).
-    fn u8_shuffle128(self, value: Self::U8, indices: Self::U8) -> Self::U8;
 
     /// One standard AES encryption round across each 128-bit lane (`VAESENC`).
     fn aes_enc_round(self, state: Self::U8, round_key: Self::U8) -> Self::U8;
@@ -726,8 +857,8 @@ pub trait ArmV9: Neon {
 /// A composable SIMD computation that can specialize per frontier profile.
 ///
 /// Only [`Operation::portable`] is required. Profile methods default downward
-/// (`arm_v9 -> neon -> portable`, `x86_v4c -> portable`), so an algorithm only
-/// overrides the targets where specialized instructions pay off.
+/// (`arm_v9 -> neon -> portable`, `x86_v4c -> x86_v3c -> portable`), so an
+/// algorithm only overrides the targets where specialized instructions pay off.
 ///
 /// Because `S` is a parameter of the trait, an `Operation` can capture and
 /// return registers like `S::U32` or `S::U32x4` directly, letting specialized
@@ -740,13 +871,22 @@ pub trait Operation<S: Simd>: Sized {
     /// [`EmulatedScalar`](crate::EmulatedScalar) and `X86V3`).
     fn portable(self, simd: S) -> Self::Output;
 
-    /// Specialized path for [`X86V4C`] backends.
+    /// Specialized path for [`X86V3C`] backends. Defaults to [`Operation::portable`].
+    #[inline(always)]
+    fn x86_v3c(self, simd: S) -> Self::Output
+    where
+        S: X86V3C,
+    {
+        self.portable(simd)
+    }
+
+    /// Specialized path for [`X86V4C`] backends. Defaults to [`Operation::x86_v3c`].
     #[inline(always)]
     fn x86_v4c(self, simd: S) -> Self::Output
     where
         S: X86V4C,
     {
-        self.portable(simd)
+        self.x86_v3c(simd)
     }
 
     /// Specialized path for [`Neon`] backends.

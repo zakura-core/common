@@ -5,25 +5,27 @@ use core::fmt::Debug;
 #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
 use crate::native::{NativeArmV9, NativeNeon, NativeNeonSha3};
 #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
-use crate::native::{NativeX86V3, NativeX86V4C};
+use crate::native::{NativeX86V3, NativeX86V3C, NativeX86V4C};
 use crate::{
     Operation, Simd,
-    emulated::{EmulatedArmV9, EmulatedNeon, EmulatedScalar, EmulatedX86V3, EmulatedX86V4C},
+    emulated::{
+        EmulatedArmV9, EmulatedNeon, EmulatedScalar, EmulatedX86V3, EmulatedX86V3C, EmulatedX86V4C,
+    },
 };
 
 /// Executes a single backend in its own stack frame so `check_consistent`
-/// does not accumulate all five backends' debug-mode temporaries in one frame.
+/// does not accumulate all six backends' debug-mode temporaries in one frame.
 #[inline(never)]
 fn run_backend<S: Simd, O: Operation<S>>(simd: S, op: O) -> O::Output {
     simd.execute(op)
 }
 
 /// Verifies that an operation produces identical outputs across every emulated
-/// backend (`Scalar`, `X86V3`, `X86V4C`, `Neon`, and `ArmV9`).
+/// backend (`Scalar`, `X86V3`, `X86V3C`, `X86V4C`, `Neon`, and `ArmV9`).
 ///
 /// This lets a test suite running on any host architecture (for example, an
 /// Apple Silicon laptop) exercise 2-lane, 4-lane, 8-lane, and 16-lane loops
-/// along with every `x86_v4c`, `neon`, and `arm_v9` override.
+/// along with every `x86_v3c`, `x86_v4c`, `neon`, and `arm_v9` override.
 ///
 /// Agreement across backends proves internal consistency, not absolute
 /// correctness; pair this with [`crate::test_dispatch`] against an independent
@@ -36,6 +38,7 @@ pub fn check_consistent<O, R>(mut make_op: impl FnMut() -> O)
 where
     O: Operation<EmulatedScalar, Output = R>
         + Operation<EmulatedX86V3, Output = R>
+        + Operation<EmulatedX86V3C, Output = R>
         + Operation<EmulatedX86V4C, Output = R>
         + Operation<EmulatedNeon, Output = R>
         + Operation<EmulatedArmV9, Output = R>,
@@ -46,6 +49,11 @@ where
         run_backend(EmulatedX86V3, make_op()),
         expected,
         "EmulatedX86V3 output differs from EmulatedScalar"
+    );
+    assert_eq!(
+        run_backend(EmulatedX86V3C, make_op()),
+        expected,
+        "EmulatedX86V3C output differs from EmulatedScalar"
     );
     assert_eq!(
         run_backend(EmulatedX86V4C, make_op()),
@@ -79,6 +87,7 @@ macro_rules! define_check_dispatch {
             O: Copy
                 + Operation<EmulatedScalar, Output = R>
                 + Operation<EmulatedX86V3, Output = R>
+                + Operation<EmulatedX86V3C, Output = R>
                 + Operation<EmulatedX86V4C, Output = R>
                 + Operation<EmulatedNeon, Output = R>
                 + Operation<EmulatedArmV9, Output = R>
@@ -98,7 +107,7 @@ macro_rules! define_check_dispatch {
 }
 
 #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
-define_check_dispatch!(NativeX86V4C, NativeX86V3);
+define_check_dispatch!(NativeX86V4C, NativeX86V3C, NativeX86V3);
 
 #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
 define_check_dispatch!(NativeArmV9, NativeNeonSha3, NativeNeon);

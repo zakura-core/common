@@ -4,21 +4,22 @@
 //! described in Commonware's *"Many Too Many"*:
 //!
 //! - Algorithms are written once against the portable [`Simd`] trait, using
-//!   backend-native register types (`S::U8`, `S::U16`, `S::U32`, `S::U64`) and
-//!   fixed-width 128-bit blocks (`S::U32x4`).
+//!   backend-native register types (`S::U8`, `S::U16`, `S::U32`, `S::U64`,
+//!   `S::U128`) and fixed-width 128-bit blocks (`S::U32x4`).
 //! - Holding a backend token is compile-time proof that runtime CPU feature
 //!   detection has already verified every instruction the backend exposes.
 //!   Native constructors check CPU capabilities once at [`dispatch`] time and
 //!   return zero-sized `Copy` tokens.
-//! - Target-specific instructions live on profile subtraits ([`X86V4C`],
-//!   [`Neon`], [`ArmV9`]) over the exact same register types. Algorithms drop
-//!   into specialized instructions at leaf boundaries via [`Operation`] and
-//!   [`Simd::execute`] without duplicating surrounding generic logic or
-//!   spilling registers to memory.
+//! - Target-specific instructions live on profile subtraits ([`X86V3C`],
+//!   [`X86V4C`], [`Neon`], [`ArmV9`]) over the exact same register types.
+//!   Algorithms drop into specialized instructions at leaf boundaries via
+//!   [`Operation`] and [`Simd::execute`] without duplicating surrounding
+//!   generic logic or spilling registers to memory.
 //! - Every profile has a pure-Rust emulated counterpart ([`EmulatedScalar`],
-//!   [`EmulatedX86V3`], [`EmulatedX86V4C`], [`EmulatedNeon`], [`EmulatedArmV9`]),
-//!   so [`check_consistent`] and [`check_dispatch`] exercise every lane width
-//!   and specialized branch on any host machine.
+//!   [`EmulatedX86V3`], [`EmulatedX86V3C`], [`EmulatedX86V4C`],
+//!   [`EmulatedNeon`], [`EmulatedArmV9`]), so [`check_consistent`] and
+//!   [`check_dispatch`] exercise every lane width and specialized branch on any
+//!   host machine.
 
 #![no_std]
 #![deny(unsafe_code)]
@@ -42,5 +43,7 @@ mod tests;
 
 pub use consistency::{check_consistent, check_dispatch};
 pub use dispatch::{dispatch, test_dispatch};
-pub use emulated::{EmulatedArmV9, EmulatedNeon, EmulatedScalar, EmulatedX86V3, EmulatedX86V4C};
-pub use traits::{ArmV9, Neon, Operation, Simd, X86V4C};
+pub use emulated::{
+    EmulatedArmV9, EmulatedNeon, EmulatedScalar, EmulatedX86V3, EmulatedX86V3C, EmulatedX86V4C,
+};
+pub use traits::{ArmV9, Neon, Operation, Simd, X86V3C, X86V4C};

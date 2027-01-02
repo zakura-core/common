@@ -111,6 +111,52 @@ pub(crate) fn gf2p8_mul(mut a: u8, mut b: u8) -> u8 {
     out
 }
 
+/// Intel GFNI `VGF2P8AFFINEQB` single-byte affine transformation.
+///
+/// For each output bit `b in 0..8`:
+/// `out.bit[b] = parity(matrix_qword[7 - b] & x) ^ ((imm >> b) & 1)`.
+#[inline]
+pub(crate) fn gf2p8_affine_byte(matrix_qword: [u8; 8], x: u8, imm: i32) -> u8 {
+    let mut out = 0u8;
+    let mut b = 0u32;
+    while b < 8 {
+        let row = matrix_qword[7 - b as usize];
+        let dot = ((row & x).count_ones() & 1) as u8;
+        let c = ((imm >> b) & 1) as u8;
+        out |= (dot ^ c) << b;
+        b += 1;
+    }
+    out
+}
+
+/// Applies Intel GFNI `VGF2P8AFFINEQB` across an `N`-byte vector (`N` a
+/// multiple of 8), using each 8-byte quadword of `matrix` as the 8x8 bit
+/// matrix for the corresponding 8 bytes of `x`.
+#[inline]
+pub(crate) fn gf2p8_affine_bytes<const N: usize>(x: [u8; N], matrix: [u8; N], imm: i32) -> [u8; N] {
+    let mut out = [0u8; N];
+    let mut q = 0;
+    while q < N {
+        let mq = [
+            matrix[q],
+            matrix[q + 1],
+            matrix[q + 2],
+            matrix[q + 3],
+            matrix[q + 4],
+            matrix[q + 5],
+            matrix[q + 6],
+            matrix[q + 7],
+        ];
+        let mut k = 0;
+        while k < 8 {
+            out[q + k] = gf2p8_affine_byte(mq, x[q + k], imm);
+            k += 1;
+        }
+        q += 8;
+    }
+    out
+}
+
 /// AVX-512IFMA `VPMADD52LUQ` lane operation.
 #[inline]
 pub(crate) fn madd52lo(acc: u64, a: u64, b: u64) -> u64 {

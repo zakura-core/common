@@ -7,30 +7,45 @@
 
 pub(crate) mod shared;
 
-use crate::{ArmV9, Neon, Operation, Simd, X86V4C};
+use crate::{ArmV9, Neon, Operation, Simd, X86V3C, X86V4C};
 
-/// 64-bit emulated scalar fallback backend (`8 x u8`, `4 x u16`, `2 x u32`, `1 x u64`).
+/// 64-bit emulated scalar fallback backend (`8 x u8`, `4 x u16`, `2 x u32`, `1 x u64`, `1 x u128`).
 #[derive(Clone, Copy, Debug, Default)]
 pub struct EmulatedScalar;
 
-/// 256-bit emulated x86-64-v3 (AVX2) backend (`32 x u8`, `16 x u16`, `8 x u32`, `4 x u64`).
+/// 256-bit emulated x86-64-v3 (AVX2) backend (`32 x u8`, `16 x u16`, `8 x u32`, `4 x u64`, `2 x u128`).
 #[derive(Clone, Copy, Debug, Default)]
 pub struct EmulatedX86V3;
 
-/// 512-bit emulated x86-64-v4 + crypto backend (`64 x u8`, `32 x u16`, `16 x u32`, `8 x u64`).
+/// 256-bit emulated x86-64-v3 + crypto (AVX2 + VPCLMULQDQ + GFNI) backend
+/// (`32 x u8`, `16 x u16`, `8 x u32`, `4 x u64`, `2 x u128`).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct EmulatedX86V3C;
+
+/// 512-bit emulated x86-64-v4 + crypto backend (`64 x u8`, `32 x u16`, `16 x u32`, `8 x u64`, `4 x u128`).
 #[derive(Clone, Copy, Debug, Default)]
 pub struct EmulatedX86V4C;
 
-/// 128-bit emulated AArch64 NEON + SHA2 + AES + CRC backend (`16 x u8`, `8 x u16`, `4 x u32`, `2 x u64`).
+/// 128-bit emulated AArch64 NEON + SHA2 + AES + CRC backend (`16 x u8`, `8 x u16`, `4 x u32`, `2 x u64`, `1 x u128`).
 #[derive(Clone, Copy, Debug, Default)]
 pub struct EmulatedNeon;
 
-/// 128-bit emulated Armv9 (NEON + SHA3/SHA512 + SVE2) backend (`16 x u8`, `8 x u16`, `4 x u32`, `2 x u64`).
+/// 128-bit emulated Armv9 (NEON + SHA3/SHA512 + SVE2) backend (`16 x u8`, `8 x u16`, `4 x u32`, `2 x u64`, `1 x u128`).
 #[derive(Clone, Copy, Debug, Default)]
 pub struct EmulatedArmV9;
 
+#[inline(always)]
+fn u128_from_raw(value: u128) -> [u64; 2] {
+    [value as u64, (value >> 64) as u64]
+}
+
+#[inline(always)]
+fn u128_to_raw(lane: [u64; 2]) -> u128 {
+    u128::from(lane[0]) | (u128::from(lane[1]) << 64)
+}
+
 macro_rules! impl_emulated_simd {
-    ($token:ident, $exec_fn:ident, $n8:literal, $n16:literal, $n32:literal, $n64:literal) => {
+    ($token:ident, $exec_fn:ident, $n8:literal, $n16:literal, $n32:literal, $n64:literal, $n128:literal) => {
         impl Simd for $token {
             type U8 = [u8; $n8];
             const U8_LANES: usize = $n8;
@@ -43,6 +58,9 @@ macro_rules! impl_emulated_simd {
 
             type U64 = [u64; $n64];
             const U64_LANES: usize = $n64;
+
+            type U128 = [[u64; 2]; $n128];
+            const U128_LANES: usize = $n128;
 
             type U32x4 = [u32; 4];
             type U8Table = [u8; 16];
@@ -778,6 +796,195 @@ macro_rules! impl_emulated_simd {
                 core::array::from_fn(|i| (mask[i] & when_true[i]) | (!mask[i] & when_false[i]))
             }
 
+            // -- U128 --
+
+            #[inline(always)]
+            fn u128_load(self, input: &[u128]) -> [[u64; 2]; $n128] {
+                assert!(
+                    input.len() >= $n128,
+                    "u128_load requires at least {} elements",
+                    $n128
+                );
+                core::array::from_fn(|i| u128_from_raw(input[i]))
+            }
+
+            #[inline(always)]
+            fn u128_store(self, value: [[u64; 2]; $n128], output: &mut [u128]) {
+                assert!(
+                    output.len() >= $n128,
+                    "u128_store requires at least {} elements",
+                    $n128
+                );
+                for (i, lane) in value.into_iter().enumerate() {
+                    output[i] = u128_to_raw(lane);
+                }
+            }
+
+            #[inline(always)]
+            fn u128_load_le(self, input: &[u8]) -> [[u64; 2]; $n128] {
+                assert!(
+                    input.len() >= $n128 * 16,
+                    "u128_load_le requires at least {} bytes",
+                    $n128 * 16
+                );
+                core::array::from_fn(|i| {
+                    let o = i * 16;
+                    let lo = u64::from_le_bytes([
+                        input[o],
+                        input[o + 1],
+                        input[o + 2],
+                        input[o + 3],
+                        input[o + 4],
+                        input[o + 5],
+                        input[o + 6],
+                        input[o + 7],
+                    ]);
+                    let hi = u64::from_le_bytes([
+                        input[o + 8],
+                        input[o + 9],
+                        input[o + 10],
+                        input[o + 11],
+                        input[o + 12],
+                        input[o + 13],
+                        input[o + 14],
+                        input[o + 15],
+                    ]);
+                    [lo, hi]
+                })
+            }
+
+            #[inline(always)]
+            fn u128_store_le(self, value: [[u64; 2]; $n128], output: &mut [u8]) {
+                assert!(
+                    output.len() >= $n128 * 16,
+                    "u128_store_le requires at least {} bytes",
+                    $n128 * 16
+                );
+                for (i, lane) in value.into_iter().enumerate() {
+                    let o = i * 16;
+                    output[o..o + 8].copy_from_slice(&lane[0].to_le_bytes());
+                    output[o + 8..o + 16].copy_from_slice(&lane[1].to_le_bytes());
+                }
+            }
+
+            #[inline(always)]
+            fn u128_splat(self, value: u128) -> [[u64; 2]; $n128] {
+                [u128_from_raw(value); $n128]
+            }
+
+            #[inline(always)]
+            fn u128_zero(self) -> [[u64; 2]; $n128] {
+                [[0u64; 2]; $n128]
+            }
+
+            #[inline(always)]
+            fn u128_xor(self, a: [[u64; 2]; $n128], b: [[u64; 2]; $n128]) -> [[u64; 2]; $n128] {
+                core::array::from_fn(|i| [a[i][0] ^ b[i][0], a[i][1] ^ b[i][1]])
+            }
+
+            #[inline(always)]
+            fn u128_clmul_lo_lo(
+                self,
+                a: [[u64; 2]; $n128],
+                b: [[u64; 2]; $n128],
+            ) -> [[u64; 2]; $n128] {
+                core::array::from_fn(|i| u128_from_raw(shared::clmul_u64(a[i][0], b[i][0])))
+            }
+
+            #[inline(always)]
+            fn u128_clmul_hi_hi(
+                self,
+                a: [[u64; 2]; $n128],
+                b: [[u64; 2]; $n128],
+            ) -> [[u64; 2]; $n128] {
+                core::array::from_fn(|i| u128_from_raw(shared::clmul_u64(a[i][1], b[i][1])))
+            }
+
+            #[inline(always)]
+            fn u128_clmul_lo_hi(
+                self,
+                a: [[u64; 2]; $n128],
+                b: [[u64; 2]; $n128],
+            ) -> [[u64; 2]; $n128] {
+                core::array::from_fn(|i| u128_from_raw(shared::clmul_u64(a[i][0], b[i][1])))
+            }
+
+            #[inline(always)]
+            fn u128_clmul_hi_lo(
+                self,
+                a: [[u64; 2]; $n128],
+                b: [[u64; 2]; $n128],
+            ) -> [[u64; 2]; $n128] {
+                core::array::from_fn(|i| u128_from_raw(shared::clmul_u64(a[i][1], b[i][0])))
+            }
+
+            #[inline(always)]
+            fn u128_swap64(self, value: [[u64; 2]; $n128]) -> [[u64; 2]; $n128] {
+                core::array::from_fn(|i| [value[i][1], value[i][0]])
+            }
+
+            #[inline(always)]
+            fn u128_shl64(self, value: [[u64; 2]; $n128]) -> [[u64; 2]; $n128] {
+                core::array::from_fn(|i| [0, value[i][0]])
+            }
+
+            #[inline(always)]
+            fn u128_shr64(self, value: [[u64; 2]; $n128]) -> [[u64; 2]; $n128] {
+                core::array::from_fn(|i| [value[i][1], 0])
+            }
+
+            #[inline(always)]
+            fn u128_unpack_lo64(
+                self,
+                a: [[u64; 2]; $n128],
+                b: [[u64; 2]; $n128],
+            ) -> [[u64; 2]; $n128] {
+                core::array::from_fn(|i| [a[i][0], b[i][0]])
+            }
+
+            #[inline(always)]
+            fn u128_unpack_hi64(
+                self,
+                a: [[u64; 2]; $n128],
+                b: [[u64; 2]; $n128],
+            ) -> [[u64; 2]; $n128] {
+                core::array::from_fn(|i| [a[i][1], b[i][1]])
+            }
+
+            #[inline(always)]
+            fn u128_unzip_even(
+                self,
+                a: [[u64; 2]; $n128],
+                b: [[u64; 2]; $n128],
+            ) -> [[u64; 2]; $n128] {
+                core::array::from_fn(|i| {
+                    let idx = i * 2;
+                    if idx < $n128 { a[idx] } else { b[idx - $n128] }
+                })
+            }
+
+            #[inline(always)]
+            fn u128_unzip_odd(
+                self,
+                a: [[u64; 2]; $n128],
+                b: [[u64; 2]; $n128],
+            ) -> [[u64; 2]; $n128] {
+                core::array::from_fn(|i| {
+                    let idx = i * 2 + 1;
+                    if idx < $n128 { a[idx] } else { b[idx - $n128] }
+                })
+            }
+
+            #[inline(always)]
+            fn u128_xor_fold(self, value: [[u64; 2]; $n128]) -> u128 {
+                let mut acc = [0u64; 2];
+                for lane in value {
+                    acc[0] ^= lane[0];
+                    acc[1] ^= lane[1];
+                }
+                u128_to_raw(acc)
+            }
+
             // -- Bitcasts --
 
             #[inline(always)]
@@ -839,11 +1046,60 @@ macro_rules! impl_emulated_simd {
     };
 }
 
-impl_emulated_simd!(EmulatedScalar, portable, 8, 4, 2, 1);
-impl_emulated_simd!(EmulatedX86V3, portable, 32, 16, 8, 4);
-impl_emulated_simd!(EmulatedX86V4C, x86_v4c, 64, 32, 16, 8);
-impl_emulated_simd!(EmulatedNeon, neon, 16, 8, 4, 2);
-impl_emulated_simd!(EmulatedArmV9, arm_v9, 16, 8, 4, 2);
+impl_emulated_simd!(EmulatedScalar, portable, 8, 4, 2, 1, 1);
+impl_emulated_simd!(EmulatedX86V3, portable, 32, 16, 8, 4, 2);
+impl_emulated_simd!(EmulatedX86V3C, x86_v3c, 32, 16, 8, 4, 2);
+impl_emulated_simd!(EmulatedX86V4C, x86_v4c, 64, 32, 16, 8, 4);
+impl_emulated_simd!(EmulatedNeon, neon, 16, 8, 4, 2, 1);
+impl_emulated_simd!(EmulatedArmV9, arm_v9, 16, 8, 4, 2, 1);
+
+macro_rules! impl_emulated_x86_v3c {
+    ($token:ident, $n8:literal, $n128:literal) => {
+        impl X86V3C for $token {
+            #[inline(always)]
+            fn u8_gf_mul(self, a: [u8; $n8], b: [u8; $n8]) -> [u8; $n8] {
+                core::array::from_fn(|i| shared::gf2p8_mul(a[i], b[i]))
+            }
+
+            #[inline(always)]
+            fn u8_gf_affine<const IMM: i32>(self, x: [u8; $n8], matrix: [u8; $n8]) -> [u8; $n8] {
+                shared::gf2p8_affine_bytes(x, matrix, IMM)
+            }
+
+            #[inline(always)]
+            fn u8_shuffle128(self, value: [u8; $n8], indices: [u8; $n8]) -> [u8; $n8] {
+                let mut out = [0u8; $n8];
+                for lane in 0..$n128 {
+                    let base = lane * 16;
+                    for i in 0..16 {
+                        let idx = indices[base + i];
+                        out[base + i] = if idx & 0x80 != 0 {
+                            0
+                        } else {
+                            value[base + usize::from(idx & 0x0F)]
+                        };
+                    }
+                }
+                out
+            }
+
+            #[inline(always)]
+            fn u8_to_u128(self, value: [u8; $n8]) -> [[u64; 2]; $n128] {
+                self.u128_load_le(&value)
+            }
+
+            #[inline(always)]
+            fn u128_to_u8(self, value: [[u64; 2]; $n128]) -> [u8; $n8] {
+                let mut out = [0u8; $n8];
+                self.u128_store_le(value, &mut out);
+                out
+            }
+        }
+    };
+}
+
+impl_emulated_x86_v3c!(EmulatedX86V3C, 32, 2);
+impl_emulated_x86_v3c!(EmulatedX86V4C, 64, 4);
 
 impl X86V4C for EmulatedX86V4C {
     #[inline(always)]
@@ -882,11 +1138,6 @@ impl X86V4C for EmulatedX86V4C {
     }
 
     #[inline(always)]
-    fn u8_gf_mul(self, a: [u8; 64], b: [u8; 64]) -> [u8; 64] {
-        core::array::from_fn(|i| shared::gf2p8_mul(a[i], b[i]))
-    }
-
-    #[inline(always)]
     fn u32_eq_mask(self, a: [u32; 16], b: [u32; 16]) -> u16 {
         let mut mask = 0u16;
         for i in 0..16 {
@@ -906,23 +1157,6 @@ impl X86V4C for EmulatedX86V4C {
             }
         }
         mask
-    }
-
-    #[inline(always)]
-    fn u8_shuffle128(self, value: [u8; 64], indices: [u8; 64]) -> [u8; 64] {
-        let mut out = [0u8; 64];
-        for lane in 0..4 {
-            let base = lane * 16;
-            for i in 0..16 {
-                let idx = indices[base + i];
-                out[base + i] = if idx & 0x80 != 0 {
-                    0
-                } else {
-                    value[base + usize::from(idx & 0x0F)]
-                };
-            }
-        }
-        out
     }
 
     #[inline(always)]

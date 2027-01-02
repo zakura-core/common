@@ -9,9 +9,9 @@ use proptest::prelude::*;
 #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
 use crate::Neon;
 use crate::{
-    ArmV9, EmulatedArmV9, EmulatedNeon, EmulatedScalar, EmulatedX86V3, EmulatedX86V4C, Operation,
-    Simd, X86V4C, check_consistent, check_dispatch, dispatch, test_dispatch,
-    transpose::transpose_4x4_u32,
+    ArmV9, EmulatedArmV9, EmulatedNeon, EmulatedScalar, EmulatedX86V3, EmulatedX86V3C,
+    EmulatedX86V4C, Operation, Simd, X86V3C, X86V4C, check_consistent, check_dispatch, dispatch,
+    test_dispatch, transpose::transpose_4x4_u32,
 };
 
 // -----------------------------------------------------------------------------
@@ -75,7 +75,8 @@ impl<S: Simd> Operation<S> for MixWords<'_> {
 }
 
 /// GF(2^8) scalar-multiply across a byte slice:
-/// - `x86_v4c` uses single-instruction GFNI (`VGF2P8MULB`).
+/// - `x86_v3c` (inherited by `x86_v4c`) uses single-instruction GFNI (`VGF2P8MULB`)
+///   at 32 bytes/op on `X86V3C` and 64 bytes/op on `X86V4C`.
 /// - `portable` uses 4-bit split-nibble table lookups (`u8_table_lookup`).
 #[derive(Clone, Copy)]
 struct GfMulByConst<'a> {
@@ -122,9 +123,9 @@ fn gf_mul_vec<S: Simd>(
         }
 
         #[inline(always)]
-        fn x86_v4c(self, simd: S) -> S::U8
+        fn x86_v3c(self, simd: S) -> S::U8
         where
-            S: X86V4C,
+            S: X86V3C,
         {
             simd.u8_gf_mul(self.v, simd.u8_splat(self.factor))
         }
@@ -303,9 +304,9 @@ impl<S: Simd> Operation<S> for KeccakChiMix<'_> {
             ));
             simd.u64_store(v, &mut out[i..]);
         }
-        for i in full..len {
+        for (i, slot) in out.iter_mut().enumerate().skip(full) {
             let eor3 = self.a[i] ^ self.b[i] ^ self.c[i];
-            out[i] = eor3 ^ (self.b[i] & !self.c[i]);
+            *slot = eor3 ^ (self.b[i] & !self.c[i]);
         }
         out
     }
@@ -329,6 +330,166 @@ impl<S: Simd> Operation<S> for TransposeOp {
         simd.u32x4_store(c1, &mut out[1]);
         simd.u32x4_store(c2, &mut out[2]);
         simd.u32x4_store(c3, &mut out[3]);
+        out
+    }
+}
+
+/// Scalar reference multiplication in `GF(2^128) = GF(2)[X] / (X^128 + X^7 + X^2 + X + 1)`.
+fn ref_gf2_128_mul(mut a: u128, mut b: u128) -> u128 {
+    let mut acc = 0u128;
+    for _ in 0..128 {
+        if b & 1 != 0 {
+            acc ^= a;
+        }
+        let carry = a >> 127;
+        a <<= 1;
+        if carry != 0 {
+            a ^= 0x87;
+        }
+        b >>= 1;
+    }
+    acc
+}
+
+/// Vectorized shifted-scalar R/F multiplication + deinterleaved bind_pairs +
+/// horizontal XOR fold over `GF(2^128)`, exercising every `U128` primitive.
+#[derive(Clone, Copy)]
+struct Gf128BindAndDot<'a> {
+    pairs: &'a [u128],
+    weights: &'a [u128],
+    scalar: u128,
+}
+
+impl<S: Simd> Operation<S> for Gf128BindAndDot<'_> {
+    type Output = (Vec<u128>, u128);
+
+    #[inline(always)]
+    fn portable(self, simd: S) -> (Vec<u128>, u128) {
+        let half = self.pairs.len() / 2;
+        let poly = simd.u128_splat(0x87);
+        let b = simd.u128_splat(self.scalar);
+        // Tarsha Kurdi & Möller shifted-scalar R/F precomputation:
+        // c = X^64 * b mod (X^128 + 0x87) = (b0 * X^64) ^ (b1 * 0x87)
+        let t = simd.u128_clmul_hi_lo(b, poly);
+        let c = simd.u128_xor(simd.u128_shl64(b), t);
+        let bc0 = simd.u128_unpack_lo64(b, c);
+        let bc1 = simd.u128_unpack_hi64(b, c);
+
+        let mut bound = alloc::vec![0u128; half];
+        let step = S::U128_LANES;
+        let full = half / step * step;
+        let mut i = 0;
+        while i < full {
+            let p0 = simd.u128_load(&self.pairs[2 * i..]);
+            let p1 = simd.u128_load(&self.pairs[2 * i + step..]);
+            let lo = simd.u128_unzip_even(p0, p1);
+            let hi = simd.u128_unzip_odd(p0, p1);
+            let diff = simd.u128_xor(lo, hi);
+            let l = simd.u128_xor(
+                simd.u128_clmul_lo_lo(diff, bc0),
+                simd.u128_clmul_hi_hi(diff, bc0),
+            );
+            let h = simd.u128_xor(
+                simd.u128_clmul_lo_lo(diff, bc1),
+                simd.u128_clmul_hi_hi(diff, bc1),
+            );
+            let red = simd.u128_clmul_hi_lo(h, poly);
+            let prod = simd.u128_eor3(l, red, simd.u128_shl64(h));
+            simd.u128_store(simd.u128_xor(lo, prod), &mut bound[i..]);
+            i += step;
+        }
+        while i < half {
+            let lo = self.pairs[2 * i];
+            let hi = self.pairs[2 * i + 1];
+            bound[i] = lo ^ ref_gf2_128_mul(lo ^ hi, self.scalar);
+            i += 1;
+        }
+
+        // Dot product of `bound` with `weights[..half]` using schoolbook
+        // deferred reduction and `u128_xor_fold`.
+        let mut acc_lo = simd.u128_zero();
+        let mut acc_cross = simd.u128_zero();
+        let mut acc_hi = simd.u128_zero();
+        let mut j = 0;
+        while j < full {
+            let va = simd.u128_load(&bound[j..]);
+            let vb = simd.u128_load(&self.weights[j..]);
+            acc_lo = simd.u128_xor(acc_lo, simd.u128_clmul_lo_lo(va, vb));
+            acc_hi = simd.u128_xor(acc_hi, simd.u128_clmul_hi_hi(va, vb));
+            acc_cross = simd.u128_eor3(
+                acc_cross,
+                simd.u128_clmul_lo_hi(va, vb),
+                simd.u128_clmul_hi_lo(va, vb),
+            );
+            j += step;
+        }
+        // Reduce the folded schoolbook accumulator once via 2-CLMUL reduction.
+        let upper = simd.u128_clmul_hi_lo(acc_hi, poly);
+        let mid = simd.u128_xor(acc_cross, upper);
+        let spill = simd.u128_xor(acc_hi, simd.u128_shr64(mid));
+        let lower = simd.u128_clmul_lo_lo(spill, poly);
+        let reduced = simd.u128_eor3(acc_lo, lower, simd.u128_shl64(mid));
+        let mut dot = simd.u128_xor_fold(reduced);
+        while j < half {
+            dot ^= ref_gf2_128_mul(bound[j], self.weights[j]);
+            j += 1;
+        }
+
+        (bound, dot)
+    }
+}
+
+/// Builds the 64-bit GFNI affine matrix representing byte-wise `GF(2^8)`
+/// multiplication by `factor` modulo `0x11B`.
+fn gf2p8_mul_affine_matrix(factor: u8) -> u64 {
+    let mut rows = [0u8; 8];
+    for input_bit in 0..8usize {
+        let col = crate::emulated::shared::gf2p8_mul(1u8 << input_bit, factor);
+        for output_bit in 0..8usize {
+            if (col >> output_bit) & 1 != 0 {
+                rows[7 - output_bit] |= 1u8 << input_bit;
+            }
+        }
+    }
+    u64::from_le_bytes(rows)
+}
+
+/// Byte-wise GF(2) affine transform (`VGF2P8AFFINEQB` on `X86V3C`/`X86V4C`
+/// vs portable pure-Rust fallback).
+#[derive(Clone, Copy)]
+struct GfAffineSlice<'a, const IMM: i32> {
+    input: &'a [u8],
+    matrix: u64,
+}
+
+impl<S: Simd, const IMM: i32> Operation<S> for GfAffineSlice<'_, IMM> {
+    type Output = Vec<u8>;
+
+    #[inline(always)]
+    fn portable(self, _simd: S) -> Vec<u8> {
+        let mq = self.matrix.to_le_bytes();
+        self.input
+            .iter()
+            .map(|&b| crate::emulated::shared::gf2p8_affine_byte(mq, b, IMM))
+            .collect()
+    }
+
+    #[inline(always)]
+    fn x86_v3c(self, simd: S) -> Vec<u8>
+    where
+        S: X86V3C,
+    {
+        let mut out = self.input.to_vec();
+        let mat_vec = simd.u64_to_u8(simd.u64_splat(self.matrix));
+        let full = out.len() / S::U8_LANES * S::U8_LANES;
+        for chunk in out[..full].chunks_exact_mut(S::U8_LANES) {
+            let v = simd.u8_load(chunk);
+            simd.u8_store(simd.u8_gf_affine::<IMM>(v, mat_vec), chunk);
+        }
+        let mq = self.matrix.to_le_bytes();
+        for b in &mut out[full..] {
+            *b = crate::emulated::shared::gf2p8_affine_byte(mq, *b, IMM);
+        }
         out
     }
 }
@@ -406,6 +567,155 @@ proptest! {
             }
         }
     }
+
+    #[test]
+    fn gf128_bind_and_dot_consistent_and_matches_reference(
+        half in 0usize..24,
+        pairs in prop::collection::vec(any::<u128>(), 48),
+        weights in prop::collection::vec(any::<u128>(), 24),
+        scalar in any::<u128>(),
+    ) {
+        let op = Gf128BindAndDot {
+            pairs: &pairs[..half * 2],
+            weights: &weights[..half],
+            scalar,
+        };
+        let (bound, dot) = check_dispatch(op);
+        let expected_bound: Vec<u128> = (0..half)
+            .map(|i| {
+                let lo = pairs[2 * i];
+                let hi = pairs[2 * i + 1];
+                lo ^ ref_gf2_128_mul(lo ^ hi, scalar)
+            })
+            .collect();
+        let expected_dot = expected_bound
+            .iter()
+            .zip(&weights[..half])
+            .fold(0u128, |acc, (&a, &w)| acc ^ ref_gf2_128_mul(a, w));
+        prop_assert_eq!(bound, expected_bound);
+        prop_assert_eq!(dot, expected_dot);
+    }
+
+    #[test]
+    fn gf_affine_consistent_and_matches_gf_mul(
+        input in prop::collection::vec(any::<u8>(), 0..140),
+        factor in any::<u8>(),
+        matrix in any::<u64>(),
+    ) {
+        let mul_mat = gf2p8_mul_affine_matrix(factor);
+        let got_mul = check_dispatch(GfAffineSlice::<0> {
+            input: &input,
+            matrix: mul_mat,
+        });
+        let expected_mul: Vec<u8> = input
+            .iter()
+            .map(|&b| crate::emulated::shared::gf2p8_mul(b, factor))
+            .collect();
+        prop_assert_eq!(got_mul, expected_mul);
+
+        let got_aff = check_dispatch(GfAffineSlice::<0x63> {
+            input: &input,
+            matrix,
+        });
+        let mq = matrix.to_le_bytes();
+        let expected_aff: Vec<u8> = input
+            .iter()
+            .map(|&b| crate::emulated::shared::gf2p8_affine_byte(mq, b, 0x63))
+            .collect();
+        prop_assert_eq!(got_aff, expected_aff);
+    }
+}
+
+#[test]
+fn gf_affine_known_matrices() {
+    let all_bytes: Vec<u8> = (0u8..=255).collect();
+
+    // Identity matrix: 0x0102_0408_1020_4080 with IMM = 0 -> x, with IMM = 0x5A -> x ^ 0x5A.
+    const IDENTITY: u64 = 0x0102_0408_1020_4080;
+    let id_out = check_dispatch(GfAffineSlice::<0> {
+        input: &all_bytes,
+        matrix: IDENTITY,
+    });
+    assert_eq!(id_out, all_bytes);
+
+    let xor_out = check_dispatch(GfAffineSlice::<0x5A> {
+        input: &all_bytes,
+        matrix: IDENTITY,
+    });
+    let expected_xor: Vec<u8> = all_bytes.iter().map(|&b| b ^ 0x5A).collect();
+    assert_eq!(xor_out, expected_xor);
+
+    // Bit-reversal matrix: 0x8040_2010_0804_0201 with IMM = 0 -> b.reverse_bits().
+    const BIT_REVERSE: u64 = 0x8040_2010_0804_0201;
+    let rev_out = check_dispatch(GfAffineSlice::<0> {
+        input: &all_bytes,
+        matrix: BIT_REVERSE,
+    });
+    let expected_rev: Vec<u8> = all_bytes.iter().map(|&b| b.reverse_bits()).collect();
+    assert_eq!(rev_out, expected_rev);
+
+    // FIPS-197 AES affine step: matrix 0xF1E3_C78F_1F3E_7CF8 with IMM = 0x63.
+    const AES_AFFINE: u64 = 0xF1E3_C78F_1F3E_7CF8;
+    let aes_out = check_dispatch(GfAffineSlice::<0x63> {
+        input: &all_bytes,
+        matrix: AES_AFFINE,
+    });
+    let expected_aes: Vec<u8> = all_bytes
+        .iter()
+        .map(|&x| {
+            x ^ x.rotate_left(1) ^ x.rotate_left(2) ^ x.rotate_left(3) ^ x.rotate_left(4) ^ 0x63
+        })
+        .collect();
+    assert_eq!(aes_out, expected_aes);
+
+    // Per-quadword distinct matrices on both EmulatedX86V3C (4 qwords) and EmulatedX86V4C (8 qwords).
+    let mats_4 = [
+        IDENTITY,
+        BIT_REVERSE,
+        AES_AFFINE,
+        gf2p8_mul_affine_matrix(0x03),
+    ];
+    let mut x32 = [0u8; 32];
+    for (i, b) in x32.iter_mut().enumerate() {
+        *b = (i as u8).wrapping_mul(37).wrapping_add(11);
+    }
+    let m32 = EmulatedX86V3C.u64_to_u8(EmulatedX86V3C.u64_load(&mats_4));
+    let out32 = EmulatedX86V3C.u8_gf_affine::<0x00>(x32, m32);
+    for q in 0..4 {
+        let mq = mats_4[q].to_le_bytes();
+        for k in 0..8 {
+            assert_eq!(
+                out32[q * 8 + k],
+                crate::emulated::shared::gf2p8_affine_byte(mq, x32[q * 8 + k], 0)
+            );
+        }
+    }
+
+    let mats_8 = [
+        IDENTITY,
+        BIT_REVERSE,
+        AES_AFFINE,
+        gf2p8_mul_affine_matrix(0x03),
+        gf2p8_mul_affine_matrix(0x57),
+        gf2p8_mul_affine_matrix(0x83),
+        0x0000_0000_0000_0000,
+        0xFFFF_FFFF_FFFF_FFFF,
+    ];
+    let mut x64 = [0u8; 64];
+    for (i, b) in x64.iter_mut().enumerate() {
+        *b = (i as u8).wrapping_mul(29).wrapping_add(5);
+    }
+    let m64 = EmulatedX86V4C.u64_to_u8(EmulatedX86V4C.u64_load(&mats_8));
+    let out64 = EmulatedX86V4C.u8_gf_affine::<0xA5>(x64, m64);
+    for q in 0..8 {
+        let mq = mats_8[q].to_le_bytes();
+        for k in 0..8 {
+            assert_eq!(
+                out64[q * 8 + k],
+                crate::emulated::shared::gf2p8_affine_byte(mq, x64[q * 8 + k], 0xA5)
+            );
+        }
+    }
 }
 
 #[test]
@@ -421,17 +731,19 @@ fn closure_operation_executes_via_token() {
 
 #[test]
 fn lane_width_invariants_hold_on_all_emulated_backends() {
-    fn assert_invariants<S: Simd>() {
+    fn assert_invariants<S: Simd>(expected_u128_lanes: usize) {
         assert_eq!(S::U8_LANES, S::U16_LANES * 2);
         assert_eq!(S::U8_LANES, S::U32_LANES * 4);
         assert_eq!(S::U8_LANES, S::U64_LANES * 8);
+        assert_eq!(S::U128_LANES, expected_u128_lanes);
     }
 
-    assert_invariants::<EmulatedScalar>();
-    assert_invariants::<EmulatedX86V3>();
-    assert_invariants::<EmulatedX86V4C>();
-    assert_invariants::<EmulatedNeon>();
-    assert_invariants::<EmulatedArmV9>();
+    assert_invariants::<EmulatedScalar>(1);
+    assert_invariants::<EmulatedX86V3>(2);
+    assert_invariants::<EmulatedX86V3C>(2);
+    assert_invariants::<EmulatedX86V4C>(4);
+    assert_invariants::<EmulatedNeon>(1);
+    assert_invariants::<EmulatedArmV9>(1);
 }
 
 // -----------------------------------------------------------------------------
@@ -467,10 +779,12 @@ where
         crc_init,
     } = *inputs;
     assert_eq!(A::U8_LANES, B::U8_LANES);
+    assert_eq!(A::U128_LANES, B::U128_LANES);
     let n8 = A::U8_LANES;
     let n16 = A::U16_LANES;
     let n32 = A::U32_LANES;
     let n64 = A::U64_LANES;
+    let n128 = A::U128_LANES;
 
     // Scalar clmul & CRC32C
     assert_eq!(
@@ -745,6 +1059,79 @@ where
         emulated.u64_sum(emulated.u64_load_le(bytes_a)),
         "u64_sum"
     );
+
+    // U128 ops
+    if bytes_a.len() >= n128 * 16 {
+        let u128_a: Vec<u128> = (0..n128)
+            .map(|i| {
+                let mut b = [0u8; 16];
+                b.copy_from_slice(&bytes_a[i * 16..i * 16 + 16]);
+                u128::from_le_bytes(b)
+            })
+            .collect();
+        let u128_b: Vec<u128> = (0..n128)
+            .map(|i| {
+                let mut b = [0u8; 16];
+                b.copy_from_slice(&bytes_b[i * 16..i * 16 + 16]);
+                u128::from_le_bytes(b)
+            })
+            .collect();
+        let u128_c: Vec<u128> = (0..n128)
+            .map(|i| {
+                let mut b = [0u8; 16];
+                b.copy_from_slice(&bytes_c[i * 16..i * 16 + 16]);
+                u128::from_le_bytes(b)
+            })
+            .collect();
+
+        macro_rules! check_u128 {
+            ($name:expr, |$s:ident, $va:ident, $vb:ident, $vc:ident| $body:expr) => {{
+                let mut oa = alloc::vec![0u128; n128];
+                let mut ob = alloc::vec![0u128; n128];
+                let ra = native.execute(|$s: A| {
+                    let $va = $s.u128_load(&u128_a);
+                    let $vb = $s.u128_load(&u128_b);
+                    let $vc = $s.u128_load(&u128_c);
+                    $body
+                });
+                let rb = emulated.execute(|$s: B| {
+                    let $va = $s.u128_load(&u128_a);
+                    let $vb = $s.u128_load(&u128_b);
+                    let $vc = $s.u128_load(&u128_c);
+                    $body
+                });
+                native.u128_store(ra, &mut oa);
+                emulated.u128_store(rb, &mut ob);
+                assert_eq!(oa, ob, "u128 {}", $name);
+            }};
+        }
+        check_u128!("splat", |s, _a, _b, _c| s.u128_splat(u128_a[0]));
+        check_u128!("zero", |s, _a, _b, _c| s.u128_zero());
+        check_u128!("xor", |s, a, b, _c| s.u128_xor(a, b));
+        check_u128!("eor3", |s, a, b, c| s.u128_eor3(a, b, c));
+        check_u128!("clmul_lo_lo", |s, a, b, _c| s.u128_clmul_lo_lo(a, b));
+        check_u128!("clmul_hi_hi", |s, a, b, _c| s.u128_clmul_hi_hi(a, b));
+        check_u128!("clmul_lo_hi", |s, a, b, _c| s.u128_clmul_lo_hi(a, b));
+        check_u128!("clmul_hi_lo", |s, a, b, _c| s.u128_clmul_hi_lo(a, b));
+        check_u128!("swap64", |s, a, _b, _c| s.u128_swap64(a));
+        check_u128!("shl64", |s, a, _b, _c| s.u128_shl64(a));
+        check_u128!("shr64", |s, a, _b, _c| s.u128_shr64(a));
+        check_u128!("unpack_lo64", |s, a, b, _c| s.u128_unpack_lo64(a, b));
+        check_u128!("unpack_hi64", |s, a, b, _c| s.u128_unpack_hi64(a, b));
+        check_u128!("unzip_even", |s, a, b, _c| s.u128_unzip_even(a, b));
+        check_u128!("unzip_odd", |s, a, b, _c| s.u128_unzip_odd(a, b));
+
+        let mut le_a = alloc::vec![0u8; n128 * 16];
+        let mut le_b = alloc::vec![0u8; n128 * 16];
+        native.u128_store_le(native.u128_load_le(bytes_a), &mut le_a);
+        emulated.u128_store_le(emulated.u128_load_le(bytes_a), &mut le_b);
+        assert_eq!(le_a, le_b, "u128_load_le/store_le");
+        assert_eq!(
+            native.u128_xor_fold(native.u128_load(&u128_a)),
+            emulated.u128_xor_fold(emulated.u128_load(&u128_a)),
+            "u128_xor_fold"
+        );
+    }
 }
 
 #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
@@ -1018,6 +1405,65 @@ proptest! {
                 },
             );
         }
+        if let Some(native) = crate::native::NativeX86V3C::new() {
+            let emu = EmulatedX86V3C;
+            assert_simd_backends_agree(
+                native,
+                emu,
+                &DiffInputs {
+                    bytes_a: &a[..32],
+                    bytes_b: &b[..32],
+                    bytes_c: &c[..32],
+                    table: &table,
+                    partial_len,
+                    scalar_u64_a: sa,
+                    scalar_u64_b: sb,
+                    crc_init: crc,
+                },
+            );
+
+            let mut n8 = [0u8; 32];
+            let mut e8 = [0u8; 32];
+            native.u8_store(
+                native.u8_gf_mul(native.u8_load(&a[..32]), native.u8_load(&b[..32])),
+                &mut n8,
+            );
+            emu.u8_store(
+                emu.u8_gf_mul(emu.u8_load(&a[..32]), emu.u8_load(&b[..32])),
+                &mut e8,
+            );
+            prop_assert_eq!(n8, e8, "x86_v3c u8_gf_mul");
+
+            native.u8_store(
+                native.u8_gf_affine::<0x63>(native.u8_load(&a[..32]), native.u8_load(&b[..32])),
+                &mut n8,
+            );
+            emu.u8_store(
+                emu.u8_gf_affine::<0x63>(emu.u8_load(&a[..32]), emu.u8_load(&b[..32])),
+                &mut e8,
+            );
+            prop_assert_eq!(n8, e8, "x86_v3c u8_gf_affine");
+
+            native.u8_store(
+                native.u8_shuffle128(native.u8_load(&a[..32]), native.u8_load(&b[..32])),
+                &mut n8,
+            );
+            emu.u8_store(
+                emu.u8_shuffle128(emu.u8_load(&a[..32]), emu.u8_load(&b[..32])),
+                &mut e8,
+            );
+            prop_assert_eq!(n8, e8, "x86_v3c u8_shuffle128");
+
+            native.u8_store(
+                native.u128_to_u8(native.u8_to_u128(native.u8_load(&a[..32]))),
+                &mut n8,
+            );
+            emu.u8_store(
+                emu.u128_to_u8(emu.u8_to_u128(emu.u8_load(&a[..32]))),
+                &mut e8,
+            );
+            prop_assert_eq!(n8, e8, "x86_v3c u8/u128 bitcast");
+        }
         if let Some(native) = crate::native::NativeX86V4C::new() {
             let emu = EmulatedX86V4C;
             assert_simd_backends_agree(
@@ -1040,6 +1486,23 @@ proptest! {
             native.u8_store(native.u8_gf_mul(native.u8_load(&a), native.u8_load(&b)), &mut n8);
             emu.u8_store(emu.u8_gf_mul(emu.u8_load(&a), emu.u8_load(&b)), &mut e8);
             prop_assert_eq!(n8, e8, "u8_gf_mul");
+
+            native.u8_store(
+                native.u8_gf_affine::<0x63>(native.u8_load(&a), native.u8_load(&b)),
+                &mut n8,
+            );
+            emu.u8_store(
+                emu.u8_gf_affine::<0x63>(emu.u8_load(&a), emu.u8_load(&b)),
+                &mut e8,
+            );
+            prop_assert_eq!(n8, e8, "u8_gf_affine");
+
+            native.u8_store(
+                native.u128_to_u8(native.u8_to_u128(native.u8_load(&a))),
+                &mut n8,
+            );
+            emu.u8_store(emu.u128_to_u8(emu.u8_to_u128(emu.u8_load(&a))), &mut e8);
+            prop_assert_eq!(n8, e8, "u8/u128 bitcast");
 
             native.u8_store(native.aes_enc_round(native.u8_load(&a), native.u8_load(&b)), &mut n8);
             emu.u8_store(emu.aes_enc_round(emu.u8_load(&a), emu.u8_load(&b)), &mut e8);
@@ -1173,6 +1636,15 @@ fn required_hardware_token_is_available() {
             );
             #[cfg(not(all(target_arch = "x86_64", target_feature = "sse2")))]
             panic!("ZAKURA_SIMD_REQUIRE_TOKEN=x86_v3 on non-x86_64 target");
+        }
+        "x86_v3c" => {
+            #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+            assert!(
+                crate::native::NativeX86V3C::new().is_some(),
+                "ZAKURA_SIMD_REQUIRE_TOKEN=x86_v3c but NativeX86V3C::new() returned None"
+            );
+            #[cfg(not(all(target_arch = "x86_64", target_feature = "sse2")))]
+            panic!("ZAKURA_SIMD_REQUIRE_TOKEN=x86_v3c on non-x86_64 target");
         }
         "x86_v4c" => {
             #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]

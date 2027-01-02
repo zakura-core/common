@@ -24,4 +24,4 @@ pub use aarch64::{NativeArmV9, NativeNeon, NativeNeonSha3};
 pub(crate) use aarch64::test_hw_sha3_sha512_ops;
 
 #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
-pub use x86_64::{NativeX86V3, NativeX86V4C};
+pub use x86_64::{NativeX86V3, NativeX86V3C, NativeX86V4C};

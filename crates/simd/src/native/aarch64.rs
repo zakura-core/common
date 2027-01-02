@@ -10,17 +10,18 @@ use core::arch::aarch64::{
     vget_low_u8, vget_low_u16, vget_low_u32, vgetq_lane_u64, vld1q_u8, vld1q_u16, vld1q_u32,
     vld1q_u64, vmaxq_u8, vmaxq_u16, vmaxq_u32, vmaxvq_u8, vminq_u8, vminq_u16, vminq_u32,
     vminvq_u8, vmlal_high_u16, vmlal_high_u32, vmlal_u16, vmlal_u32, vmovn_u64, vmull_high_p8,
-    vmull_high_u16, vmull_high_u32, vmull_p8, vmull_p64, vmull_u16, vmull_u32, vmulq_u16,
-    vmulq_u32, vorrq_u8, vorrq_u16, vorrq_u32, vorrq_u64, vqaddq_u8, vqsubq_u8, vqtbl1q_u8,
-    vreinterpret_p8_u8, vreinterpretq_p8_u8, vreinterpretq_s64_u64, vreinterpretq_u8_u16,
-    vreinterpretq_u8_u32, vreinterpretq_u8_u64, vreinterpretq_u16_p16, vreinterpretq_u16_u8,
-    vreinterpretq_u32_u8, vreinterpretq_u32_u64, vreinterpretq_u64_u8, vreinterpretq_u64_u32,
-    vrev32q_u8, vrev64q_u8, vrev64q_u32, vsha256h2q_u32, vsha256hq_u32, vsha256su0q_u32,
-    vsha256su1q_u32, vsha512h2q_u64, vsha512hq_u64, vsha512su0q_u64, vsha512su1q_u64, vshlq_n_u64,
-    vshlq_u8, vshlq_u16, vshlq_u32, vshlq_u64, vshrn_high_n_u32, vshrn_high_n_u64, vshrn_n_u32,
-    vshrn_n_u64, vshrq_n_u8, vsriq_n_u64, vst1q_u8, vst1q_u16, vst1q_u32, vst1q_u64, vsubq_u8,
-    vsubq_u16, vsubq_u32, vsubq_u64, vtrn1q_u64, vtrn2q_u64, vuzp1q_u8, vuzp1q_u32, vuzp2q_u8,
-    vuzp2q_u32, vxarq_u64, vzip1q_u8, vzip1q_u32, vzip2q_u8, vzip2q_u32,
+    vmull_high_p64, vmull_high_u16, vmull_high_u32, vmull_p8, vmull_p64, vmull_u16, vmull_u32,
+    vmulq_u16, vmulq_u32, vorrq_u8, vorrq_u16, vorrq_u32, vorrq_u64, vqaddq_u8, vqsubq_u8,
+    vqtbl1q_u8, vreinterpret_p8_u8, vreinterpretq_p8_u8, vreinterpretq_p64_u64,
+    vreinterpretq_s64_u64, vreinterpretq_u8_u16, vreinterpretq_u8_u32, vreinterpretq_u8_u64,
+    vreinterpretq_u16_p16, vreinterpretq_u16_u8, vreinterpretq_u32_u8, vreinterpretq_u32_u64,
+    vreinterpretq_u64_u8, vreinterpretq_u64_u32, vrev32q_u8, vrev64q_u8, vrev64q_u32,
+    vsha256h2q_u32, vsha256hq_u32, vsha256su0q_u32, vsha256su1q_u32, vsha512h2q_u64, vsha512hq_u64,
+    vsha512su0q_u64, vsha512su1q_u64, vshlq_n_u64, vshlq_u8, vshlq_u16, vshlq_u32, vshlq_u64,
+    vshrn_high_n_u32, vshrn_high_n_u64, vshrn_n_u32, vshrn_n_u64, vshrq_n_u8, vsriq_n_u64,
+    vst1q_u8, vst1q_u16, vst1q_u32, vst1q_u64, vsubq_u8, vsubq_u16, vsubq_u32, vsubq_u64,
+    vtrn1q_u64, vtrn2q_u64, vuzp1q_u8, vuzp1q_u32, vuzp2q_u8, vuzp2q_u32, vxarq_u64, vzip1q_u8,
+    vzip1q_u32, vzip1q_u64, vzip2q_u8, vzip2q_u32, vzip2q_u64,
 };
 
 use crate::{ArmV9, Neon, Operation, Simd};
@@ -276,6 +277,12 @@ macro_rules! impl_aarch64_sha3_overrides {
             // SAFETY: Token proves `sha3` is available.
             unsafe { sha3_u64_eor3(a, b, c) }
         }
+
+        #[inline(always)]
+        fn u128_eor3(self, a: uint64x2_t, b: uint64x2_t, c: uint64x2_t) -> uint64x2_t {
+            // SAFETY: Token proves `sha3` is available.
+            unsafe { sha3_u64_eor3(a, b, c) }
+        }
     };
 }
 
@@ -293,6 +300,9 @@ macro_rules! impl_aarch64_simd_and_neon {
 
             type U64 = uint64x2_t;
             const U64_LANES: usize = 2;
+
+            type U128 = uint64x2_t;
+            const U128_LANES: usize = 1;
 
             type U32x4 = uint32x4_t;
             type U8Table = uint8x16_t;
@@ -1152,6 +1162,155 @@ macro_rules! impl_aarch64_simd_and_neon {
             ) -> uint64x2_t {
                 // SAFETY: NEON is guaranteed on this backend.
                 unsafe { vbslq_u64(mask, when_true, when_false) }
+            }
+
+            // -- U128 --
+
+            #[inline(always)]
+            fn u128_load(self, input: &[u128]) -> uint64x2_t {
+                assert!(!input.is_empty(), "u128_load requires at least 1 element");
+                // SAFETY: Bounds checked above; `vld1q_u64` allows unaligned loads.
+                unsafe { vld1q_u64(input.as_ptr().cast()) }
+            }
+
+            #[inline(always)]
+            fn u128_store(self, value: uint64x2_t, output: &mut [u128]) {
+                assert!(!output.is_empty(), "u128_store requires at least 1 element");
+                // SAFETY: Bounds checked above; `vst1q_u64` allows unaligned stores.
+                unsafe { vst1q_u64(output.as_mut_ptr().cast(), value) }
+            }
+
+            #[inline(always)]
+            fn u128_load_le(self, input: &[u8]) -> uint64x2_t {
+                self.u8_to_u64(self.u8_load(input))
+            }
+
+            #[inline(always)]
+            fn u128_store_le(self, value: uint64x2_t, output: &mut [u8]) {
+                self.u8_store(self.u64_to_u8(value), output);
+            }
+
+            #[inline(always)]
+            fn u128_splat(self, value: u128) -> uint64x2_t {
+                let raw = [value as u64, (value >> 64) as u64];
+                // SAFETY: `raw` has 2 `u64` lanes; NEON is guaranteed on this backend.
+                unsafe { vld1q_u64(raw.as_ptr()) }
+            }
+
+            #[inline(always)]
+            fn u128_zero(self) -> uint64x2_t {
+                // SAFETY: NEON is guaranteed on this backend.
+                unsafe { vdupq_n_u64(0) }
+            }
+
+            #[inline(always)]
+            fn u128_xor(self, a: uint64x2_t, b: uint64x2_t) -> uint64x2_t {
+                // SAFETY: NEON is guaranteed on this backend.
+                unsafe { veorq_u64(a, b) }
+            }
+
+            #[inline(always)]
+            fn u128_clmul_lo_lo(self, a: uint64x2_t, b: uint64x2_t) -> uint64x2_t {
+                #[target_feature(enable = "aes")]
+                #[inline]
+                unsafe fn inner(a: uint64x2_t, b: uint64x2_t) -> uint64x2_t {
+                    core::mem::transmute(vmull_p64(vgetq_lane_u64::<0>(a), vgetq_lane_u64::<0>(b)))
+                }
+                // SAFETY: Token proves `aes` (including PMULL) is available.
+                unsafe { inner(a, b) }
+            }
+
+            #[inline(always)]
+            fn u128_clmul_hi_hi(self, a: uint64x2_t, b: uint64x2_t) -> uint64x2_t {
+                #[target_feature(enable = "aes")]
+                #[inline]
+                unsafe fn inner(a: uint64x2_t, b: uint64x2_t) -> uint64x2_t {
+                    core::mem::transmute(vmull_high_p64(
+                        vreinterpretq_p64_u64(a),
+                        vreinterpretq_p64_u64(b),
+                    ))
+                }
+                // SAFETY: Token proves `aes` (including PMULL) is available.
+                unsafe { inner(a, b) }
+            }
+
+            #[inline(always)]
+            fn u128_clmul_lo_hi(self, a: uint64x2_t, b: uint64x2_t) -> uint64x2_t {
+                #[target_feature(enable = "aes")]
+                #[inline]
+                unsafe fn inner(a: uint64x2_t, b: uint64x2_t) -> uint64x2_t {
+                    let b_sw = vextq_u64::<1>(b, b);
+                    core::mem::transmute(vmull_p64(
+                        vgetq_lane_u64::<0>(a),
+                        vgetq_lane_u64::<0>(b_sw),
+                    ))
+                }
+                // SAFETY: Token proves `aes` (including PMULL) is available.
+                unsafe { inner(a, b) }
+            }
+
+            #[inline(always)]
+            fn u128_clmul_hi_lo(self, a: uint64x2_t, b: uint64x2_t) -> uint64x2_t {
+                #[target_feature(enable = "aes")]
+                #[inline]
+                unsafe fn inner(a: uint64x2_t, b: uint64x2_t) -> uint64x2_t {
+                    // Swap `b` rather than `a` so loop-invariant constants like
+                    // the reduction polynomial hoist out of inner loops.
+                    let b_sw = vextq_u64::<1>(b, b);
+                    core::mem::transmute(vmull_high_p64(
+                        vreinterpretq_p64_u64(a),
+                        vreinterpretq_p64_u64(b_sw),
+                    ))
+                }
+                // SAFETY: Token proves `aes` (including PMULL) is available.
+                unsafe { inner(a, b) }
+            }
+
+            #[inline(always)]
+            fn u128_swap64(self, value: uint64x2_t) -> uint64x2_t {
+                // SAFETY: NEON is guaranteed on this backend.
+                unsafe { vextq_u64::<1>(value, value) }
+            }
+
+            #[inline(always)]
+            fn u128_shl64(self, value: uint64x2_t) -> uint64x2_t {
+                // SAFETY: NEON is guaranteed on this backend.
+                unsafe { vextq_u64::<1>(vdupq_n_u64(0), value) }
+            }
+
+            #[inline(always)]
+            fn u128_shr64(self, value: uint64x2_t) -> uint64x2_t {
+                // SAFETY: NEON is guaranteed on this backend.
+                unsafe { vextq_u64::<1>(value, vdupq_n_u64(0)) }
+            }
+
+            #[inline(always)]
+            fn u128_unpack_lo64(self, a: uint64x2_t, b: uint64x2_t) -> uint64x2_t {
+                // SAFETY: NEON is guaranteed on this backend.
+                unsafe { vzip1q_u64(a, b) }
+            }
+
+            #[inline(always)]
+            fn u128_unpack_hi64(self, a: uint64x2_t, b: uint64x2_t) -> uint64x2_t {
+                // SAFETY: NEON is guaranteed on this backend.
+                unsafe { vzip2q_u64(a, b) }
+            }
+
+            #[inline(always)]
+            fn u128_unzip_even(self, a: uint64x2_t, _b: uint64x2_t) -> uint64x2_t {
+                a
+            }
+
+            #[inline(always)]
+            fn u128_unzip_odd(self, _a: uint64x2_t, b: uint64x2_t) -> uint64x2_t {
+                b
+            }
+
+            #[inline(always)]
+            fn u128_xor_fold(self, value: uint64x2_t) -> u128 {
+                // SAFETY: NEON is guaranteed on this backend.
+                let (lo, hi) = unsafe { (vgetq_lane_u64::<0>(value), vgetq_lane_u64::<1>(value)) };
+                u128::from(lo) | (u128::from(hi) << 64)
             }
 
             // -- Bitcasts --
