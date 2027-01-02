@@ -36,7 +36,7 @@ adds the optional faster code and the newer instructions of the CPU.
 other data leaves room for fewer. Its time is calculated from that of {TOGETHER_PAYMENTS} payments \
 verified at once.
 • Times are medians. A *change* is the average of {ROUNDS} comparisons, each of the old and the \
-new program run one after the other. Its ± is a 99% margin.
+new program run one after the other. Its ± is a 99.9% margin.
 • *Same* means that the change is within its margin or at most {BUILD_NOISE:.0%}, by which two \
 builds of the same code can differ."""
 

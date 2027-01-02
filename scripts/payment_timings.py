@@ -36,8 +36,9 @@ BLOCKS = (2_000_000, 4_000_000)
 # the number of rounds sets the precision, and each run takes few samples. When a run is slow,
 # take fewer samples (`--proofs`) rather than fewer rounds.
 ROUNDS = 10
-# Student's t for a two-sided 99% interval with ROUNDS - 1 degrees of freedom.
-T_99 = 3.250
+# Student's t for a two-sided 99.9% interval with ROUNDS - 1 degrees of freedom. A CI run compares
+# about 50 pairs of times, so with a 99% interval, chance alone would often show a change.
+T_999 = 4.781
 # Two builds of the same code can differ by almost 1% in every round, since the compiler lays
 # them out differently. More rounds don't remove that.
 BUILD_NOISE = 0.01
@@ -112,12 +113,12 @@ def summarize(samples):
 
 
 def measure_change(before, after):
-    """The mean change over the rounds, its 99% margin, and whether it is more than noise. Each
+    """The mean change over the rounds, its 99.9% margin, and whether it is more than noise. Each
     round compares two runs made one after the other, so that a slow spell of the machine
     affects both."""
     changes = [new / old - 1 for old, new in zip(before["rounds"], after["rounds"], strict=True)]
     change = statistics.mean(changes)
-    margin = T_99 * statistics.stdev(changes) / len(changes) ** 0.5
+    margin = T_999 * statistics.stdev(changes) / len(changes) ** 0.5
     return change, margin, abs(change) > max(margin, BUILD_NOISE)
 
 
@@ -188,7 +189,7 @@ def render(samples, builds, title, machine):
         sizes = " | ".join(proof_sizes(samples, build, notes) for build in builds)
         lines.append(f"| {notes}×{notes} | {sizes} |")
     lines += ["", f"Times are medians over {ROUNDS} runs. The change is the mean over pairs of "
-              "runs, with a 99% margin. A change within the margin is marked as noise, and so is "
+              "runs, with a 99.9% margin. A change within the margin is marked as noise, and so is "
               "one of up to 1%, by which two builds of the same code can differ. Compare times "
               "of different tables only if they have the same CPU model.",
               "", "A block is verified on 4 threads, and its size counts only the proofs. Its time "

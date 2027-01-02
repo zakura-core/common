@@ -113,9 +113,9 @@ class PaymentTimingsTest(unittest.TestCase):
         before = dict(rounds=[100] * ROUNDS)
         # The changes of the rounds have a standard deviation of 2.108 points.
         unsure = dict(rounds=[99, 103] * (ROUNDS // 2))
-        self.assertEqual(describe_change(before, unsure), "+1.0% ± 2.2% (noise)")
+        self.assertEqual(describe_change(before, unsure), "+1.0% ± 3.2% (noise)")
         faster = dict(rounds=[88, 92] * (ROUNDS // 2))
-        self.assertEqual(describe_change(before, faster), "-10.0% ± 2.2%")
+        self.assertEqual(describe_change(before, faster), "-10.0% ± 3.2%")
 
     def test_a_steady_change_of_under_1_percent_is_noise(self):
         before = dict(rounds=[1000] * ROUNDS)
