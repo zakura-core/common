@@ -140,7 +140,7 @@ impl<const N: usize> Layout<N> {
 
         let hashes = match (hashes, hash_lengths) {
             (Some(hashes), Some(lengths)) => {
-                let hashes = hashes.finish()?;
+                let mut hashes = hashes.finish()?;
                 if hashes.len() != lengths.len() {
                     return Err("expected every delegated BLAKE2b call".into());
                 }
@@ -158,6 +158,12 @@ impl<const N: usize> Layout<N> {
                     return Err(
                         "captured BLAKE2b lengths differ from the protocol call order".into(),
                     );
+                }
+                if !signature.is_empty() {
+                    hashes
+                        .get_mut(preimages::PAYMENT_EXTERNAL_RIVK_CALL)
+                        .ok_or("missing payment external rivk")?
+                        .set_suffix(bonsai_payment::RIVK_SUFFIX)?;
                 }
                 hashes
             }

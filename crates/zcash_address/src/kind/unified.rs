@@ -746,6 +746,20 @@ pub(crate) mod private {
         }
     }
 
+    /// Write the raw encoding of each item in order.
+    pub(super) fn write_items<I: SealedItem, W: Write>(
+        items: &[Uitem<I>],
+        mut writer: W,
+    ) -> corez::io::Result<()> {
+        for item in items {
+            match item {
+                Uitem::Data(data_item) => data_item.write_raw_encoding(&mut writer)?,
+                Uitem::Metadata(meta_item) => write_metadata_raw_encoding(meta_item, &mut writer)?,
+            }
+        }
+        Ok(())
+    }
+
     /// Write a metadata item's raw encoding.
     fn write_metadata_raw_encoding<W: Write>(
         item: &MetadataItem,
@@ -860,16 +874,8 @@ pub(crate) mod private {
             }
         }
 
-        fn write_raw_encoding<W: Write>(&self, mut writer: W) -> corez::io::Result<()> {
-            for item in self.items_as_parsed() {
-                match item {
-                    Uitem::Data(data_item) => data_item.write_raw_encoding(&mut writer)?,
-                    Uitem::Metadata(meta_item) => {
-                        write_metadata_raw_encoding(meta_item, &mut writer)?;
-                    }
-                }
-            }
-            Ok(())
+        fn write_raw_encoding<W: Write>(&self, writer: W) -> corez::io::Result<()> {
+            write_items(self.items_as_parsed(), writer)
         }
 
         /// Returns the jumbled padded raw encoding of this Unified Address or viewing key.
@@ -981,6 +987,15 @@ pub(crate) mod private {
                             super::DataTypecode::Unknown(u32::from(dtc))
                         } else {
                             dtc
+                        };
+                        // Behind the PIR discovery prefix the item has a byte of flags.
+                        #[cfg(feature = "hybrid-kem")]
+                        let data = if dtc == super::DataTypecode::PQHybridIronwood
+                            && Self::pir_discovery_network(hrp).is_some()
+                        {
+                            super::hybrid::take_discovery_flags(data)?
+                        } else {
+                            data
                         };
                         result.push(Uitem::Data(Self::Item::parse(dtc, &data)?));
                     }
@@ -1168,16 +1183,22 @@ pub(crate) mod private {
             // `VALID_LENGTH`, and `Bech32mZip316::CODE_LENGTH` holds every such input, so
             // bounding the padded length here keeps both steps from failing for any
             // container this function returns.
-            let mut raw = Vec::new();
-            container
-                .write_raw_encoding(&mut raw)
-                .expect("writing to a Vec cannot fail");
-            let padded_length = raw.len() + PADDING_LEN;
-            if !f4jumble::VALID_LENGTH.contains(&padded_length) {
-                return Err(ParseError::InvalidEncodedLength(padded_length));
-            }
+            container.check_encoded_length()?;
 
             Ok(container)
+        }
+
+        /// Check that F4Jumble accepts the padded raw encoding.
+        fn check_encoded_length(&self) -> Result<(), ParseError> {
+            let mut raw = Vec::new();
+            self.write_raw_encoding(&mut raw)
+                .expect("writing to a Vec cannot fail");
+            let padded_length = raw.len() + PADDING_LEN;
+            if f4jumble::VALID_LENGTH.contains(&padded_length) {
+                Ok(())
+            } else {
+                Err(ParseError::InvalidEncodedLength(padded_length))
+            }
         }
 
         fn parse_internal<T: Into<Vec<u8>>>(
@@ -2114,9 +2135,9 @@ fn a_discovery_address_needs_hybrid_support() {
     assert!(Address::from_decoded_r2_items(R2AddressPrefix::PirDiscovery, vec![hybrid]).is_err());
     ua.r2_prefix = Some(R2AddressPrefix::PirDiscovery);
     for (network, prefix) in [
-        (NetworkType::Main, "zpir"),
-        (NetworkType::Test, "zpirtest"),
-        (NetworkType::Regtest, "zpirregtest"),
+        (NetworkType::Main, "zd"),
+        (NetworkType::Test, "zdtest"),
+        (NetworkType::Regtest, "zdregtest"),
     ] {
         assert_eq!(
             Address::decode(&ua.encode(&network)),

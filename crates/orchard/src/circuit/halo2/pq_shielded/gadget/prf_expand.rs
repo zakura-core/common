@@ -15,6 +15,9 @@ use crate::backend::halo2_proofs::plonk::Error;
 
 use crate::{hardware_wallet::KEY_BYTES, note::PRF_EXPAND_PERSONALIZATION};
 
+/// Byte length of a PRF input with just its key and domain separator.
+pub(in crate::pq_shielded) const KEY_PREIMAGE_BYTES: usize = KEY_BYTES + 1;
+
 // The domain separators of the `PRF^expand` calls that the circuit constrains.
 //
 // `zcash_spec::PrfExpand` keeps its domain separators private, so that every domain is

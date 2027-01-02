@@ -323,7 +323,7 @@ impl UnifiedAddress {
     }
 
     /// Constructs a standalone Revision 2 hybrid Ironwood address. It has the PIR discovery
-    /// prefix (`zpir`) if the receiver requests discovery tags.
+    /// prefix (`zd`) if the receiver requests discovery tags.
     #[cfg(feature = "hybrid-kem")]
     pub fn from_pq_hybrid_ironwood_receiver(receiver: crate::hybrid::PQHybridIronwood) -> Self {
         Self {

@@ -1129,6 +1129,189 @@ impl LayerSource<'_> {
         }
     }
 
+    /// Whether every stretch starts at a multiple of four products. The four
+    /// products that a table bound twice joins are then in one stretch, so
+    /// the stretches are bound one at a time.
+    fn in_fours(&self) -> bool {
+        (self.weights.regions().iter()).all(|(start, _)| start % 4 == 0)
+    }
+
+    /// For each four lanes of a group, the sum of the entries of each set of
+    /// them, with the set as the index: sixteen sums of three terms. `entry`
+    /// gives a lane's.
+    fn sums_of_fours(lanes: usize, entry: impl Fn(usize) -> [Gf; 3]) -> Vec<[Gf; 3]> {
+        const SETS: usize = 16;
+        let mut tables = vec![[Gf::ZERO; 3]; lanes / 4 * SETS];
+        for lane in 0..lanes {
+            let (table, entry) = (&mut tables[lane / 4 * SETS..][..SETS], entry(lane));
+            let bit = 1 << (lane % 4);
+            for set in 0..bit {
+                table[bit + set] = core::array::from_fn(|t| table[set][t] + entry[t]);
+            }
+        }
+        tables
+    }
+
+    /// The weights of a stretch that is not a group of four lanes or more,
+    /// one for each product and without the layer's scale, as [`Self::each`]
+    /// takes them.
+    fn dense(&self, start: usize, weights: &RegionWeights) -> Vec<Gf> {
+        (start..start + weights.len())
+            .map(|i| self.weights.at(i))
+            .collect()
+    }
+
+    /// [`Products::second_round`] for the rows of a group from `start`, of
+    /// four lanes or more: what [`ProductTables::packed_round`] gives for
+    /// their part of the table of [`Products::bound_right`], without the
+    /// table.
+    ///
+    /// A bound right factor is a sum over its lanes of their scales, and the
+    /// round adds up the right factors that each pattern of left bits
+    /// multiplies. So a row's sums are of scales, which four lanes give by a
+    /// table of their sets, and take the row's terms once for each pattern.
+    fn second_round_of_rows(
+        &self,
+        start: usize,
+        rows: &[[Gf; 3]],
+        scales: &[[Gf; 3]],
+        at: Gf,
+    ) -> [Gf; 2] {
+        const WORD: usize = Operands::PAIRS;
+        const PATTERNS: usize = 4;
+        let width = scales.len();
+        // A pair has its first product's weight times one more than the
+        // challenge, and its second product's times the challenge.
+        let tables = Self::sums_of_fours(width, |lane| {
+            let factor = self.scale * if lane % 2 == 0 { Gf::ONE + at } else { at };
+            scales[lane].map(|term| term * factor)
+        });
+        let operands = self.operands_from(start);
+        let rows_per_task = (2 * PAIRS_PER_TASK / width).max(1);
+        let sums = (0..rows.len().div_ceil(rows_per_task))
+            .into_par_iter()
+            .map(|task| {
+                let first = task * rows_per_task;
+                // For the constant and the quadratic coefficient, the right
+                // factors that each pattern of two left bits multiplies.
+                let mut totals: [[ProductSum; PATTERNS]; 2] = Default::default();
+                for (row, terms) in rows.iter().enumerate().skip(first).take(rows_per_task) {
+                    let mut sums = [[[Gf::ZERO; 3]; PATTERNS]; 2];
+                    for word in 0..width.div_ceil(WORD) {
+                        let count = (width - word * WORD).min(WORD);
+                        let product = operands.start + row * width + word * WORD;
+                        let [left, right] = operands.operands.sides(product, count);
+                        let (tables, _) = tables[word * WORD / 4 * 16..].as_chunks::<16>();
+                        for (four, table) in tables.iter().take(count / 4).enumerate() {
+                            let left = (left >> (4 * four)) as usize & 0xf;
+                            let right = (right >> (4 * four)) as usize & 0xf;
+                            // The left bits of the first pair, and those of
+                            // the second.
+                            let (first, second) = (left & 3, left >> 2);
+                            let [constant, quadratic] = &mut sums;
+                            for t in 0..3 {
+                                constant[first][t] += table[right & 3][t];
+                                quadratic[first ^ second][t] += table[right][t];
+                            }
+                        }
+                    }
+                    for (totals, sums) in totals.iter_mut().zip(&sums) {
+                        for (total, sum) in totals.iter_mut().zip(sums).skip(1) {
+                            for (&term, &sum) in terms.iter().zip(sum) {
+                                total.add(term, sum);
+                            }
+                        }
+                    }
+                }
+                totals.map(|totals| totals.map(ProductSum::sum))
+            })
+            .the_best_reduce(
+                || [[Gf::ZERO; PATTERNS]; 2],
+                |a, b| core::array::from_fn(|i| core::array::from_fn(|j| a[i][j] + b[i][j])),
+            );
+        let lookup = ProductTables::lookup(&[at]);
+        sums.map(|sums| {
+            let mut total = ProductSum::default();
+            total.add_pairs(&lookup[1..PATTERNS], &sums[1..]);
+            total.sum()
+        })
+    }
+
+    /// For each stretch that is a group of four lanes or more, the sums of
+    /// the scales of each set of four lanes, as each lane has them once bound
+    /// at the two challenges: what [`Self::bound_twice_at`] reads.
+    fn twice_bound_fours(&self, [at, next]: [Gf; 2]) -> Vec<Vec<[Gf; 3]>> {
+        (self.weights.regions().iter())
+            .map(|(_, weights)| match weights {
+                RegionWeights::Rows { scales, .. } if scales.len() >= 4 => {
+                    Self::sums_of_fours(scales.len(), |lane| {
+                        let first = if lane % 2 == 0 { Gf::ONE + at } else { at };
+                        let second = if lane % 4 < 2 { Gf::ONE + next } else { next };
+                        let factor = self.scale * first * second;
+                        scales[lane].map(|term| term * factor)
+                    })
+                }
+                _ => Vec::new(),
+            })
+            .collect()
+    }
+
+    /// The value of [`Products::bound_twice`] for the four products from
+    /// product `4 * four`, which are in one stretch: `region` is where a
+    /// worker last found one, and `tables` are of [`Self::twice_bound_fours`].
+    ///
+    /// In a group, four lanes give the sum of their scales by the table of
+    /// their sets, and the value takes its row's terms once.
+    #[inline]
+    fn bound_twice_at(
+        &self,
+        tables: &[Vec<[Gf; 3]>],
+        [at, next]: [Gf; 2],
+        region: &mut usize,
+        four: usize,
+    ) -> Gf {
+        let regions = self.weights.regions();
+        let first = 4 * four;
+        let end =
+            |region: usize| (regions.get(region + 1)).map_or(self.weights.len(), |next| next.0);
+        if first < regions[*region].0 {
+            *region = 0;
+        }
+        while first >= end(*region) {
+            *region += 1;
+        }
+        let (start, weights) = &regions[*region];
+        let count = (end(*region) - first).min(4);
+        let [_, bits] = (self.operands.operands).sides(self.operands.start + first, count);
+        if let RegionWeights::Rows { rows, scales } = weights
+            && scales.len() >= 4
+        {
+            let product = first - start;
+            let lane = product & (scales.len() - 1);
+            let sums = &tables[*region][lane / 4 * 16 + bits as usize];
+            let mut sum = ProductSum::default();
+            for (&term, &scale) in rows[product >> scales.len().trailing_zeros()]
+                .iter()
+                .zip(sums)
+            {
+                sum.add(term, scale);
+            }
+            return sum.sum();
+        }
+        // The two pairs, each bound at the first challenge. A right bit is
+        // witness data, so it selects a weight with a mask and no branch
+        // depends on it.
+        let weight = |k: usize| {
+            if k >= count {
+                return Gf::ZERO;
+            }
+            let mask = 0u128.wrapping_sub(u128::from(bits >> k & 1));
+            Gf::from_bits(self.weights.at(first + k).bits() & mask) * self.scale
+        };
+        let pair = |k: usize| interpolate(weight(k), weight(k + 1), at);
+        interpolate(pair(0), pair(2), next)
+    }
+
     /// [`Products::first_round`] for the rows of a group from `start`.
     fn first_round_of_rows(&self, start: usize, rows: &[[Gf; 3]], scales: &[[Gf; 3]]) -> [Gf; 3] {
         const WORD: usize = Operands::PAIRS;
@@ -1227,6 +1410,101 @@ impl Products for LayerSource<'_> {
             }
         }
         round
+    }
+
+    /// The round of each stretch, which are added. A stretch that is not a
+    /// group of four lanes or more gives its own from a table.
+    fn second_round(&self, at: Gf) -> Option<[Gf; 2]> {
+        if !self.in_fours() {
+            return None;
+        }
+        let mut round = [Gf::ZERO; 2];
+        for (start, weights) in self.weights.regions() {
+            let part = match weights {
+                RegionWeights::Rows { rows, scales } if scales.len() >= 4 => {
+                    self.second_round_of_rows(*start, rows, scales, at)
+                }
+                RegionWeights::Each(weights) => {
+                    ProductTables::new(&self.each(*start, weights), at).packed_round(&[at])
+                }
+                RegionWeights::Rows { .. } => {
+                    let dense = self.dense(*start, weights);
+                    ProductTables::new(&self.each(*start, &dense), at).packed_round(&[at])
+                }
+            };
+            for (total, part) in round.iter_mut().zip(part) {
+                *total += part;
+            }
+        }
+        Some(round)
+    }
+
+    /// A value for each four products, from the operands and the weights
+    /// with no table bound once before it.
+    fn bound_twice(&self, point: [Gf; 2]) -> Vec<Gf> {
+        if !self.in_fours() {
+            let mut right = self.bound_right(point[0]);
+            ProductTables::bind_right_pairs(&mut right, point[1]);
+            return right;
+        }
+        const WORD: usize = Operands::PAIRS;
+        const FOURS: usize = WORD / 4;
+        let tables = self.twice_bound_fours(point);
+        let (len, regions) = (self.weights.len(), self.weights.regions());
+        // The values of a word of products. Most words are lanes of one row
+        // of a group, or whole rows of it, and read their right bits once.
+        let word = |region: &mut usize, word: usize| {
+            let first = word * WORD;
+            let mut values = [Gf::ZERO; FOURS];
+            let end = |region: usize| regions.get(region + 1).map_or(len, |(start, _)| *start);
+            if first < regions[*region].0 {
+                *region = 0;
+            }
+            while first >= end(*region) {
+                *region += 1;
+            }
+            let (start, weights) = &regions[*region];
+            if let RegionWeights::Rows { rows, scales } = weights
+                && scales.len() >= 4
+                && first + WORD <= end(*region)
+                && (first - start).is_multiple_of(scales.len().min(WORD))
+            {
+                let [_, bits] = (self.operands.operands).sides(self.operands.start + first, WORD);
+                let (width, tables) = (scales.len(), &tables[*region]);
+                for (four, value) in values.iter_mut().enumerate() {
+                    let product = first - start + 4 * four;
+                    let lane = product & (width - 1);
+                    let sums = &tables[lane / 4 * 16 + ((bits >> (4 * four)) as usize & 0xf)];
+                    let mut sum = ProductSum::default();
+                    for (&term, &scale) in rows[product >> width.trailing_zeros()].iter().zip(sums)
+                    {
+                        sum.add(term, scale);
+                    }
+                    *value = sum.sum();
+                }
+                return values;
+            }
+            let fours = (len - first).min(WORD).div_ceil(4);
+            for (four, value) in values.iter_mut().enumerate().take(fours) {
+                *value = self.bound_twice_at(&tables, point, region, first / 4 + four);
+            }
+            values
+        };
+        let words = len.div_ceil(WORD);
+        #[cfg(feature = "multicore")]
+        let values: Vec<[Gf; FOURS]> = (0..words)
+            .into_par_iter()
+            .with_min_len(2 * PAIRS_PER_TASK / WORD)
+            .map_init(|| 0, word)
+            .collect();
+        #[cfg(not(feature = "multicore"))]
+        let values: Vec<[Gf; FOURS]> = {
+            let mut region = 0;
+            (0..words).map(|i| word(&mut region, i)).collect()
+        };
+        let mut values = values.into_flattened();
+        values.truncate(len.div_ceil(4));
+        values
     }
 
     fn bound_right(&self, at: Gf) -> Vec<Gf> {
@@ -3507,6 +3785,7 @@ mod tests {
             rows(40, 2),
         ];
         let each = |len: usize| RegionWeights::Each((0..len).map(|_| field()).collect());
+        let mut without_a_table = 0;
         for (mut regions, last) in [
             (aligned, each(37)),
             (shifted, each(6)),
@@ -3530,6 +3809,7 @@ mod tests {
             let weights = TemporaryWeights::new(len, regions).unwrap();
             let dense: Vec<Gf> = (0..len).map(|i| weights.at(i)).collect();
             let (scale, at) = (Gf::from_bits(next()), Gf::from_bits(next()));
+            let after = Gf::from_bits(next());
             for start in [0, 1, Operands::PAIRS - 1, Operands::PAIRS + 2] {
                 let operands: Operands = (0..start + len + Operands::PAIRS)
                     .map(|_| {
@@ -3555,12 +3835,26 @@ mod tests {
                 };
                 assert_eq!(Products::first_round(&layer), expected.first_round());
                 assert_eq!(Products::bound_right(&layer, at), expected.bound_right(at));
+                // The round after the first challenge and the table bound at
+                // two are those of the table bound at one, whether or not
+                // the stretches are bound one at a time.
+                let tables = ProductTables::new(&expected, at);
+                let mut twice = expected.bound_right(at);
+                ProductTables::bind_right_pairs(&mut twice, after);
+                assert_eq!(Products::bound_twice(&layer, [at, after]), twice);
+                let second = Products::second_round(&layer, at);
+                assert_eq!(second.is_some(), layer.in_fours());
+                if let Some(second) = second {
+                    assert_eq!(second, tables.packed_round(&[at]));
+                    without_a_table += 1;
+                }
                 assert_eq!(Products::left_bits(&layer), Products::left_bits(&expected));
                 if len == 1 {
                     assert_eq!(Products::single(&layer), expected.single());
                 }
             }
         }
+        assert_ne!(without_a_table, 0);
         // A stretch must start at an even product, after the one before it.
         assert!(TemporaryWeights::new(3, vec![(0, each(3))]).is_some());
         assert!(TemporaryWeights::new(5, vec![(0, each(3)), (3, each(2))]).is_none());

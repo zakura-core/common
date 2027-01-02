@@ -10,11 +10,16 @@
 //!
 //! The prefix of the address says whether the sender must add a discovery tag. A shielded-only
 //! address (`zu`) asks for none, so the sender fills that space with random bytes. A PIR
-//! discovery address (`zpir`) asks for one. Both hold the same receiver. A reader without the
-//! feature rejects the second prefix, so it cannot leave out the tag by mistake.
+//! discovery address (`zd`) asks for one. A reader without the feature rejects the second
+//! prefix, so it cannot leave out the tag by mistake.
+//!
+//! Both kinds hold the same receiver, and its scheme byte means the same in both. The encoding of
+//! a PIR discovery address has one more byte after the scheme: flags that can change how the
+//! sender makes the tag. No flag is defined, so the byte is zero. A reader rejects an address with
+//! a flag that it does not know. The flags are not part of [`PQHybridIronwood`].
 
 use super::{Address, Container, Encoding, R2AddressPrefix, Receiver, Uitem};
-use alloc::{boxed::Box, string::String, vec};
+use alloc::{boxed::Box, string::String, vec, vec::Vec};
 use zcash_protocol::consensus::NetworkType;
 
 /// Provisional receiver typecode, unsuitable for permanent addresses.
@@ -98,6 +103,30 @@ impl PQHybridIronwood {
     }
 }
 
+/// The flags of a PIR discovery address. A future version can assign them.
+const DISCOVERY_FLAGS: u8 = 0;
+
+/// Remove the flags from the item of a PIR discovery address, which leaves the same bytes as in a
+/// shielded-only address. Reject flags that this version does not know.
+pub(super) fn take_discovery_flags(mut item: Vec<u8>) -> Result<Vec<u8>, super::ParseError> {
+    let problem = match item.get(DATA_OFFSET) {
+        Some(&DISCOVERY_FLAGS) => {
+            item.remove(DATA_OFFSET);
+            return Ok(item);
+        }
+        Some(_) => "Unknown flags in a PIR discovery address",
+        None => "Missing flags in a PIR discovery address",
+    };
+    Err(super::ParseError::InvalidEncoding(problem.into()))
+}
+
+/// The item that a PIR discovery address has for this receiver.
+pub(super) fn with_discovery_flags(receiver: &PQHybridIronwood) -> Vec<u8> {
+    let mut item = receiver.as_bytes().to_vec();
+    item.insert(DATA_OFFSET, DISCOVERY_FLAGS);
+    item
+}
+
 impl From<[u8; RECEIVER_LEN]> for PQHybridIronwood {
     fn from(raw: [u8; RECEIVER_LEN]) -> Self {
         Self(Box::new(raw))
@@ -114,7 +143,7 @@ pub fn inline(ironwood: &[u8; SCHEME_OFFSET], ek: &[u8; 1568]) -> [u8; RECEIVER_
 }
 
 /// Encode a hybrid-only Revision 2 UA. With `pir_discovery`, its prefix asks the sender for a
-/// discovery tag.
+/// discovery tag. Pass the receiver without the flags of a PIR discovery address in both cases.
 pub fn encode(
     network: NetworkType,
     receiver: &[u8],
@@ -165,9 +194,9 @@ mod tests {
             (Main, "zu1", false),
             (Test, "zutest1", false),
             (Regtest, "zuregtest1", false),
-            (Main, "zpir1", true),
-            (Test, "zpirtest1", true),
-            (Regtest, "zpirregtest1", true),
+            (Main, "zd1", true),
+            (Test, "zdtest1", true),
+            (Regtest, "zdregtest1", true),
         ] {
             let text = encode(network, &raw, pir).unwrap();
             assert!(text.starts_with(prefix));
@@ -236,13 +265,66 @@ mod tests {
             ua.r2_prefix = Some(R2AddressPrefix::PirDiscovery);
             for network in [Main, Test, Regtest] {
                 let text = ua.encode(&network);
-                assert!(text.starts_with("zpir"));
+                assert!(text.starts_with("zd"));
                 assert!(matches!(
                     Address::decode(&text),
                     Err(crate::unified::ParseError::InvalidEncoding(_))
                 ));
             }
         }
+    }
+
+    /// The text of a PIR discovery address with exactly this item.
+    fn discovery_text(item: &[u8]) -> String {
+        let mut raw = vec![u8::try_from(TYPECODE).unwrap()];
+        zcash_protocol::encoding::CompactSize::write(&mut raw, item.len()).unwrap();
+        raw.extend(item);
+        let hrp = "zdtest";
+        raw.extend(hrp.as_bytes());
+        // The prefix fills 16 bytes, with zeroes at the end.
+        raw.resize(raw.len() + 16 - hrp.len(), 0);
+        bech32::encode::<crate::unified::Bech32mZip316>(
+            bech32::Hrp::parse_unchecked(hrp),
+            &crate::unified::f4jumble::f4jumble(&raw).unwrap(),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn only_a_discovery_address_has_flags_and_unknown_ones_reject_it() {
+        let inline = inline(&[7; 43], &[9; 1568]);
+        let mut unknown = [7; DATA_OFFSET + 32];
+        unknown[SCHEME_OFFSET] = 1;
+        for receiver in [&inline[..], &unknown[..]] {
+            let (head, data) = receiver.split_at(DATA_OFFSET);
+            let text = encode(Test, receiver, true).unwrap();
+            assert_eq!(text, discovery_text(&[head, &[0], data].concat()));
+            let (read, asked) = decode(Test, &text).unwrap();
+            assert_eq!((read.as_bytes(), asked), (receiver, true));
+            for bit in 0..8 {
+                let text = discovery_text(&[head, &[1 << bit], data].concat());
+                assert!(Address::decode(&text).is_err());
+            }
+            // The scheme is the last byte, so there are no flags.
+            assert!(Address::decode(&discovery_text(head)).is_err());
+        }
+        // The layout of Common 8.0.0-alpha.13, which had no flags, also if the key starts with
+        // a zero.
+        assert!(Address::decode(&discovery_text(&inline)).is_err());
+        let zeroes = super::inline(&[7; 43], &[0; 1568]);
+        assert!(Address::decode(&discovery_text(&zeroes)).is_err());
+    }
+
+    #[test]
+    fn flags_cannot_make_an_address_too_long_to_encode() {
+        // The longest receiver that fits without flags. Its length takes five bytes.
+        let max = *crate::unified::f4jumble::VALID_LENGTH.end() - 16 - 6;
+        let mut raw = vec![1; max];
+        assert!(encode(Test, &raw, false).is_ok());
+        assert!(encode(Test, &raw, true).is_err());
+        raw.pop();
+        let text = encode(Test, &raw, true).unwrap();
+        assert_eq!(decode(Test, &text).unwrap().0.as_bytes(), raw);
     }
 
     #[test]

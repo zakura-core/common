@@ -15,8 +15,8 @@ use crate::utilities::hinoki::binary_arx::{
 pub use super::message_bits;
 use super::{
     BLAKE2B_ROTATIONS, BLOCK_BYTES, BLOCK_WORDS, BinaryCapture, COUNTER_WORD, DIGEST_WORDS,
-    MIX_COLUMNS, NIBBLE_BITS, NIBBLES_PER_BYTE, PERSONALIZATION_BYTES, ROUNDS, SIGMA,
-    compression_iv, initial_state,
+    FinalBlockSuffix, MIX_COLUMNS, NIBBLE_BITS, NIBBLES_PER_BYTE, PERSONALIZATION_BYTES, ROUNDS,
+    SIGMA, compression_iv, initial_state,
 };
 
 const WORD_BITS: usize = u64::BITS as usize;
@@ -66,6 +66,7 @@ pub fn hash(
         personalization,
         message,
         CompressionLayout::Standard,
+        None,
     )
 }
 
@@ -75,10 +76,21 @@ fn hash_in(
     personalization: &[u8; PERSONALIZATION_BYTES],
     message: &[BinaryWire],
     layout: CompressionLayout<'_>,
+    suffix: Option<FinalBlockSuffix>,
 ) -> Result<[[BinaryWire; WORD_BITS]; DIGEST_WORDS], &'static str> {
     let initial =
         initial_state(personalization, super::FULL_DIGEST_BYTES).map(constant_word::<WORD_BITS>);
-    let mut h = hash_blocks(circuit, initial, 0, message, layout)?;
+    let mut h = if let Some(suffix) = suffix {
+        let count = message.len() / u8::BITS as usize;
+        suffix.validate(count)?;
+        let mut h = initial;
+        let (block, state, words) =
+            prepare(circuit, &mut h, message, count, true, layout, Some(suffix))?;
+        compress_prepared(circuit, &mut h, &block, &state, words, true, layout)?;
+        h
+    } else {
+        hash_blocks(circuit, initial, 0, message, layout)?
+    };
     // The last compression of a committed layout committed the digest already, and
     // in its own block. Committing it again would put a copy in the block after.
     // One with temporary carries committed it too.
@@ -238,10 +250,24 @@ pub fn hash_256s_node_at(
     circuit: &mut BinaryCircuitBuilder,
     domain: TreeDomain,
     position: &[BinaryWire; 32],
-    [left, right]: [&[BinaryWire]; 2],
+    children: [&[BinaryWire]; 2],
     has_right: &BinaryWire,
 ) -> Result<[[BinaryWire; 32]; 8], &'static str> {
-    PreparedNode::new(circuit, domain, position, [left, right], has_right)?.compress(circuit)
+    node_256s(circuit, domain, position, children, has_right, false)
+}
+
+/// [`hash_256s_node_at`], with temporary carries in the additions of the
+/// compression if `temporary` is set. The inputs of the compression and its
+/// committed digest are the same either way.
+fn node_256s(
+    circuit: &mut BinaryCircuitBuilder,
+    domain: TreeDomain,
+    position: &[BinaryWire; 32],
+    children: [&[BinaryWire]; 2],
+    has_right: &BinaryWire,
+    temporary: bool,
+) -> Result<[[BinaryWire; 32]; 8], &'static str> {
+    PreparedNode::new(circuit, domain, position, children, has_right)?.compress(circuit, temporary)
 }
 
 /// Route a BLAKE2s authentication path one level toward the root.
@@ -270,6 +296,20 @@ pub fn hash_256s_path_level(
     direction: &BinaryWire,
     digest: &[[BinaryWire; 32]; DIGEST_WORDS],
 ) -> Result<[[BinaryWire; 32]; DIGEST_WORDS], &'static str> {
+    path_level_256s(circuit, domain, position, direction, digest, false)
+}
+
+/// [`hash_256s_path_level`], with temporary carries in the additions of the
+/// compression if `temporary` is set. The preparation, which allocates the
+/// sibling and routes the children, is the same block either way.
+fn path_level_256s(
+    circuit: &mut BinaryCircuitBuilder,
+    domain: TreeDomain,
+    position: &[BinaryWire; 32],
+    direction: &BinaryWire,
+    digest: &[[BinaryWire; 32]; DIGEST_WORDS],
+    temporary: bool,
+) -> Result<[[BinaryWire; 32]; DIGEST_WORDS], &'static str> {
     let (words, _) = domain.personalization.as_chunks::<{ size_of::<u32>() }>();
     let [low, high] = words else {
         unreachable!("BLAKE2s personalization occupies two words");
@@ -286,7 +326,7 @@ pub fn hash_256s_path_level(
     ];
     let mut wires = alloc::vec![BinaryWire::default(); PreparedNode::WIRES];
     circuit.repeated_block_with_inputs(&parameters, &inputs, &mut wires, prepare_path_level)?;
-    PreparedNode::from_wires(wires).compress(circuit)
+    PreparedNode::from_wires(wires).compress(circuit, temporary)
 }
 
 const BLAKE2S_CHILD_BITS: usize = DIGEST_WORDS * u32::BITS as usize;
@@ -382,6 +422,7 @@ impl PreparedNode {
             BLAKE2S_CHILD_BITS / u8::BITS as usize,
             true,
             CompressionLayout::Recovery(has_right),
+            None,
         )?;
         debug_assert_eq!(words, BLOCK_WORDS);
         Ok(Self { block, state })
@@ -395,7 +436,9 @@ impl PreparedNode {
     }
 
     /// Compress the node, and return its digest as [`hash_256s_node_at`]
-    /// does.
+    /// does. With `temporary`, every second carry of an addition is a
+    /// temporary product. That is a parameter of the compression's block,
+    /// so a node with temporary carries is never a copy of one without.
     ///
     /// # Errors
     ///
@@ -403,11 +446,16 @@ impl PreparedNode {
     fn compress(
         self,
         circuit: &mut BinaryCircuitBuilder,
+        temporary: bool,
     ) -> Result<[[BinaryWire; 32]; 8], &'static str> {
         let Self { block, state } = self;
         let mut h: State<32> =
             core::array::from_fn(|word| core::array::from_fn(|bit| state[word * 32 + bit].clone()));
-        let layout = CompressionLayout::Committed;
+        let layout = if temporary {
+            temporary::FULL
+        } else {
+            CompressionLayout::Committed
+        };
         // The gates before the compression are not part of the block that
         // repeats.
         circuit.projection_boundary();
@@ -570,7 +618,7 @@ fn compress<const W: usize>(
     last: bool,
     layout: CompressionLayout<'_>,
 ) -> Result<(), &'static str> {
-    let (block, state, words) = prepare(circuit, h, bits, count, last, layout)?;
+    let (block, state, words) = prepare(circuit, h, bits, count, last, layout, None)?;
     if matches!(layout, CompressionLayout::Recovery(_)) {
         circuit.projection_boundary();
     }
@@ -589,6 +637,7 @@ fn prepare<const W: usize>(
     count: usize,
     last: bool,
     layout: CompressionLayout<'_>,
+    suffix: Option<FinalBlockSuffix>,
 ) -> Result<(Vec<BinaryWire>, Vec<BinaryWire>, usize), &'static str> {
     // The message and the state are each written once, where they stay: a
     // wire is too large to build somewhere else and then move a word, and
@@ -618,6 +667,22 @@ fn prepare<const W: usize>(
     let state: &mut [Word<W>; BLOCK_WORDS] = (state_wires.as_chunks_mut::<W>().0)
         .try_into()
         .expect("the state has sixteen words");
+    if let Some(suffix) = suffix {
+        let include = &bits[suffix.selector_bit];
+        let start = suffix.prefix_bytes * u8::BITS as usize;
+        for bit in &mut block.as_flattened_mut()[start..bits.len()] {
+            *bit = circuit.and(bit, include)?;
+        }
+        // The counter starts at the longer message length. Select the
+        // shorter count in the same branch that clears the suffix.
+        let omit = include.clone().xor(&BinaryWire::constant(true))?;
+        let different = count ^ suffix.prefix_bytes;
+        for (i, bit) in state[DIGEST_WORDS + COUNTER_WORD].iter_mut().enumerate() {
+            if (different as u64) >> i & 1 != 0 {
+                *bit = circuit.assign(bit.clone().xor(&omit)?, None)?;
+            }
+        }
+    }
     let words = match layout {
         CompressionLayout::Recovery(full) => {
             // Ironwood leaves always include rho. Reuse its wires directly when
@@ -835,6 +900,7 @@ pub struct CapturedHash {
     preimage: Vec<CellAddress>,
     digest: [CellAddress; DIGEST_WORDS],
     personalization: [u8; PERSONALIZATION_BYTES],
+    suffix: Option<FinalBlockSuffix>,
 }
 
 impl CapturedHash {
@@ -846,6 +912,15 @@ impl CapturedHash {
     /// The personalization of the hash.
     pub fn personalization(&self) -> &[u8; PERSONALIZATION_BYTES] {
         &self.personalization
+    }
+
+    /// Use the same suffix specification as
+    /// [`super::Blake2bHasher::hash_with_suffix`] did at synthesis.
+    /// Binding the call then uses the selected final-block length.
+    pub fn set_suffix(&mut self, suffix: FinalBlockSuffix) -> Result<(), &'static str> {
+        suffix.validate(self.message_bytes())?;
+        self.suffix = Some(suffix);
+        Ok(())
     }
 
     /// Add this hash to `circuit`, bound to the captured cells.
@@ -869,8 +944,8 @@ impl CapturedHash {
     /// the chaining value of every compression, where [`Self::bind`] commits only the
     /// digest, and ends a block after each compression. The message inputs are in
     /// the block of the first compression. No later block then reads a derived wire
-    /// of these blocks, which a group needs, and hashes of one length and
-    /// personalization have the same blocks.
+    /// of these blocks, which a group needs, and hashes with the same length,
+    /// personalization and suffix specification have the same blocks.
     ///
     /// Call this at a [`BinaryCircuitBuilder::projection_boundary`], and with no
     /// word additions left to spend, since a group holds none. The key digest and
@@ -936,7 +1011,13 @@ impl CapturedHash {
         for (&cell, bits) in self.preimage.iter().zip(message.chunks_exact(NIBBLE_BITS)) {
             circuit.bind_with_context(cell, bits, &self.personalization)?;
         }
-        let digest = hash_in(circuit, &self.personalization, &message, layout)?;
+        let digest = hash_in(
+            circuit,
+            &self.personalization,
+            &message,
+            layout,
+            self.suffix,
+        )?;
         for (&cell, word) in self.digest.iter().zip(&digest) {
             circuit.bind_with_context(cell, word, &self.personalization)?;
         }
@@ -1012,6 +1093,7 @@ impl CapturedHashes {
                     preimage: rows.iter().map(|&row| (inputs, row)).collect(),
                     digest,
                     personalization: self.capture.personalization,
+                    suffix: None,
                 });
             }
             if digests.next().is_some() {
@@ -1059,7 +1141,7 @@ mod capture_tests {
     use pasta_curves::vesta;
 
     use super::*;
-    use crate::utilities::hinoki::blake2b::{Blake2bConfig, Blake2bHasher};
+    use crate::utilities::hinoki::blake2b::{Blake2bConfig, Blake2bHasher, CheckedNibble};
 
     const PERSONALIZATION: &[u8; PERSONALIZATION_BYTES] = b"halo2:BLAKE2b-ok";
     const DOMAIN: &[u8] = b"halo2_gadgets captured BLAKE2b test";
@@ -1075,6 +1157,67 @@ mod capture_tests {
     const LANES: usize = 2;
     /// Three bytes whose six nibbles all differ.
     const MESSAGE: [u8; 3] = [0x21, 0x43, 0x65];
+    /// Ironwood's external rivk prefix contains the key and domain byte.
+    const KEY_BYTES: usize = 32;
+    const RIVK_PREFIX_BYTES: usize = KEY_BYTES + 1;
+    const RIVK_MESSAGE_BYTES: usize = RIVK_PREFIX_BYTES + 2 * KEY_BYTES;
+    const LEGACY_DOMAIN: u8 = 0x08;
+    const BONSAI_DOMAIN: u8 = 0x0e;
+    const RIVK_DOMAIN_OFFSET: usize = KEY_BYTES * u8::BITS as usize;
+    const RIVK_SUFFIX: FinalBlockSuffix = FinalBlockSuffix::new(
+        RIVK_PREFIX_BYTES,
+        RIVK_DOMAIN_OFFSET + (BONSAI_DOMAIN & !LEGACY_DOMAIN).trailing_zeros() as usize,
+    );
+
+    #[test]
+    fn one_final_block_hashes_the_selected_message_length() {
+        const MESSAGE_BITS: usize = RIVK_MESSAGE_BYTES * u8::BITS as usize;
+        for layout in [CompressionLayout::Standard, temporary::FULL] {
+            let mut builder = BinaryCircuitBuilder::new()
+                .with_constant_folding()
+                .with_compression_blocks()
+                .require_aligned_projection();
+            let wires: Vec<_> = (0..MESSAGE_BITS)
+                .map(|_| builder.input().unwrap())
+                .collect();
+            let digest = hash_in(
+                &mut builder,
+                PERSONALIZATION,
+                &wires,
+                layout,
+                Some(RIVK_SUFFIX),
+            )
+            .unwrap();
+            let digest_slots: Vec<_> = digest
+                .iter()
+                .flatten()
+                .map(|wire| builder.wire_index(wire).unwrap())
+                .collect();
+            let compiled = builder.build().unwrap();
+            assert_eq!(compiled.input_count(), MESSAGE_BITS);
+            // Use identical nonzero suffix bytes for both children to
+            // check that the short one masks them and sets its own count.
+            for (domain, len) in [
+                (LEGACY_DOMAIN, RIVK_PREFIX_BYTES),
+                (BONSAI_DOMAIN, RIVK_MESSAGE_BYTES),
+            ] {
+                let mut bytes = [0xa5; RIVK_MESSAGE_BYTES];
+                bytes[KEY_BYTES] = domain;
+                let witness = compiled
+                    .evaluate(&message_bits(&bytes).collect::<Vec<_>>())
+                    .unwrap();
+                let digest = blake2b_simd::Params::new()
+                    .personal(PERSONALIZATION)
+                    .hash(&bytes[..len]);
+                assert!(
+                    digest_slots
+                        .iter()
+                        .map(|&i| witness[i])
+                        .eq(message_bits(digest.as_bytes()))
+                );
+            }
+        }
+    }
 
     fn digest_words(message: &[u8]) -> [u64; DIGEST_WORDS] {
         let hash = blake2b_simd::Params::new()
@@ -1169,32 +1312,34 @@ mod capture_tests {
             let capture = lanes[0].binary_capture().unwrap();
             let mut calls = 0;
             for (lane, messages) in &self.regions {
-                let words =
-                    layouter.assign_region(
-                        || "captured hashes",
-                        |mut region| {
-                            let mut hasher = Blake2bHasher::new(&lanes[*lane], &mut region)?;
-                            // Assign every preimage first, so that the calls follow one
-                            // another with nothing but their own rows between them.
-                            let preimages = messages
-                                .iter()
-                                .map(|message| {
-                                    let bytes: Vec<_> =
-                                        message.iter().copied().map(Value::known).collect();
-                                    hasher.assign_preimage(&bytes)
-                                })
-                                .collect::<Result<Vec<_>, _>>()?;
-                            let mut words = Vec::new();
-                            for (call, preimage) in (calls..).zip(&preimages) {
-                                words.extend(match self.forged {
-                                    Some((forged, digest)) if forged == call => hasher
-                                        .assign_capture(capture, preimage, Value::known(digest))?,
-                                    _ => hasher.hash(PERSONALIZATION, preimage)?,
-                                });
-                            }
-                            Ok(words)
-                        },
-                    )?;
+                let words = layouter.assign_region(
+                    || "captured hashes",
+                    |mut region| {
+                        let mut hasher = Blake2bHasher::new(&lanes[*lane], &mut region)?;
+                        // Assign every preimage first, so that the calls follow one
+                        // another with nothing but their own rows between them.
+                        let preimages = messages
+                            .iter()
+                            .map(|message| {
+                                let bytes: Vec<_> =
+                                    message.iter().copied().map(Value::known).collect();
+                                hasher.assign_preimage(&bytes)
+                            })
+                            .collect::<Result<Vec<_>, _>>()?;
+                        let mut words = Vec::new();
+                        for (call, preimage) in (calls..).zip(&preimages) {
+                            words.extend(match self.forged {
+                                Some((forged, digest)) if forged == call => hasher.assign_capture(
+                                    capture,
+                                    preimage.iter().map(CheckedNibble::cell),
+                                    Value::known(digest),
+                                )?,
+                                _ => hasher.hash(PERSONALIZATION, preimage)?,
+                            });
+                        }
+                        Ok(words)
+                    },
+                )?;
                 for (word, row) in words.iter().zip(calls * DIGEST_WORDS..) {
                     layouter.constrain_instance(word.cell(), digests, row)?;
                 }
@@ -1270,13 +1415,65 @@ mod capture_tests {
                             preimage.extend(hasher.constant_byte(byte));
                         }
                         words.extend(match self.forged {
-                            Some((forged, digest)) if forged == call => {
-                                hasher.assign_capture(capture, &preimage, Value::known(digest))?
-                            }
+                            Some((forged, digest)) if forged == call => hasher.assign_capture(
+                                capture,
+                                preimage.iter().map(CheckedNibble::cell),
+                                Value::known(digest),
+                            )?,
                             _ => hasher.hash(PERSONALIZATION, &preimage)?,
                         });
                     }
                     Ok(words)
+                },
+            )?;
+            for (row, word) in words.iter().enumerate() {
+                layouter.constrain_instance(word.cell(), digests, row)?;
+            }
+            Ok(())
+        }
+    }
+
+    /// Captures a spending-key hash over the short prefix of a full message.
+    struct CapturedShortHash([u8; RIVK_MESSAGE_BYTES]);
+
+    impl Claims for CapturedShortHash {
+        fn instance(&self) -> Vec<pallas::Base> {
+            digest_words(&self.0[..RIVK_PREFIX_BYTES])
+                .into_iter()
+                .map(pallas::Base::from)
+                .collect()
+        }
+    }
+
+    impl Circuit<pallas::Base> for CapturedShortHash {
+        type Config = <Captured as Circuit<pallas::Base>>::Config;
+        type FloorPlanner = SimpleFloorPlanner;
+
+        fn without_witnesses(&self) -> Self {
+            Self([0; RIVK_MESSAGE_BYTES])
+        }
+
+        fn configure(meta: &mut ConstraintSystem<pallas::Base>) -> Self::Config {
+            Captured::configure(meta)
+        }
+
+        fn synthesize(
+            &self,
+            (lanes, digests): Self::Config,
+            mut layouter: impl Layouter<pallas::Base>,
+        ) -> Result<(), Error> {
+            lanes[0].load_table(&mut layouter)?;
+            let bytes = self.0.map(Value::known);
+            let words = layouter.assign_region(
+                || "captured short hash",
+                |mut region| {
+                    let mut hasher = Blake2bHasher::new(&lanes[0], &mut region)?;
+                    let preimage = hasher.assign_preimage(&bytes)?;
+                    let cells: Vec<_> = preimage
+                        .iter()
+                        .map(|nibble| nibble.cell().clone())
+                        .collect();
+                    hasher.hash_with_suffix(PERSONALIZATION, &cells, RIVK_SUFFIX)
                 },
             )?;
             for (row, word) in words.iter().enumerate() {
@@ -1305,12 +1502,16 @@ mod capture_tests {
     }
 
     fn key(circuit: &impl Claims, hashes: &[CapturedHash]) -> Result<HinokiKey, String> {
+        key_with_binary(circuit, bind(hashes))
+    }
+
+    fn key_with_binary(circuit: &impl Claims, binary: BinaryCircuit) -> Result<HinokiKey, String> {
         HinokiKey::from_circuit_with_separated_binary(
             ROW_LOG,
             circuit,
             DOMAIN,
             InstanceShape::new([vec![InstanceValue::Field; circuit.instance().len()]]),
-            bind(hashes),
+            binary,
             PROFILE,
         )
     }
@@ -1321,6 +1522,41 @@ mod capture_tests {
         let instance = circuit.instance();
         key.prove_circuit_with_binary(circuit, &[&instance], inputs)
             .is_ok_and(|proof| key.verify(&[&instance], &proof))
+    }
+
+    #[test]
+    fn captured_short_final_block_requires_matching_suffix() {
+        // Keep the suffix nonzero so the binding must omit it.
+        let mut message = [0xa5; RIVK_MESSAGE_BYTES];
+        message[KEY_BYTES] = LEGACY_DOMAIN;
+        let circuit = CapturedShortHash(message);
+        let [hash]: [CapturedHash; 1] = captured(&circuit).try_into().unwrap();
+        assert_eq!(hash.message_bytes(), RIVK_MESSAGE_BYTES);
+        let inputs: Vec<_> = message_bits(&message).collect();
+
+        let accepts_with_suffix = |suffix| {
+            let mut hash = hash.clone();
+            if let Some(suffix) = suffix {
+                hash.set_suffix(suffix).unwrap();
+            }
+            let mut builder = BinaryCircuitBuilder::new().with_constant_folding();
+            hash.bind_temporary(&mut builder).unwrap();
+            let key = key_with_binary(&circuit, builder.build().unwrap()).unwrap();
+            accepts(&key, &circuit, &inputs)
+        };
+        assert!(accepts_with_suffix(Some(RIVK_SUFFIX)));
+        assert!(!accepts_with_suffix(None), "accepted without set_suffix");
+
+        // Select a bit that is set in the spending-key domain, so this binding
+        // computes the digest over all 97 bytes.
+        let full_length_suffix = FinalBlockSuffix::new(
+            RIVK_PREFIX_BYTES,
+            RIVK_DOMAIN_OFFSET + LEGACY_DOMAIN.trailing_zeros() as usize,
+        );
+        assert!(
+            !accepts_with_suffix(Some(full_length_suffix)),
+            "accepted a binding configured to hash the full message"
+        );
     }
 
     #[test]

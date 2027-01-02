@@ -1,11 +1,13 @@
 //! Derive the legacy key components that the join-split binds to `sk`.
 
+use alloc::vec::Vec;
+
 use crate::constants::fixed_bases::spend_auth_g::generator as spend_auth_generator;
 
 use crate::backend::halo2_gadgets::{
     ecc::chip::CompleteCurveConfig,
     utilities::hinoki::{
-        blake2b::{Blake2bConfig, Blake2bHasher, DIGEST_WORDS},
+        blake2b::{Blake2bConfig, Blake2bHasher, CheckedNibble, DIGEST_WORDS},
         reduction::{CanonicalWords, CheckedWord, ReductionConfig},
     },
 };
@@ -42,6 +44,31 @@ pub(crate) struct LegacyKeyLimbs {
     pub(crate) external_rivk: CanonicalWords<Scalar>,
 }
 
+/// The spending-key cells shared by its PRFs, and the two digests that
+/// derive spend authority and nullifier derivation.
+pub(in crate::pq_shielded) struct SpendingKeyDigests {
+    pub(in crate::pq_shielded) key: Vec<CheckedNibble>,
+    pub(in crate::pq_shielded) ask: [CheckedWord; DIGEST_WORDS],
+    pub(in crate::pq_shielded) nk: [CheckedWord; DIGEST_WORDS],
+}
+
+pub(in crate::pq_shielded) fn spending_key_digests(
+    hash: &Blake2bConfig,
+    layouter: &mut impl Layouter<Fp>,
+    spending_key: Value<[u8; KEY_BYTES]>,
+) -> Result<SpendingKeyDigests, Error> {
+    layouter.assign_region(
+        || "ZIP 2005 ask and nk PRFs",
+        |mut region| {
+            let mut hasher = Blake2bHasher::new(hash, &mut region)?;
+            let key = hasher.assign_preimage(&spending_key.transpose_array())?;
+            let ask = prf_expand(&mut hasher, &key, ASK_DOMAIN, &[])?;
+            let nk = prf_expand(&mut hasher, &key, NK_DOMAIN, &[])?;
+            Ok(SpendingKeyDigests { key, ask, nk })
+        },
+    )
+}
+
 /// Derive `ask`, `nk` and the external `rivk` from the spending key, as canonical
 /// limbs. `randomness_hash` is the lane that hashes the external `rivk`.
 pub(crate) fn legacy_key_limbs(
@@ -51,16 +78,8 @@ pub(crate) fn legacy_key_limbs(
     mut layouter: impl Layouter<Fp>,
     spending_key: Value<[u8; KEY_BYTES]>,
 ) -> Result<LegacyKeyLimbs, Error> {
-    let (key, ask_hash, nk_hash) = layouter.assign_region(
-        || "ZIP 2005 ask and nk PRFs",
-        |mut region| {
-            let mut hasher = Blake2bHasher::new(hash, &mut region)?;
-            let key = hasher.assign_preimage(&spending_key.transpose_array())?;
-            let ask_hash = prf_expand(&mut hasher, &key, ASK_DOMAIN, &[])?;
-            let nk_hash = prf_expand(&mut hasher, &key, NK_DOMAIN, &[])?;
-            Ok((key, ask_hash, nk_hash))
-        },
-    )?;
+    let SpendingKeyDigests { key, ask, nk } =
+        spending_key_digests(hash, &mut layouter, spending_key)?;
     // Hash the same constrained spending-key nibbles in the second lane.
     let rivk_hash = layouter.assign_region(
         || "ZIP 2005 external rivk PRF",
@@ -71,8 +90,8 @@ pub(crate) fn legacy_key_limbs(
     )?;
 
     Ok(LegacyKeyLimbs {
-        ask: reduction.reduce::<Scalar>(layouter.namespace(|| "ask mod Fq"), &ask_hash)?,
-        nk: reduction.reduce::<Fp>(layouter.namespace(|| "nk mod Fp"), &nk_hash)?,
+        ask: reduction.reduce::<Scalar>(layouter.namespace(|| "ask mod Fq"), &ask)?,
+        nk: reduction.reduce::<Fp>(layouter.namespace(|| "nk mod Fp"), &nk)?,
         external_rivk: reduction
             .reduce::<Scalar>(layouter.namespace(|| "legacy rivk mod Fq"), &rivk_hash)?,
     })

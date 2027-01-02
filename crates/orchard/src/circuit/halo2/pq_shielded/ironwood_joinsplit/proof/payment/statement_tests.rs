@@ -32,9 +32,9 @@ use crate::{
     },
 };
 
-/// The calls before those of the notes: `ask`, `nk` and `rivk_ext` from `sk`, `rivk_ext`
-/// from `qk`, the internal `rivk` and the one-time `rivk`.
-const KEY_CALLS: usize = 6;
+/// The calls before the notes: `ask`, `nk`, and the external, internal
+/// and one-time `rivk`.
+const KEY_CALLS: usize = 5;
 
 /// Who authorizes a payment, and what is wrong with it.
 #[derive(Clone, Debug, PartialEq, Eq)]
