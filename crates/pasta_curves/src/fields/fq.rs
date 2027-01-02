@@ -165,6 +165,10 @@ impl<'a, 'b> Sub<&'b Fq> for &'a Fq {
             target_pointer_width = "64"
         ))]
         {
+            #[cfg(pasta_curves_x86_64_runtime)]
+            if !crate::x86_64_asm_enabled() {
+                return self.sub(rhs);
+            }
             Fq(super::x86_64_asm::sub(&self.0, &rhs.0, &X86_64_ASM_PARAMS))
         }
         #[cfg(not(any(
@@ -208,6 +212,10 @@ impl<'a, 'b> Add<&'b Fq> for &'a Fq {
             target_pointer_width = "64"
         ))]
         {
+            #[cfg(pasta_curves_x86_64_runtime)]
+            if !crate::x86_64_asm_enabled() {
+                return self.add(rhs);
+            }
             Fq(super::x86_64_asm::add(&self.0, &rhs.0, &X86_64_ASM_PARAMS))
         }
         #[cfg(not(any(
@@ -504,6 +512,10 @@ impl Fq {
             target_pointer_width = "64"
         ))]
         {
+            #[cfg(pasta_curves_x86_64_runtime)]
+            if !crate::x86_64_asm_enabled() {
+                return self.mul(rhs);
+            }
             Fq(super::x86_64_asm::mul(&self.0, &rhs.0, &X86_64_ASM_PARAMS))
         }
 
@@ -545,6 +557,10 @@ impl Fq {
             target_pointer_width = "64"
         ))]
         {
+            #[cfg(pasta_curves_x86_64_runtime)]
+            if !crate::x86_64_asm_enabled() {
+                return self.square();
+            }
             Fq(super::x86_64_asm::square(&self.0, &X86_64_ASM_PARAMS))
         }
 
@@ -842,6 +858,10 @@ impl ff::Field for Fq {
             target_pointer_width = "64"
         ))]
         {
+            #[cfg(pasta_curves_x86_64_runtime)]
+            if !crate::x86_64_asm_enabled() {
+                return self.double();
+            }
             Self(super::x86_64_asm::add(&self.0, &self.0, &X86_64_ASM_PARAMS))
         }
         #[cfg(not(any(
@@ -2158,6 +2178,7 @@ fn asm_mul_unreduced_lhs_near_modulus_rhs_matches_portable() {
 #[cfg(all(
     test,
     debug_assertions,
+    not(pasta_curves_x86_64_runtime),
     any(
         all(
             feature = "aarch64-asm",

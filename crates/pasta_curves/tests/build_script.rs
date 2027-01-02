@@ -209,3 +209,46 @@ fn x86_64_assembly_respects_target_features_and_overrides() {
         }
     }
 }
+
+#[test]
+fn runtime_detection_only_applies_to_generic_x86_64_field_arithmetic() {
+    let baseline = Case {
+        name: "generic x86-64",
+        environment: &[],
+        selected: BASELINE,
+    };
+    let runtime = BuildScript::compile("runtime", &["x86_64-runtime"]);
+    let forced = BuildScript::compile("forced-runtime", &["x86_64-runtime", "x86_64-asm"]);
+    let portable = BuildScript::compile("portable-runtime", &["x86_64-runtime", "portable"]);
+    let native = Case {
+        environment: &[("CARGO_CFG_TARGET_FEATURE", Some("adx,bmi2"))],
+        ..baseline
+    };
+    let arm = Case {
+        environment: &[("CARGO_CFG_TARGET_ARCH", Some("aarch64"))],
+        ..baseline
+    };
+    for (script, target, assembly, detect, avx2) in [
+        (&runtime, &baseline, true, true, false),
+        (&runtime, &native, true, false, false),
+        (&runtime, &arm, false, false, false),
+        (&forced, &baseline, true, false, true),
+        (&portable, &baseline, false, false, false),
+    ] {
+        let output = script.run(target);
+        assert!(output.status.success());
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        let emitted = |directive: &str| stdout.lines().any(|line| line == directive);
+        assert_eq!(emitted(ASM_DIRECTIVE), assembly, "{stdout}");
+        assert_eq!(
+            emitted("cargo:rustc-cfg=pasta_curves_x86_64_runtime"),
+            detect,
+            "{stdout}"
+        );
+        assert_eq!(
+            emitted("cargo:rustc-cfg=pasta_curves_avx2"),
+            avx2,
+            "{stdout}"
+        );
+    }
+}
