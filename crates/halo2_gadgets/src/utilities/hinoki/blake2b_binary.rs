@@ -1539,9 +1539,7 @@ mod capture_tests {
             if let Some(suffix) = suffix {
                 hash.set_suffix(suffix).unwrap();
             }
-            let mut builder = BinaryCircuitBuilder::new()
-                .with_constant_folding()
-                .require_aligned_projection();
+            let mut builder = BinaryCircuitBuilder::new().with_constant_folding();
             hash.bind_temporary(&mut builder).unwrap();
             let key = key_with_binary(&circuit, builder.build().unwrap()).unwrap();
             accepts(&key, &circuit, &inputs)
