@@ -63,7 +63,7 @@ impl CoalescedImports {
         let mut routes = Vec::new();
         let mut lane_sets = HashMap::new();
         let mut destinations = Vec::with_capacity(ids.len());
-        for component in 0..block.imports.len() {
+        for (component, _) in block.imports.iter().enumerate() {
             destinations.clear();
             destinations.extend(
                 ids.iter()
