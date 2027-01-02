@@ -7,11 +7,13 @@
 //!     -- --ignored --nocapture
 //! ```
 //!
+//! `PAYMENT_TIMING_PROOFS` sets how many proofs of each payment are timed, 4 by default.
+//!
 //! Each sample is a line with `payment-timing` and a JSON object. `scripts/payment_timings.py`
 //! compares the samples of two builds. It copies this file onto the older revision, so the
 //! file uses only the public API and nothing else of the crate's tests.
 
-use std::{array, time::Instant};
+use std::{array, env, time::Instant};
 
 use orchard::{
     Note, NoteVersion,
@@ -27,7 +29,6 @@ use orchard::{
 use rand::{SeedableRng, rngs::StdRng};
 use zpq_blake2_144::{KeyMode, SigningKey};
 
-const PROOFS: usize = 4;
 const VERIFICATIONS_PER_PROOF: usize = 5;
 const SIGHASH: [u8; 32] = [5; 32];
 
@@ -79,14 +80,14 @@ fn report(notes: usize, operation: &str, start: Instant, bytes: usize) {
     );
 }
 
-fn measure<const N: usize>() {
+fn measure<const N: usize>(proofs: usize) {
     let key = BonsaiJoinSplitKey::<N>::new().unwrap();
     let (witness, authorization) = payment::<N>();
     let instance = witness.instance(SIGHASH);
     let prove = || key.prove(&authorization, &witness, SIGHASH, 0).unwrap();
 
     let warm_up = prove();
-    let proofs: Vec<_> = (0..PROOFS)
+    let proofs: Vec<_> = (0..proofs)
         .map(|_| {
             let start = Instant::now();
             let proof = prove();
@@ -111,6 +112,8 @@ fn measure<const N: usize>() {
 #[test]
 #[ignore = "manual timing harness; see the module docs"]
 fn ironwood_payment_timings() {
-    measure::<2>();
-    measure::<5>();
+    let proofs = env::var("PAYMENT_TIMING_PROOFS").map_or(4, |proofs| proofs.parse().unwrap());
+    assert!(proofs > 0);
+    measure::<2>(proofs);
+    measure::<5>(proofs);
 }
