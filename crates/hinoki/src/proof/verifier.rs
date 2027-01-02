@@ -76,6 +76,13 @@ impl HinokiKey {
     /// evaluates every challenge. Other circuits retain the gates used by
     /// forward evaluation.
     pub fn into_verifier(mut self) -> HinokiVerifier {
+        #[cfg(feature = "benchmark-aligned-fp64")]
+        if let Some(plan) = self.relation.binary.projection.as_ref()
+            && plan.has_ordinary_slabs()
+            && let Some(placement) = self.relation.separated_binary.as_mut()
+        {
+            placement.prepare_terminal_fragments(plan, self.shape.rows());
+        }
         self.relation.discard_witness_program();
         self.bits.discard_chunk_index();
         self.advice_selection =

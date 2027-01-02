@@ -399,6 +399,9 @@ impl BinaryAddresses {
 )]
 pub(crate) struct SeparatedBinary {
     addresses: BinaryAddresses,
+    #[cfg(feature = "benchmark-aligned-fp64")]
+    #[cfg_attr(any(feature = "device-key", feature = "device-prover"), serde(skip))]
+    terminal_fragments: Option<TerminalFragments>,
     // Only an aligned circuit has one, and a device key is never aligned.
     #[cfg(feature = "std")]
     #[cfg_attr(any(feature = "device-key", feature = "device-prover"), serde(skip))]
@@ -409,7 +412,68 @@ pub(crate) struct SeparatedBinary {
     pub bindings: Vec<BinaryEquality>,
 }
 
+#[cfg(feature = "benchmark-aligned-fp64")]
+struct TerminalFragments {
+    rows: usize,
+    slots: usize,
+    /// Packed column, row, coefficient offset and length.
+    fragments: Vec<[u32; 4]>,
+}
+
 impl SeparatedBinary {
+    /// Prepare packed addresses for the serial ordinary slab projection.
+    #[cfg(feature = "benchmark-aligned-fp64")]
+    pub(crate) fn prepare_terminal_fragments(
+        &mut self,
+        plan: &crate::circuit::binary_circuit::projection::Plan,
+        rows: usize,
+    ) {
+        let (slots, mut blocks) = plan.ordinary_terminal_ranges(self.order.is_some());
+        let mut fragments = Vec::<[u32; 4]>::new();
+        let (mut coefficient, mut remaining) = (0, 0);
+        for (mut bit, mut len) in self.address_runs(slots) {
+            while len != 0 {
+                if remaining == 0 {
+                    (coefficient, remaining) = blocks.next().expect("a projected slot block");
+                }
+                let row = bit % rows;
+                let column = bit / rows;
+                let count = len.min(remaining).min(rows - row);
+                if let Some([last_column, last_row, last_coefficient, last_count]) =
+                    fragments.last_mut()
+                    && *last_column as usize == column
+                    && *last_row as usize + *last_count as usize == row
+                    && *last_coefficient as usize + *last_count as usize == coefficient
+                {
+                    *last_count += u32::try_from(count).expect("a terminal range fits in a word");
+                } else {
+                    fragments.push(
+                        [column, row, coefficient, count].map(|i| {
+                            u32::try_from(i).expect("a terminal range index fits in a word")
+                        }),
+                    );
+                }
+                bit += count;
+                len -= count;
+                coefficient += count;
+                remaining -= count;
+            }
+        }
+        assert!(remaining == 0 && blocks.next().is_none());
+        self.terminal_fragments = Some(TerminalFragments {
+            rows,
+            slots,
+            fragments,
+        });
+    }
+
+    /// Prepared fragments for the given row and ordinary coefficient counts.
+    #[cfg(feature = "benchmark-aligned-fp64")]
+    pub(crate) fn terminal_fragments(&self, rows: usize, slots: usize) -> Option<&[[u32; 4]]> {
+        let terminal = self.terminal_fragments.as_ref()?;
+        (rows == terminal.rows && slots == terminal.slots).then_some(terminal.fragments.as_slice())
+    }
+
     pub fn address(&self, binary_slot: usize) -> usize {
         #[cfg(feature = "std")]
         let binary_slot = self
@@ -805,6 +869,8 @@ impl Compiler {
         Ok(Placed {
             binary_start,
             separated: SeparatedBinary {
+                #[cfg(feature = "benchmark-aligned-fp64")]
+                terminal_fragments: None,
                 addresses: binary_addresses,
                 order,
                 arithmetic_bits,

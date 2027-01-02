@@ -15,6 +15,22 @@ pub(crate) struct ProjectedSlots<'a> {
 }
 
 impl ProjectedSlots<'_> {
+    /// Sum ordinary slab coefficients with the row weights at their packed
+    /// addresses. The caller supplies the ranges of this serial projection.
+    #[cfg(feature = "benchmark-aligned-fp64")]
+    pub(crate) fn add_terminal_fragments(
+        &self,
+        rows: &[F],
+        fragments: &[[u32; 4]],
+        sums: &mut [crate::binary_field::ProductSum],
+    ) {
+        for &[column, row, start, len] in fragments {
+            let (row, start, len) = (row as usize, start as usize, len as usize);
+            sums[column as usize]
+                .add_pairs(&self.buffer[start..start + len], &rows[row..row + len]);
+        }
+    }
+
     pub(crate) fn shared_value(
         &self,
         rows: &[F],
@@ -91,6 +107,30 @@ impl ProjectedSlots<'_> {
 }
 
 impl Plan {
+    /// Ranges of ordinary coefficients in logical slot order. The serial
+    /// projection writes them into its buffer in reverse block order.
+    #[cfg(feature = "benchmark-aligned-fp64")]
+    pub(crate) fn ordinary_terminal_ranges(
+        &self,
+        shared: bool,
+    ) -> (usize, impl Iterator<Item = (usize, usize)> + '_) {
+        let slots = self
+            .blocks
+            .iter()
+            .enumerate()
+            .filter_map(move |(i, block)| {
+                let len = block.slots.len();
+                (len != 0 && (!shared || !self.grouped(i))).then_some(len)
+            });
+        let len = slots.clone().sum();
+        let mut end = len;
+        let blocks = slots.map(move |len| {
+            end -= len;
+            (end, len)
+        });
+        (len, blocks)
+    }
+
     pub(crate) fn project_factored(
         &self,
         g: (&[F], &[F]),
