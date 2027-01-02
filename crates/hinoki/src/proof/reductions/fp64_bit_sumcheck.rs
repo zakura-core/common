@@ -382,7 +382,7 @@ impl Layout {
         let mut rows = vec![Fq2Products::default(); high.len()];
         // The aligned full-width slots reuse one dot product per row offset.
         #[cfg(feature = "benchmark-aligned-fp64")]
-        let mut contracted: Vec<Option<[Fq2; LIMBS]>> = if self.aligned_slots.is_empty() {
+        let mut contracted = if self.aligned_slots.is_empty() {
             Vec::new()
         } else {
             vec![None; low_len / u64::BITS as usize]
@@ -410,7 +410,7 @@ impl Layout {
                                 full[at]
                             }
                         });
-                        core::array::from_fn(|digit| {
+                        let terms: [Fq2; LIMBS] = core::array::from_fn(|digit| {
                             let mut sum = Fq2Products::default();
                             for (&mix, &interval) in
                                 mixes[digit..digit + LIMBS].iter().zip(&intervals)
@@ -418,9 +418,34 @@ impl Layout {
                                 sum.add(mix, interval);
                             }
                             sum.sum()
-                        })
+                        });
+                        #[cfg(all(
+                            target_arch = "x86_64",
+                            target_feature = "avx2",
+                            feature = "experimental-field"
+                        ))]
+                        {
+                            avx2::ContractedMixes::new(terms)
+                        }
+                        #[cfg(not(all(
+                            target_arch = "x86_64",
+                            target_feature = "avx2",
+                            feature = "experimental-field"
+                        )))]
+                        terms
                     });
                     let row = &mut rows[bit >> low_log];
+                    #[cfg(all(
+                        target_arch = "x86_64",
+                        target_feature = "avx2",
+                        feature = "experimental-field"
+                    ))]
+                    row.add_unreduced(terms.dot(&digits));
+                    #[cfg(not(all(
+                        target_arch = "x86_64",
+                        target_feature = "avx2",
+                        feature = "experimental-field"
+                    )))]
                     for (&term, digit) in terms.iter().zip(digits) {
                         row.add_scaled(term, u64::from(digit));
                     }
@@ -488,23 +513,85 @@ mod avx2 {
 
     const _: () = assert!((LIMBS as u128) * (LIMB_MASK as u128) * (u32::MAX as u128) < 1 << 56);
 
+    #[target_feature(enable = "avx2")]
+    fn split(mix: Fq2) -> __m256i {
+        let [x, y] = mix.coordinates();
+        _mm256_setr_epi64x(
+            x as u32 as i64,
+            (x >> u32::BITS) as i64,
+            y as u32 as i64,
+            (y >> u32::BITS) as i64,
+        )
+    }
+
+    #[cfg(feature = "benchmark-aligned-fp64")]
+    #[derive(Clone, Copy)]
+    pub(super) struct ContractedMixes([__m256i; LIMBS]);
+
+    #[cfg(feature = "benchmark-aligned-fp64")]
+    impl ContractedMixes {
+        #[allow(unsafe_code)]
+        pub(super) fn new(mixes: [Fq2; LIMBS]) -> Self {
+            // SAFETY: This module is compiled only when AVX2 is enabled.
+            Self(mixes.map(|mix| unsafe { split(mix) }))
+        }
+
+        #[inline]
+        #[allow(unsafe_code)]
+        pub(super) fn dot(&self, digits: &[u32; LIMBS]) -> [u128; 2] {
+            // SAFETY: This module is compiled only when AVX2 is enabled.
+            unsafe {
+                let mut sums = [_mm256_setzero_si256(); 3];
+                for (i, (digit, mix)) in digits.iter().zip(&self.0).enumerate() {
+                    let digit = _mm256_set1_epi32(*digit as i32);
+                    let sum = &mut sums[i % 3];
+                    *sum = _mm256_add_epi64(*sum, _mm256_mul_epu32(digit, *mix));
+                }
+                let [a, b, c] = sums;
+                let sum = _mm256_add_epi64(_mm256_add_epi64(a, b), c);
+                let combine =
+                    |lo: i64, hi: i64| u128::from(lo as u64) + (u128::from(hi as u64) << u32::BITS);
+                [
+                    combine(
+                        _mm256_extract_epi64::<0>(sum),
+                        _mm256_extract_epi64::<1>(sum),
+                    ),
+                    combine(
+                        _mm256_extract_epi64::<2>(sum),
+                        _mm256_extract_epi64::<3>(sum),
+                    ),
+                ]
+            }
+        }
+    }
+
+    #[cfg(all(test, feature = "benchmark-aligned-fp64"))]
+    #[test]
+    fn contracted_mix_dot_matches_integer_products() {
+        let mixes = core::array::from_fn(|i| {
+            let top = u128::from(u64::MAX);
+            Fq2::from_coordinates([top - 109 * i as u128, top - 131 * i as u128])
+        });
+        let packed = ContractedMixes::new(mixes);
+        for offset in 0..LIMBS {
+            let digits = core::array::from_fn(|i| (LIMB_MASK as u32) >> ((i + offset) % 8));
+            let mut expected = [0; 2];
+            for (mix, digit) in mixes.into_iter().zip(digits) {
+                for (coordinate, word) in expected.iter_mut().zip(mix.coordinates()) {
+                    *coordinate += word * u128::from(digit);
+                }
+            }
+            assert_eq!(packed.dot(&digits), expected);
+        }
+    }
+
     pub(super) struct LimbMixes([__m256i; COLUMNS]);
 
     impl LimbMixes {
         #[allow(unsafe_code)]
         pub(super) fn new(mixes: &[Fq2; COLUMNS]) -> Self {
-            Self(mixes.map(|mix| {
-                let [x, y] = mix.coordinates();
-                // SAFETY: This module is only compiled for AVX2 targets.
-                unsafe {
-                    _mm256_setr_epi64x(
-                        x as u32 as i64,
-                        (x >> 32) as i64,
-                        y as u32 as i64,
-                        (y >> 32) as i64,
-                    )
-                }
-            }))
+            // SAFETY: This module is compiled only when AVX2 is enabled.
+            Self(mixes.map(|mix| unsafe { split(mix) }))
         }
 
         #[inline]

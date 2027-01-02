@@ -246,6 +246,21 @@ impl Fq2Products {
         }
     }
 
+    /// Add a pair of integer coordinates before reducing the sum.
+    #[cfg(all(
+        target_arch = "x86_64",
+        target_feature = "avx2",
+        feature = "experimental-field",
+        feature = "benchmark-aligned-fp64"
+    ))]
+    #[inline]
+    pub(crate) fn add_unreduced(&mut self, coordinates: [u128; 2]) {
+        for (sum, coordinate) in self.0.iter_mut().zip(coordinates) {
+            sum[0] += u128::from(coordinate as u64);
+            sum[1] += coordinate >> u64::BITS;
+        }
+    }
+
     #[inline]
     pub(crate) fn sum(self) -> Fq2 {
         Fq2(self.0.map(|[low, high]| {
