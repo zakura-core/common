@@ -4,9 +4,10 @@ name: Payment timings
 # are on the summary page of the run and in #pq-alerts. The times never fail the run.
 #
 # Two machines are reserved for this, each with 4 dedicated vCPUs, so that times of different
-# runs can be compared too: `skylake` and `ice-lake`. This workflow builds the programs on
-# GitHub's machines and sends them there (scripts/payment_bench_setup.sh). Pull requests that
-# GitHub gives no secrets are timed on GitHub's own machines, whose CPUs vary.
+# runs can be compared too: a weaker one, `skylake` (Intel, 2017), and a stronger one, `zen5`
+# (AMD, 2024). This workflow builds the programs on GitHub's machines and sends them there
+# (scripts/payment_bench_setup.sh). Pull requests that GitHub gives no secrets are timed on
+# GitHub's own machines, whose CPUs vary.
 on:
   pull_request:
     branches: [main]
@@ -59,7 +60,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        machine: ${{ fromJSON((github.event.pull_request.head.repo.fork || github.actor == 'dependabot[bot]') && '["github"]' || '["skylake", "ice-lake"]') }}
+        machine: ${{ fromJSON((github.event.pull_request.head.repo.fork || github.actor == 'dependabot[bot]') && '["github"]' || '["skylake", "zen5"]') }}
         build: [shipped, tuned]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -92,7 +93,7 @@ jobs:
             features+=,hinoki/experimental-field,hinoki/merkle-batches,hinoki/xof-batches
             RUSTFLAGS="-C target-cpu=x86-64-v3 -C target-feature=+adx,+pclmulqdq"
             # Skylake doesn't have this one.
-            if [[ "$MACHINE" == ice-lake ]]; then RUSTFLAGS+=,+vpclmulqdq; fi
+            if [[ "$MACHINE" == zen5 ]]; then RUSTFLAGS+=,+vpclmulqdq; fi
             export RUSTFLAGS
           fi
           build() {
