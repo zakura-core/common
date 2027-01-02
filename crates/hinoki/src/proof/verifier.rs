@@ -190,7 +190,8 @@ impl HinokiKey {
         let (arithmetic, binary_opening) = crate::multicore::join(
             || {
                 let mut batch = self.batch_from_header(equations, coordinate_mix, constant);
-                let bridge = masked_pallas::finish_verify(pallas_replay, &self.relation, &mut batch);
+                let bridge =
+                    masked_pallas::finish_verify(pallas_replay, &self.relation, &mut batch);
                 let terminal = self.bits.finish_verify(&batch.words, bits_replay);
                 drop(batch);
                 let (rows, columns) = opening_weights(self, &terminal, true);

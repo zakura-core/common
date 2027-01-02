@@ -1225,7 +1225,10 @@ pub(crate) struct VerifierPlan {
 impl VerifierPlan {
     fn build(relation: &Relation) -> Self {
         let coeffs = relation.coefficients();
-        let small_ops: Vec<Option<u8>> = coeffs.iter().map(|&c| term_op::small_weight_op(c)).collect();
+        let small_ops: Vec<Option<u8>> = coeffs
+            .iter()
+            .map(|&c| term_op::small_weight_op(c))
+            .collect();
 
         // 1. Build term_ops for linear equation spans.
         let mut term_ops = vec![term_op::UNSET; relation.terms.len()];
@@ -1368,7 +1371,8 @@ impl VerifierPlan {
                         "column slot count exceeds compact entry encoding"
                     );
                     max_col_slots = max_col_slots.max(slots.len());
-                    let mut map = HashMap::with_capacity_and_hasher(slots.len(), FormBuild::default());
+                    let mut map =
+                        HashMap::with_capacity_and_hasher(slots.len(), FormBuild::default());
                     for (local, &slot) in slots.iter().enumerate() {
                         map.insert(slot, local as u32);
                     }
@@ -1399,8 +1403,10 @@ impl VerifierPlan {
                 })
                 .collect();
 
-            let mut eq_map: HashMap<u32, u32, FormBuild> = HashMap::with_hasher(FormBuild::default());
-            let mut ec_map: HashMap<(u32, u32), u32, FormBuild> = HashMap::with_hasher(FormBuild::default());
+            let mut eq_map: HashMap<u32, u32, FormBuild> =
+                HashMap::with_hasher(FormBuild::default());
+            let mut ec_map: HashMap<(u32, u32), u32, FormBuild> =
+                HashMap::with_hasher(FormBuild::default());
             for (term, forms) in run.iter() {
                 for (c, form) in forms.enumerate() {
                     let plan = &mut plans[c];

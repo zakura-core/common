@@ -11,12 +11,12 @@ use pasta_curves::{deferred::DeferredField, pallas::Base as Fp};
 
 use super::super::Batch;
 
+#[cfg(test)]
+use super::sumcheck::eq_table;
 use super::{
     masked_pallas::{Affine, Exchange},
     sumcheck::{WORK_BITS, arity, fold},
 };
-#[cfg(test)]
-use super::sumcheck::eq_table;
 #[cfg(feature = "multicore")]
 use crate::circuit::relation::scatter_jobs;
 use crate::circuit::relation::{BitProduct, Product, ProductRun, Relation, SELECTION_LOG, Words};
@@ -531,8 +531,11 @@ impl Layout {
                 next += 1;
             }
             let (_, bit_weights) = eq[..group.terms + group.bit_groups].split_at(group.terms);
-            group_bits
-                .push((group.bit_groups != 0).then_some((weights[0], weights[1], bit_weights)));
+            group_bits.push((group.bit_groups != 0).then_some((
+                weights[0],
+                weights[1],
+                bit_weights,
+            )));
             group_factor_weights.push(weights);
         }
         // The weights are worked out as they are added to the slots, a job

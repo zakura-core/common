@@ -307,12 +307,7 @@ impl HinokiKey {
         (equations, coordinate_mix, constant)
     }
 
-    fn batch_from_header(
-        &self,
-        equations: Vec<Fp>,
-        coordinate_mix: Fp,
-        constant: Fp,
-    ) -> Batch {
+    fn batch_from_header(&self, equations: Vec<Fp>, coordinate_mix: Fp, constant: Fp) -> Batch {
         let relation = &self.relation;
         let mut words = vec![Fp::ZERO; relation.slots.len()];
         if current_num_threads() > 1 {

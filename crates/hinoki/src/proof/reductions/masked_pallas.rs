@@ -570,13 +570,11 @@ pub(in crate::proof) fn finish_verify(
     batch: &mut Batch,
 ) -> Claim {
     let mut claim = replay.linear;
-    replay.gates.project_factors(
-        relation,
-        &replay.point,
-        replay.eta,
-        batch,
-        |i, weight| claim.add_scaled(&replay.factors[i], weight),
-    );
+    replay
+        .gates
+        .project_factors(relation, &replay.point, replay.eta, batch, |i, weight| {
+            claim.add_scaled(&replay.factors[i], weight)
+        });
     let mut power = replay.finish_eta;
     for check in &replay.checks {
         claim.add_scaled(check, power);
