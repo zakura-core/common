@@ -1,0 +1,66 @@
+import Isa.X86.Decode.Fields
+/-! # Rows of the decoder: permutations -/
+namespace Isa.X86.Dec
+open Core
+
+def vexShuffles : List VRow := [
+  { map := 1, pp := 0, op := 0xc6, imm := 1,
+    ins bs h := vI .vshufps [.v (reg4 h.r (regF bs h.k)) h.vl, .v h.v h.vl, (h.rm bs).vop h.vl, .imm ((bs.getD (h.rm bs).fin 0#8).setWidth 64)] },
+  { map := 1, pp := 1, op := 0x60,
+    ins bs h := vI .vpunpcklbw (vexOps bs h) },
+  { map := 1, pp := 1, op := 0x62,
+    ins bs h := vI .vpunpckldq (vexOps bs h) },
+  { map := 1, pp := 1, op := 0x68,
+    ins bs h := vI .vpunpckhbw (vexOps bs h) },
+  { map := 1, pp := 1, op := 0x69,
+    ins bs h := vI .vpunpckhwd (vexOps bs h) },
+  { map := 1, pp := 1, op := 0x6a,
+    ins bs h := vI .vpunpckhdq (vexOps bs h) },
+  { map := 3, pp := 1, op := 0x46, w := some false, l := some true, imm := 1,
+    ins bs h := vI .vperm2i128 [.v (reg4 h.r (regF bs h.k)) h.vl, .v h.v h.vl, (h.rm bs).vop h.vl, .imm ((bs.getD (h.rm bs).fin 0#8).setWidth 64)] }]
+
+def evexShuffles : List ERow := [
+  { map := 1, pp := 0, op := 0xc6, w := some false, imm := 1,
+    ins bs h := vI .vshufps [.v (h.reg bs) h.vl, .v h.v h.vl, h.op2 (h.rm bs h.full) h.vl, .imm ((bs.getD (h.rm bs h.full).fin 0#8).setWidth 64)] h.aaa (h.z == 1#1) },
+  { map := 1, pp := 1, op := 0x60, w := some false,
+    ins bs h := vI .vpunpcklbw (evexOps bs h) h.aaa (h.z == 1#1) },
+  { map := 1, pp := 1, op := 0x61, w := some false,
+    ins bs h := vI .vpunpcklwd (evexOps bs h) h.aaa (h.z == 1#1) },
+  { map := 1, pp := 1, op := 0x62, w := some false,
+    ins bs h := vI .vpunpckldq (evexOps bs h) h.aaa (h.z == 1#1) },
+  { map := 1, pp := 1, op := 0x68, w := some false,
+    ins bs h := vI .vpunpckhbw (evexOps bs h) h.aaa (h.z == 1#1) },
+  { map := 1, pp := 1, op := 0x69, w := some false,
+    ins bs h := vI .vpunpckhwd (evexOps bs h) h.aaa (h.z == 1#1) },
+  { map := 1, pp := 1, op := 0x6a, w := some false,
+    ins bs h := vI .vpunpckhdq (evexOps bs h) h.aaa (h.z == 1#1) },
+  { map := 1, pp := 1, op := 0xc6, w := some true, imm := 1,
+    ins bs h := vI .vshufpd [.v (h.reg bs) h.vl, .v h.v h.vl, h.op2 (h.rm bs h.full) h.vl, .imm ((bs.getD (h.rm bs h.full).fin 0#8).setWidth 64)] h.aaa (h.z == 1#1) },
+  { map := 2, pp := 1, op := 0x36, w := some false, ll := [1, 2],
+    ins bs h := vI .vpermd (evexOps bs h) h.aaa (h.z == 1#1) },
+  { map := 2, pp := 1, op := 0x36, w := some true, ll := [1, 2],
+    ins bs h := vI .vpermq (evexOps bs h) h.aaa (h.z == 1#1) },
+  { map := 2, pp := 1, op := 0x75, w := some false,
+    ins bs h := vI .vpermi2b (evexOps bs h) h.aaa (h.z == 1#1) },
+  { map := 2, pp := 1, op := 0x75, w := some true,
+    ins bs h := vI .vpermi2w (evexOps bs h) h.aaa (h.z == 1#1) },
+  { map := 2, pp := 1, op := 0x76, w := some false,
+    ins bs h := vI .vpermi2d (evexOps bs h) h.aaa (h.z == 1#1) },
+  { map := 2, pp := 1, op := 0x7d, w := some true,
+    ins bs h := vI .vpermt2w (evexOps bs h) h.aaa (h.z == 1#1) },
+  { map := 2, pp := 1, op := 0x7e, w := some false,
+    ins bs h := vI .vpermt2d (evexOps bs h) h.aaa (h.z == 1#1) },
+  { map := 2, pp := 1, op := 0x83, w := some true,
+    ins bs h := vI .vpmultishiftqb (evexOps bs h) h.aaa (h.z == 1#1) },
+  { map := 2, pp := 1, op := 0x8d, w := some false,
+    ins bs h := vI .vpermb (evexOps bs h) h.aaa (h.z == 1#1) },
+  { map := 2, pp := 1, op := 0x8d, w := some true,
+    ins bs h := vI .vpermw (evexOps bs h) h.aaa (h.z == 1#1) },
+  { map := 3, pp := 1, op := 0x03, w := some true, ll := [1, 2], imm := 1,
+    ins bs h := vI .valignq [.v (h.reg bs) h.vl, .v h.v h.vl, h.op2 (h.rm bs h.full) h.vl, .imm ((bs.getD (h.rm bs h.full).fin 0#8).setWidth 64)] h.aaa (h.z == 1#1) },
+  { map := 3, pp := 1, op := 0x05, w := some true, v := false, imm := 1,
+    ins bs h := vI .vpermilpd [.v (h.reg bs) h.vl, h.op2 (h.rm bs h.full) h.vl, .imm ((bs.getD (h.rm bs h.full).fin 0#8).setWidth 64)] h.aaa (h.z == 1#1) },
+  { map := 3, pp := 1, op := 0x43, w := some true, ll := [1, 2], imm := 1,
+    ins bs h := vI .vshufi64x2 [.v (h.reg bs) h.vl, .v h.v h.vl, h.op2 (h.rm bs h.full) h.vl, .imm ((bs.getD (h.rm bs h.full).fin 0#8).setWidth 64)] h.aaa (h.z == 1#1) }]
+
+end Isa.X86.Dec
