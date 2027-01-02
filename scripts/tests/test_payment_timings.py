@@ -1,4 +1,7 @@
 """Check the comparison of payment timings without building or running a prover."""
+import contextlib
+import io
+import json
 from pathlib import Path
 import sys
 import tempfile
@@ -6,7 +9,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from payment_timings import (OPERATIONS, ROUNDS, SIZES, THREADS, collect, describe_change,
-                             parse_samples, render, run_build, summarize)
+                             main, parse_samples, render, run_build, summarize)
 
 MACHINE = dict(cpu="test CPU", cpus=4)
 
@@ -23,6 +26,14 @@ def timed(before, after):
     times = {"before": iter(before * len(THREADS)), "after": iter(after * len(THREADS))}
     return collect({"before": "before", "after": "after"},
                    lambda name, _threads: parse_samples(printed(next(times[name]))))
+
+
+def fake_program(directory, name, ms):
+    """A program that prints the samples of a timing run at once."""
+    program = Path(directory) / name
+    program.write_text(f"#!/bin/sh\necho '{printed(ms)}'\n")
+    program.chmod(0o755)
+    return str(program)
 
 
 class PaymentTimingsTest(unittest.TestCase):
@@ -42,6 +53,19 @@ class PaymentTimingsTest(unittest.TestCase):
             program.chmod(0o755)
             samples = run_build(str(program), threads=4, proofs=1)
         self.assertEqual({(sample["ms"], sample["bytes"]) for sample in samples}, {(4, 1)})
+
+    def test_names_the_setup_in_the_report_and_keeps_it_with_the_samples(self):
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "timings"
+            with contextlib.redirect_stdout(io.StringIO()):
+                main(["--before", fake_program(directory, "before", 100), "--before-commit", "aaa",
+                      "--after", fake_program(directory, "after", 80), "--after-commit", "bbb",
+                      "--machine", "zen5", "--build", "tuned", "--output", str(output)])
+            saved = json.loads((output / "samples.json").read_text())
+            report = (output / "report.md").read_text()
+        self.assertEqual(saved["setup"],
+                         dict(machine="zen5", build="tuned", before="aaa", after="bbb"))
+        self.assertTrue(report.startswith("## Payments, tuned build on zen5, bbb against aaa\n"))
 
     def test_builds_take_turns_to_go_first(self):
         order = []
