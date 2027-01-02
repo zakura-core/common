@@ -979,6 +979,105 @@ mod tests {
         binds_every_public_input(&mut wallet, &witness, &proof, &key.into_verifier());
     }
 
+    #[cfg(feature = "benchmark-committed-carries")]
+    fn compile_committed_carry_key<const N: usize>() -> BonsaiJoinSplitKey<N> {
+        BonsaiJoinSplitKey::compile_with(
+            || {
+                let circuit = BinaryCircuitBuilder::new()
+                    .with_constant_folding()
+                    .with_benchmark_committed_carries();
+                binary::paths::<N>(circuit, true)
+            },
+            || None,
+            ADDITIONS,
+        )
+        .unwrap()
+    }
+
+    #[cfg(feature = "benchmark-committed-carries")]
+    #[test]
+    fn committed_carry_payment_proofs_use_their_own_keys() {
+        let _guard = keygen_test_guard();
+        fn check<const N: usize>(stored: &[u8]) {
+            let case = stored::Case::read(stored).expect("stored proof");
+            let pinned = BonsaiJoinSplitKey::<N>::new().unwrap().into_verifier();
+            let key = compile_committed_carry_key::<N>();
+            assert_ne!(key.key.key_digest(), pinned_digest(N));
+            let (mut wallet, authorization) = Wallet::with_bonsai_key();
+            let witness = wallet.witness();
+            let instance = witness.instance(SIGHASH);
+            let proof = key.prove(&authorization, &witness, SIGHASH, 0).unwrap();
+            let committed = key.into_verifier();
+            let stored = Proof::new(case.proof);
+            assert!(pinned.verify(&instance, 0, &stored));
+            assert!(committed.verify(&instance, 0, &proof));
+            assert!(!pinned.verify(&instance, 0, &proof));
+            assert!(!committed.verify(&instance, 0, &stored));
+        }
+        check::<2>(TWO_NOTE_CASE);
+        check::<5>(FIVE_NOTE_CASE);
+    }
+
+    #[cfg(all(feature = "benchmark-committed-carries", feature = "multicore"))]
+    #[test]
+    #[ignore = "compares the two payment hash layouts on a single worker"]
+    fn benchmark_payment_committed_carries() {
+        use std::{hint::black_box, time::Instant};
+
+        fn measure<const N: usize>(committed: bool) {
+            const PROOFS: usize = 3;
+            const REPEATS: usize = 16;
+            assert_eq!(maybe_rayon::current_num_threads(), 1);
+            let key = if committed {
+                compile_committed_carry_key::<N>()
+            } else {
+                BonsaiJoinSplitKey::<N>::new().unwrap()
+            };
+            let capture = key.key.capture_key();
+            let [first_queries, second_queries] = key.key.beep_query_counts();
+            let (mut wallet, authorization) = Wallet::with_bonsai_key();
+            let witness = wallet.witness();
+            let instance = witness.instance(SIGHASH);
+            let proofs: Vec<_> = (0..PROOFS)
+                .map(|_| key.prove(&authorization, &witness, SIGHASH, 0).unwrap())
+                .collect();
+            for proof in &proofs {
+                std::println!(
+                    "carry_layout notes={N} committed={committed} packed={} domain={} \
+                     queries={first_queries}/{second_queries} bytes={}",
+                    capture.data_words,
+                    capture.packed_words,
+                    proof.as_ref().len(),
+                );
+            }
+            let verifier = key.into_verifier();
+            for proof in &proofs {
+                assert!(verifier.verify(&instance, 0, proof));
+            }
+            let mut timings = Vec::with_capacity(PROOFS * REPEATS);
+            for proof in (0..REPEATS).flat_map(|_| proofs.iter()) {
+                let start = Instant::now();
+                let valid = verifier.verify(black_box(&instance), 0, black_box(proof));
+                timings.push(start.elapsed().as_nanos());
+                assert!(valid);
+            }
+            for nanos in timings {
+                std::println!("carry_verify notes={N} committed={committed} ns={nanos}");
+            }
+        }
+
+        let committed = match std::env::var("HINOKI_BENCH_CARRY_LAYOUT").as_deref() {
+            Ok("committed") => true,
+            Ok("temporary") | Err(_) => false,
+            Ok(other) => panic!("unsupported carry layout {other}"),
+        };
+        match std::env::var("HINOKI_BENCH_NOTES").as_deref() {
+            Ok("2") => measure::<2>(committed),
+            Ok("5") | Err(_) => measure::<5>(committed),
+            Ok(other) => panic!("unsupported note count {other}"),
+        }
+    }
+
     #[test]
     #[ignore = "collects release-mode payment timings"]
     fn benchmark_bonsai_payment_query_budget_baseline() {

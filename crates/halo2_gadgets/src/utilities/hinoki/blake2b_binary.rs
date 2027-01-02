@@ -735,6 +735,14 @@ fn compress_prepared<const W: usize>(
         CompressionLayout::Temporary(plan) => [0, plan.committed_bits(all), 1],
         _ => [0, all, 0],
     };
+    // Retain the same message preparation and commitments at block
+    // boundaries while selecting the ordinary mixer for this benchmark.
+    #[cfg(feature = "benchmark-committed-carries")]
+    let temporary = if circuit.benchmark_committed_carries() {
+        0
+    } else {
+        temporary
+    };
     let parameters = [derived, committed, temporary];
     let inputs = [&block[..words * W], h.as_flattened(), state];
     let mut next = vec![BinaryWire::constant(false); DIGEST_WORDS * W];
