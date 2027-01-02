@@ -2409,6 +2409,36 @@ mod tests {
         }
     }
 
+    #[test]
+    #[ignore = "manual release benchmark for BEEP verification"]
+    fn benchmark_verifier_occupied_words() {
+        use std::{hint::black_box, time::Instant};
+
+        const PADDED_LOG: usize = 17;
+        const SAMPLES: usize = 31;
+        let mut stream = Stream(71);
+        DEFERRED_ONLY.with(|only| only.set(true));
+        for active in [48_000, 80_000, 110_000] {
+            let policy = Policy::new(PADDED_LOG, [6, 8], 18, 4, active, Some([14, 10])).unwrap();
+            assert_eq!(policy.packed_words(), 1 << PADDED_LOG);
+            let opening = Opening::new(policy, &mut stream);
+            assert!(verify(&policy, opening.claim(), &opening.proof));
+            for sample in 0..SAMPLES {
+                let start = Instant::now();
+                let accepted = verify(&policy, black_box(opening.claim()), &opening.proof);
+                let elapsed = start.elapsed();
+                assert!(accepted);
+                std::eprintln!(
+                    "beep-verifier sample={sample} active={active} occupied={} padded={} ms={:.4}",
+                    policy.mask_layout().message_end(),
+                    policy.packed_words(),
+                    elapsed.as_secs_f64() * 1e3,
+                );
+            }
+        }
+        DEFERRED_ONLY.with(|only| only.set(false));
+    }
+
     fn policies() -> [Policy; 3] {
         [
             Policy::new(13, [4, 7], 13, 3, 3_700, Some([12, 10])).unwrap(),
