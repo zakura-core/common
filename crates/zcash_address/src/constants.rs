@@ -82,7 +82,7 @@ pub mod mainnet {
 
     /// The provisional HRP for a Bech32m-encoded mainnet PIR discovery Revision 2 Unified
     /// Address. See [`hrp_unified_address_r2_pir`](super::hrp_unified_address_r2_pir).
-    pub const HRP_UNIFIED_ADDRESS_R2_PIR: &str = "zpir";
+    pub const HRP_UNIFIED_ADDRESS_R2_PIR: &str = "zd";
 
     /// The HRP for a Bech32m-encoded mainnet Revision 2 Unified FVK.
     ///
@@ -172,7 +172,7 @@ pub mod testnet {
 
     /// The provisional HRP for a Bech32m-encoded testnet PIR discovery Revision 2 Unified
     /// Address. See [`hrp_unified_address_r2_pir`](super::hrp_unified_address_r2_pir).
-    pub const HRP_UNIFIED_ADDRESS_R2_PIR: &str = "zpirtest";
+    pub const HRP_UNIFIED_ADDRESS_R2_PIR: &str = "zdtest";
 
     /// The HRP for a Bech32m-encoded testnet Revision 2 Unified FVK.
     ///
@@ -257,7 +257,7 @@ pub mod regtest {
 
     /// The provisional HRP for a Bech32m-encoded regtest PIR discovery Revision 2 Unified
     /// Address. See [`hrp_unified_address_r2_pir`](super::hrp_unified_address_r2_pir).
-    pub const HRP_UNIFIED_ADDRESS_R2_PIR: &str = "zpirregtest";
+    pub const HRP_UNIFIED_ADDRESS_R2_PIR: &str = "zdregtest";
 
     /// The HRP for a Bech32m-encoded regtest Revision 2 Unified FVK.
     ///

@@ -157,9 +157,10 @@ pub enum R2AddressPrefix {
     ShieldedOnly,
     /// The transparent-including prefix (mainnet `tu`).
     TransparentIncluding,
-    /// The provisional PIR discovery prefix (mainnet `zpir`). The address holds one hybrid
+    /// The provisional PIR discovery prefix (mainnet `zd`). The address holds one hybrid
     /// Ironwood receiver and nothing else, and its sender must add a discovery tag. The tag
-    /// can make payments to the address linkable on chain.
+    /// can make payments to the address linkable on chain. The encoding has a byte of flags for
+    /// the sender, which must be zero. The items do not include it.
     ///
     /// Only a build with the `hybrid-kem` feature accepts this prefix.
     PirDiscovery,
@@ -205,6 +206,11 @@ impl Address {
             ));
         }
         self.r2_prefix = Some(prefix);
+        // The byte of flags could make the longest receiver of an unknown scheme too long.
+        if prefix == R2AddressPrefix::PirDiscovery {
+            use super::private::SealedContainer;
+            self.check_encoded_length()?;
+        }
         Ok(self)
     }
 
@@ -292,6 +298,24 @@ impl super::private::SealedContainer for Address {
             self.revision(),
             self.r2_prefix == Some(R2AddressPrefix::TransparentIncluding),
         )
+    }
+
+    #[cfg(feature = "hybrid-kem")]
+    fn write_raw_encoding<W: corez::io::Write>(&self, writer: W) -> corez::io::Result<()> {
+        use super::{hybrid, private::write_items};
+        match (self.r2_prefix, &self.items[..]) {
+            (
+                Some(R2AddressPrefix::PirDiscovery),
+                [Uitem::Data(Receiver::PQHybridIronwood(receiver))],
+            ) => {
+                let item = Receiver::Unknown {
+                    typecode: hybrid::TYPECODE,
+                    data: hybrid::with_discovery_flags(receiver),
+                };
+                write_items(&[Uitem::Data(item)], writer)
+            }
+            (_, items) => write_items(items, writer),
+        }
     }
 
     #[cfg(feature = "hybrid-kem")]
