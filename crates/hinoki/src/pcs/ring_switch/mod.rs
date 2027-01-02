@@ -53,16 +53,8 @@ impl PackedPoint {
 
 impl PackedWeights {
     fn new(point: PackedPoint, map: Vec<F>, masks: Vec<F>) -> Self {
-        let table = BitLinearMap::new(&map);
         let equality = &point.equality[..point.occupied];
-        let mut coefficients = if binary_field::opt_f_enabled() {
-            table.apply_slice(equality)
-        } else {
-            equality
-                .into_par_iter()
-                .map(|word| table.at(0, &word.to_bytes()))
-                .collect()
-        };
+        let mut coefficients = packed_coefficients(&map, equality);
         coefficients.extend(masks);
         Self {
             point: point.coordinates,
@@ -115,6 +107,31 @@ impl PackedWeights {
 
     pub(super) fn into_dense(self) -> Vec<F> {
         self.coefficients
+    }
+}
+
+fn packed_coefficients(map: &[F], equality: &[F]) -> Vec<F> {
+    #[cfg(all(
+        target_arch = "x86_64",
+        target_feature = "avx2",
+        target_feature = "gfni",
+        feature = "experimental-field"
+    ))]
+    if binary_field::opt_f_enabled()
+        && equality.len() >= 4096
+        && crate::multicore::current_num_threads() == 1
+        && let Ok(map) = map.try_into()
+    {
+        return super::bit_linear_avx2::apply(map, equality);
+    }
+    let table = BitLinearMap::new(map);
+    if binary_field::opt_f_enabled() {
+        table.apply_slice(equality)
+    } else {
+        equality
+            .into_par_iter()
+            .map(|word| table.at(0, &word.to_bytes()))
+            .collect()
     }
 }
 
