@@ -33,6 +33,12 @@ case for different inputs and the tape for different proof randomness.
 | `ks-validity` | 10×2 Ironwood validity for a key switch |
 | `ks-orchard` | Old-Orchard spend for a key switch, with the wallet's input padding |
 
+CI checks the seven wallet-facing selectors against the
+[prover baseline](../../../../.github/fixtures/hinoki-prover.tsv). At synthetic
+case 1 and tape 1, it compares the key digest, proof length, and proof SHA-256
+across revisions. The full trace bundles stay in the runner's temporary
+directory.
+
 The Payment captures use `BonsaiJoinSplitKey` to prove and
 `BonsaiJoinSplitVerifier` to verify. Key-switch captures use
 `KeySwitchAuthKey`, `KeySwitchValidityKey`, and `KeySwitchOrchardKey`. Each
