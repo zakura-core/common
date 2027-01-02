@@ -28,7 +28,7 @@
 use crate::backend::ff::Field;
 use crate::backend::halo2_gadgets::utilities::hinoki::rigidity::Witness;
 use crate::backend::halo2_gadgets::utilities::hinoki::{
-    blake2b::{Blake2bHasher, CheckedNibble, FinalBlockSuffix},
+    blake2b::{Blake2bHasher, FinalBlockSuffix},
     reduction::le_words,
 };
 use crate::backend::halo2_proofs::{
@@ -191,15 +191,19 @@ impl<const N: usize> Circuit<Fp> for BonsaiPayment<N> {
         )?;
         let mut legacy_prefix = from_sk.key;
         legacy_prefix.extend(legacy_domain);
-        let mux = config.payment.mux_chip();
         let mut preimage = bonsai_prefix
             .iter()
             .zip(legacy_prefix.iter())
             .map(|(bonsai, legacy)| {
-                CheckedNibble::select(&mux, &mut layouter, &by_sk, bonsai, legacy)
+                config.payment.mux(
+                    layouter.namespace(|| "select external rivk prefix nibble"),
+                    &by_sk,
+                    bonsai.cell(),
+                    legacy.cell(),
+                )
             })
             .collect::<Result<alloc::vec::Vec<_>, _>>()?;
-        preimage.extend(suffix);
+        preimage.extend(suffix.iter().map(|nibble| nibble.cell().clone()));
         let digest = layouter.assign_region(
             || "external rivk PRF",
             |mut region| {

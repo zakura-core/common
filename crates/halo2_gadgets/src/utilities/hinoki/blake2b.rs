@@ -44,21 +44,6 @@ impl CheckedNibble {
     pub fn cell(&self) -> &Cell {
         &self.0
     }
-
-    /// Select `right` when `choice` is set and `left` when it is clear.
-    #[cfg(feature = "unstable-hinoki")]
-    pub fn select(
-        chip: &crate::utilities::cond_swap::CondSwapChip<pallas::Base>,
-        layouter: &mut impl Layouter<pallas::Base>,
-        choice: &Cell,
-        left: &Self,
-        right: &Self,
-    ) -> Result<Self, Error> {
-        use crate::utilities::cond_swap::CondSwapInstructions;
-
-        chip.mux(layouter, choice.clone(), left.0.clone(), right.0.clone())
-            .map(Self)
-    }
 }
 
 const WORD_BYTES: usize = core::mem::size_of::<u64>();
@@ -708,10 +693,11 @@ impl<'r, 'a> Blake2bHasher<'r, 'a> {
 
     /// Witness the digest of `preimage` and lay the call out for the binary circuit.
     #[cfg(feature = "unstable-hinoki")]
-    fn capture_hash(
+    fn capture_hash<N>(
         &mut self,
         capture: BinaryCapture,
-        preimage: &[CheckedNibble],
+        preimage: &[N],
+        cell: impl Fn(&N) -> &Cell,
         suffix: Option<FinalBlockSuffix>,
     ) -> Result<[CheckedWord; DIGEST_WORDS], Error> {
         let bytes = preimage
@@ -719,8 +705,8 @@ impl<'r, 'a> Blake2bHasher<'r, 'a> {
             .0
             .iter()
             .map(|[low, high]| {
-                digit(low.cell())
-                    .zip(digit(high.cell()))
+                digit(cell(low))
+                    .zip(digit(cell(high)))
                     .map(|(low, high)| (low | (high << NIBBLE_BITS)) as u8)
             })
             .collect::<Value<Vec<_>>>();
@@ -746,7 +732,7 @@ impl<'r, 'a> Blake2bHasher<'r, 'a> {
                 )
             })
         });
-        self.assign_capture(capture, preimage, digest)
+        self.assign_capture(capture, preimage.iter().map(cell), digest)
     }
 
     /// Lay out one captured call, which claims that `digest` is the hash of `preimage`.
@@ -757,24 +743,25 @@ impl<'r, 'a> Blake2bHasher<'r, 'a> {
     /// calls in a region never touch. [`binary::CapturedHashes`] reads this layout
     /// back.
     #[cfg(feature = "unstable-hinoki")]
-    fn assign_capture(
+    fn assign_capture<'input>(
         &mut self,
         BinaryCapture {
             inputs, outputs, ..
         }: BinaryCapture,
-        preimage: &[CheckedNibble],
+        preimage: impl ExactSizeIterator<Item = &'input Cell>,
         digest: Value<[u64; DIGEST_WORDS]>,
     ) -> Result<[CheckedWord; DIGEST_WORDS], Error> {
         let start = self.row;
-        for (index, nibble) in preimage.iter().enumerate() {
-            nibble.cell().copy_advice(
+        let rows = preimage.len().max(DIGEST_WORDS) + 1;
+        for (index, nibble) in preimage.enumerate() {
+            nibble.copy_advice(
                 || "binary BLAKE2b input nibble",
                 self.region,
                 inputs,
                 start + index,
             )?;
         }
-        self.row += preimage.len().max(DIGEST_WORDS) + 1;
+        self.row += rows;
         let words = (0..DIGEST_WORDS)
             .map(|word| {
                 self.region
@@ -810,7 +797,7 @@ impl<'r, 'a> Blake2bHasher<'r, 'a> {
             if *personalization != capture.personalization {
                 return Err(Error::Synthesis);
             }
-            return self.capture_hash(capture, preimage, None);
+            return self.capture_hash(capture, preimage, CheckedNibble::cell, None);
         }
 
         let bytes = preimage.len() / NIBBLES_PER_BYTE;
@@ -839,8 +826,9 @@ impl<'r, 'a> Blake2bHasher<'r, 'a> {
     }
 
     /// Capture one final block whose suffix is present when the designated
-    /// prefix bit is set. The witness occupies the full preimage layout in
-    /// either case. Set the same suffix specification with
+    /// prefix bit is set. The binary circuit constrains each preimage cell
+    /// to four bits, low nibble first within each byte. The witness occupies
+    /// the full preimage layout in either case. Set the suffix with
     /// [`binary::CapturedHash::set_suffix`] before binding the call.
     ///
     /// Returns [`Error::Synthesis`] outside capture mode or when the
@@ -849,7 +837,7 @@ impl<'r, 'a> Blake2bHasher<'r, 'a> {
     pub fn hash_with_suffix(
         &mut self,
         personalization: &[u8; PERSONALIZATION_BYTES],
-        preimage: &[CheckedNibble],
+        preimage: &[Cell],
         suffix: FinalBlockSuffix,
     ) -> Result<[CheckedWord; DIGEST_WORDS], Error> {
         let capture = self.config.binary_capture.ok_or(Error::Synthesis)?;
@@ -861,7 +849,7 @@ impl<'r, 'a> Blake2bHasher<'r, 'a> {
         suffix
             .validate(preimage.len() / NIBBLES_PER_BYTE)
             .map_err(|_| Error::Synthesis)?;
-        self.capture_hash(capture, preimage, Some(suffix))
+        self.capture_hash(capture, preimage, |cell| cell, Some(suffix))
     }
 }
 

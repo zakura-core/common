@@ -1141,7 +1141,7 @@ mod capture_tests {
     use pasta_curves::vesta;
 
     use super::*;
-    use crate::utilities::hinoki::blake2b::{Blake2bConfig, Blake2bHasher};
+    use crate::utilities::hinoki::blake2b::{Blake2bConfig, Blake2bHasher, CheckedNibble};
 
     const PERSONALIZATION: &[u8; PERSONALIZATION_BYTES] = b"halo2:BLAKE2b-ok";
     const DOMAIN: &[u8] = b"halo2_gadgets captured BLAKE2b test";
@@ -1303,32 +1303,34 @@ mod capture_tests {
             let capture = lanes[0].binary_capture().unwrap();
             let mut calls = 0;
             for (lane, messages) in &self.regions {
-                let words =
-                    layouter.assign_region(
-                        || "captured hashes",
-                        |mut region| {
-                            let mut hasher = Blake2bHasher::new(&lanes[*lane], &mut region)?;
-                            // Assign every preimage first, so that the calls follow one
-                            // another with nothing but their own rows between them.
-                            let preimages = messages
-                                .iter()
-                                .map(|message| {
-                                    let bytes: Vec<_> =
-                                        message.iter().copied().map(Value::known).collect();
-                                    hasher.assign_preimage(&bytes)
-                                })
-                                .collect::<Result<Vec<_>, _>>()?;
-                            let mut words = Vec::new();
-                            for (call, preimage) in (calls..).zip(&preimages) {
-                                words.extend(match self.forged {
-                                    Some((forged, digest)) if forged == call => hasher
-                                        .assign_capture(capture, preimage, Value::known(digest))?,
-                                    _ => hasher.hash(PERSONALIZATION, preimage)?,
-                                });
-                            }
-                            Ok(words)
-                        },
-                    )?;
+                let words = layouter.assign_region(
+                    || "captured hashes",
+                    |mut region| {
+                        let mut hasher = Blake2bHasher::new(&lanes[*lane], &mut region)?;
+                        // Assign every preimage first, so that the calls follow one
+                        // another with nothing but their own rows between them.
+                        let preimages = messages
+                            .iter()
+                            .map(|message| {
+                                let bytes: Vec<_> =
+                                    message.iter().copied().map(Value::known).collect();
+                                hasher.assign_preimage(&bytes)
+                            })
+                            .collect::<Result<Vec<_>, _>>()?;
+                        let mut words = Vec::new();
+                        for (call, preimage) in (calls..).zip(&preimages) {
+                            words.extend(match self.forged {
+                                Some((forged, digest)) if forged == call => hasher.assign_capture(
+                                    capture,
+                                    preimage.iter().map(CheckedNibble::cell),
+                                    Value::known(digest),
+                                )?,
+                                _ => hasher.hash(PERSONALIZATION, preimage)?,
+                            });
+                        }
+                        Ok(words)
+                    },
+                )?;
                 for (word, row) in words.iter().zip(calls * DIGEST_WORDS..) {
                     layouter.constrain_instance(word.cell(), digests, row)?;
                 }
@@ -1404,9 +1406,11 @@ mod capture_tests {
                             preimage.extend(hasher.constant_byte(byte));
                         }
                         words.extend(match self.forged {
-                            Some((forged, digest)) if forged == call => {
-                                hasher.assign_capture(capture, &preimage, Value::known(digest))?
-                            }
+                            Some((forged, digest)) if forged == call => hasher.assign_capture(
+                                capture,
+                                preimage.iter().map(CheckedNibble::cell),
+                                Value::known(digest),
+                            )?,
                             _ => hasher.hash(PERSONALIZATION, &preimage)?,
                         });
                     }
