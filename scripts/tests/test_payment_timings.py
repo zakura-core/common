@@ -42,16 +42,24 @@ class PaymentTimingsTest(unittest.TestCase):
         collect({"before": "before", "after": "after"}, run)
         self.assertEqual(order[:6], ["before", "after", "after", "before", "before", "after"])
 
-    def test_takes_the_median_and_the_spread_of_the_rounds(self):
-        row = summarize(timed([100, 110, 104], [50, 50, 50]))[5, "verify", 4]
-        self.assertEqual(row["before"]["ms"], 104)
-        self.assertAlmostEqual(row["before"]["spread"], 10 / 104)
-        self.assertEqual(row["after"], dict(ms=50, spread=0))
+    def test_takes_the_median_of_all_samples_and_of_each_round(self):
+        before = [100, 110, 104, 104, 104, 104, 104, 104, 104, 90]
+        row = summarize(timed(before, [50] * ROUNDS))[5, "verify", 4]
+        self.assertEqual(row["before"], dict(ms=104, rounds=before))
+        self.assertEqual(row["after"], dict(ms=50, rounds=[50] * ROUNDS))
 
-    def test_marks_only_a_change_within_the_spread_as_noise(self):
-        before = dict(ms=100, spread=0.04)
-        self.assertEqual(describe_change(before, dict(ms=103, spread=0.01)), "+3.0% (noise)")
-        self.assertEqual(describe_change(before, dict(ms=90, spread=0.01)), "-10.0%")
+    def test_marks_only_a_change_within_the_margin_as_noise(self):
+        before = dict(rounds=[100] * ROUNDS)
+        # The changes of the rounds have a standard deviation of 2.108 points.
+        unsure = dict(rounds=[99, 103] * (ROUNDS // 2))
+        self.assertEqual(describe_change(before, unsure), "+1.0% ± 2.2% (noise)")
+        faster = dict(rounds=[88, 92] * (ROUNDS // 2))
+        self.assertEqual(describe_change(before, faster), "-10.0% ± 2.2%")
+
+    def test_a_slow_spell_that_affects_both_builds_is_not_a_change(self):
+        spell = [100] * 5 + [150] * 5
+        self.assertEqual(describe_change(dict(rounds=spell), dict(rounds=[ms * 0.9 for ms in spell])),
+                         "-10.0% ± 0.0%")
 
     def test_refuses_uneven_rounds(self):
         samples = timed([1] * ROUNDS, [1] * ROUNDS)
@@ -61,10 +69,10 @@ class PaymentTimingsTest(unittest.TestCase):
     def test_reports_every_measurement_of_one_or_two_builds(self):
         samples = timed([100] * ROUNDS, [80] * ROUNDS)
         both = render(samples, {"before": "", "after": ""}, "Title", MACHINE)
-        self.assertEqual(both.count("| 100.00 ms | 80.00 ms | -20.0% | 0.0% |"), 8)
+        self.assertEqual(both.count("| 100.00 ms | 80.00 ms | -20.0% ± 0.0% |"), 8)
         alone = [sample for sample in samples if sample["build"] == "after"]
         report = render(alone, {"after": ""}, "Title", MACHINE)
-        self.assertEqual(report.count("| 80.00 ms | 0.0% |"), 8)
+        self.assertEqual(report.count("| 80.00 ms |"), 8)
 
 
 if __name__ == "__main__":

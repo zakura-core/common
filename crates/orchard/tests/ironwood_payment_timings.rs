@@ -27,7 +27,7 @@ use orchard::{
 use rand::{SeedableRng, rngs::StdRng};
 use zpq_blake2_144::{KeyMode, SigningKey};
 
-const PROOFS: usize = 10;
+const PROOFS: usize = 4;
 const VERIFICATIONS_PER_PROOF: usize = 5;
 const SIGHASH: [u8; 32] = [5; 32];
 

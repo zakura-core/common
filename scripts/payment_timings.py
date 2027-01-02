@@ -23,7 +23,11 @@ MARKER = "payment-timing "
 SIZES = (2, 5)
 OPERATIONS = ("prove", "verify")
 THREADS = (1, 4)
-ROUNDS = 3
+# Two runs of the same program can differ by 5%, and the samples within a run by much less. So
+# the number of rounds sets the precision, and each run takes few samples.
+ROUNDS = 10
+# Student's t for a two-sided 99% interval with ROUNDS - 1 degrees of freedom.
+T_99 = 3.250
 
 
 def parse_samples(output):
@@ -65,11 +69,7 @@ def collect(builds, run=run_build):
 
 
 def summarize(samples):
-    """The median and spread of each measurement, by build.
-
-    The spread is the range of the medians of the rounds, divided by the median of all
-    samples. It shows how much the machine alone moves a median.
-    """
+    """For each measurement and build, the median of all samples and of each round."""
     times = defaultdict(lambda: defaultdict(list))
     for sample in samples:
         measurement = (sample["notes"], sample["operation"], sample["threads"])
@@ -78,17 +78,19 @@ def summarize(samples):
     for (measurement, build), rounds in times.items():
         if len(rounds) != ROUNDS or len({len(round_) for round_ in rounds.values()}) != 1:
             raise ValueError(f"uneven rounds for {measurement} of {build}")
-        medians = [statistics.median(round_) for round_ in rounds.values()]
-        median = statistics.median(ms for round_ in rounds.values() for ms in round_)
-        summary[measurement][build] = dict(ms=median,
-                                           spread=(max(medians) - min(medians)) / median)
+        summary[measurement][build] = dict(
+            ms=statistics.median(ms for round_ in rounds.values() for ms in round_),
+            rounds=[statistics.median(rounds[number]) for number in sorted(rounds)])
     return dict(summary)
 
 
 def describe_change(before, after):
-    change = after["ms"] / before["ms"] - 1
-    noise = max(before["spread"], after["spread"])
-    return f"{change:+.1%}" + (" (noise)" if abs(change) <= noise else "")
+    """The mean change over the rounds with its 99% margin. Each round compares two runs made
+    one after the other, so that a slow spell of the machine affects both."""
+    changes = [new / old - 1 for old, new in zip(before["rounds"], after["rounds"], strict=True)]
+    change = statistics.mean(changes)
+    margin = T_99 * statistics.stdev(changes) / len(changes) ** 0.5
+    return f"{change:+.1%} ± {margin:.1%}" + (" (noise)" if abs(change) <= margin else "")
 
 
 def proof_sizes(samples, build, notes):
@@ -102,11 +104,10 @@ def render(samples, builds, title, machine):
     compared = "before" in builds
     lines = [f"## {title}", "", f'{machine["cpu"]}, {machine["cpus"]} vCPUs', ""]
     if compared:
-        lines += ["| Payment | Operation | Threads | Before | After | Change | Spread |",
-                  "| --- | --- | ---: | ---: | ---: | ---: | ---: |"]
+        lines += ["| Payment | Operation | Threads | Before | After | Change |",
+                  "| --- | --- | ---: | ---: | ---: | ---: |"]
     else:
-        lines += ["| Payment | Operation | Threads | Time | Spread |",
-                  "| --- | --- | ---: | ---: | ---: |"]
+        lines += ["| Payment | Operation | Threads | Time |", "| --- | --- | ---: | ---: |"]
     for notes in SIZES:
         for operation in OPERATIONS:
             for threads in THREADS:
@@ -115,16 +116,15 @@ def render(samples, builds, title, machine):
                 cells += [f'{row[build]["ms"]:.2f} ms' for build in builds]
                 if compared:
                     cells.append(describe_change(row["before"], row["after"]))
-                cells.append(f'{max(row[build]["spread"] for build in builds):.1%}')
                 lines.append("| " + " | ".join(cells) + " |")
     lines += ["", "| Payment | " + " | ".join(f"Proof bytes, {build}" for build in builds) + " |",
               "| --- |" + " ---: |" * len(builds)]
     for notes in SIZES:
         sizes = " | ".join(proof_sizes(samples, build, notes) for build in builds)
         lines.append(f"| {notes}×{notes} | {sizes} |")
-    lines += ["", "Times are medians. The spread is the range of the medians of the rounds, "
-              "divided by the median. A change within the spread is marked as noise. Compare "
-              "times of different runs only if they have the same CPU model."]
+    lines += ["", f"Times are medians over {ROUNDS} runs. The change is the mean over pairs of "
+              "runs, with a 99% margin. A change within the margin is marked as noise. Compare "
+              "times of different tables only if they have the same CPU model."]
     return "\n".join(lines) + "\n"
 
 
