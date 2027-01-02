@@ -1,7 +1,7 @@
 //! Put the repeated, binary-only slots first. All remaining slots retain
 //! their relative order, including every arithmetic word-addition interval.
 use super::super::transpose;
-use super::{Components, F, Plan, ProductSum, Table, Template, Templates, Weights};
+use super::{Components, F, Plan, ProductSum, Table, Template, Templates};
 use crate::circuit::binary_circuit::{Bits, NO_ALIGNED_GROUP};
 use crate::multicore::{TheBestReduce, prelude::*};
 use std::ops::Range;
