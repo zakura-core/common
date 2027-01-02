@@ -5,7 +5,7 @@ use alloc::{boxed::Box, vec, vec::Vec};
 use alloc::sync::Arc;
 
 use super::{
-    Atom, Cell, CellMap, Expr, Field, Fp, Gate, Layout, PrimeField, Shape,
+    Atom, Cell, CellMap, Expr, Field, Fp, Gate, Inlining, Layout, PrimeField, Shape,
     rewrites::{Memo, Rewrites, Rewritten, address},
 };
 
@@ -570,7 +570,7 @@ impl Layout {
     pub(super) fn inline_private_advice(
         &mut self,
         reserved: &super::cells::Flags,
-        factored: bool,
+        inlining: Inlining,
         rewrites: Rewrites,
     ) {
         let mut asked = Asked {
@@ -649,18 +649,24 @@ impl Layout {
                 };
                 // Without factored gates the compiler materializes each inner
                 // product. Keep the shared cell instead of paying for each use.
-                let avoid_nesting = !factored && outcome.cost().0 > 1;
+                let nonlinear = outcome.cost().0 > 1;
+                let avoid_nesting = inlining == Inlining::Unfactored && nonlinear;
+                let mut readers = users.of(cell).iter().copied().filter(|&other| other != row);
+                if inlining == Inlining::FactoredKeepShared
+                    && nonlinear
+                    && readers.clone().nth(1).is_some()
+                {
+                    return (outcome, false);
+                }
                 // Commit the substitution only if every use fits, including
                 // uses introduced into earlier rows by previous substitutions.
-                let fits = (users.of(cell).iter())
-                    .filter(|&&other| other != row)
-                    .all(|&other| {
-                        let gate = &gates[other].1;
-                        let (degree, terms) = asked.substituted_outcome(gate, cell, outcome).cost();
-                        !(avoid_nesting && asked.used_in_product(gate, cell))
-                            && degree <= MAX_DEGREE
-                            && terms <= MAX_TERMS
-                    });
+                let fits = readers.all(|other| {
+                    let gate = &gates[other].1;
+                    let (degree, terms) = asked.substituted_outcome(gate, cell, outcome).cost();
+                    !(avoid_nesting && asked.used_in_product(gate, cell))
+                        && degree <= MAX_DEGREE
+                        && terms <= MAX_TERMS
+                });
                 (outcome, fits)
             };
 

@@ -1324,10 +1324,12 @@ impl FieldSide {
                 }),
                 if options.preserve_private_advice {
                     layout::Inlining::Off
-                } else if factored {
-                    layout::Inlining::Factored
-                } else {
+                } else if !factored {
                     layout::Inlining::Unfactored
+                } else if options.preserve_shared_nonlinear_advice {
+                    layout::Inlining::FactoredKeepShared
+                } else {
+                    layout::Inlining::Factored
                 },
             );
         }

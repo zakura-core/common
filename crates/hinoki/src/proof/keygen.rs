@@ -23,6 +23,7 @@ use super::{
 #[derive(Clone, Copy, Debug, Default)]
 pub struct KeygenOptions {
     pub(crate) preserve_private_advice: bool,
+    pub(crate) preserve_shared_nonlinear_advice: bool,
 }
 
 impl KeygenOptions {
@@ -30,6 +31,13 @@ impl KeygenOptions {
     /// Use this when reproducing a key made without private advice inlining.
     pub fn without_private_advice_inlining(mut self) -> Self {
         self.preserve_private_advice = true;
+        self
+    }
+
+    /// Keep private advice defined by nonlinear expressions and read by more
+    /// than one other gate in factored circuits.
+    pub fn preserve_shared_nonlinear_advice(mut self) -> Self {
+        self.preserve_shared_nonlinear_advice = true;
         self
     }
 

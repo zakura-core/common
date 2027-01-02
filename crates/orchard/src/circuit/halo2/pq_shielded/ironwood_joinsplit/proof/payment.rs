@@ -259,7 +259,13 @@ impl<const N: usize> BonsaiJoinSplitKey<N> {
             Some(signature_cells),
         );
         let mut recipe = None;
-        let key = KeygenOptions::default().compile_synthesized(
+        let options = KeygenOptions::default();
+        let options = if N == 5 {
+            options.preserve_shared_nonlinear_advice()
+        } else {
+            options
+        };
+        let key = options.compile_synthesized(
             layout.synthesized,
             TRANSCRIPT_DOMAIN,
             public_shape(N),
