@@ -7,6 +7,8 @@ use alloc::{collections::BTreeSet, vec::Vec};
 
 #[cfg(feature = "std")]
 use super::Compiler;
+#[cfg(feature = "benchmark-aligned-fp64")]
+use super::WORD_BITS;
 #[cfg(test)]
 use super::word_from_bits;
 use super::{Atom, Fp, Packed, PrimeField, Slot, Value, WordShape};
@@ -237,6 +239,7 @@ impl ClassRuns {
 
     /// The address of `bit`, where the bits of each class are numbered in
     /// order from `starts`.
+    #[cfg(feature = "benchmark-aligned-fp64")]
     fn address(&self, bit: usize, starts: [usize; REGIONS]) -> usize {
         self.address_in(self.run(bit), bit, starts)
     }
@@ -245,6 +248,35 @@ impl ClassRuns {
     fn address_in(&self, run: usize, bit: usize, starts: [usize; REGIONS]) -> usize {
         let class = usize::from(self.classes[run]);
         starts[class] + self.before[run][class] + (bit - self.starts[run])
+    }
+
+    /// Cumulative padding before full-width slots in the arithmetic prefix.
+    #[cfg(feature = "benchmark-aligned-fp64")]
+    fn fp64_padding(&self, slots: &[Slot]) -> Result<Vec<(usize, usize)>, &'static str> {
+        let mut heads: Vec<_> = slots
+            .iter()
+            .filter(|slot| slot.width() == Fp::NUM_BITS as usize)
+            .filter_map(|slot| {
+                let bit = slot.bit();
+                self.all(bit..bit + slot.width(), ARITHMETIC).then_some(bit)
+            })
+            .collect();
+        heads.sort_unstable();
+        heads.dedup();
+        let mut padding = Vec::new();
+        let mut total = 0;
+        for bit in heads {
+            let at = self.address(bit, [0; REGIONS]);
+            let shifted = at
+                .checked_add(total)
+                .and_then(|at| at.checked_next_multiple_of(WORD_BITS))
+                .ok_or("aligned arithmetic witness too large")?;
+            if shifted - at != total {
+                total = shifted - at;
+                padding.push((bit, total));
+            }
+        }
+        Ok(padding)
     }
 }
 
@@ -587,8 +619,27 @@ impl Compiler {
         let classes = ClassRuns::new(bits, offset, word.collect(), bound.collect());
         let counts = classes.counts();
         let projection_start = counts[ARITHMETIC];
-        let binary_start = projection_start + counts[BOUND_CELL];
-        let live_arithmetic = binary_start + counts[WORD_ADDITION];
+        #[cfg(feature = "benchmark-aligned-fp64")]
+        let padding = if rows.is_multiple_of(WORD_BITS)
+            && binary
+                .projection
+                .as_ref()
+                .is_some_and(|plan| plan.has_ordinary_slabs())
+        {
+            classes.fp64_padding(slots)?
+        } else {
+            Vec::new()
+        };
+        #[cfg(feature = "benchmark-aligned-fp64")]
+        let projection_start = projection_start
+            .checked_add(padding.last().map_or(0, |&(_, total)| total))
+            .ok_or("aligned arithmetic witness too large")?;
+        let binary_start = projection_start
+            .checked_add(counts[BOUND_CELL])
+            .ok_or("arithmetic witness too large")?;
+        let live_arithmetic = binary_start
+            .checked_add(counts[WORD_ADDITION])
+            .ok_or("arithmetic witness too large")?;
         let arithmetic_bits = if counts[BINARY_ONLY] == 0 {
             live_arithmetic
         } else {
@@ -659,6 +710,19 @@ impl Compiler {
         // Where a slot goes depends on the slot alone, and a relation has
         // many, so they are moved on all workers.
         let starts = [0, projection_start, binary_start, arithmetic_bits];
+        #[cfg(feature = "benchmark-aligned-fp64")]
+        let padding_at = |bit| {
+            let end = padding.partition_point(|&(start, _)| start <= bit);
+            end.checked_sub(1).map_or(0, |i| padding[i].1)
+        };
+        let address = |run: usize, bit: usize| {
+            let place = classes.address_in(run, bit, starts);
+            #[cfg(feature = "benchmark-aligned-fp64")]
+            if usize::from(classes.classes[run]) == ARITHMETIC {
+                return place + padding_at(bit);
+            }
+            place
+        };
         let moved = |near: &mut usize, slot: &mut Slot| {
             if slot.width() == 0 {
                 return Ok(());
@@ -666,14 +730,22 @@ impl Compiler {
             let bits = slot.bit()..slot.bit() + slot.width();
             let run = classes.run_near(bits.start, *near);
             *near = run;
-            let start = classes.address_in(run, bits.start, starts);
+            let start = address(run, bits.start);
+            #[cfg(feature = "benchmark-aligned-fp64")]
+            if usize::from(classes.classes[run]) == ARITHMETIC
+                && padding_at(bits.start) != padding_at(bits.end - 1)
+            {
+                return Err("arithmetic alignment would break a packed slot");
+            }
             // Every bit must keep its offset. A slot within one run does. A
             // slot that alternates between two adjacent regions could keep
             // its endpoints and swap the rest, so any other is read bit by
             // bit.
             let moved = bits.end > classes.starts[run + 1]
-                && (bits.clone().enumerate())
-                    .any(|(offset, bit)| classes.address(bit, starts) != start + offset);
+                && bits
+                    .clone()
+                    .enumerate()
+                    .any(|(offset, bit)| address(classes.run(bit), bit) != start + offset);
             if moved {
                 return Err("binary split would break a packed slot");
             }

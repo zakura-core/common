@@ -66,6 +66,9 @@ test-check = ["std"]
 # Compare an experimental slab layout with the pinned layout.
 benchmark-slab-layout = ["std"]
 
+# Align arithmetic slots when measuring the ordinary slab layout.
+benchmark-aligned-fp64 = ["benchmark-slab-layout"]
+
 # Use committed carries in experimental hash-layout benchmarks.
 benchmark-committed-carries = ["std"]
 
