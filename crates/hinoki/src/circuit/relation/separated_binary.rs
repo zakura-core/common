@@ -237,46 +237,76 @@ impl ClassRuns {
             .take_while(|(run, _)| !run.is_empty())
     }
 
-    /// The address of `bit`, where the bits of each class are numbered in
-    /// order from `starts`.
-    #[cfg(any(test, feature = "benchmark-aligned-fp64"))]
+    /// The address of `bit`, counting each class from `starts`.
+    #[cfg(test)]
     fn address(&self, bit: usize, starts: [usize; REGIONS]) -> usize {
         self.address_in(self.run(bit), bit, starts)
     }
 
-    /// [`Self::address`] of `bit`, which is in the run `run`.
+    /// The address of `bit` in `run`, counting each class from `starts`.
     fn address_in(&self, run: usize, bit: usize, starts: [usize; REGIONS]) -> usize {
         let class = usize::from(self.classes[run]);
         starts[class] + self.before[run][class] + (bit - self.starts[run])
     }
+}
 
-    /// Cumulative padding before full-width slots in the arithmetic prefix.
-    #[cfg(feature = "benchmark-aligned-fp64")]
-    fn fp64_padding(&self, slots: &[Slot]) -> Result<Vec<(usize, usize)>, &'static str> {
+/// A separate region for full-width arithmetic slots with one pad bit each.
+#[cfg(feature = "benchmark-aligned-fp64")]
+struct FullSlots {
+    heads: Vec<usize>,
+    end: usize,
+}
+
+#[cfg(feature = "benchmark-aligned-fp64")]
+impl FullSlots {
+    const WIDTH: usize = Fp::NUM_BITS as usize;
+    const STRIDE: usize = Self::WIDTH.next_multiple_of(WORD_BITS);
+
+    fn new(classes: &ClassRuns, slots: &[Slot]) -> Result<Self, &'static str> {
         let mut heads: Vec<_> = slots
             .iter()
-            .filter(|slot| slot.width() == Fp::NUM_BITS as usize)
+            .filter(|slot| slot.width() == Self::WIDTH)
             .filter_map(|slot| {
                 let bit = slot.bit();
-                self.all(bit..bit + slot.width(), ARITHMETIC).then_some(bit)
+                classes
+                    .all(bit..bit + Self::WIDTH, ARITHMETIC)
+                    .then_some(bit)
             })
             .collect();
         heads.sort_unstable();
         heads.dedup();
-        let mut padding = Vec::new();
-        let mut total = 0;
-        for bit in heads {
-            let at = self.address(bit, [0; REGIONS]);
-            let shifted = at
-                .checked_add(total)
-                .and_then(|at| at.checked_next_multiple_of(WORD_BITS))
-                .ok_or("aligned arithmetic witness too large")?;
-            if shifted - at != total {
-                total = shifted - at;
-                padding.push((bit, total));
-            }
+        if heads.windows(2).any(|pair| pair[0] + Self::WIDTH > pair[1]) {
+            return Err("overlapping full-width arithmetic slots");
         }
-        Ok(padding)
+        let end = heads
+            .len()
+            .checked_mul(Self::STRIDE)
+            .ok_or("aligned arithmetic witness too large")?;
+        Ok(Self { heads, end })
+    }
+
+    fn padding(&self) -> usize {
+        self.end - self.heads.len() * Self::WIDTH
+    }
+
+    /// The number of full slots starting at or before `bit`, and whether
+    /// `bit` is inside the last such slot.
+    fn segment(&self, bit: usize) -> (usize, bool) {
+        let count = self.heads.partition_point(|&start| start <= bit);
+        let inside = count
+            .checked_sub(1)
+            .is_some_and(|i| bit - self.heads[i] < Self::WIDTH);
+        (count, inside)
+    }
+
+    /// Move full slots to the prefix and keep the order of the other bits.
+    fn address(&self, bit: usize, place: usize) -> usize {
+        let (count, inside) = self.segment(bit);
+        if inside {
+            (count - 1) * Self::STRIDE + (bit - self.heads[count - 1])
+        } else {
+            self.end + (place - count * Self::WIDTH)
+        }
     }
 }
 
@@ -620,19 +650,19 @@ impl Compiler {
         let counts = classes.counts();
         let projection_start = counts[ARITHMETIC];
         #[cfg(feature = "benchmark-aligned-fp64")]
-        let padding = if rows.is_multiple_of(WORD_BITS)
+        let full = if rows.is_multiple_of(FullSlots::STRIDE)
             && binary
                 .projection
                 .as_ref()
                 .is_some_and(|plan| plan.has_ordinary_slabs())
         {
-            classes.fp64_padding(slots)?
+            Some(FullSlots::new(&classes, slots)?)
         } else {
-            Vec::new()
+            None
         };
         #[cfg(feature = "benchmark-aligned-fp64")]
         let projection_start = projection_start
-            .checked_add(padding.last().map_or(0, |&(_, total)| total))
+            .checked_add(full.as_ref().map_or(0, FullSlots::padding))
             .ok_or("aligned arithmetic witness too large")?;
         let binary_start = projection_start
             .checked_add(counts[BOUND_CELL])
@@ -710,16 +740,13 @@ impl Compiler {
         // Where a slot goes depends on the slot alone, and a relation has
         // many, so they are moved on all workers.
         let starts = [0, projection_start, binary_start, arithmetic_bits];
-        #[cfg(feature = "benchmark-aligned-fp64")]
-        let padding_at = |bit| {
-            let end = padding.partition_point(|&(start, _)| start <= bit);
-            end.checked_sub(1).map_or(0, |i| padding[i].1)
-        };
         let address = |run: usize, bit: usize| {
             let place = classes.address_in(run, bit, starts);
             #[cfg(feature = "benchmark-aligned-fp64")]
-            if usize::from(classes.classes[run]) == ARITHMETIC {
-                return place + padding_at(bit);
+            if let Some(full) = &full
+                && usize::from(classes.classes[run]) == ARITHMETIC
+            {
+                return full.address(bit, place);
             }
             place
         };
@@ -732,8 +759,9 @@ impl Compiler {
             *near = run;
             let start = address(run, bits.start);
             #[cfg(feature = "benchmark-aligned-fp64")]
-            if usize::from(classes.classes[run]) == ARITHMETIC
-                && padding_at(bits.start) != padding_at(bits.end - 1)
+            if let Some(full) = &full
+                && usize::from(classes.classes[run]) == ARITHMETIC
+                && full.segment(bits.start) != full.segment(bits.end - 1)
             {
                 return Err("arithmetic alignment would break a packed slot");
             }
