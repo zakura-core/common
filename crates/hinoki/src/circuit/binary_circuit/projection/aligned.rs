@@ -607,8 +607,8 @@ impl Plan {
             let b = &self.blocks[i];
             let p = layout.positions[i];
             let hidden_table = if b.hidden_len > 0 {
-                let (lo, hi, _, _) = hidden?;
-                Some(Table(lo, hi))
+                let (lo, hi, left, right) = hidden?;
+                Some((Table(lo, hi), [left, right]))
             } else {
                 None
             };
@@ -645,15 +645,15 @@ impl Plan {
             if b.hidden_len == 0 {
                 b.propagate(work);
             } else {
-                let (_, hi, left, right) = hidden?;
+                let (_, hi, _, _) = hidden?;
                 b.layer_propagate(work, |k, w| {
                     let q = Table(&hl, hi).at(p.hidden / p.width + k);
                     let mut a = [F::ZERO; N];
                     let mut b = [F::ZERO; N];
-                    a[3] = q * left;
-                    let scale = q * right;
+                    // The lane scales already carry the two layer factors.
+                    a[3] = q;
                     for (out, &term) in b[4..].iter_mut().zip(&w.0[..3]) {
-                        *out = term * scale;
+                        *out = term * q;
                     }
                     [Components(a), Components(b)]
                 });
@@ -922,7 +922,7 @@ impl super::Block {
         position: Position,
         gates: Table<'_>,
         products: Table<'_>,
-        hidden: Option<Table<'_>>,
+        hidden: Option<(Table<'_>, [F; 2])>,
     ) -> (Template<N>, Vec<F>) {
         let mut components = Vec::new();
         let terms = if hidden.is_some() { N } else { N.min(3) };
@@ -947,17 +947,23 @@ impl super::Block {
         position: Position,
         gates: Table<'_>,
         products: Table<'_>,
-        hidden: Option<Table<'_>>,
+        hidden: Option<(Table<'_>, [F; 2])>,
     ) -> (Vec<[F; N]>, Vec<F>) {
         let width = position.width;
         let (gs, gl) = gates.split(width);
         let (ls, ll) = products.split(width);
-        let (hs, hl) = hidden.map_or_else(Default::default, |table| table.split(width));
+        let (hs, hl) = hidden.map_or_else(Default::default, |(table, _)| table.split(width));
         let scales = (gs.into_iter().zip(ls).enumerate())
-            .map(|(lane, (x, y))| Self::scales_of_lane(x, y, hs.get(lane).copied()))
+            .map(|(lane, (x, y))| {
+                let layer = hidden.map(|(_, [left, right])| {
+                    let z = hs[lane];
+                    [left * z, right * z]
+                });
+                Self::scales_of_lane(x, y, layer)
+            })
             .collect();
-        // Gates seed x, y and x*y. A single layer of products adds
-        // z and its products with each of those three scales.
+        // The first three components seed the gates. The remaining four
+        // carry the temporary layer's left factor and weighted right factor.
         components.clear();
         components.resize(self.work_len(), Components([F::ZERO; N]));
         self.evaluate_at(
@@ -970,13 +976,13 @@ impl super::Block {
         (scales, hl)
     }
 
-    /// The scales of a lane: `x` for the gates, `y` for the products, and
-    /// `z` for a layer of temporary products if there is one.
-    fn scales_of_lane<const N: usize>(x: F, y: F, z: Option<F>) -> [F; N] {
+    /// The three gate scales and the four scales for a temporary layer.
+    fn scales_of_lane<const N: usize>(x: F, y: F, layer: Option<[F; 2]>) -> [F; N] {
         let mut scales = [F::ZERO; N];
-        scales[..3].copy_from_slice(&[x, y, x * y]);
-        if let Some(z) = z {
-            scales[3..].copy_from_slice(&[z, z * x, z * y, z * x * y]);
+        let xy = x * y;
+        scales[..3].copy_from_slice(&[x, y, xy]);
+        if let Some([left, right]) = layer {
+            scales[3..].copy_from_slice(&[left, right * x, right * y, right * xy]);
         }
         scales
     }
@@ -992,7 +998,7 @@ impl super::Block {
         let (gs, _) = gates.split(width);
         let (ls, _) = products.split(width);
         (gs.into_iter().zip(ls).enumerate())
-            .map(|(lane, (x, y))| Self::scales_of_lane(x, y, hidden.get(lane).copied()))
+            .map(|(lane, (x, y))| Self::scales_of_lane(x, y, hidden.get(lane).map(|&z| [z; 2])))
             .collect()
     }
 
