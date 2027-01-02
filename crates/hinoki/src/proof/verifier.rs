@@ -89,16 +89,13 @@ impl HinokiKey {
     }
 
     fn verify_inner(&self, instance: &[&[Fp]], proof: &HinokiProof) -> Option<()> {
-        #[cfg(feature = "verifier-fingerprint")]
-        capture::stage(Stage::Instance);
+        record_fingerprint!(capture::stage(Stage::Instance));
         self.accepts_instance(instance).then_some(())?;
-        #[cfg(feature = "verifier-fingerprint")]
-        capture::stage(Stage::CircuitWork);
+        record_fingerprint!(capture::stage(Stage::CircuitWork));
         let mut transcript = self.transcript(instance, proof.root, &proof.binding);
         transcript.absorb_slice(TRANSCRIPT_TAG);
         check_work(&mut transcript, proof.nonce)?;
-        #[cfg(feature = "verifier-fingerprint")]
-        capture::stage(Stage::PallasReduction);
+        record_fingerprint!(capture::stage(Stage::PallasReduction));
         let mut batch = self.batch(instance, &mut transcript);
         let bridge = masked_pallas::verify(
             self.pallas,
@@ -107,39 +104,40 @@ impl HinokiKey {
             &proof.pallas,
             &mut transcript,
         )?;
-        #[cfg(feature = "verifier-fingerprint")]
-        capture::claim(|claims| {
-            claims.pallas = Some(PallasClaim {
-                announced: bridge.announced.to_repr(),
-                weights: bridge.weights.iter().map(|w| w.to_repr()).collect(),
-            })
-        });
-        #[cfg(feature = "verifier-fingerprint")]
-        capture::stage(Stage::BitSumcheck);
+        record_fingerprint! {
+            capture::claim(|claims| {
+                claims.pallas = Some(PallasClaim {
+                    announced: bridge.announced.to_repr(),
+                    weights: bridge.weights.iter().map(|w| w.to_repr()).collect(),
+                })
+            });
+        }
+        record_fingerprint!(capture::stage(Stage::BitSumcheck));
         let terminal = self.bits.verify(
             &batch.words,
             self.shape.log_bits(),
             &proof.bits,
             &mut transcript,
         )?;
-        #[cfg(feature = "verifier-fingerprint")]
-        capture::claim(|claims| {
-            claims.bits = Some(BitsClaim {
-                point: terminal.point.iter().map(|x| x.to_bytes()).collect(),
-                weight: terminal.weight.to_bytes(),
-                value: terminal.value.to_bytes(),
-                round_weights: terminal
-                    .round_weights
-                    .iter()
-                    .map(|x| x.to_bytes())
-                    .collect(),
-                bridge_weights: terminal
-                    .bridge_weights
-                    .iter()
-                    .map(|x| x.to_bytes())
-                    .collect(),
-            })
-        });
+        record_fingerprint! {
+            capture::claim(|claims| {
+                claims.bits = Some(BitsClaim {
+                    point: terminal.point.iter().map(|x| x.to_bytes()).collect(),
+                    weight: terminal.weight.to_bytes(),
+                    value: terminal.value.to_bytes(),
+                    round_weights: terminal
+                        .round_weights
+                        .iter()
+                        .map(|x| x.to_bytes())
+                        .collect(),
+                    bridge_weights: terminal
+                        .bridge_weights
+                        .iter()
+                        .map(|x| x.to_bytes())
+                        .collect(),
+                })
+            });
+        }
         drop(batch);
         let mut context = [0; 32];
         transcript.fill_sampling_bytes(&mut context);

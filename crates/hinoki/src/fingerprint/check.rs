@@ -645,6 +645,44 @@ impl VerifierCapture {
         } else {
             assert!(claims.levels.is_empty() && self.openings.is_empty());
         }
+        // How the run ended. Its last check is that no byte of the proof is left, which it
+        // gets to only if every check before it passed: then every level has its Merkle
+        // check. A run that the end of the proof stopped failed no check before that.
+        let failed_work = |transcript: &TranscriptCapture| {
+            matches!(
+                transcript.events.last(),
+                Some(
+                    TranscriptEvent::Work {
+                        accepted: false,
+                        ..
+                    } | TranscriptEvent::CircuitWork {
+                        accepted: false,
+                        ..
+                    }
+                )
+            )
+        };
+        let failed = self.transcripts.iter().any(failed_work)
+            || self.openings.iter().any(|opening| !opening.accepted);
+        match self.unread {
+            Some(unread) => {
+                assert!(
+                    entered(Stage::Opening) && !failed && !self.truncated,
+                    "a run counts its unread bytes once its checks have passed"
+                );
+                assert!(!claims.levels.is_empty() && self.openings.len() == claims.levels.len());
+                assert_eq!(
+                    self.accepted,
+                    unread == 0,
+                    "the verifier accepts a run that leaves no byte unread"
+                );
+            }
+            None => assert!(!self.accepted, "an accepted run counts its unread bytes"),
+        }
+        assert!(
+            !self.truncated || entered(Stage::Opening) && !failed,
+            "the end of the proof stops a run in the opening, with no check failed"
+        );
     }
 }
 

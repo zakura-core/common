@@ -246,6 +246,16 @@ pub(crate) fn binding_weights_end() {
     with(|session| session.weights_read = true);
 }
 
+/// Every check of the opening has passed, with `unread` bytes of the proof left.
+pub(crate) fn unread(unread: usize) {
+    with(|session| session.capture.unread = Some(unread));
+}
+
+/// The opening ended before a value that BEEP went to read.
+pub(crate) fn truncated() {
+    with(|session| session.capture.truncated = true);
+}
+
 /// Record a claim that one stage hands to the next.
 pub(crate) fn claim(record: impl FnOnce(&mut Claims)) {
     with(|session| record(&mut session.capture.claims));

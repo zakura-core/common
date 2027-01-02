@@ -102,20 +102,21 @@ pub(in crate::proof) fn check_work(transcript: &mut Blake2sTranscript, nonce: u6
     transcript.fill_sampling_bytes(&mut seed);
     let work = work_from(&seed);
     let accepted = valid_work(&work, nonce);
-    #[cfg(feature = "verifier-fingerprint")]
-    capture::circuit_work(
-        transcript.capture_handle(),
-        &seed,
-        nonce,
-        || {
-            *work
-                .clone()
-                .update(&nonce.to_le_bytes())
-                .finalize()
-                .as_array()
-        },
-        accepted,
-    );
+    record_fingerprint! {
+        capture::circuit_work(
+            transcript.capture_handle(),
+            &seed,
+            nonce,
+            || {
+                *work
+                    .clone()
+                    .update(&nonce.to_le_bytes())
+                    .finalize()
+                    .as_array()
+            },
+            accepted,
+        );
+    }
     accepted.then(|| transcript.absorb_slice(&nonce.to_le_bytes()))
 }
 

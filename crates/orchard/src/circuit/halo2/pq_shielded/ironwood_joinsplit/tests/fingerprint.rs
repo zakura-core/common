@@ -26,8 +26,11 @@
 //! That filter also runs the drivers of the other pinned keys, which are beside the tests
 //! of each key and export its accepting run and its key file: the Recovery key of five
 //! notes here, the two payment keys, the three keys of a key switch and the Sapling
-//! recovery key. The rejected runs are of this key alone: the verifier's checks are the
-//! same for every key.
+//! recovery key. The rejected runs are of this key: the verifier's checks are the same for
+//! every key. Two of them read a proof in a way that this key never has them do, and two
+//! other keys each have rejected runs for that: the key switch authorization, whose
+//! reductions carry their nonces in eight bytes, and the payment of two notes, whose binary
+//! circuit has a layer of temporary products.
 //!
 //! A capture is a run of the Hinoki verifier alone. Recovery checks its public inputs before
 //! that verifier runs, and its rule that the nullifiers differ is no part of a capture: the
@@ -54,12 +57,12 @@ use alloc::{string::String, vec::Vec};
 
 use hinoki::{
     HinokiKey, HinokiProof,
-    fingerprint::{Stage, TranscriptEvent, VerifierCapture},
+    fingerprint::{Stage, VerifierCapture},
 };
 
 use crate::backend::ff::PrimeField;
 use crate::pq_shielded::{
-    fingerprint::{Exports, assert_stages},
+    fingerprints::{Exports, failed_work},
     stored,
 };
 
@@ -148,11 +151,8 @@ impl StoredCase {
     }
 
     /// Export the run on these bytes as the fixture `name` of a run that stops in `stage`.
-    fn export_rejected(&self, name: &str, variable: &str, stage: Stage, bytes: &[u8]) {
-        let fixture = self.rejected(name, bytes);
-        assert_stages(&fixture, stage);
-        assert!(fixture.contains("theorem capture_rejected : capture.accepted = false := rfl\n"));
-        RECOVERY.write_fixture(variable, name, fixture);
+    fn export_rejected(&self, name: &str, stage: Stage, bytes: &[u8]) {
+        RECOVERY.rejected(self.key, &self.instances, bytes, name, stage);
     }
 
     /// The offset of the only place in the opening's part of the proof that holds `bytes`.
@@ -175,19 +175,6 @@ impl StoredCase {
     }
 }
 
-fn failed_work(event: &TranscriptEvent) -> bool {
-    matches!(
-        event,
-        TranscriptEvent::Work {
-            accepted: false,
-            ..
-        } | TranscriptEvent::CircuitWork {
-            accepted: false,
-            ..
-        }
-    )
-}
-
 fn assert_no_failed_hash_check(capture: &VerifierCapture) {
     assert!(capture.openings.iter().all(|opening| opening.accepted));
     assert!(
@@ -208,7 +195,7 @@ fn recovery_fingerprint_capture() {
     let fixture = RECOVERY.accepted(case.key, &case.instances, case.bytes);
     assert_eq!(case.key.key_digest(), RECOVERY.pinned);
     // The Recovery key has compact proofs of work in its reductions.
-    assert!(fixture.contains(", compactWork := true }\n"));
+    assert!(fixture.contains(", compactWork := true, foldRaise := 0 }\n"));
     assert!(fixture.contains(&format!(
         "evaluation := \"{}\"",
         hex::encode(binary.evaluation)
@@ -280,12 +267,7 @@ fn recovery_fingerprint_capture_rejected_instance() {
     let capture = case.capture(case.bytes);
     assert_eq!(capture.rejected_in(), Some(Stage::Instance));
     assert!(capture.transcripts.is_empty());
-    case.export_rejected(
-        "RejectedInstance",
-        "ORCHARD_LEAN_RECOVERY_REJECTED_INSTANCE_FIXTURE_OUT",
-        Stage::Instance,
-        case.bytes,
-    );
+    case.export_rejected("RejectedInstance", Stage::Instance, case.bytes);
 }
 
 /// Public inputs of a shape that the key does not take: the key has three columns, and
@@ -298,16 +280,11 @@ fn recovery_fingerprint_capture_rejected_shape() {
     let capture = case.capture(case.bytes);
     assert_eq!(capture.rejected_in(), Some(Stage::Instance));
     assert!(capture.transcripts.is_empty());
-    case.export_rejected(
-        "RejectedShape",
-        "ORCHARD_LEAN_RECOVERY_REJECTED_SHAPE_FIXTURE_OUT",
-        Stage::Instance,
-        case.bytes,
-    );
+    case.export_rejected("RejectedShape", Stage::Instance, case.bytes);
 }
 
 /// Change the first message of a stage whose proof of work covers that message.
-fn capture_rejected_work(stage: Stage, name: &str, variable: &str) {
+fn capture_rejected_work(stage: Stage, name: &str) {
     let case = StoredCase::load();
     let mut bytes = case.bytes.to_vec();
     bytes[case.offset(stage)] ^= LOW_BIT;
@@ -320,52 +297,32 @@ fn capture_rejected_work(stage: Stage, name: &str, variable: &str) {
             .and_then(|transcript| transcript.events.last())
             .is_some_and(failed_work)
     );
-    case.export_rejected(name, variable, stage, &bytes);
+    case.export_rejected(name, stage, &bytes);
 }
 
 #[test]
 fn recovery_fingerprint_capture_rejected_work() {
-    capture_rejected_work(
-        Stage::CircuitWork,
-        "RejectedWork",
-        "ORCHARD_LEAN_RECOVERY_REJECTED_WORK_FIXTURE_OUT",
-    );
+    capture_rejected_work(Stage::CircuitWork, "RejectedWork");
 }
 
 #[test]
 fn recovery_fingerprint_capture_rejected_pallas_reduction() {
-    capture_rejected_work(
-        Stage::PallasReduction,
-        "RejectedPallasReduction",
-        "ORCHARD_LEAN_RECOVERY_REJECTED_PALLAS_REDUCTION_FIXTURE_OUT",
-    );
+    capture_rejected_work(Stage::PallasReduction, "RejectedPallasReduction");
 }
 
 #[test]
 fn recovery_fingerprint_capture_rejected_bit_sumcheck() {
-    capture_rejected_work(
-        Stage::BitSumcheck,
-        "RejectedBitSumcheck",
-        "ORCHARD_LEAN_RECOVERY_REJECTED_BIT_SUMCHECK_FIXTURE_OUT",
-    );
+    capture_rejected_work(Stage::BitSumcheck, "RejectedBitSumcheck");
 }
 
 #[test]
 fn recovery_fingerprint_capture_rejected_fp64_reduction() {
-    capture_rejected_work(
-        Stage::Fp64Reduction,
-        "RejectedFp64Reduction",
-        "ORCHARD_LEAN_RECOVERY_REJECTED_FP64_REDUCTION_FIXTURE_OUT",
-    );
+    capture_rejected_work(Stage::Fp64Reduction, "RejectedFp64Reduction");
 }
 
 #[test]
 fn recovery_fingerprint_capture_rejected_ring_switch() {
-    capture_rejected_work(
-        Stage::RingSwitch,
-        "RejectedRingSwitch",
-        "ORCHARD_LEAN_RECOVERY_REJECTED_RING_SWITCH_FIXTURE_OUT",
-    );
+    capture_rejected_work(Stage::RingSwitch, "RejectedRingSwitch");
 }
 
 /// Change the first message of the ring switch's own sumcheck. The stage starts with the
@@ -389,12 +346,7 @@ fn recovery_fingerprint_capture_rejected_ring_switch_sumcheck() {
     assert!(claims.binary.is_some() && claims.batched.is_some() && claims.packed.is_none());
     let weights = capture.binding_weights.as_ref().expect("the seed");
     assert!(weights.output.is_empty());
-    case.export_rejected(
-        "RejectedRingSwitchSumcheck",
-        "ORCHARD_LEAN_RECOVERY_REJECTED_RING_SWITCH_SUMCHECK_FIXTURE_OUT",
-        Stage::RingSwitch,
-        &bytes,
-    );
+    case.export_rejected("RejectedRingSwitchSumcheck", Stage::RingSwitch, &bytes);
 }
 
 /// Hand BEEP a packed claim that is not the honest one. The ring switch ends with a field
@@ -430,28 +382,18 @@ fn recovery_fingerprint_capture_rejected_packed_claim() {
         .find(|t| t.domain == OPENING_TRANSCRIPT);
     let opening = opening.expect("the opening transcript");
     assert!(opening.events.last().is_some_and(failed_work));
-    case.export_rejected(
-        "RejectedPackedClaim",
-        "ORCHARD_LEAN_RECOVERY_REJECTED_PACKED_CLAIM_FIXTURE_OUT",
-        Stage::Opening,
-        &bytes,
-    );
+    case.export_rejected("RejectedPackedClaim", Stage::Opening, &bytes);
 }
 
 /// Create an invalid field encoding or an out-of-range value in a stage message.
-fn capture_refused_value(
-    stage: Stage,
-    offset: impl FnOnce(&StoredCase) -> usize,
-    name: &str,
-    variable: &str,
-) {
+fn capture_refused_value(stage: Stage, offset: impl FnOnce(&StoredCase) -> usize, name: &str) {
     let case = StoredCase::load();
     let mut bytes = case.bytes.to_vec();
     bytes[offset(&case)] ^= TOP_BIT;
     let capture = case.capture(&bytes);
     assert_eq!(capture.rejected_in(), Some(stage));
     assert_no_failed_hash_check(&capture);
-    case.export_rejected(name, variable, stage, &bytes);
+    case.export_rejected(name, stage, &bytes);
 }
 
 #[test]
@@ -460,7 +402,6 @@ fn recovery_fingerprint_capture_rejected_encoding() {
         Stage::PallasReduction,
         |case| case.offset(Stage::PallasReduction) + FIELD_BYTES - 1,
         "RejectedEncoding",
-        "ORCHARD_LEAN_RECOVERY_REJECTED_ENCODING_FIXTURE_OUT",
     );
 }
 
@@ -470,7 +411,6 @@ fn recovery_fingerprint_capture_rejected_range() {
         Stage::BitSumcheck,
         |case| case.offset(Stage::BitSumcheck) + size_of::<u64>() - 1,
         "RejectedRange",
-        "ORCHARD_LEAN_RECOVERY_REJECTED_RANGE_FIXTURE_OUT",
     );
 }
 
@@ -484,7 +424,6 @@ fn recovery_fingerprint_capture_rejected_trace() {
             case.offset(Stage::Opening) - case.trace_packing_len() + BINARY_FIELD_BYTES - 1
         },
         "RejectedTrace",
-        "ORCHARD_LEAN_RECOVERY_REJECTED_TRACE_FIXTURE_OUT",
     );
 }
 
@@ -505,12 +444,7 @@ fn recovery_fingerprint_capture_rejected_equation() {
     assert_eq!(capture.rejected_in(), Some(Stage::Opening));
     assert_eq!(capture.openings.len() + 1, honest.openings.len());
     assert_no_failed_hash_check(&capture);
-    case.export_rejected(
-        "RejectedEquation",
-        "ORCHARD_LEAN_RECOVERY_REJECTED_EQUATION_FIXTURE_OUT",
-        Stage::Opening,
-        &bytes,
-    );
+    case.export_rejected("RejectedEquation", Stage::Opening, &bytes);
 }
 
 /// Change the nonce of BEEP's first proof of work, with which its part of the proof starts.
@@ -533,12 +467,7 @@ fn recovery_fingerprint_capture_rejected_opening_work() {
     assert!(opening.events.last().is_some_and(failed_work));
     assert!(capture.claims.packed == honest.claims.packed);
     assert!(capture.claims.levels.is_empty() && capture.openings.is_empty());
-    case.export_rejected(
-        "RejectedOpeningWork",
-        "ORCHARD_LEAN_RECOVERY_REJECTED_OPENING_WORK_FIXTURE_OUT",
-        Stage::Opening,
-        &bytes,
-    );
+    case.export_rejected("RejectedOpeningWork", Stage::Opening, &bytes);
 }
 
 /// Change the first row that the first level opens. That level's tree has no salts, and its
@@ -567,12 +496,7 @@ fn recovery_fingerprint_capture_rejected_first_opening() {
             .flat_map(|transcript| &transcript.events)
             .any(failed_work)
     );
-    case.export_rejected(
-        "RejectedFirstOpening",
-        "ORCHARD_LEAN_RECOVERY_REJECTED_FIRST_OPENING_FIXTURE_OUT",
-        Stage::Opening,
-        &bytes,
-    );
+    case.export_rejected("RejectedFirstOpening", Stage::Opening, &bytes);
 }
 
 #[test]
@@ -590,12 +514,7 @@ fn recovery_fingerprint_capture_rejected_opening() {
             .expect("the last Merkle check ran")
             .accepted
     );
-    case.export_rejected(
-        "RejectedOpening",
-        "ORCHARD_LEAN_RECOVERY_REJECTED_OPENING_FIXTURE_OUT",
-        Stage::Opening,
-        &bytes,
-    );
+    case.export_rejected("RejectedOpening", Stage::Opening, &bytes);
 }
 
 /// Leave a digest in the proof that no check reads. The opening is the proof's last stream,
@@ -618,18 +537,20 @@ fn recovery_fingerprint_capture_rejected_trailing() {
     let capture = case.capture(&bytes);
     assert_eq!(capture.rejected_in(), Some(Stage::Opening));
     assert_no_failed_hash_check(&capture);
+    // The capture counts the digest that no check read, and is the accepted one but for
+    // that and for its verdict.
+    assert_eq!(
+        (capture.unread, honest.unread),
+        (Some(digest.len()), Some(0))
+    );
     assert!(
         VerifierCapture {
             accepted: true,
+            unread: Some(0),
             ..capture
         } == honest
     );
-    case.export_rejected(
-        "RejectedTrailing",
-        "ORCHARD_LEAN_RECOVERY_REJECTED_TRAILING_FIXTURE_OUT",
-        Stage::Opening,
-        &bytes,
-    );
+    case.export_rejected("RejectedTrailing", Stage::Opening, &bytes);
 }
 
 /// Leave the proof a digest short. The decoder allows an opening the shortest Merkle paths
@@ -653,17 +574,13 @@ fn recovery_fingerprint_capture_rejected_truncated() {
     let capture = case.capture(&bytes);
     assert_eq!(capture.rejected_in(), Some(Stage::Opening));
     assert_no_failed_hash_check(&capture);
+    assert!(capture.truncated && capture.unread.is_none());
     assert!(capture.transcripts == honest.transcripts && capture.claims == honest.claims);
     assert_eq!(
         capture.openings,
         honest.openings[..honest.openings.len() - 1]
     );
-    case.export_rejected(
-        "RejectedTruncated",
-        "ORCHARD_LEAN_RECOVERY_REJECTED_TRUNCATED_FIXTURE_OUT",
-        Stage::Opening,
-        &bytes,
-    );
+    case.export_rejected("RejectedTruncated", Stage::Opening, &bytes);
 }
 
 /// Write the public key file with `ORCHARD_HINOKI_RECOVERY_KEY_OUT=recovery.key`.

@@ -13,7 +13,7 @@ mod trace;
 pub(super) mod validity;
 
 #[cfg(feature = "hinoki-trace")]
-pub use trace::trace_ks;
+pub use trace::{trace_ks, trace_ks_orchard, trace_ks_validity};
 
 // Both key switch proofs must keep the layout used by the pinned keys
 // and the hardware wallet's authorization proof.

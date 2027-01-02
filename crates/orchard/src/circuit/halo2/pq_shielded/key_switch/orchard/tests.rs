@@ -115,12 +115,12 @@ fn the_stored_proof_verifies() {
 }
 
 /// The verifier's run on the stored case, as a Lean fixture, and the key file.
-/// `pq_shielded::fingerprint` says where they go.
+/// `pq_shielded::fingerprints` says where they go.
 #[cfg(feature = "recovery-fingerprint")]
 #[test]
 fn recovery_fingerprint_key_switch_orchard() {
     let key = KeySwitchOrchardKey::new().unwrap();
-    let exports = crate::pq_shielded::fingerprint::Exports {
+    let exports = crate::pq_shielded::fingerprints::Exports {
         name: "KeySwitchOrchard",
         stem: "key_switch_orchard",
         pinned: include_bytes!(

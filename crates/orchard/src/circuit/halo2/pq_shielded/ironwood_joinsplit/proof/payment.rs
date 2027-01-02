@@ -424,6 +424,9 @@ mod statement_tests;
 
 #[cfg(test)]
 mod tests {
+    #[cfg(feature = "recovery-fingerprint")]
+    mod fingerprints;
+
     use std::{fs, sync::OnceLock};
 
     use rand::{SeedableRng, rngs::StdRng};
@@ -435,8 +438,6 @@ mod tests {
     };
     #[cfg(feature = "test-rigidity")]
     use crate::backend::halo2_gadgets::utilities::hinoki::rigidity;
-    #[cfg(feature = "recovery-fingerprint")]
-    use crate::pq_shielded::fingerprint::Exports;
     use crate::{
         backend::{
             ff::PrimeField,
@@ -840,32 +841,6 @@ mod tests {
     #[test]
     fn the_stored_payment_of_five_notes_verifies() {
         stored_proof_verifies(five_note_key(), FIVE_NOTE_PROOF_PATH, FIVE_NOTE_CASE);
-    }
-
-    /// The verifier's run on the stored case of each key, as a Lean fixture, and the key
-    /// file. `pq_shielded::fingerprint` says where they go.
-    #[cfg(feature = "recovery-fingerprint")]
-    #[test]
-    fn recovery_fingerprint_payment() {
-        fn export<const N: usize>(name: &'static str, stem: &'static str, file: &[u8]) {
-            // The key of this size, by the same rule as the shared keys of the other tests.
-            let key = {
-                let _guard = keygen_test_guard();
-                BonsaiJoinSplitKey::<N>::new().unwrap()
-            };
-            let exports = Exports {
-                name,
-                stem,
-                pinned: pinned_digest(N),
-            };
-            let Some(case) = stored::Case::read(file) else {
-                return;
-            };
-            exports.accepted(&key.key, &case.columns, &case.proof);
-            exports.key_file(&key.key);
-        }
-        export::<2>("Payment", "payment", TWO_NOTE_CASE);
-        export::<5>("Payment5", "payment_5", FIVE_NOTE_CASE);
     }
 
     pub(super) fn two_note_key() -> &'static BonsaiJoinSplitKey<2> {

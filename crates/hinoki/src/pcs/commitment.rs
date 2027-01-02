@@ -1808,9 +1808,10 @@ pub(super) fn verify(
         next_hashes.resize(next_active.len(), [0; size_of::<Hash>()]);
         hash_parents_into(&level_children, &mut next_hashes, false);
         // Record each complete level in verification order, including batched hashes.
-        #[cfg(feature = "verifier-fingerprint")]
-        for ([left, right], parent) in level_children.as_chunks::<2>().0.iter().zip(&next_hashes) {
-            crate::fingerprint::capture::node_hash(left, right, parent);
+        record_fingerprint! {
+            for ([left, right], parent) in level_children.as_chunks::<2>().0.iter().zip(&next_hashes) {
+                crate::fingerprint::capture::node_hash(left, right, parent);
+            }
         }
         core::mem::swap(&mut active, &mut next_active);
         core::mem::swap(&mut current, &mut next_hashes);

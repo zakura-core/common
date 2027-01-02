@@ -188,7 +188,7 @@ jobs:
               crates/hinoki/*)
                 hinoki=true
                 ;;
-              crates/orchard/*|crates/orchard-legacy/*|.github/fixtures/recovery-verifier.sha256)
+              crates/orchard/*|crates/orchard-legacy/*|.github/fixtures/recovery-verifier.sha256|.github/fixtures/hinoki-prover.tsv)
                 orchard=true
                 ;;
               crates/pasta_curves/*)
@@ -362,22 +362,38 @@ jobs:
           cargo +stable check "${trace_args[@]}"
           cargo +stable clippy "${trace_args[@]}" --no-deps -- -D warnings
           cargo +1.97.0 check "${trace_args[@]}"
-      - name: Hinoki trace / Release key-switch smoke test
+      - name: Hinoki trace / Check pinned Payment and key-switch proofs
         if: ${{ !cancelled() && matrix.group == 'halo2 and Orchard' && (needs.changes.outputs.hinoki == 'true' || needs.changes.outputs.orchard == 'true') }}
+        shell: bash
         run: |
           umask 077
           trace_dir=$(mktemp -d "$RUNNER_TEMP/hinoki-trace.XXXXXX")
           trap 'rm -rf -- "$trace_dir"' EXIT
-          out="$trace_dir/ks-auth"
-          cargo +stable run --locked --release -p zakura-orchard --example hinoki-trace \
-            --no-default-features --features hinoki-trace -- \
-            bundle --circuit ks-auth --case synthetic-01 --tape 1 --compare-sink --out "$out"
-          test -s "$out/run/result"
-          printf '\001' | cmp -s - "$out/run/status"
-          jq -e '.schema == 2 and .command == "bundle" and .circuit == "ks-auth" and
-            .case == 1 and .tape == 1 and .sink_compared == true and
-            .features == ["hinoki-trace", "serial"] and .advice_layout == "witness-reads-v1" and
-            .files["run/result"].bytes > 0' "$out/manifest.json" >/dev/null
+          cargo +stable build --locked --release -p zakura-orchard --example hinoki-trace \
+            --no-default-features --features hinoki-trace
+          case_number=1
+          tape=1
+          actual="$trace_dir/baseline.tsv"
+          for circuit in payment2-sk payment2-bonsai payment5-sk payment5-bonsai ks-auth ks-validity ks-orchard; do
+            out="$trace_dir/$circuit"
+            target/release/examples/hinoki-trace bundle --circuit "$circuit" \
+              --case "synthetic-$case_number" --tape "$tape" --compare-sink --out "$out"
+            proof="$out/run/result"
+            test -s "$proof"
+            printf '\001' | cmp -s - "$out/run/status"
+            jq -e --arg circuit "$circuit" --argjson case_number "$case_number" --argjson tape "$tape" \
+              '.schema == 2 and .command == "bundle" and .circuit == $circuit and
+              .case == $case_number and .tape == $tape and .sink_compared == true and
+              .features == ["hinoki-trace", "serial"] and .advice_layout == "witness-reads-v1" and
+              .files["run/result"].bytes > 0' "$out/manifest.json" >/dev/null
+            key_digest=$(od -An -v -tx1 "$out/key/digest" | tr -d '[:space:]')
+            proof_bytes=$(wc -c < "$proof")
+            checksum=$(sha256sum "$proof")
+            printf '%s\t%d\t%d\t%s\t%d\t%s\n' \
+              "$circuit" "$case_number" "$tape" "$key_digest" "$proof_bytes" "${checksum%% *}" >> "$actual"
+            rm -rf -- "$out"
+          done
+          diff -u -L pinned -L generated <(sed '/^#/d' .github/fixtures/hinoki-prover.tsv) "$actual"
       - name: orchard / Stable and MSRV checks
         if: ${{ !cancelled() && matrix.group == 'halo2 and Orchard' && needs.changes.outputs.orchard == 'true' }}
         run: bash .github/scripts/check_rust_group.sh zakura-orchard true false

@@ -256,7 +256,7 @@ impl KeySwitchValidityKey {
     }
 
     /// Returns whether `validity` alone holds, which doesn't authorize the key switch.
-    fn verify_validity(
+    pub(super) fn verify_validity(
         &self,
         instance: &KeySwitchInstance,
         commitment: &KeyCommitment,
@@ -475,12 +475,12 @@ mod tests {
     }
 
     /// The verifier's run on the stored case, as a Lean fixture, and the key file.
-    /// `pq_shielded::fingerprint` says where they go.
+    /// `pq_shielded::fingerprints` says where they go.
     #[cfg(feature = "recovery-fingerprint")]
     #[test]
     fn recovery_fingerprint_key_switch_validity() {
         let key = KeySwitchValidityKey::new().unwrap();
-        let exports = crate::pq_shielded::fingerprint::Exports {
+        let exports = crate::pq_shielded::fingerprints::Exports {
             name: "KeySwitchValidity",
             stem: "key_switch_validity",
             pinned: KEY_DIGEST,

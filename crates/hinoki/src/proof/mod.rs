@@ -9,6 +9,8 @@ mod keygen;
 pub use keygen::KeygenOptions;
 #[cfg(feature = "verifier-fingerprint")]
 pub(crate) use keygen::{CIRCUIT_DIGEST_DOMAIN, export_relation};
+#[cfg(feature = "verifier-fingerprint")]
+mod fingerprints;
 mod proof_encoding;
 mod prover;
 
@@ -206,22 +208,6 @@ impl HinokiKey {
         h.update(&[self.shape.log_rows() as u8, self.shape.log_bits() as u8]);
         self.beep.update_key_digest(h);
         h.update(&WORK_BITS.to_le_bytes());
-    }
-
-    /// The domain, digests and opening parameters recorded in a fixture.
-    #[cfg(feature = "verifier-fingerprint")]
-    pub fn capture_key(&self) -> crate::fingerprint::KeyCapture {
-        crate::fingerprint::KeyCapture {
-            domain: self.domain.to_vec(),
-            circuit_digest: self.circuit_digest(),
-            key_digest: self.key_digest(),
-            log_rows: self.shape.log_rows(),
-            log_bits: self.shape.log_bits(),
-            beep_frame: self.beep.frame(),
-            packed_words: self.packed_words(),
-            data_words: self.beep.data_words(),
-            compact_work: self.relation.compact_opening_work(),
-        }
     }
 
     /// Check the public inputs against the key's instance shape. Each column

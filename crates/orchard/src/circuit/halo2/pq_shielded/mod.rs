@@ -2,14 +2,13 @@
 
 #[cfg(all(feature = "pq-shielded-proofs", feature = "multicore"))]
 mod ahead;
+#[cfg(all(test, feature = "recovery-fingerprint"))]
+mod fingerprints;
 #[cfg(any(feature = "pq-shielded-proofs", feature = "key-switch-device"))]
 mod gadget;
 #[cfg(feature = "pq-shielded-proofs")]
 mod ironwood_joinsplit;
 pub(super) mod key_switch;
-// The key switch proves Orchard notes with this statement's circuit.
-#[cfg(all(test, feature = "recovery-fingerprint"))]
-mod fingerprint;
 #[cfg(feature = "pq-shielded-proofs")]
 #[cfg_attr(not(feature = "closed-pool-verification"), allow(dead_code))]
 mod orchard_recovery;
@@ -60,4 +59,4 @@ pub use sapling_withdrawal::wallet::SaplingRecoveryKey;
 pub use sapling_withdrawal::wallet::SaplingRecoveryWitness;
 
 #[cfg(feature = "hinoki-trace")]
-pub use ironwood_joinsplit::trace_js;
+pub use ironwood_joinsplit::{trace_js, trace_payment};

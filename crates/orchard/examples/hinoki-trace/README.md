@@ -6,7 +6,7 @@ for each invocation.
 ```sh
 cargo build --locked --release -p zakura-orchard --example hinoki-trace \
   --no-default-features --features hinoki-trace
-for c in js2 ks-auth; do
+for c in payment2-sk payment2-bonsai payment5-sk payment5-bonsai ks-auth ks-validity ks-orchard; do
   target/release/examples/hinoki-trace bundle --circuit "$c" --case synthetic-01 --tape 1 --compare-sink --out "artifacts/$c"
 done
 ```
@@ -22,11 +22,32 @@ exits before publishing a successful artifact.
 
 `keygen` stops after the Orchard pin check and rejects `--compare-sink`
 because it produces no proof. `prove` and `bundle` retain the key and
-include preprocessing, proving and an independent production verifier call. Vary
-the synthetic case for a different statement and the tape for different randomness.
-The JS2 recipe uses ChaCha12 seeded by the BLAKE2s digest of the bytes
-`hinoki-trace/js2/synthetic/v1` followed by the little-endian u64 case number.
-The proof entropy tape is separate.
+include preprocessing, proving and a call to the verifier. Vary the synthetic
+case for different inputs and the tape for different proof randomness.
+
+| Selector | Wallet circuit and authorization |
+| --- | --- |
+| `payment2-sk`, `payment2-bonsai` | 2×2 Ironwood Payment with a spending key or a Bonsai signature |
+| `payment5-sk`, `payment5-bonsai` | 5×5 Ironwood Payment with a spending key or a Bonsai signature |
+| `ks-auth` | Key-switch authorization using the host prover |
+| `ks-validity` | 10×2 Ironwood validity for a key switch |
+| `ks-orchard` | Old-Orchard spend for a key switch, with the wallet's input padding |
+
+CI checks the seven wallet-facing selectors against the
+[prover baseline](../../../../.github/fixtures/hinoki-prover.tsv). At synthetic
+case 1 and tape 1, it compares the key digest, proof length, and proof SHA-256
+across revisions. The full trace bundles stay in the runner's temporary
+directory.
+
+The Payment captures use `BonsaiJoinSplitKey` to prove and
+`BonsaiJoinSplitVerifier` to verify. Key-switch captures use
+`KeySwitchAuthKey`, `KeySwitchValidityKey`, and `KeySwitchOrchardKey`. Each
+bundle checks one proof. A transaction verifier checks key-switch authorization
+together with validity and any old-Orchard spends.
+
+The `js2` selector remains available for reference Recovery traces. Its
+ChaCha12 seed is the BLAKE2s digest of `hinoki-trace/js2/synthetic/v1` followed
+by the little-endian u64 case number. The proof entropy tape is separate.
 
 ## Schema 2
 
@@ -51,7 +72,8 @@ cell indices (column × rows + row) in ascending order. Each has one canonical
 for copy diagnostics. The recorder excludes these extra cells and reports the
 Hinoki build's `debug_assertions` setting separately.
 
-For JS2, Lean checks the 64 KiB chunk digests of `compile/shapes` against
+The pinned PQZcash Lean workflow consumes `js2` and `ks-auth` from its
+pinned Common revision. For JS2, it checks the 64 KiB chunk digests of `compile/shapes` against
 `compile/binary`. It expands each shape at the recorded block placements
 in `compile/binary` and compares the resulting records byte for byte with
 `compile/derived` and `compile/gates`. For `ks-auth`, Lean checks the chunk
@@ -84,3 +106,25 @@ the intended upstream ancestry separately against that commit, as in the
 pinned Lean workflow. Build from a clean checkout for reproducible captures.
 The transport digests check file integrity. The Lean checker validates the
 mathematical contents at its stated input boundaries.
+
+## Verifier fingerprints
+
+Orchard's `recovery-fingerprint` feature enables the verifier fixture tests.
+They export a stored proof's Hinoki verifier run as `Honest.lean`, the pinned
+key as a `.key` file, and any rejected runs for that key.
+
+| Export directories | Transaction verifier |
+| --- | --- |
+| `Payment`, `Payment5` | `BonsaiJoinSplitVerifier<2>`, `BonsaiJoinSplitVerifier<5>` |
+| `KeySwitchAuthorization`, `KeySwitchValidity`, `KeySwitchOrchard` | `KeySwitchAuthKey`, `KeySwitchValidityKey`, `KeySwitchOrchardKey` |
+| `SaplingRecovery` | `SaplingRecoveryKey` for Sapling withdrawals |
+
+`KeySwitchAuthorization/Honest.lean` records verification of the pinned
+hardware-device proof. The `Recovery` and `Recovery5` directories retain the
+reference JoinSplit fixtures, including the reference verifier's rejection
+coverage.
+
+Set `ORCHARD_LEAN_RECOVERY_FIXTURE_DIR` to write the exports when running
+`cargo test --release -p zakura-orchard --features recovery-fingerprint --lib --
+recovery_fingerprint`. CI checks the export paths and SHA-256 digests against
+[`.github/fixtures/recovery-verifier.sha256`](../../../../.github/fixtures/recovery-verifier.sha256).

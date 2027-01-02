@@ -61,14 +61,12 @@ impl Blake2sTranscript {
     }
 
     fn feed(&mut self, bytes: &[u8]) {
-        #[cfg(feature = "verifier-fingerprint")]
-        capture::feed(self.2, bytes);
+        record_fingerprint!(capture::feed(self.2, bytes));
         self.0.update(bytes);
     }
 
     pub(super) fn absorb_slice(&mut self, message: &[u8]) {
-        #[cfg(feature = "verifier-fingerprint")]
-        capture::absorb(self.2, message.len());
+        record_fingerprint!(capture::absorb(self.2, message.len()));
         let header = absorb_header(message.len());
         #[cfg(feature = "hinoki-trace")]
         {
@@ -93,8 +91,7 @@ impl Blake2sTranscript {
     pub(super) fn absorb_field_vector(&mut self, fields: &[F128]) {
         const FIELDS_PER_CHUNK: usize = 32;
         let len = core::mem::size_of_val(fields);
-        #[cfg(feature = "verifier-fingerprint")]
-        capture::absorb(self.2, len);
+        record_fingerprint!(capture::absorb(self.2, len));
         let header = absorb_header(len);
         #[cfg(feature = "hinoki-trace")]
         crate::trace::record("run/events", &header);
@@ -112,8 +109,7 @@ impl Blake2sTranscript {
     }
 
     pub(super) fn fill_sampling_bytes(&mut self, bytes: &mut [u8]) {
-        #[cfg(feature = "verifier-fingerprint")]
-        capture::sample(self.2, bytes.len());
+        record_fingerprint!(capture::sample(self.2, bytes.len()));
         self.feed(&[1]);
         self.feed(&(bytes.len() as u64).to_le_bytes());
         super::suite::expand(&self.0).fill(bytes);
@@ -243,6 +239,11 @@ pub(crate) struct BufferedHasher<'a> {
     // What a recording was given whole, in order, each after the bytes
     // that were written before it. `pending` follows the last.
     pieces: Vec<Vec<u8>>,
+    // What each chunked section written to a recording took, in the order of the
+    // sections, if the recording keeps that. The recording itself has only the
+    // digests of those chunks.
+    #[cfg(feature = "verifier-fingerprint")]
+    nested: Option<Vec<Vec<u8>>>,
 }
 
 impl<'a> BufferedHasher<'a> {
@@ -253,6 +254,8 @@ impl<'a> BufferedHasher<'a> {
             hash: Some(hash),
             pending: Vec::with_capacity(Self::FLUSH_BYTES + 64),
             pieces: Vec::new(),
+            #[cfg(feature = "verifier-fingerprint")]
+            nested: None,
         }
     }
 
@@ -262,7 +265,27 @@ impl<'a> BufferedHasher<'a> {
             hash: None,
             pending: Vec::new(),
             pieces: Vec::new(),
+            #[cfg(feature = "verifier-fingerprint")]
+            nested: None,
         }
+    }
+
+    /// [`Self::recording`], which also keeps what each chunked section written to it took.
+    /// A recording has the digests of a section's chunks where the section was written, so
+    /// the bytes that those digests stand for are nowhere else.
+    #[cfg(feature = "verifier-fingerprint")]
+    pub(crate) fn recording_sections() -> BufferedHasher<'static> {
+        let mut recording = Self::recording();
+        recording.nested = Some(Vec::new());
+        recording
+    }
+
+    /// The pieces of a recording made with [`Self::recording_sections`], and what each of
+    /// its chunked sections took, in the order in which they were written.
+    #[cfg(feature = "verifier-fingerprint")]
+    pub(crate) fn into_pieces_and_sections(mut self) -> (Vec<Vec<u8>>, Vec<Vec<u8>>) {
+        let sections = self.nested.take().unwrap_or_default();
+        (self.into_pieces(), sections)
     }
 
     /// The bytes written to a recording writer.
@@ -339,6 +362,9 @@ impl Drop for BufferedHasher<'_> {
 pub(crate) struct ChunkedSection<'a, 'b> {
     #[cfg(feature = "hinoki-trace")]
     pub(crate) capture: Option<&'static str>,
+    // What the section has taken, if the recording that it is written to keeps that.
+    #[cfg(feature = "verifier-fingerprint")]
+    taken: Option<Vec<u8>>,
     hash: &'a mut BufferedHasher<'b>,
     // Bytes after the last whole chunk, fewer than a chunk.
     rest: Vec<u8>,
@@ -375,6 +401,8 @@ impl<'a, 'b> ChunkedSection<'a, 'b> {
         Self {
             #[cfg(feature = "hinoki-trace")]
             capture: None,
+            #[cfg(feature = "verifier-fingerprint")]
+            taken: hash.nested.is_some().then(Vec::new),
             hash,
             rest: Vec::new(),
             len: 0,
@@ -437,6 +465,12 @@ impl<'a, 'b> ChunkedSection<'a, 'b> {
 
     /// Append `pieces`, one after another, and hash the chunks they complete.
     pub(crate) fn update<P: AsRef<[u8]> + Sync>(&mut self, pieces: &[P]) {
+        #[cfg(feature = "verifier-fingerprint")]
+        if let Some(taken) = &mut self.taken {
+            for piece in pieces {
+                taken.extend_from_slice(piece.as_ref());
+            }
+        }
         #[cfg(feature = "hinoki-trace")]
         if let Some(path) = self.capture {
             for p in pieces {
@@ -505,6 +539,10 @@ impl<'a, 'b> ChunkedSection<'a, 'b> {
             self.hash.update(&[1]).update(digest.as_array());
         }
         self.hash.update(&[0]).update(&self.len.to_le_bytes());
+        #[cfg(feature = "verifier-fingerprint")]
+        if let (Some(taken), Some(nested)) = (self.taken, &mut self.hash.nested) {
+            nested.push(taken);
+        }
     }
 }
 

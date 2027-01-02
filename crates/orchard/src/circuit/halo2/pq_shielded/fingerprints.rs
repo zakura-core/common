@@ -8,15 +8,17 @@
 //! An export goes to the path in its own variable, and into the directory that
 //! `ORCHARD_LEAN_RECOVERY_FIXTURE_DIR` names, under the name of its key: `Payment5/Honest.lean`
 //! and `Payment5/payment_5.key` for the payment of five notes. The variables of a key are
-//! `ORCHARD_LEAN_<KEY>_FIXTURE_OUT` and `ORCHARD_HINOKI_<KEY>_KEY_OUT`, with the key as the
-//! file of its pinned digest has it: `PAYMENT_5`.
+//! `ORCHARD_LEAN_<KEY>_FIXTURE_OUT` for its accepting run, `ORCHARD_LEAN_<KEY>_<RUN>_FIXTURE_OUT`
+//! for a rejected one and `ORCHARD_HINOKI_<KEY>_KEY_OUT` for its key file. The key is as the
+//! file of its pinned digest has it, `PAYMENT_5`, and the run as its fixture is named, with a
+//! line between the words: `REJECTED_PRODUCT_LAYER`.
 
 use alloc::{format, string::String, vec::Vec};
 use std::{fs, path::PathBuf};
 
 use hinoki::{
     HinokiKey,
-    fingerprint::{KEY_FILE_MAGIC, Stage},
+    fingerprint::{KEY_FILE_MAGIC, Stage, TranscriptEvent},
 };
 
 use super::ironwood_joinsplit::proof::instance_refs;
@@ -57,7 +59,7 @@ impl Exports {
     }
 
     /// Write the fixture `fixture` of this key where its variable and the directory say.
-    pub(super) fn write_fixture(&self, variable: &str, fixture: &str, lean: String) {
+    fn write_fixture(&self, variable: &str, fixture: &str, lean: String) {
         write_if_requested(variable, &format!("{}/{fixture}.lean", self.name), lean);
     }
 
@@ -78,6 +80,40 @@ impl Exports {
         fixture
     }
 
+    /// Export the verifier's run on a proof that it rejects in `stage`, as the fixture
+    /// `fixture` of this key, and return the fixture.
+    pub(super) fn rejected(
+        &self,
+        key: &HinokiKey,
+        columns: &[Vec<Fp>],
+        proof: &[u8],
+        fixture: &str,
+        stage: Stage,
+    ) -> String {
+        let lean = key.dump_hinoki_lean_fixture_rejected(
+            &self.namespace(fixture),
+            &self.circuit_id(),
+            &instance_refs(columns),
+            proof,
+        );
+        assert_stages(&lean, stage);
+        assert!(lean.contains("theorem capture_rejected : capture.accepted = false := rfl\n"));
+        // `RejectedWork` has the variable `..._REJECTED_WORK_FIXTURE_OUT`.
+        let mut run = String::new();
+        for letter in fixture.chars() {
+            if letter.is_ascii_uppercase() && !run.is_empty() {
+                run.push('_');
+            }
+            run.push(letter.to_ascii_uppercase());
+        }
+        let variable = format!(
+            "ORCHARD_LEAN_{}_{run}_FIXTURE_OUT",
+            self.stem.to_uppercase()
+        );
+        self.write_fixture(&variable, fixture, lean.clone());
+        lean
+    }
+
     /// Export the key file of this key.
     ///
     /// The file has five sections: what the key digest hashes, what the circuit digest
@@ -85,18 +121,52 @@ impl Exports {
     /// placement. The first hashes to the digest that the circuit description pins. The
     /// circuit digest takes each of the last three as the digests of its chunks of 64 KiB,
     /// each behind a 1, then a 0 and the section's length, so the second section holds
-    /// exactly that of each.
+    /// exactly that of each. The binary circuit and its placement hash parts of themselves
+    /// the same way: the gates and the addresses of the slots. The file ends with those
+    /// parts, and each section holds the digests of its own, in their order.
     pub(super) fn key_file(&self, key: &HinokiKey) {
+        fn bytes<'a>(rest: &mut &'a [u8], len: usize) -> &'a [u8] {
+            let (head, tail) = rest.split_at(len);
+            *rest = tail;
+            head
+        }
+        fn number(rest: &mut &[u8]) -> usize {
+            u64::from_le_bytes(bytes(rest, size_of::<u64>()).try_into().unwrap()) as usize
+        }
+        fn counted<'a>(rest: &mut &'a [u8]) -> &'a [u8] {
+            let len = number(rest);
+            bytes(rest, len)
+        }
+        // What a digest takes for bytes that it hashes in chunks.
+        fn chunk_digests(bytes: &[u8]) -> Vec<u8> {
+            let mut held = Vec::new();
+            for chunk in bytes.chunks(1 << 16) {
+                held.push(1);
+                let digest = blake2s_simd::Params::new()
+                    .personal(b"HinokiKC")
+                    .hash(chunk);
+                held.extend_from_slice(digest.as_bytes());
+            }
+            held.push(0);
+            held.extend_from_slice(&(bytes.len() as u64).to_le_bytes());
+            held
+        }
+        // The end of the first place in `bytes`, from `from` on, that holds `held`.
+        fn place(bytes: &[u8], held: &[u8], from: usize) -> Option<usize> {
+            let at = bytes[from..]
+                .windows(held.len())
+                .position(|window| window == held)?;
+            Some(from + at + held.len())
+        }
+
         let file = key.export_key();
         let mut rest = file
             .strip_prefix(KEY_FILE_MAGIC)
             .expect("the magic of a key file");
-        let sections: [&[u8]; 5] = core::array::from_fn(|_| {
-            let (len, tail) = rest.split_at(size_of::<u64>());
-            let len = u64::from_le_bytes(len.try_into().unwrap()) as usize;
-            let (section, tail) = tail.split_at(len);
-            rest = tail;
-            section
+        let sections: [&[u8]; 5] = core::array::from_fn(|_| counted(&mut rest));
+        let parts: [Vec<&[u8]>; 3] = core::array::from_fn(|_| {
+            let count = number(&mut rest);
+            (0..count).map(|_| counted(&mut rest)).collect()
         });
         assert!(rest.is_empty());
         let [key_input, circuit_input, fields, binary, placement] = sections;
@@ -115,23 +185,22 @@ impl Exports {
             digest("zcash/halo2-bitz/native-pallas-key/v1", circuit_input),
             key.circuit_digest()
         );
-        for section in [fields, binary, placement] {
+        for (section, parts) in [fields, binary, placement].into_iter().zip(&parts) {
             assert!(!section.is_empty());
-            let mut held = Vec::new();
-            for chunk in section.chunks(1 << 16) {
-                held.push(1);
-                let digest = blake2s_simd::Params::new()
-                    .personal(b"HinokiKC")
-                    .hash(chunk);
-                held.extend_from_slice(digest.as_bytes());
-            }
-            held.push(0);
-            held.extend_from_slice(&(section.len() as u64).to_le_bytes());
             assert!(
-                circuit_input.windows(held.len()).any(|bytes| bytes == held),
+                place(circuit_input, &chunk_digests(section), 0).is_some(),
                 "the circuit input holds the digests of a section's chunks"
             );
+            let mut from = 0;
+            for part in parts {
+                from = place(section, &chunk_digests(part), from)
+                    .expect("a section holds the digests of a part's chunks, in order");
+            }
         }
+        // Every pinned key has a binary circuit and a placement for it, which have the
+        // gates and the addresses as parts.
+        let [of_fields, of_binary, of_placement] = &parts;
+        assert!(of_fields.is_empty() && !of_binary.is_empty() && !of_placement.is_empty());
         let variable = format!("ORCHARD_HINOKI_{}_KEY_OUT", self.stem.to_uppercase());
         write_if_requested(&variable, &format!("{}/{}.key", self.name, self.stem), file);
     }
@@ -149,6 +218,21 @@ fn write_if_requested(variable: &str, file: &str, bytes: impl AsRef<[u8]>) {
             .expect("make the directory of the exports");
         fs::write(path, &bytes).expect("write the verifier export");
     }
+}
+
+/// Whether this is a proof of work that failed, which is the last thing that a run did in
+/// its transcript.
+pub(super) fn failed_work(event: &TranscriptEvent) -> bool {
+    matches!(
+        event,
+        TranscriptEvent::Work {
+            accepted: false,
+            ..
+        } | TranscriptEvent::CircuitWork {
+            accepted: false,
+            ..
+        }
+    )
 }
 
 /// Check the stages that a fixture records: those up to `last`, in which a rejected run

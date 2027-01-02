@@ -282,7 +282,7 @@ impl Policy {
     }
 
     /// The rows a fold of the first level raises its agreement by.
-    #[cfg(any(test, feature = "device-key"))]
+    #[cfg(any(test, feature = "device-key", feature = "verifier-fingerprint"))]
     pub(crate) fn fold_raise(&self) -> usize {
         self.fold_raise
     }
@@ -1050,6 +1050,17 @@ enum Wire<'a> {
 }
 
 impl Wire<'_> {
+    /// The next `len` bytes of a proof that is being verified, or `None` where the proof
+    /// ends before them.
+    fn read<'a>(bytes: &mut &'a [u8], len: usize) -> Option<&'a [u8]> {
+        let Some((head, rest)) = bytes.split_at_checked(len) else {
+            record_fingerprint!(capture::truncated());
+            return None;
+        };
+        *bytes = rest;
+        Some(head)
+    }
+
     fn fixed<const N: usize>(
         &mut self,
         count: usize,
@@ -1065,8 +1076,7 @@ impl Wire<'_> {
                 Some(values)
             }
             Wire::Verify(bytes) => {
-                let (prefix, rest) = bytes.split_at_checked(count.checked_mul(N)?)?;
-                *bytes = rest;
+                let prefix = Self::read(bytes, count.checked_mul(N)?)?;
                 Some(prefix.as_chunks::<N>().0.to_vec())
             }
         }
@@ -1097,9 +1107,7 @@ impl Wire<'_> {
                 Some(values)
             }
             Wire::Verify(bytes) => {
-                let (encoded, rest) =
-                    bytes.split_at_checked(count * (width - 1) * size_of::<F>())?;
-                *bytes = rest;
+                let encoded = Self::read(bytes, count * (width - 1) * size_of::<F>())?;
                 let inverse = fold_basis[omitted].inverse();
                 let mut fields = encoded.as_chunks().0.iter();
                 let mut values = vec![F::ZERO; count * width];
@@ -1174,8 +1182,7 @@ impl<'a> Transcript<'a> {
                 Some(())
             }
             Wire::Verify(bytes) => {
-                let (prefix, rest) = bytes.split_at_checked(8)?;
-                *bytes = rest;
+                let prefix = Wire::read(bytes, 8)?;
                 let nonce = u64::from_le_bytes(prefix.try_into().ok()?);
                 self.challenger.check_work(nonce, bits as u32)
             }
@@ -1402,19 +1409,20 @@ fn prove_or_verify(
         weights,
         target,
     } = statement;
-    #[cfg(feature = "verifier-fingerprint")]
-    capture::claim(|claims| {
-        claims.packed = Some(crate::fingerprint::PackedClaim {
-            root,
-            context,
-            weights: weights
-                .coefficients()
-                .iter()
-                .map(|weight| weight.to_bytes())
-                .collect(),
-            target: target.to_bytes(),
-        })
-    });
+    record_fingerprint! {
+        capture::claim(|claims| {
+            claims.packed = Some(crate::fingerprint::PackedClaim {
+                root,
+                context,
+                weights: weights
+                    .coefficients()
+                    .iter()
+                    .map(|weight| weight.to_bytes())
+                    .collect(),
+                target: target.to_bytes(),
+            })
+        });
+    }
     let basis = NovelBasis::new(policy.packed_log);
     let mut log = policy.packed_log;
     let mut params = policy.params(0, log);
@@ -1812,15 +1820,16 @@ fn prove_or_verify(
 
         transcript.work(policy.query_work, Work::Query)?;
         let indices = transcript.positions(security.queries, security.positions);
-        #[cfg(feature = "verifier-fingerprint")]
-        capture::claim(|claims| {
-            claims.levels.push(LevelClaim {
-                root,
-                fold_point: fold_point.iter().map(|x| x.to_bytes()).collect(),
-                claim: claim.to_bytes(),
-                positions: indices.clone(),
-            })
-        });
+        record_fingerprint! {
+            capture::claim(|claims| {
+                claims.levels.push(LevelClaim {
+                    root,
+                    fold_point: fold_point.iter().map(|x| x.to_bytes()).collect(),
+                    claim: claim.to_bytes(),
+                    positions: indices.clone(),
+                })
+            });
+        }
         #[cfg(test)]
         model::step(|| model::Step::Rows(indices.clone()));
         let width = params.lanes();
@@ -1887,23 +1896,23 @@ fn prove_or_verify(
             width,
             &mut leaf_hashes,
         );
-        #[cfg(feature = "verifier-fingerprint")]
-        capture::opening_begin();
+        record_fingerprint!(capture::opening_begin());
         let accepted =
             commitment::verify(root, security.positions, &indices, &leaf_hashes, &siblings);
-        #[cfg(feature = "verifier-fingerprint")]
-        capture::opening(|| OpeningCapture {
-            root,
-            leaves: security.positions,
-            positions: indices.clone(),
-            width,
-            rows: opened.iter().map(|value| value.to_bytes()).collect(),
-            salts: salts.clone(),
-            leaf_hashes: leaf_hashes.clone(),
-            siblings: siblings.clone(),
-            node_hashes: Vec::new(),
-            accepted,
-        });
+        record_fingerprint! {
+            capture::opening(|| OpeningCapture {
+                root,
+                leaves: security.positions,
+                positions: indices.clone(),
+                width,
+                rows: opened.iter().map(|value| value.to_bytes()).collect(),
+                salts: salts.clone(),
+                leaf_hashes: leaf_hashes.clone(),
+                siblings: siblings.clone(),
+                node_hashes: Vec::new(),
+                accepted,
+            });
+        }
         if !accepted {
             #[cfg(test)]
             model::fail("rows");
@@ -2099,8 +2108,14 @@ pub(super) fn prove(
 
 pub(super) fn verify(policy: &Policy, claim: PackedClaim<'_>, proof: &[u8]) -> bool {
     let mut transcript = Transcript::new(Wire::Verify(proof));
-    prove_or_verify(policy, claim, &mut transcript, None).is_some()
-        && matches!(transcript.wire, Wire::Verify([]))
+    let passed = prove_or_verify(policy, claim, &mut transcript, None).is_some();
+    // A capture takes what this last check reads: the bytes that no check before it did.
+    record_fingerprint! {
+        if let (true, Wire::Verify(unread)) = (passed, &transcript.wire) {
+            capture::unread(unread.len());
+        }
+    }
+    passed && matches!(transcript.wire, Wire::Verify([]))
 }
 
 #[cfg(test)]

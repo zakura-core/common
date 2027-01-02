@@ -154,12 +154,12 @@ pub(super) mod proof;
 #[cfg(any(test, feature = "recovery-circuit"))]
 mod testing;
 #[cfg(feature = "hinoki-trace")]
-mod trace;
+pub(super) mod trace;
 pub(super) mod tree;
 mod witness;
 
 #[cfg(feature = "hinoki-trace")]
-pub use trace::trace_js;
+pub use trace::{trace_js, trace_payment};
 
 pub use proof::{BonsaiAuthorization, BonsaiJoinSplitKey, BonsaiJoinSplitVerifier};
 #[cfg(feature = "recovery-circuit")]
