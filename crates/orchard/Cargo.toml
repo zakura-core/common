@@ -119,6 +119,12 @@ recovery-circuit = ["closed-pool-recovery", "test-dependencies"]
 recovery-fingerprint = ["recovery-circuit", "hinoki/verifier-fingerprint"]
 # Compare experimental slab keys with pinned payment keys in benchmarks.
 benchmark-slab-layout = ["recovery-circuit", "hinoki/benchmark-slab-layout"]
+# Compare payment keys built with the two delegated hash layouts.
+benchmark-committed-carries = [
+    "recovery-fingerprint",
+    "hinoki/benchmark-committed-carries",
+    "orchard-legacy/benchmark-committed-carries",
+]
 closed-pool-verification = ["pq-shielded-proofs", "dep:jubjub", "dep:sapling"]
 closed-pool-recovery = ["closed-pool-verification", "circuit", "sapling/wallet", "dep:zip32"]
 # Transactions need the proof implementation without the generated benchmark fixtures.
@@ -135,6 +141,10 @@ aarch64-asm = ["orchard-legacy?/aarch64-asm"]
 [[test]]
 name = "ironwood_batch_timings"
 required-features = ["test-dependencies", "circuit", "zip32-addresses"]
+
+[[test]]
+name = "ironwood_payment_timings"
+required-features = ["pq-shielded-proofs", "circuit"]
 
 [[bench]]
 name = "circuit"

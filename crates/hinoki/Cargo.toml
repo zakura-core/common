@@ -66,5 +66,8 @@ test-check = ["std"]
 # Compare an experimental slab layout with the pinned layout.
 benchmark-slab-layout = ["std"]
 
+# Use committed carries in experimental hash-layout benchmarks.
+benchmark-committed-carries = ["std"]
+
 # Schedule independent aligned blocks across workers.
 parallel-projection = ["multicore"]

@@ -1662,6 +1662,8 @@ pub struct BinaryCircuitBuilder {
     fold_constants: bool,
     block_digest: bool,
     compression_blocks: bool,
+    #[cfg(feature = "benchmark-committed-carries")]
+    benchmark_committed_carries: bool,
     word_addition_budgets: [usize; 2],
     word_operands: HashMap<AffineBuilder, u32, FormBuild>,
     // How often `word_operands` was read.
@@ -1735,6 +1737,23 @@ impl BinaryCircuitBuilder {
     pub fn with_benchmark_slab_layout(mut self) -> Self {
         self.benchmark_slabs = true;
         self
+    }
+
+    /// Benchmark delegated hashes that commit every carry.
+    ///
+    /// Gadgets that read [`Self::benchmark_committed_carries`] use another
+    /// constraint layout and require a key and proofs for that layout.
+    #[cfg(feature = "benchmark-committed-carries")]
+    pub fn with_benchmark_committed_carries(mut self) -> Self {
+        self.benchmark_committed_carries = true;
+        self
+    }
+
+    /// Whether delegated hashes use the benchmark layout selected by
+    /// [`Self::with_benchmark_committed_carries`].
+    #[cfg(feature = "benchmark-committed-carries")]
+    pub fn benchmark_committed_carries(&self) -> bool {
+        self.benchmark_committed_carries
     }
 
     /// Hash the circuit into the key digest by its blocks.
