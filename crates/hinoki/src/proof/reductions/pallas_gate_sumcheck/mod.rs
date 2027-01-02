@@ -15,6 +15,8 @@ use super::{
     masked_pallas::{Affine, Exchange},
     sumcheck::{WORK_BITS, arity, eq_table, fold},
 };
+#[cfg(feature = "std")]
+use crate::circuit::relation::Template;
 #[cfg(feature = "multicore")]
 use crate::circuit::relation::scatter_jobs;
 use crate::circuit::relation::{BitProduct, Product, ProductRun, Relation, SELECTION_LOG, Words};
@@ -273,12 +275,12 @@ impl ProverTables {
 impl Layout {
     pub(super) fn new(relation: &Relation) -> Self {
         let mut groups: Vec<_> = relation
-            .product_runs()
+            .product_shapes()
             .enumerate()
-            .map(|(run, products)| Group {
+            .map(|(run, (degree, terms))| Group {
                 run: Some(run),
-                terms: products.len(),
-                degree: products.degree,
+                terms,
+                degree,
                 bit_groups: 0,
             })
             .collect();
@@ -508,14 +510,19 @@ impl Layout {
                     project(next, power);
                     next += 1;
                 }
-                let run = group.run.map(|run| relation.product_run(run));
                 // `zip` drops the terms a short table cannot weight. Slicing
                 // makes that case panic.
                 let (run_weights, bit_weights) =
                     eq[..group.terms + group.bit_groups].split_at(group.terms);
                 let bits = (group.bit_groups != 0).then_some((weights[0], weights[1], bit_weights));
-                let run =
-                    run.map(|run| (run, RunWeights::new(run, relation, run_weights, weights)));
+                let run = group.run.map(|index| {
+                    #[cfg(feature = "std")]
+                    if let Some(templates) = &relation.templates {
+                        return Projection::Templates(&templates[index], run_weights, weights);
+                    }
+                    let run = relation.product_run(index);
+                    Projection::Flat(run, RunWeights::new(run, relation, run_weights, weights))
+                });
                 (run, bits)
             })
             .collect();
@@ -527,13 +534,8 @@ impl Layout {
         if shared {
             let mut jobs = Vec::new();
             for (run, bits) in &groups {
-                if let Some((run, weights)) = run {
-                    const PRODUCTS_PER_JOB: usize = 1 << 11;
-                    let eq = weights.eq.chunks(PRODUCTS_PER_JOB);
-                    jobs.extend(
-                        (run.pieces(PRODUCTS_PER_JOB).zip(eq))
-                            .map(|(run, eq)| Job::Products(run, eq, weights)),
-                    );
+                if let Some(run) = run {
+                    run.jobs(1 << 11, |job| jobs.push(job));
                 }
                 if let Some((right, left, bit_weights)) = *bits {
                     jobs.push(Job::Bits(right, left, bit_weights));
@@ -546,9 +548,10 @@ impl Layout {
         if !shared {
             let mut words = batch.words.as_mut_slice();
             for (run, bits) in &groups {
-                if let Some((run, weights)) = run {
-                    Job::Products(*run, weights.eq, weights)
-                        .add::<true>(relation, equations, &mut words);
+                if let Some(run) = run {
+                    run.jobs(usize::MAX, |job| {
+                        job.add::<true>(relation, equations, &mut words)
+                    });
                 }
                 if let Some((right, left, bit_weights)) = *bits {
                     Job::Bits(right, left, bit_weights)
@@ -643,10 +646,41 @@ impl<'a> RunWeights<'a> {
     }
 }
 
+enum Projection<'a> {
+    Flat(ProductRun<'a>, RunWeights<'a>),
+    #[cfg(feature = "std")]
+    Templates(&'a [Template], &'a [Fp], Vec<Fp>),
+}
+
+impl Projection<'_> {
+    fn jobs<'a>(&'a self, size: usize, mut emit: impl FnMut(Job<'a>)) {
+        match self {
+            Self::Flat(run, weights) => {
+                #[cfg(feature = "multicore")]
+                if size < run.len() {
+                    for (piece, eq) in run.pieces(size).zip(weights.eq.chunks(size)) {
+                        emit(Job::Products(piece, eq, weights));
+                    }
+                    return;
+                }
+                emit(Job::Products(*run, weights.eq, weights));
+            }
+            #[cfg(feature = "std")]
+            Self::Templates(templates, eq, factors) => {
+                for piece in Template::pieces(templates, size) {
+                    emit(Job::Templates(piece, eq, factors));
+                }
+            }
+        }
+    }
+}
+
 /// Sums that the terminal claim adds to the slots, for a worker to add.
 enum Job<'a> {
     /// The products of a run, or of a piece of it, with the weight of each.
     Products(ProductRun<'a>, &'a [Fp], &'a RunWeights<'a>),
+    #[cfg(feature = "std")]
+    Templates(&'a [Template], &'a [Fp], &'a [Fp]),
     /// The bit products of a group: the weights of their right and left
     /// factors, and of each group of them.
     Bits(Fp, Fp, &'a [Fp]),
@@ -668,6 +702,10 @@ impl Job<'_> {
                         relation.add_scaled_terms_in(words, &form, weight);
                     }
                 }
+            }
+            #[cfg(feature = "std")]
+            Job::Templates(templates, eq, factors) => {
+                Template::add(templates, relation, eq, factors, equations, words);
             }
             Job::Bits(right, left, eq) => {
                 let right_is_one = SERIAL && right == Fp::ONE;

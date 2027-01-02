@@ -72,12 +72,17 @@ impl HinokiKey {
     #[cfg(feature = "std")]
     /// Release the witness program and bit sumcheck chunk index after pinning the key.
     ///
-    /// A circuit held as blocks keeps only their compiled plan, which
+    /// The verifier replaces repeated Pallas products and aligned fp64 slots
+    /// with templates when they take less space. These plans are local to
+    /// the verifier and change neither the circuit digest nor the proof.
+    /// A binary circuit held as blocks keeps only their compiled plan, which
     /// evaluates every challenge. Other circuits retain the gates used by
     /// forward evaluation.
     pub fn into_verifier(mut self) -> HinokiVerifier {
         self.relation.discard_witness_program();
-        self.bits.discard_chunk_index();
+        self.bits
+            .prepare_verifier(&self.relation.slots, self.shape.log_bits());
+        self.relation.slots = alloc::vec::Vec::new();
         self.advice_selection =
             super::AdviceSelection::new(self.relation.rows, 0, core::iter::empty());
         HinokiVerifier(self)

@@ -5,12 +5,16 @@ mod later;
 #[cfg(feature = "std")]
 mod products;
 #[cfg(feature = "std")]
+mod projection;
+#[cfg(feature = "std")]
 mod room;
 mod separated_binary;
 #[cfg(feature = "std")]
 mod shaped;
 mod split_lookup;
 
+#[cfg(feature = "std")]
+pub(crate) use projection::Template;
 pub(crate) use separated_binary::{BoundBits, SeparatedBinary};
 #[cfg(feature = "std")]
 use shaped::{CompiledShape, NOT_INTERNED};
@@ -619,7 +623,7 @@ struct SelectionWitness {
     selectors: Vec<Var>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 #[cfg_attr(
     any(feature = "device-key", feature = "device-prover"),
     derive(serde::Serialize, serde::Deserialize)
@@ -839,6 +843,7 @@ pub(crate) struct ProductRun<'a> {
 }
 
 impl<'a> ProductRun<'a> {
+    #[cfg(feature = "multicore")]
     pub(crate) fn len(self) -> usize {
         self.products.len()
     }
@@ -975,6 +980,9 @@ pub(crate) struct Relation {
     // Equations and product factors are slices of the same term arena.
     terms: Vec<(Var, Coefficient)>,
     product_groups: Vec<ProductGroup>,
+    #[cfg(feature = "std")]
+    #[cfg_attr(any(feature = "device-key", feature = "device-prover"), serde(skip))]
+    pub(crate) templates: Option<Vec<Vec<Template>>>,
     // Where each product's factors start and end in the term arena.
     factor_bounds: Vec<u32>,
     coefficients: Vec<Fp>,
@@ -1346,6 +1354,7 @@ impl FieldSide {
                 products: Vec::new(),
                 terms: Vec::new(),
                 product_groups: Vec::new(),
+                templates: None,
                 factor_bounds: Vec::new(),
                 coefficients: Vec::new(),
                 bit_products: Vec::new(),
@@ -1602,6 +1611,13 @@ impl Relation {
             .map(|&(var, coefficient)| (var, coefficient.0))
     }
 
+    /// Degree and length survive the replacement of product runs by templates.
+    pub(crate) fn product_shapes(&self) -> impl Iterator<Item = (usize, usize)> + '_ {
+        self.product_groups
+            .iter()
+            .map(|group| (group.degree as usize, group.products.len()))
+    }
+
     /// The products in order, as runs of one degree.
     pub(crate) fn product_runs(&self) -> impl ExactSizeIterator<Item = ProductRun<'_>> {
         (0..self.product_groups.len()).map(|group| self.product_run(group))
@@ -1692,6 +1708,7 @@ impl Relation {
 
     #[cfg(feature = "std")]
     pub(crate) fn discard_witness_program(&mut self) {
+        self.prepare_products();
         self.steps = Vec::new();
         self.witness_polys = Vec::new();
         self.witness_products = Vec::new();
@@ -3313,6 +3330,84 @@ mod tests {
             packed_public: Vec::new(),
             later: later::Later::default(),
             relation,
+        }
+    }
+
+    #[test]
+    fn repeated_product_templates_match_the_flat_projection() {
+        let mut relation =
+            Relation::compile(&binary_data(false), InstanceShape::unbounded([])).unwrap();
+        assert!(relation.products.is_empty());
+        let scalar = Coefficient(offset(relation.coefficients.len()));
+        relation.coefficients.push(Fp::from(7));
+        let one = Coefficient::ONE;
+        let minus = Coefficient::NEG_ONE;
+        // Multiple products of the same equation, repeated early slots,
+        // an alias with the last factor, and one different product scale.
+        for i in 0..41u32 {
+            let (a, b, c) = (i % 11, 11 + i % 3, 14 + i % 5);
+            let start = offset(relation.terms.len());
+            relation
+                .terms
+                .extend([(a, one), (b, minus), (a, scalar), (c, one), (a, minus)]);
+            relation
+                .factor_bounds
+                .extend([start, start + 2, start + 3, start + 5]);
+            relation.products.push(Product {
+                equation: i % 3,
+                coefficient: if i == 13 { minus } else { scalar },
+            });
+        }
+        relation.product_groups.push(ProductGroup {
+            degree: 3,
+            products: 0..41,
+            bounds: 0,
+        });
+        let linear = offset(relation.terms.len());
+        relation.terms.push((2, scalar));
+        for _ in 0..3 {
+            relation.equations.push(Equation {
+                constant: one,
+                linear: linear..linear + 1,
+            });
+        }
+        let eq: Vec<_> = (0..41u64).map(Fp::from).collect();
+        let factors = [Fp::ONE, Fp::from(23), -Fp::from(11)];
+        let equations = [Fp::from(4), Fp::ZERO, -Fp::ONE];
+        let mut expected = vec![Fp::ZERO; 19];
+        for ((product, forms), &w) in relation.product_run(0).iter().zip(&eq) {
+            for (i, form) in forms.enumerate() {
+                let mut scale = w * factors[i];
+                if i == 2 {
+                    scale *= relation.scaled_coefficient(
+                        product.coefficient,
+                        equations[product.equation as usize],
+                    );
+                }
+                relation.add_scaled_terms(&mut expected, &form, scale);
+            }
+        }
+        relation.prepare_products();
+        let templates = &relation.templates.as_ref().unwrap()[0];
+        assert_eq!(templates.len(), 2);
+        assert!(relation.products.is_empty() && relation.factor_bounds.is_empty());
+        assert_eq!(
+            relation.indexed_terms(&relation.equations[0].linear).next(),
+            Some((2, scalar.0))
+        );
+        for size in [1, 7, usize::MAX] {
+            let mut actual = vec![Fp::ZERO; 19];
+            for piece in Template::pieces(templates, size) {
+                Template::add(
+                    piece,
+                    &relation,
+                    &eq,
+                    &factors,
+                    &equations,
+                    &mut actual.as_mut_slice(),
+                );
+            }
+            assert_eq!(actual, expected);
         }
     }
 

@@ -243,6 +243,14 @@ fn split_indexed_tables_round_trip_with_masked_gates() {
     let mut wrong_disabled = circuit;
     wrong_disabled.tagged[0][2] = Fp::ONE;
     check_rejected(&wrong_disabled);
+
+    let digest = key.key_digest();
+    let verifier = key.into_verifier();
+    assert_eq!(verifier.key_digest(), digest);
+    assert!(verifier.verify(&[], &decoded));
+    let mut changed = decoded;
+    changed.bits.columns[0] ^= 1;
+    assert!(!verifier.verify(&[], &changed));
 }
 
 // A key with indexed and plain lookup tables proves on a device as the stock
