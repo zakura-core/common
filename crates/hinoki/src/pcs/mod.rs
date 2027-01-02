@@ -743,6 +743,14 @@ pub(super) struct BitLinearMap {
     tables: Vec<[F; 256]>,
 }
 
+#[cfg(all(
+    target_arch = "x86_64",
+    target_feature = "avx2",
+    target_feature = "gfni",
+    feature = "experimental-field"
+))]
+mod bit_linear_avx2;
+
 impl BitLinearMap {
     pub(super) fn new(coefficients: &[F]) -> Self {
         let tables = coefficients
