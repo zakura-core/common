@@ -1,11 +1,12 @@
 """Check the comparison of payment timings without building or running a prover."""
 from pathlib import Path
 import sys
+import tempfile
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from payment_timings import (OPERATIONS, ROUNDS, SIZES, THREADS, collect, describe_change,
-                             parse_samples, render, summarize)
+                             parse_samples, render, run_build, summarize)
 
 MACHINE = dict(cpu="test CPU", cpus=4)
 
@@ -31,6 +32,16 @@ class PaymentTimingsTest(unittest.TestCase):
     def test_refuses_a_run_that_measured_only_one_payment(self):
         with self.assertRaisesRegex(ValueError, "expected samples"):
             parse_samples(printed(1, sizes=(2,)))
+
+    def test_tells_the_program_how_many_threads_and_proofs_to_use(self):
+        with tempfile.TemporaryDirectory() as directory:
+            program = Path(directory) / "program"
+            # It reports its thread count as the time and its proof count as the proof size.
+            sample = printed("'$RAYON_NUM_THREADS'").replace("70000", "'$PAYMENT_TIMING_PROOFS'")
+            program.write_text(f"#!/bin/sh\necho '{sample}'\n")
+            program.chmod(0o755)
+            samples = run_build(str(program), threads=4, proofs=1)
+        self.assertEqual({(sample["ms"], sample["bytes"]) for sample in samples}, {(4, 1)})
 
     def test_builds_take_turns_to_go_first(self):
         order = []

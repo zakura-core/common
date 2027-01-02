@@ -133,6 +133,8 @@ jobs:
           cp scripts/payment_timings.py "$bundle"
           cp "$AFTER" "$bundle/after"
           args=(--after ./after --output timings)
+          # The plain build's proofs are 6 to 7 times slower, and its times vary less.
+          if [[ "$BUILD" == shipped ]]; then args+=(--proofs 1); fi
           title="Payments, $BUILD build on $MACHINE, ${AFTER_COMMIT:0:9}"
           if [[ -n "$BEFORE" ]]; then
             cp "$BEFORE" "$bundle/before"

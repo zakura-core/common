@@ -17,6 +17,7 @@ import platform
 import statistics
 import subprocess
 from collections import defaultdict
+from functools import partial
 from pathlib import Path
 
 MARKER = "payment-timing "
@@ -24,7 +25,8 @@ SIZES = (2, 5)
 OPERATIONS = ("prove", "verify")
 THREADS = (1, 4)
 # Two runs of the same program can differ by 5%, and the samples within a run by much less. So
-# the number of rounds sets the precision, and each run takes few samples.
+# the number of rounds sets the precision, and each run takes few samples. When a run is slow,
+# take fewer samples (`--proofs`) rather than fewer rounds.
 ROUNDS = 10
 # Student's t for a two-sided 99% interval with ROUNDS - 1 degrees of freedom.
 T_99 = 3.250
@@ -45,18 +47,18 @@ def parse_samples(output):
     return samples
 
 
-def run_build(executable, threads):
+def run_build(executable, threads, proofs):
     print(f"{threads} thread(s): {executable}", flush=True)
     command = [executable, "--ignored", "--nocapture", "--exact", "ironwood_payment_timings"]
-    result = subprocess.run(command, env=dict(os.environ, RAYON_NUM_THREADS=str(threads)),
-                            stdout=subprocess.PIPE, text=True)
+    env = dict(os.environ, RAYON_NUM_THREADS=str(threads), PAYMENT_TIMING_PROOFS=str(proofs))
+    result = subprocess.run(command, env=env, stdout=subprocess.PIPE, text=True)
     if result.returncode != 0:
         print(result.stdout, flush=True)
         raise SystemExit(f"{executable} failed with status {result.returncode}")
     return parse_samples(result.stdout)
 
 
-def collect(builds, run=run_build):
+def collect(builds, run):
     """Run each build once per round and thread count. Reverse the order in every other
     round, so that a machine that slows down over time doesn't favor one build."""
     samples = []
@@ -147,6 +149,8 @@ def main(argv=None):
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--before", help="timing test built from the older revision")
     parser.add_argument("--after", required=True, help="timing test built from the newer revision")
+    parser.add_argument("--proofs", type=int, default=4,
+                        help="timed proofs of each payment in each run (default 4)")
     parser.add_argument("--title", default="Payment timings")
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args(argv)
@@ -155,7 +159,7 @@ def main(argv=None):
     if args.before:
         builds = {"before": args.before, "after": args.after}
     machine = dict(cpu=cpu_model(), cpus=os.cpu_count(), os=platform.platform())
-    samples = collect(builds)
+    samples = collect(builds, partial(run_build, proofs=args.proofs))
     args.output.mkdir(parents=True, exist_ok=True)
     (args.output / "samples.json").write_text(
         json.dumps(dict(title=args.title, machine=machine, samples=samples), indent=1))
