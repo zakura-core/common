@@ -410,7 +410,7 @@ impl BitChunks {
         chunks.enumerate().for_each(|(chunk, (a, b))| {
             self.fold_into(chunk, coefficients, witness, &fold, a, b);
         });
-        let (tail, coordinates, mut values) =
+        let (tail, coordinates, values) =
             prove_dot_with(left, right, claim, transcript, |round, coefficients| {
                 message(low_rounds + round, coefficients)
             })?;
@@ -418,6 +418,7 @@ impl BitChunks {
         point.extend(coordinates);
         // The dense reduction checked the product at its terminal point.
         // Each remaining round folds both terminal values against zero.
+        let mut values = values;
         while rounds.len() < self.log {
             let product = values[0] * values[1];
             let (round, at) = prove_round(message(rounds.len(), [product; 2]), transcript);
