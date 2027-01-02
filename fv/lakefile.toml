@@ -1,0 +1,13 @@
+name = "ZakuraCommon"
+version = "0.1.0"
+defaultTargets = ["ZakuraCommon"]
+
+[[lean_lib]]
+name = "Isa"
+srcDir = "vendor/crypto-notes"
+allowNonModules = true
+
+[[lean_lib]]
+name = "ZakuraCommon"
+allowNonModules = true
+globs = ["Spec.+", "Machine.+", "Kernels.+", "Audit"]
