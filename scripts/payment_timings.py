@@ -28,6 +28,9 @@ THREADS = (1, 4)
 ROUNDS = 10
 # Student's t for a two-sided 99% interval with ROUNDS - 1 degrees of freedom.
 T_99 = 3.250
+# Two builds of the same code can differ by almost 1% in every round, since the compiler lays
+# them out differently. More rounds don't remove that.
+BUILD_NOISE = 0.01
 
 
 def parse_samples(output):
@@ -90,7 +93,8 @@ def describe_change(before, after):
     changes = [new / old - 1 for old, new in zip(before["rounds"], after["rounds"], strict=True)]
     change = statistics.mean(changes)
     margin = T_99 * statistics.stdev(changes) / len(changes) ** 0.5
-    return f"{change:+.1%} ± {margin:.1%}" + (" (noise)" if abs(change) <= margin else "")
+    return f"{change:+.1%} ± {margin:.1%}" + (
+        " (noise)" if abs(change) <= max(margin, BUILD_NOISE) else "")
 
 
 def proof_sizes(samples, build, notes):
@@ -123,8 +127,9 @@ def render(samples, builds, title, machine):
         sizes = " | ".join(proof_sizes(samples, build, notes) for build in builds)
         lines.append(f"| {notes}×{notes} | {sizes} |")
     lines += ["", f"Times are medians over {ROUNDS} runs. The change is the mean over pairs of "
-              "runs, with a 99% margin. A change within the margin is marked as noise. Compare "
-              "times of different tables only if they have the same CPU model."]
+              "runs, with a 99% margin. A change within the margin is marked as noise, and so is one "
+              "of up to 1%, by which two builds of the same code can differ. Compare times of "
+              "different tables only if they have the same CPU model."]
     return "\n".join(lines) + "\n"
 
 

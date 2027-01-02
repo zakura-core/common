@@ -1,8 +1,12 @@
 name: Payment timings
 
-# Times real 2x2 and 5x5 payments, proved and verified, before and after a change on one
-# machine with 4 vCPUs. The tables are on the summary page of the run and in #pq-alerts. The
-# times never fail the run.
+# Times real 2x2 and 5x5 payments, proved and verified, before and after a change. The tables
+# are on the summary page of the run and in #pq-alerts. The times never fail the run.
+#
+# Two machines are reserved for this, each with 4 dedicated vCPUs, so that times of different
+# runs can be compared too: `skylake` and `ice-lake`. This workflow builds the programs on
+# GitHub's machines and sends them there (scripts/payment_bench_setup.sh). Pull requests that
+# GitHub gives no secrets are timed on GitHub's own machines, whose CPUs vary.
 on:
   pull_request:
     branches: [main]
@@ -48,71 +52,51 @@ env:
 
 jobs:
   time:
-    name: Time payments / ${{ matrix.build }} build
+    name: Time payments / ${{ matrix.build }} build on ${{ matrix.machine }}
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    # Runs take turns on a machine, so most of this is for waiting.
+    timeout-minutes: 300
     strategy:
       fail-fast: false
       matrix:
-        include:
-          # What a node or a wallet gets from a plain release build.
-          - build: shipped
-            features: pq-shielded-proofs
-            rustflags: ''
-            cpu: ''
-          # Every SIMD kernel. They are chosen at build time. The CPU features are named,
-          # since the compiler cache could return code for another CPU for `native`.
-          - build: tuned
-            features: pq-shielded-proofs,hinoki/experimental-field,hinoki/merkle-batches,hinoki/xof-batches
-            rustflags: -C target-cpu=x86-64-v3 -C target-feature=+adx,+pclmulqdq,+vpclmulqdq
-            cpu: adx avx2 bmi2 pclmulqdq vpclmulqdq
+        machine: ${{ fromJSON((github.event.pull_request.head.repo.fork || github.actor == 'dependabot[bot]') && '["github"]' || '["skylake", "ice-lake"]') }}
+        build: [shipped, tuned]
     steps:
-      - name: Check the machine
-        id: machine
-        env:
-          CPU_FEATURES: ${{ matrix.cpu }}
-        shell: bash
-        run: |
-          lscpu
-          if [[ "$(nproc)" != 4 ]]; then
-            echo "::error::Expected 4 vCPUs, found $(nproc)."
-            exit 1
-          fi
-          flags=" $(grep -m1 '^flags' /proc/cpuinfo) "
-          for feature in $CPU_FEATURES; do
-            if [[ "$flags" != *" $feature "* ]]; then
-              echo "::notice::Not timed: this runner's CPU has no $feature. Run the job again for another machine."
-              exit 0
-            fi
-          done
-          echo "suitable=true" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: steps.machine.outputs.suitable
         with:
           # The parent is enough, unless the run names another commit.
           fetch-depth: ${{ inputs.base == '' && 2 || 0 }}
           persist-credentials: false
       - name: Install Rust
-        if: steps.machine.outputs.suitable
         run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
       - name: Restore Rust build caches
-        if: steps.machine.outputs.suitable
         uses: ./.github/actions/rust-cache
         with:
-          key: payment-timings-${{ matrix.build }}
+          key: payment-timings-${{ matrix.machine }}-${{ matrix.build }}
       - name: Build both revisions
-        if: steps.machine.outputs.suitable
         id: build
         env:
           # The first parent of a pull request's merge commit, and of a squashed commit on
           # main, is the revision before the change.
           BASE: ${{ inputs.base || 'HEAD^1' }}
-          FEATURES: ${{ matrix.features }}
-          RUSTFLAGS: ${{ matrix.rustflags }}
+          BUILD: ${{ matrix.build }}
+          MACHINE: ${{ matrix.machine }}
         shell: bash
         run: |
+          # What a node or a wallet gets from a plain release build.
+          features=pq-shielded-proofs
+          if [[ "$BUILD" == tuned ]]; then
+            # Every SIMD kernel that the machine can run. They are chosen at build time. The CPU
+            # features are named, since the compiler cache could return code for another CPU for
+            # `native`.
+            features+=,hinoki/experimental-field,hinoki/merkle-batches,hinoki/xof-batches
+            RUSTFLAGS="-C target-cpu=x86-64-v3 -C target-feature=+adx,+pclmulqdq"
+            # Skylake doesn't have this one.
+            if [[ "$MACHINE" == ice-lake ]]; then RUSTFLAGS+=,+vpclmulqdq; fi
+            export RUSTFLAGS
+          fi
           build() {
-            cargo test --release --locked -p zakura-orchard --features "$FEATURES" \
+            cargo test --release --locked -p zakura-orchard --features "$features" \
               --test ironwood_payment_timings --no-run --message-format=json-render-diagnostics |
               jq -r 'select(.executable and .target.name == "ironwood_payment_timings").executable'
           }
@@ -132,28 +116,61 @@ jobs:
             echo "::warning::The timing test doesn't build on the earlier revision. Only the new one is timed."
           fi
       - name: Time both revisions
-        if: steps.machine.outputs.suitable
         env:
           AFTER: ${{ steps.build.outputs.after }}
           AFTER_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
           BEFORE: ${{ steps.build.outputs.before }}
           BEFORE_COMMIT: ${{ steps.build.outputs.before_commit }}
           BUILD: ${{ matrix.build }}
+          MACHINE: ${{ matrix.machine }}
+          # A line for each machine: its name here, its address and its public host key.
+          PAYMENT_BENCH_HOSTS: ${{ secrets.PAYMENT_BENCH_HOSTS }}
+          PAYMENT_BENCH_SSH_KEY: ${{ secrets.PAYMENT_BENCH_SSH_KEY }}
         shell: bash
         run: |
-          args=(--after "$AFTER" --output payment-timings)
-          title="Payments, $BUILD build, ${AFTER_COMMIT:0:9}"
+          bundle="$RUNNER_TEMP/bundle"
+          mkdir "$bundle" payment-timings
+          cp scripts/payment_timings.py "$bundle"
+          cp "$AFTER" "$bundle/after"
+          args=(--after ./after --output timings)
+          title="Payments, $BUILD build on $MACHINE, ${AFTER_COMMIT:0:9}"
           if [[ -n "$BEFORE" ]]; then
-            args+=(--before "$BEFORE")
+            cp "$BEFORE" "$bundle/before"
+            args+=(--before ./before)
             title+=" against $BEFORE_COMMIT"
           fi
-          python3 scripts/payment_timings.py "${args[@]}" --title "$title"
+          # Its output is an archive of the timings, and its progress goes to the log.
+          {
+            echo '#!/usr/bin/env bash'
+            echo 'set -euo pipefail'
+            echo "python3 payment_timings.py ${args[*]} --title ${title@Q} >&2"
+            echo 'tar -cz -C timings .'
+          } > "$bundle/run"
+          chmod +x "$bundle/run"
+
+          if [[ "$MACHINE" == github ]]; then
+            (cd "$bundle" && ./run) > "$RUNNER_TEMP/timings.tar.gz"
+          else
+            if ! host=$(grep "^$MACHINE " <<< "$PAYMENT_BENCH_HOSTS"); then
+              echo "::error::PAYMENT_BENCH_HOSTS has no line for $MACHINE."
+              exit 1
+            fi
+            read -r _ address host_key <<< "$host"
+            echo "$address $host_key" > "$RUNNER_TEMP/known_hosts"
+            (umask 077 && echo "$PAYMENT_BENCH_SSH_KEY" > "$RUNNER_TEMP/key")
+            tar -cz -C "$bundle" . |
+              ssh -T -i "$RUNNER_TEMP/key" -o BatchMode=yes -o IdentitiesOnly=yes \
+                -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$RUNNER_TEMP/known_hosts" \
+                -o ConnectTimeout=20 -o ServerAliveInterval=15 -o ServerAliveCountMax=8 \
+                "bench@$address" > "$RUNNER_TEMP/timings.tar.gz"
+            rm "$RUNNER_TEMP/key"
+          fi
+          tar -xzf "$RUNNER_TEMP/timings.tar.gz" -C payment-timings ./samples.json ./report.md
           cat payment-timings/report.md >> "$GITHUB_STEP_SUMMARY"
       - name: Keep the samples
-        if: steps.machine.outputs.suitable
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: payment-timings-${{ matrix.build }}
+          name: payment-timings-${{ matrix.machine }}-${{ matrix.build }}
           path: payment-timings
           if-no-files-found: error
 

@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Post the payment timings of one workflow run to Slack.
 
-Reads the samples.json that `payment_timings.py` wrote for each build, and the GitHub event
-that started the run. Posts one message, with a table for each build, to the incoming webhook
-in SLACK_WEBHOOK. The webhook decides the channel.
+Reads the samples.json that `payment_timings.py` wrote for each build and machine, and the
+GitHub event that started the run. Posts one message, with a table for each, to the incoming
+webhook in SLACK_WEBHOOK. The webhook decides the channel.
 """
 import argparse
 import json
@@ -13,7 +13,8 @@ from pathlib import Path
 
 from payment_timings import describe_change, summarize
 
-BUILDS = 2
+# Two builds on two machines.
+TABLES = 4
 
 
 def escape(text):
@@ -55,8 +56,8 @@ def message(reports, trigger, run_url, failed):
         lines += [f'*{escape(report["title"])}*',
                   f'{escape(machine["cpu"])}, {machine["cpus"]} vCPUs',
                   f'```\n{table(report["samples"])}\n```']
-    if len(reports) < BUILDS:
-        lines.append(f"{len(reports)} of {BUILDS} builds were timed. The run says why.")
+    if len(reports) < TABLES:
+        lines.append(f"{len(reports)} of {TABLES} tables are here. The run says why.")
     return "\n".join(lines)
 
 
