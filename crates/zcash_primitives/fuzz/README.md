@@ -16,6 +16,8 @@ signature for a specific transaction to cover a valid but noncanonical response.
 | `pq_address` | `pq_lookup::parse` and `encode`, `unified::Address::decode` and `encode`, and the wallet's `UnifiedAddress` decode, encode and `from_pq_transparent_receiver` |
 | `pq_shielded` | Sapling withdrawals, key switches and payments: the v7 reader, digests, transaction rules, fee quotes, coin preparation and the wallet's constructors, against `tests/pq-model` |
 | `pq_wallet` | the builder's `build_for_pq_signing`, `apply_pq_signatures` and `finish`, and the PCZT section's Signer, Spend Finalizer and Transaction Extractor |
+| `v7_envelope` | untrusted v7 wire envelopes (arbitrary bytes and mutated signed/NU8 fixtures): `Envelope::read`, canonical `write`/`read` round-trip, `txid`, `auth_digest`, `value_pool_delta`, `effect_bundles`, and `auth_bundles` |
+| `v7_ironwood` | NU9 PQ shielded transaction parsing (arbitrary bytes and mutated signed fixtures): `Transaction::from_v7_envelope_with_pq_shielded`, `Transaction::pq_shielded` (`Operation::{Payment, KeySwitch, SaplingWithdrawal}`), nullifier uniqueness, and canonical round-trips |
 
 A target panics, with a dump of the case, when production and the reference disagree on a
 verdict, a digest or a string; when production accepts an input that checked a signature
