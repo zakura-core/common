@@ -86,7 +86,11 @@ fn measure<const N: usize>(proofs: usize) {
     let instance = witness.instance(SIGHASH);
     let prove = || key.prove(&authorization, &witness, SIGHASH, 0).unwrap();
 
-    let warm_up = prove();
+    // The first proof takes about 1% longer. When only one is timed, a warm-up would double
+    // the time of the run.
+    if proofs > 1 {
+        prove();
+    }
     let proofs: Vec<_> = (0..proofs)
         .map(|_| {
             let start = Instant::now();
@@ -98,7 +102,7 @@ fn measure<const N: usize>(proofs: usize) {
 
     // A node keeps only the verifier, which is faster than verifying with the full key.
     let verifier = key.into_verifier();
-    assert!(verifier.verify(&instance, 0, &warm_up));
+    assert!(verifier.verify(&instance, 0, &proofs[0]));
     for _ in 0..VERIFICATIONS_PER_PROOF {
         for proof in &proofs {
             let start = Instant::now();
