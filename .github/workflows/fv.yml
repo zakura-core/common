@@ -60,8 +60,10 @@ jobs:
       - name: Install the repository Rust and Lean toolchains
         run: |
           rust=$(python3 -c 'import tomllib; print(tomllib.load(open("rust-toolchain.toml", "rb"))["toolchain"]["channel"])')
-          rustup toolchain install "$rust" --profile minimal --component rust-src
-          dirname "$(rustup which --toolchain "$rust" rustc)" >> "$GITHUB_PATH"
+          # Fedora packages the installer. It creates rustup under CARGO_HOME.
+          rustup-init -y --no-modify-path --profile minimal --default-toolchain "$rust" --component rust-src
+          rustc_path=$("$CARGO_HOME/bin/rustup" which --toolchain "$rust" rustc)
+          dirname "$rustc_path" >> "$GITHUB_PATH"
 
           cd "$RUNNER_TEMP"
           curl --fail --location --retry 3 --proto '=https' --output elan.tar.gz \
