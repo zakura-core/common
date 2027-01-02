@@ -100,3 +100,25 @@ the intended upstream ancestry separately against that commit, as in the
 pinned Lean workflow. Build from a clean checkout for reproducible captures.
 The transport digests check file integrity. The Lean checker validates the
 mathematical contents at its stated input boundaries.
+
+## Verifier fingerprints
+
+Orchard's `recovery-fingerprint` feature enables the verifier fixture tests.
+They export a stored proof's Hinoki verifier run as `Honest.lean`, the pinned
+key as a `.key` file, and any rejected runs for that key.
+
+| Export directories | Transaction verifier |
+| --- | --- |
+| `Payment`, `Payment5` | `BonsaiJoinSplitVerifier<2>`, `BonsaiJoinSplitVerifier<5>` |
+| `KeySwitchAuthorization`, `KeySwitchValidity`, `KeySwitchOrchard` | `KeySwitchAuthKey`, `KeySwitchValidityKey`, `KeySwitchOrchardKey` |
+| `SaplingRecovery` | `SaplingRecoveryKey` for Sapling withdrawals |
+
+`KeySwitchAuthorization/Honest.lean` records verification of the pinned
+hardware-device proof. The `Recovery` and `Recovery5` directories retain the
+reference JoinSplit fixtures, including the reference verifier's rejection
+coverage.
+
+Set `ORCHARD_LEAN_RECOVERY_FIXTURE_DIR` to write the exports when running
+`cargo test --release -p zakura-orchard --features recovery-fingerprint --lib --
+recovery_fingerprint`. CI checks the export paths and SHA-256 digests against
+[`.github/fixtures/recovery-verifier.sha256`](../../../../.github/fixtures/recovery-verifier.sha256).

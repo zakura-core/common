@@ -173,7 +173,7 @@ fn the_stored_proof_verifies() {
 #[cfg(feature = "recovery-fingerprint")]
 #[test]
 fn recovery_fingerprint_sapling_recovery() {
-    let key = recovery_key();
+    let key = SaplingRecoveryKey::new().unwrap();
     let exports = crate::pq_shielded::fingerprints::Exports {
         name: "SaplingRecovery",
         stem: "sapling_recovery",

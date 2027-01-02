@@ -40,59 +40,68 @@ fn recovery_fingerprint_payment() {
 /// A run that stops in the layer of temporary products, which the Recovery keys do not
 /// have.
 ///
-/// The binary circuit of a payment has temporary products, and the ring switch reduces
-/// them in a layer of their own after the gates. Each of the two reductions ends with a
-/// product check, and the ring switch then batches the masks of both: eight checks, where
-/// a circuit without the layer has four. The layer's product check sends two field
-/// elements and then samples behind a proof of work of two bits, which a changed bit of
-/// the second passes one time in four. This takes the first bit that it stops.
+/// Change the final field element sent by that layer and check that the
+/// verifier stops at the layer's last proof of work.
 fn rejected_product_layer(exports: &Exports, key: &HinokiKey, case: &stored::Case) {
-    use hinoki::fingerprint::{Stage, TranscriptEvent};
+    use hinoki::fingerprint::{Stage, TranscriptEvent::*};
+
+    /// Encoded width of a binary field element.
+    const FIELD_BYTES: usize = size_of::<u128>();
+    /// Width of a compact proof-of-work nonce.
+    const NONCE_BYTES: usize = size_of::<u16>();
+    /// Absorb at the start of the cell bindings after the product checks.
+    const CELL_BINDINGS_LABEL_BYTES: usize = b"Halo2 BitZ binary cell bindings v1".len();
 
     let columns = instance_refs(&case.columns);
     let proof = HinokiProof::from_bytes(key, &case.proof).expect("the proof decodes");
     let honest = key.capture_verifier(&columns, &proof);
     let parameters = key.capture_key();
     assert!(parameters.compact_work);
-    // In the honest run the binary circuit ends with the proof of work that batches its
-    // masks, the challenges of that batch, and the label of the cell bindings.
     let events = &honest.transcripts[2].events;
-    let batch = (0..events.len())
+    // After the layer's last challenge, the mask batch samples its challenge
+    // and reads two field elements. The final batch samples its weights before
+    // the transcript moves on to the cell bindings.
+    let layer = (0..events.len())
         .rev()
         .find(|&at| {
-            matches!(events[at], TranscriptEvent::Work { .. }) && {
-                let after = &events[at + 1..];
-                let challenges = after
-                    .iter()
-                    .take_while(|event| matches!(event, TranscriptEvent::Sample { len: 16 }))
-                    .count();
-                let label = b"Halo2 BitZ binary cell bindings v1".len();
-                challenges == 8
-                    && matches!(after[challenges], TranscriptEvent::Absorb { len } if len == label)
-            }
+            matches!(
+                &events[at..],
+                [
+                    Work { .. },
+                    Sample { len: FIELD_BYTES },
+                    Work { .. },
+                    Sample { len: FIELD_BYTES },
+                    Absorb { len: FIELD_BYTES },
+                    Absorb { len: FIELD_BYTES },
+                    Work { .. },
+                    weights_and_bindings @ ..,
+                ] if matches!(
+                    weights_and_bindings
+                        .iter()
+                        .find(|event| !matches!(event, Sample { len: FIELD_BYTES })),
+                    Some(Absorb { len: CELL_BINDINGS_LABEL_BYTES }),
+                )
+            )
         })
-        .expect("the batch of the masks of two product checks");
-    // The proof has the ring switch's own part last in the stage: two coefficients and
-    // a nonce for each round, then the trace packing. Before it come the nonce of the
-    // batch, the nonce of the layer's last challenge, and the layer's last element.
-    let field = size_of::<u128>();
-    let nonce = size_of::<u16>();
-    let own =
-        parameters.log_bits * (2 * field + nonce) + (u128::BITS as usize + 1) * field + 2 * nonce;
+        .expect("the last product-layer challenge before the mask batches");
+    // Work backwards from the opening past the ring switch and trace packing,
+    // the two mask batches, and the layer's last nonce.
+    let own = parameters.log_bits * (2 * FIELD_BYTES + NONCE_BYTES)
+        + (u128::BITS as usize + 1) * FIELD_BYTES
+        + 2 * NONCE_BYTES;
+    let mask_batches = 2 * NONCE_BYTES + 2 * FIELD_BYTES;
     let opening = proof
         .stage_offset(key, Stage::Opening)
         .expect("the opening");
-    let element = opening - own - 2 * nonce - field;
+    let element = opening - own - mask_batches - NONCE_BYTES - FIELD_BYTES;
     let stopped = |bit: usize| {
         let mut bytes = case.proof.clone();
         bytes[element + bit / 8] ^= 1 << (bit % 8);
         let proof = HinokiProof::from_bytes(key, &bytes).expect("the proof decodes");
         let capture = key.capture_verifier(&columns, &proof);
-        // The proof of work of the layer's last challenge is two events before that of
-        // the batch.
         let events = &capture.transcripts.last().expect("the ring switch").events;
         let at_layer = capture.rejected_in() == Some(Stage::RingSwitch)
-            && events.len() == batch - 1
+            && events.len() == layer + 1
             && events.last().is_some_and(failed_work);
         at_layer.then_some((bytes, capture))
     };
