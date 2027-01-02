@@ -134,6 +134,10 @@ aarch64-asm = ["orchard-legacy?/aarch64-asm"]
 name = "ironwood_batch_timings"
 required-features = ["test-dependencies", "circuit", "zip32-addresses"]
 
+[[test]]
+name = "ironwood_payment_timings"
+required-features = ["pq-shielded-proofs", "circuit"]
+
 [[bench]]
 name = "circuit"
 harness = false

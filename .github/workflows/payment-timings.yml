@@ -1,0 +1,199 @@
+name: Payment timings
+
+# Times real 2x2 and 5x5 payments, proved and verified, before and after a change on one
+# machine with 4 vCPUs. The tables are on the summary page of the run and in #pq-alerts. The
+# times never fail the run.
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - .github/workflows/payment-timings.yml
+      - Cargo.lock
+      - Cargo.toml
+      - crates/halo2_gadgets/**
+      - crates/halo2_proofs/**
+      - crates/hinoki/**
+      - crates/orchard/**
+      - crates/pasta_curves/**
+      - scripts/payment_timings*.py
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/payment-timings.yml
+      - Cargo.lock
+      - Cargo.toml
+      - crates/halo2_gadgets/**
+      - crates/halo2_proofs/**
+      - crates/hinoki/**
+      - crates/orchard/**
+      - crates/pasta_curves/**
+      - scripts/payment_timings*.py
+  workflow_dispatch:
+    inputs:
+      base:
+        description: Commit to compare with (default, the parent of the chosen revision)
+        required: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: payment-timings-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  # The release that crates/orchard/benches/README.md pins for comparable measurements.
+  RUSTUP_TOOLCHAIN: 1.97.1
+
+jobs:
+  time:
+    name: Time payments / ${{ matrix.build }} build
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # What a node or a wallet gets from a plain release build.
+          - build: shipped
+            features: pq-shielded-proofs
+            rustflags: ''
+            cpu: ''
+          # Every SIMD kernel. They are chosen at build time. The CPU features are named,
+          # since the compiler cache could return code for another CPU for `native`.
+          - build: tuned
+            features: pq-shielded-proofs,hinoki/experimental-field,hinoki/merkle-batches,hinoki/xof-batches
+            rustflags: -C target-cpu=x86-64-v3 -C target-feature=+adx,+pclmulqdq,+vpclmulqdq
+            cpu: adx avx2 bmi2 pclmulqdq vpclmulqdq
+    steps:
+      - name: Check the machine
+        id: machine
+        env:
+          CPU_FEATURES: ${{ matrix.cpu }}
+        shell: bash
+        run: |
+          lscpu
+          if [[ "$(nproc)" != 4 ]]; then
+            echo "::error::Expected 4 vCPUs, found $(nproc)."
+            exit 1
+          fi
+          flags=" $(grep -m1 '^flags' /proc/cpuinfo) "
+          for feature in $CPU_FEATURES; do
+            if [[ "$flags" != *" $feature "* ]]; then
+              echo "::notice::Not timed: this runner's CPU has no $feature. Run the job again for another machine."
+              exit 0
+            fi
+          done
+          echo "suitable=true" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.machine.outputs.suitable
+        with:
+          # The parent is enough, unless the run names another commit.
+          fetch-depth: ${{ inputs.base == '' && 2 || 0 }}
+          persist-credentials: false
+      - name: Install Rust
+        if: steps.machine.outputs.suitable
+        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+      - name: Restore Rust build caches
+        if: steps.machine.outputs.suitable
+        uses: ./.github/actions/rust-cache
+        with:
+          key: payment-timings-${{ matrix.build }}
+      - name: Build both revisions
+        if: steps.machine.outputs.suitable
+        id: build
+        env:
+          # The first parent of a pull request's merge commit, and of a squashed commit on
+          # main, is the revision before the change.
+          BASE: ${{ inputs.base || 'HEAD^1' }}
+          FEATURES: ${{ matrix.features }}
+          RUSTFLAGS: ${{ matrix.rustflags }}
+        shell: bash
+        run: |
+          build() {
+            cargo test --release --locked -p zakura-orchard --features "$FEATURES" \
+              --test ironwood_payment_timings --no-run --message-format=json-render-diagnostics |
+              jq -r 'select(.executable and .target.name == "ironwood_payment_timings").executable'
+          }
+          after=$(build)
+          echo "after=$after" >> "$GITHUB_OUTPUT"
+
+          # Both revisions run the same test, so that only the library differs.
+          test=crates/orchard/tests/ironwood_payment_timings.rs
+          before_tree="$RUNNER_TEMP/before"
+          git worktree add --detach "$before_tree" "$BASE"
+          cp "$test" "$before_tree/$test"
+          cd "$before_tree"
+          echo "before_commit=$(git rev-parse --short HEAD)" >> "$GITHUB_OUTPUT"
+          if before=$(CARGO_TARGET_DIR="$before_tree/target" build); then
+            echo "before=$before" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::The timing test doesn't build on the earlier revision. Only the new one is timed."
+          fi
+      - name: Time both revisions
+        if: steps.machine.outputs.suitable
+        env:
+          AFTER: ${{ steps.build.outputs.after }}
+          AFTER_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
+          BEFORE: ${{ steps.build.outputs.before }}
+          BEFORE_COMMIT: ${{ steps.build.outputs.before_commit }}
+          BUILD: ${{ matrix.build }}
+        shell: bash
+        run: |
+          args=(--after "$AFTER" --output payment-timings)
+          title="Payments, $BUILD build, ${AFTER_COMMIT:0:9}"
+          if [[ -n "$BEFORE" ]]; then
+            args+=(--before "$BEFORE")
+            title+=" against $BEFORE_COMMIT"
+          fi
+          python3 scripts/payment_timings.py "${args[@]}" --title "$title"
+          cat payment-timings/report.md >> "$GITHUB_STEP_SUMMARY"
+      - name: Keep the samples
+        if: steps.machine.outputs.suitable
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: payment-timings-${{ matrix.build }}
+          path: payment-timings
+          if-no-files-found: error
+
+  notify:
+    name: Post timings to Slack
+    needs: time
+    # A newer push cancels a pull request's run, and that one posts nothing.
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      # An incoming webhook of #pq-alerts. A pull request from a fork doesn't get it.
+      SLACK_WEBHOOK: ${{ secrets.PQ_ALERTS_SLACK_WEBHOOK }}
+    steps:
+      - name: Look for the webhook
+        id: webhook
+        run: |
+          if [[ -n "$SLACK_WEBHOOK" ]]; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::Nothing was posted to Slack: PQ_ALERTS_SLACK_WEBHOOK is not available to this run."
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.webhook.outputs.present
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: steps.webhook.outputs.present
+        with:
+          pattern: payment-timings-*
+          path: payment-timings
+      - name: Post the timings
+        if: steps.webhook.outputs.present
+        env:
+          REPOSITORY_URL: ${{ github.server_url }}/${{ github.repository }}
+          RESULT: ${{ needs.time.result }}
+        run: |
+          mkdir -p payment-timings
+          args=(--event "$GITHUB_EVENT_PATH" --repository-url "$REPOSITORY_URL")
+          args+=(--run-url "$REPOSITORY_URL/actions/runs/$GITHUB_RUN_ID")
+          if [[ "$RESULT" != success ]]; then args+=(--failed); fi
+          python3 scripts/payment_timings_slack.py payment-timings "${args[@]}"
