@@ -641,6 +641,7 @@ pub(super) enum Inlining {
     Off,
     Unfactored,
     Factored,
+    FactoredKeepShared,
 }
 
 impl Layout {
@@ -798,7 +799,7 @@ impl Layout {
             }
         }
         if let Some(reserved) = reserved {
-            self.inline_private_advice(&reserved, inlining == Inlining::Factored, rewrites);
+            self.inline_private_advice(&reserved, inlining, rewrites);
         }
     }
 }
@@ -2702,6 +2703,19 @@ mod elimination_tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn inlining_can_preserve_shared_nonlinear_definitions() {
+        let reader = || Expr::mul(cell(0), cell(3));
+        let inlining = Inlining::FactoredKeepShared;
+        let mut single = product_layout(vec![definition(), reader()]);
+        single.eliminate_linear_advice(std::iter::empty(), inlining);
+        assert_eq!(single.gates.len(), 1);
+
+        let mut shared = product_layout(vec![definition(), reader(), reader()]);
+        shared.eliminate_linear_advice(std::iter::empty(), inlining);
+        assert_eq!(shared.gates.len(), 3);
     }
 
     #[test]
