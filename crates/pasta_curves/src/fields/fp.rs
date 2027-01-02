@@ -489,9 +489,16 @@ impl Fp {
     #[doc(hidden)]
     #[inline]
     pub fn scale_small_power_of_two(&self, exponent: u32) -> Self {
+        self.scale_small_power_of_two_signed(exponent, false)
+    }
+
+    /// Scale by `2^exponent` for `exponent < 64`, then apply the sign.
+    #[doc(hidden)]
+    #[inline]
+    pub fn scale_small_power_of_two_signed(&self, exponent: u32, negative: bool) -> Self {
         assert!(exponent < u64::BITS);
         if exponent == 0 {
-            return *self;
+            return if negative { -*self } else { *self };
         }
         const TOP_SHIFT: u32 = u64::BITS - 2;
         let [a, b, c, d] = self.0;
@@ -504,13 +511,20 @@ impl Fp {
             (c << exponent) | (b >> carry_shift),
             top & ((1 << TOP_SHIFT) - 1),
         ];
-        Self::fold_short_product(low, high)
+        Self::fold_short_product(low, high, negative)
     }
 
     /// Scale by the unsigned integer `by`.
     #[doc(hidden)]
     #[inline]
     pub fn scale_small_integer(&self, by: u64) -> Self {
+        self.scale_small_integer_signed(by, false)
+    }
+
+    /// Scale by the unsigned magnitude `by` and apply the sign.
+    #[doc(hidden)]
+    #[inline]
+    pub fn scale_small_integer_signed(&self, by: u64, negative: bool) -> Self {
         const TOP_SHIFT: u32 = u64::BITS - 2;
         let [a, b, c, d] = self.0;
         let (a, carry) = mac(0, a, by, 0);
@@ -520,16 +534,21 @@ impl Fp {
         // The part above bit 254 is at most `by`, since the deviation
         // of the modulus from 2^254 is less than 2^128.
         let high = (d >> TOP_SHIFT) | (carry << (u64::BITS - TOP_SHIFT));
-        Self::fold_short_product([a, b, c, d & ((1 << TOP_SHIFT) - 1)], high)
+        Self::fold_short_product([a, b, c, d & ((1 << TOP_SHIFT) - 1)], high, negative)
     }
 
     #[inline(always)]
-    fn fold_short_product(low: [u64; 4], high: u64) -> Self {
+    fn fold_short_product(low: [u64; 4], high: u64, negative: bool) -> Self {
         // The low part is below 2^254. Multiplying the high part by
         // the low half of the modulus produces at most three limbs.
         let (lo, carry) = mac(0, high, MODULUS.0[0], 0);
         let (hi, carry) = mac(0, high, MODULUS.0[1], carry);
-        Self::sub(&Fp(low), &Fp([lo, hi, carry, 0]))
+        let correction = Fp([lo, hi, carry, 0]);
+        if negative {
+            Self::sub(&correction, &Fp(low))
+        } else {
+            Self::sub(&Fp(low), &correction)
+        }
     }
 
     /// Constructs a canonical Pallas field element whose Montgomery representation
@@ -2050,6 +2069,38 @@ fn scaling_by_a_small_integer_matches_multiplication() {
             assert_eq!(
                 value.scale_small_integer(by),
                 Fp::mul(&value, &Fp::from(by))
+            );
+        }
+    }
+}
+
+#[test]
+fn signed_short_coefficient_scaling_matches_field_multiplication() {
+    let mut state = 0x7d12_896b_cf41_2506u64;
+    let mut next = || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state
+    };
+    for i in 0..512 {
+        let value = match i {
+            0 => Fp::ZERO,
+            1 => Fp::ONE,
+            2 => -Fp::ONE,
+            _ => Fp::from_raw(core::array::from_fn(|_| next())),
+        };
+        for exp in 0..64 {
+            let magnitude = 1u64 << exp;
+            assert_eq!(
+                value.scale_small_power_of_two_signed(exp, true),
+                Fp::mul(&value, &-Fp::from(magnitude))
+            );
+        }
+        for magnitude in [0, 1, 64, u64::MAX, next()] {
+            assert_eq!(
+                value.scale_small_integer_signed(magnitude, true),
+                Fp::mul(&value, &-Fp::from(magnitude))
             );
         }
     }

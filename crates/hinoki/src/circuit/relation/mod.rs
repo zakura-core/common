@@ -1669,12 +1669,10 @@ impl Relation {
         #[cfg(feature = "std")]
         match self.coefficient_scales.get(index.index() as usize) {
             Some(&PreparedScale::Power(exponent, negative)) => {
-                let scaled = value.scale_small_power_of_two(u32::from(exponent));
-                return if negative { -scaled } else { scaled };
+                return value.scale_small_power_of_two_signed(u32::from(exponent), negative);
             }
             Some(&PreparedScale::Integer(magnitude, negative)) => {
-                let scaled = value.scale_small_integer(magnitude);
-                return if negative { -scaled } else { scaled };
+                return value.scale_small_integer_signed(magnitude, negative);
             }
             _ => (),
         }
