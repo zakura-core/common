@@ -490,38 +490,88 @@ impl Layout {
         mut project: impl FnMut(usize, Fp),
     ) {
         let shared = current_num_threads() > 1;
-        // On the serial path, absorb the first eta factor in the equality
-        // weights. The first factor can then use its weight directly.
-        let scale = if shared { Fp::ONE } else { eta };
-        let eq = product_weights_scaled(point, product_terms(&self.groups), scale);
+        // The weight of each factor of a group's products, and of the three
+        // terminals of each selection. The equality weights take the first
+        // factor of eta, so a factor has the weight of the terminal before
+        // its own, and the first factor of all has none.
         let mut next = 0;
         let mut power = Fp::ONE;
-        // What weights the factors of each run of products, and a group's
-        // bit products.
-        let groups: Vec<_> = (self.groups.iter())
+        let factors: Vec<Vec<Fp>> = (self.groups.iter())
             .map(|group| {
-                let mut weights = Vec::with_capacity(group.degree);
-                for _ in 0..group.degree {
-                    let previous = power;
+                (0..group.degree)
+                    .map(|_| {
+                        let previous = power;
+                        power *= eta;
+                        project(next, power);
+                        next += 1;
+                        previous
+                    })
+                    .collect()
+            })
+            .collect();
+        let selected: Vec<[Fp; 3]> = (relation.selections.iter())
+            .map(|_| {
+                core::array::from_fn(|_| {
                     power *= eta;
-                    weights.push(if shared { power } else { previous });
                     project(next, power);
                     next += 1;
-                }
-                let run = group.run.map(|run| relation.product_run(run));
+                    power
+                })
+            })
+            .collect();
+        // Fewer projected terminals would leave some prover factors out of
+        // the verifier's claim. Checked once per call.
+        assert_eq!(next, self.terminals, "projected terminal count mismatch");
+
+        // The weights that the products of a run share, and those that the
+        // rows of a selection share, need no weight of a product. With
+        // several workers they are made beside the equality weights.
+        let equality = || product_weights_scaled(point, product_terms(&self.groups), eta);
+        let mix = batch.coordinate_mix;
+        let prepared = || {
+            let runs: Vec<_> = (self.groups.iter().zip(&factors))
+                .map(|(group, factors)| {
+                    group.run.map(|run| {
+                        let run = relation.product_run(run);
+                        (
+                            run,
+                            RunWeights::last(run, relation, factors[run.degree - 1]),
+                        )
+                    })
+                })
+                .collect();
+            let selections: Vec<_> = (relation.selections.iter().zip(&selected))
+                .map(|(selection, &weights)| {
+                    lookup_selection::Projection::new(selection, point, weights, mix)
+                })
+                .collect();
+            (runs, selections)
+        };
+        #[cfg(feature = "multicore")]
+        let (eq, (runs, selections)) = if shared {
+            maybe_rayon::join(equality, prepared)
+        } else {
+            (equality(), prepared())
+        };
+        #[cfg(not(feature = "multicore"))]
+        let (eq, (runs, selections)) = (equality(), prepared());
+
+        // What weights the factors of each run of products, and a group's
+        // bit products.
+        let groups: Vec<_> = (self.groups.iter().zip(factors).zip(runs))
+            .map(|((group, factors), run)| {
                 // `zip` drops the terms a short table cannot weight. Slicing
                 // makes that case panic.
                 let (run_weights, bit_weights) =
                     eq[..group.terms + group.bit_groups].split_at(group.terms);
-                let bits = (group.bit_groups != 0).then_some((weights[0], weights[1], bit_weights));
-                let run =
-                    run.map(|run| (run, RunWeights::new(run, relation, run_weights, weights)));
+                let bits = (group.bit_groups != 0).then_some((factors[0], factors[1], bit_weights));
+                let run = run.map(|(run, last)| (run, RunWeights::new(run_weights, factors, last)));
                 (run, bits)
             })
             .collect();
         // The weights are worked out as they are added to the slots, a job
-        // at a time. Several workers take the jobs, so a long run is cut
-        // into pieces.
+        // at a time. Several workers take the jobs, so a long run and the
+        // rows of a selection are cut into pieces.
         let equations = &batch.equations;
         #[cfg(feature = "multicore")]
         if shared {
@@ -539,35 +589,32 @@ impl Layout {
                     jobs.push(Job::Bits(right, left, bit_weights));
                 }
             }
+            for selection in &selections {
+                const ROWS_PER_JOB: usize = 1 << 8;
+                let rows = selection.rows();
+                jobs.extend(
+                    (0..rows)
+                        .step_by(ROWS_PER_JOB)
+                        .map(|start| Job::Rows(selection, start..rows.min(start + ROWS_PER_JOB))),
+                );
+            }
             scatter_jobs(&mut batch.words, jobs.len(), |job, words| {
-                jobs[job].add::<false>(relation, equations, words)
+                jobs[job].add(relation, equations, words)
             });
+            return;
         }
-        if !shared {
-            let mut words = batch.words.as_mut_slice();
-            for (run, bits) in &groups {
-                if let Some((run, weights)) = run {
-                    Job::Products(*run, weights.eq, weights)
-                        .add::<true>(relation, equations, &mut words);
-                }
-                if let Some((right, left, bit_weights)) = *bits {
-                    Job::Bits(right, left, bit_weights)
-                        .add::<true>(relation, equations, &mut words);
-                }
+        let mut words = batch.words.as_mut_slice();
+        for (run, bits) in &groups {
+            if let Some((run, weights)) = run {
+                Job::Products(*run, weights.eq, weights).add(relation, equations, &mut words);
+            }
+            if let Some((right, left, bit_weights)) = *bits {
+                Job::Bits(right, left, bit_weights).add(relation, equations, &mut words);
             }
         }
-        for selected in &relation.selections {
-            let weights = core::array::from_fn(|_| {
-                power *= eta;
-                project(next, power);
-                next += 1;
-                power
-            });
-            lookup_selection::project(selected, point, weights, batch);
+        for selection in &selections {
+            selection.add(0..selection.rows(), equations, &mut words);
         }
-        // Fewer projected terminals would leave some prover factors out of
-        // the verifier's claim. Checked once per call.
-        assert_eq!(next, self.terminals, "projected terminal count mismatch");
     }
 
     fn degrees(&self) -> impl Iterator<Item = usize> + '_ {
@@ -593,8 +640,9 @@ struct RunWeights<'a> {
 }
 
 impl<'a> RunWeights<'a> {
-    fn new(run: ProductRun<'_>, relation: &Relation, eq: &'a [Fp], factors: Vec<Fp>) -> Self {
-        let weight = factors[run.degree - 1];
+    /// The weight `weight` of the last factor times each coefficient that a
+    /// product of the run has.
+    fn last(run: ProductRun<'_>, relation: &Relation, weight: Fp) -> Vec<Fp> {
         let mut last = vec![Fp::ZERO; relation.coefficients().len()];
         let mut known = vec![false; last.len()];
         for (term, _) in run.iter() {
@@ -604,6 +652,10 @@ impl<'a> RunWeights<'a> {
                 last[index] = relation.scaled_coefficient(term.coefficient, weight);
             }
         }
+        last
+    }
+
+    fn new(eq: &'a [Fp], factors: Vec<Fp>, last: Vec<Fp>) -> Self {
         let first_is_one = factors.first() == Some(&Fp::ONE);
         Self {
             eq,
@@ -618,15 +670,9 @@ impl<'a> RunWeights<'a> {
     /// last factor also the weight of the product's equation and the
     /// product's coefficient.
     #[inline]
-    fn fill<const SERIAL: bool>(
-        &self,
-        term: &Product,
-        w: Fp,
-        equations: &[Fp],
-        factors: &mut [Fp],
-    ) {
+    fn fill(&self, term: &Product, w: Fp, equations: &[Fp], factors: &mut [Fp]) {
         let (last, earlier) = factors.split_last_mut().expect("a product has a factor");
-        if SERIAL && self.first_is_one {
+        if self.first_is_one {
             if let Some((first, rest)) = earlier.split_first_mut() {
                 *first = w;
                 for (factor, &weight) in rest.iter_mut().zip(&self.factors[1..]) {
@@ -650,27 +696,27 @@ enum Job<'a> {
     /// The bit products of a group: the weights of their right and left
     /// factors, and of each group of them.
     Bits(Fp, Fp, &'a [Fp]),
+    /// Some rows of a selection.
+    Rows(
+        &'a lookup_selection::Projection<'a>,
+        core::ops::Range<usize>,
+    ),
 }
 
 impl Job<'_> {
-    fn add<const SERIAL: bool>(
-        &self,
-        relation: &Relation,
-        equations: &[Fp],
-        words: &mut impl Words,
-    ) {
+    fn add(&self, relation: &Relation, equations: &[Fp], words: &mut impl Words) {
         match *self {
             Job::Products(run, eq, weights) => {
                 let mut factors = vec![Fp::ZERO; run.degree];
                 for ((term, forms), &w) in run.iter().zip(eq) {
-                    weights.fill::<SERIAL>(term, w, equations, &mut factors);
+                    weights.fill(term, w, equations, &mut factors);
                     for (form, &weight) in forms.zip(&factors) {
                         relation.add_scaled_terms_in(words, &form, weight);
                     }
                 }
             }
             Job::Bits(right, left, eq) => {
-                let right_is_one = SERIAL && right == Fp::ONE;
+                let right_is_one = right == Fp::ONE;
                 for (bits, &w) in bit_product_groups(&relation.bit_products).zip(eq) {
                     words.add(bits[0].right, || if right_is_one { w } else { right * w });
                     let left = left * w;
@@ -679,6 +725,7 @@ impl Job<'_> {
                     }
                 }
             }
+            Job::Rows(selection, ref rows) => selection.add(rows.clone(), equations, words),
         }
     }
 }
