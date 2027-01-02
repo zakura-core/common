@@ -157,7 +157,7 @@ pub enum R2AddressPrefix {
     ShieldedOnly,
     /// The transparent-including prefix (mainnet `tu`).
     TransparentIncluding,
-    /// The provisional PIR discovery prefix (mainnet `zpir`). The address holds one hybrid
+    /// The provisional PIR discovery prefix (mainnet `zd`). The address holds one hybrid
     /// Ironwood receiver and nothing else, and its sender must add a discovery tag. The tag
     /// can make payments to the address linkable on chain. The encoding has a byte of flags for
     /// the sender, which must be zero. The items do not include it.

@@ -71,7 +71,7 @@ pub enum HybridReceiver<'a> {
 #[cfg(feature = "hybrid-kem")]
 impl PQHybridIronwood {
     /// Encode this receiver as a Revision 2 Unified Address. The prefix is the PIR discovery
-    /// one (`zpir`) if the receiver [requests tags](Self::with_pir_discovery), and the
+    /// one (`zd`) if the receiver [requests tags](Self::with_pir_discovery), and the
     /// shielded-only one (`zu`) otherwise.
     pub fn encode(&self, network: NetworkType) -> alloc::string::String {
         hybrid::encode(network, &self.to_bytes(), self.pir_discovery)
@@ -595,7 +595,7 @@ mod tests {
         let key = HybridViewingKey::new(FullViewingKey::from(&sk));
         let plain = key.receiver_at(1u32, Scope::External);
         let tagged = plain.clone().with_pir_discovery(true);
-        for (receiver, prefix) in [(&plain, "zu1"), (&tagged, "zpir1")] {
+        for (receiver, prefix) in [(&plain, "zu1"), (&tagged, "zd1")] {
             let text = receiver.encode(NetworkType::Main);
             assert!(text.starts_with(prefix));
             let ua = UnifiedAddress::from_pq_hybrid_ironwood_receiver(receiver.clone());
@@ -700,7 +700,7 @@ mod tests {
             (&unknown[..76], true),
         ] {
             let text = hybrid::encode(NetworkType::Main, raw, pir).unwrap();
-            assert!(text.starts_with(if pir { "zpir1" } else { "zu1" }));
+            assert!(text.starts_with(if pir { "zd1" } else { "zu1" }));
             let parsed = UnifiedAddress::decode(&MAIN_NETWORK, &text).unwrap();
             assert_eq!(parsed.encode(&MAIN_NETWORK), text);
             assert_eq!(parsed.unknown(), &[(hybrid::TYPECODE, raw.to_vec())]);

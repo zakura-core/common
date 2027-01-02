@@ -10,7 +10,7 @@
 //!
 //! The prefix of the address says whether the sender must add a discovery tag. A shielded-only
 //! address (`zu`) asks for none, so the sender fills that space with random bytes. A PIR
-//! discovery address (`zpir`) asks for one. A reader without the feature rejects the second
+//! discovery address (`zd`) asks for one. A reader without the feature rejects the second
 //! prefix, so it cannot leave out the tag by mistake.
 //!
 //! Both kinds hold the same receiver, and its scheme byte means the same in both. The encoding of
@@ -194,9 +194,9 @@ mod tests {
             (Main, "zu1", false),
             (Test, "zutest1", false),
             (Regtest, "zuregtest1", false),
-            (Main, "zpir1", true),
-            (Test, "zpirtest1", true),
-            (Regtest, "zpirregtest1", true),
+            (Main, "zd1", true),
+            (Test, "zdtest1", true),
+            (Regtest, "zdregtest1", true),
         ] {
             let text = encode(network, &raw, pir).unwrap();
             assert!(text.starts_with(prefix));
@@ -265,7 +265,7 @@ mod tests {
             ua.r2_prefix = Some(R2AddressPrefix::PirDiscovery);
             for network in [Main, Test, Regtest] {
                 let text = ua.encode(&network);
-                assert!(text.starts_with("zpir"));
+                assert!(text.starts_with("zd"));
                 assert!(matches!(
                     Address::decode(&text),
                     Err(crate::unified::ParseError::InvalidEncoding(_))
@@ -279,9 +279,10 @@ mod tests {
         let mut raw = vec![u8::try_from(TYPECODE).unwrap()];
         zcash_protocol::encoding::CompactSize::write(&mut raw, item.len()).unwrap();
         raw.extend(item);
-        let hrp = "zpirtest";
+        let hrp = "zdtest";
         raw.extend(hrp.as_bytes());
-        raw.extend([0; 8]);
+        // The prefix fills 16 bytes, with zeroes at the end.
+        raw.resize(raw.len() + 16 - hrp.len(), 0);
         bech32::encode::<crate::unified::Bech32mZip316>(
             bech32::Hrp::parse_unchecked(hrp),
             &crate::unified::f4jumble::f4jumble(&raw).unwrap(),

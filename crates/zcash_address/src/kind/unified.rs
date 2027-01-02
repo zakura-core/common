@@ -2135,9 +2135,9 @@ fn a_discovery_address_needs_hybrid_support() {
     assert!(Address::from_decoded_r2_items(R2AddressPrefix::PirDiscovery, vec![hybrid]).is_err());
     ua.r2_prefix = Some(R2AddressPrefix::PirDiscovery);
     for (network, prefix) in [
-        (NetworkType::Main, "zpir"),
-        (NetworkType::Test, "zpirtest"),
-        (NetworkType::Regtest, "zpirregtest"),
+        (NetworkType::Main, "zd"),
+        (NetworkType::Test, "zdtest"),
+        (NetworkType::Regtest, "zdregtest"),
     ] {
         assert_eq!(
             Address::decode(&ua.encode(&network)),
