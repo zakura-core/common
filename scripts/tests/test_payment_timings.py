@@ -56,6 +56,12 @@ class PaymentTimingsTest(unittest.TestCase):
         faster = dict(rounds=[88, 92] * (ROUNDS // 2))
         self.assertEqual(describe_change(before, faster), "-10.0% ± 2.2%")
 
+    def test_a_steady_change_of_under_1_percent_is_noise(self):
+        before = dict(rounds=[1000] * ROUNDS)
+        self.assertEqual(describe_change(before, dict(rounds=[1009] * ROUNDS)),
+                         "+0.9% ± 0.0% (noise)")
+        self.assertEqual(describe_change(before, dict(rounds=[1012] * ROUNDS)), "+1.2% ± 0.0%")
+
     def test_a_slow_spell_that_affects_both_builds_is_not_a_change(self):
         spell = [100] * 5 + [150] * 5
         self.assertEqual(describe_change(dict(rounds=spell), dict(rounds=[ms * 0.9 for ms in spell])),
