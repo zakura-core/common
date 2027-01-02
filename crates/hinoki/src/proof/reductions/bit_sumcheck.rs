@@ -351,6 +351,21 @@ impl BitChunks {
         }
     }
 
+    fn dense_chunks(&self, witness_words: usize) -> usize {
+        let weight_chunks = self
+            .offsets
+            .iter()
+            .rposition(|range| !range.is_empty())
+            .map_or(0, |last| last + 1);
+        let witness_chunks = witness_words.div_ceil(CHUNK_BITS / u64::BITS as usize);
+        // The layout and the length of the witness slice bound the two
+        // tables. The omitted suffix of each table is zero.
+        weight_chunks
+            .max(witness_chunks)
+            .max(1)
+            .min(self.offsets.len())
+    }
+
     pub(super) fn prove<S: PackedField>(
         &self,
         coefficients: &[S],
@@ -386,7 +401,7 @@ impl BitChunks {
         }
         let fold = ChunkFold::new(&point);
         let len = CHUNK_BITS / fold.width;
-        let mut left = vec![S::SC_ZERO; len * self.offsets.len()];
+        let mut left = vec![S::SC_ZERO; len * self.dense_chunks(witness.len())];
         let mut right = vec![S::SC_ZERO; left.len()];
         #[cfg(feature = "multicore")]
         let chunks = left.par_chunks_mut(len).zip(right.par_chunks_mut(len));
@@ -395,12 +410,22 @@ impl BitChunks {
         chunks.enumerate().for_each(|(chunk, (a, b))| {
             self.fold_into(chunk, coefficients, witness, &fold, a, b);
         });
-        let (tail, coordinates, values) =
+        let (tail, coordinates, mut values) =
             prove_dot_with(left, right, claim, transcript, |round, coefficients| {
                 message(low_rounds + round, coefficients)
             })?;
         rounds.extend(tail);
         point.extend(coordinates);
+        // The dense reduction checked the product at its terminal point.
+        // Each remaining round folds both terminal values against zero.
+        while rounds.len() < self.log {
+            let product = values[0] * values[1];
+            let (round, at) = prove_round(message(rounds.len(), [product; 2]), transcript);
+            let low = S::SC_ONE - at;
+            values = values.map(|value| value * low);
+            rounds.push(round);
+            point.push(at);
+        }
         Ok((rounds, point, values))
     }
 }
@@ -728,6 +753,53 @@ fn scale<S: PackedField>(value: S, factor: i128) -> S {
 mod tests {
     use super::super::sumcheck::{dot_round, fold};
     use super::*;
+
+    #[test]
+    fn active_prefix_matches_explicitly_padded_tables() {
+        let log = CHUNK_LOG + 2;
+        let bits = 1 << log;
+        let words_per_chunk = CHUNK_BITS / u64::BITS as usize;
+        let coefficient = Fq2::from_coordinates([7, 11]);
+        let masks: Vec<_> = (0..log)
+            .map(|i| [Fq2::from_coordinates([3, i as u128 + 1]), coefficient])
+            .collect();
+        for (bit, len, prefix_chunks) in [
+            (1, 1, 1),
+            (2 * CHUNK_BITS - 1, 2 * words_per_chunk + 1, 3),
+            (1, 2 * words_per_chunk + 1, 3),
+        ] {
+            let word = WordShape { bit, width: 2 };
+            let chunks = BitChunks::from_intervals(vec![Interval::new(word).unwrap()], bits, log);
+            let mut witness = vec![0; len];
+            witness[0] = 0b10;
+            *witness.last_mut().unwrap() |= 1 << 63;
+            let claim = coefficient.scale(u128::from(Packed::read_words(&witness, word)));
+            let prove = |witness: &[u64]| {
+                chunks
+                    .prove(
+                        &[coefficient],
+                        witness,
+                        claim,
+                        &mut Blake2sTranscript::with_domain("active bit prefix"),
+                        &masks,
+                    )
+                    .unwrap()
+            };
+            assert_eq!(chunks.dense_chunks(witness.len()), prefix_chunks);
+            let (rounds, point, terminal) = prove(&witness);
+            witness.resize(bits / u64::BITS as usize, 0);
+            assert_eq!(chunks.dense_chunks(witness.len()), chunks.offsets.len());
+            let (full_rounds, full_point, full_terminal) = prove(&witness);
+            assert_eq!(rounds.len(), log);
+            assert_eq!(full_rounds.len(), log);
+            assert_eq!(point, full_point);
+            assert_eq!(terminal, full_terminal);
+            for (round, full_round) in rounds.iter().zip(full_rounds) {
+                assert_eq!(round.coefficients, full_round.coefficients);
+                assert_eq!(round.nonce, full_round.nonce);
+            }
+        }
+    }
 
     #[cfg(feature = "std")]
     #[test]
