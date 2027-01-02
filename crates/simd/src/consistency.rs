@@ -2,10 +2,12 @@
 
 use core::fmt::Debug;
 
+#[cfg(all(target_arch = "x86_64", target_feature = "sse2", feature = "avx512"))]
+use crate::native::NativeX86V4C;
 #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
 use crate::native::{NativeArmV9, NativeNeon, NativeNeonSha3};
 #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
-use crate::native::{NativeX86V3, NativeX86V3C, NativeX86V4C};
+use crate::native::{NativeX86V3, NativeX86V3C};
 use crate::{
     Operation, Simd,
     emulated::{
@@ -106,8 +108,15 @@ macro_rules! define_check_dispatch {
     };
 }
 
-#[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+#[cfg(all(target_arch = "x86_64", target_feature = "sse2", feature = "avx512"))]
 define_check_dispatch!(NativeX86V4C, NativeX86V3C, NativeX86V3);
+
+#[cfg(all(
+    target_arch = "x86_64",
+    target_feature = "sse2",
+    not(feature = "avx512")
+))]
+define_check_dispatch!(NativeX86V3C, NativeX86V3);
 
 #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
 define_check_dispatch!(NativeArmV9, NativeNeonSha3, NativeNeon);

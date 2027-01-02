@@ -14,6 +14,10 @@ categories = ["hardware-support", "cryptography", "no-std"]
 [features]
 default = ["std"]
 std = []
+# Opt-in AVX-512 runtime dispatch (`NativeX86V4C`) on x86-64. Disabled by
+# default to avoid Intel AVX-512 frequency downclocking in shipped builds;
+# default x86-64 dispatch stops at 256-bit `NativeX86V3C` (AVX2+VPCLMUL+GFNI).
+avx512 = []
 
 [dependencies]
 

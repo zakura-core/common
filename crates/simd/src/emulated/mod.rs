@@ -1054,7 +1054,7 @@ impl_emulated_simd!(EmulatedNeon, neon, 16, 8, 4, 2, 1);
 impl_emulated_simd!(EmulatedArmV9, arm_v9, 16, 8, 4, 2, 1);
 
 macro_rules! impl_emulated_x86_v3c {
-    ($token:ident, $n8:literal, $n128:literal) => {
+    ($token:ident, $n8:literal, $n16:literal, $n32:literal, $n64:literal, $n128:literal) => {
         impl X86V3C for $token {
             #[inline(always)]
             fn u8_gf_mul(self, a: [u8; $n8], b: [u8; $n8]) -> [u8; $n8] {
@@ -1084,6 +1084,106 @@ macro_rules! impl_emulated_x86_v3c {
             }
 
             #[inline(always)]
+            fn u8_unpack_lo128(self, a: [u8; $n8], b: [u8; $n8]) -> [u8; $n8] {
+                let mut out = [0u8; $n8];
+                for lane in 0..$n128 {
+                    let base = lane * 16;
+                    for i in 0..8 {
+                        out[base + 2 * i] = a[base + i];
+                        out[base + 2 * i + 1] = b[base + i];
+                    }
+                }
+                out
+            }
+
+            #[inline(always)]
+            fn u8_unpack_hi128(self, a: [u8; $n8], b: [u8; $n8]) -> [u8; $n8] {
+                let mut out = [0u8; $n8];
+                for lane in 0..$n128 {
+                    let base = lane * 16;
+                    for i in 0..8 {
+                        out[base + 2 * i] = a[base + 8 + i];
+                        out[base + 2 * i + 1] = b[base + 8 + i];
+                    }
+                }
+                out
+            }
+
+            #[inline(always)]
+            fn u16_unpack_lo128(self, a: [u16; $n16], b: [u16; $n16]) -> [u16; $n16] {
+                let mut out = [0u16; $n16];
+                for lane in 0..$n128 {
+                    let base = lane * 8;
+                    for i in 0..4 {
+                        out[base + 2 * i] = a[base + i];
+                        out[base + 2 * i + 1] = b[base + i];
+                    }
+                }
+                out
+            }
+
+            #[inline(always)]
+            fn u16_unpack_hi128(self, a: [u16; $n16], b: [u16; $n16]) -> [u16; $n16] {
+                let mut out = [0u16; $n16];
+                for lane in 0..$n128 {
+                    let base = lane * 8;
+                    for i in 0..4 {
+                        out[base + 2 * i] = a[base + 4 + i];
+                        out[base + 2 * i + 1] = b[base + 4 + i];
+                    }
+                }
+                out
+            }
+
+            #[inline(always)]
+            fn u32_unpack_lo128(self, a: [u32; $n32], b: [u32; $n32]) -> [u32; $n32] {
+                let mut out = [0u32; $n32];
+                for lane in 0..$n128 {
+                    let base = lane * 4;
+                    for i in 0..2 {
+                        out[base + 2 * i] = a[base + i];
+                        out[base + 2 * i + 1] = b[base + i];
+                    }
+                }
+                out
+            }
+
+            #[inline(always)]
+            fn u32_unpack_hi128(self, a: [u32; $n32], b: [u32; $n32]) -> [u32; $n32] {
+                let mut out = [0u32; $n32];
+                for lane in 0..$n128 {
+                    let base = lane * 4;
+                    for i in 0..2 {
+                        out[base + 2 * i] = a[base + 2 + i];
+                        out[base + 2 * i + 1] = b[base + 2 + i];
+                    }
+                }
+                out
+            }
+
+            #[inline(always)]
+            fn u64_unpack_lo128(self, a: [u64; $n64], b: [u64; $n64]) -> [u64; $n64] {
+                let mut out = [0u64; $n64];
+                for lane in 0..$n128 {
+                    let base = lane * 2;
+                    out[base] = a[base];
+                    out[base + 1] = b[base];
+                }
+                out
+            }
+
+            #[inline(always)]
+            fn u64_unpack_hi128(self, a: [u64; $n64], b: [u64; $n64]) -> [u64; $n64] {
+                let mut out = [0u64; $n64];
+                for lane in 0..$n128 {
+                    let base = lane * 2;
+                    out[base] = a[base + 1];
+                    out[base + 1] = b[base + 1];
+                }
+                out
+            }
+
+            #[inline(always)]
             fn u8_to_u128(self, value: [u8; $n8]) -> [[u64; 2]; $n128] {
                 self.u128_load_le(&value)
             }
@@ -1098,8 +1198,8 @@ macro_rules! impl_emulated_x86_v3c {
     };
 }
 
-impl_emulated_x86_v3c!(EmulatedX86V3C, 32, 2);
-impl_emulated_x86_v3c!(EmulatedX86V4C, 64, 4);
+impl_emulated_x86_v3c!(EmulatedX86V3C, 32, 16, 8, 4, 2);
+impl_emulated_x86_v3c!(EmulatedX86V4C, 64, 32, 16, 8, 4);
 
 impl X86V4C for EmulatedX86V4C {
     #[inline(always)]

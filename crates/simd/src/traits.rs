@@ -725,6 +725,30 @@ pub trait X86V3C: Simd {
     /// Performs an independent 16-byte shuffle within each 128-bit lane (`VPSHUFB`).
     fn u8_shuffle128(self, value: Self::U8, indices: Self::U8) -> Self::U8;
 
+    /// Interleaves the low 8 bytes of `a` and `b` within each 128-bit lane (`VPUNPCKLBW`).
+    fn u8_unpack_lo128(self, a: Self::U8, b: Self::U8) -> Self::U8;
+
+    /// Interleaves the high 8 bytes of `a` and `b` within each 128-bit lane (`VPUNPCKHBW`).
+    fn u8_unpack_hi128(self, a: Self::U8, b: Self::U8) -> Self::U8;
+
+    /// Interleaves the low four `u16` words of `a` and `b` within each 128-bit lane (`VPUNPCKLWD`).
+    fn u16_unpack_lo128(self, a: Self::U16, b: Self::U16) -> Self::U16;
+
+    /// Interleaves the high four `u16` words of `a` and `b` within each 128-bit lane (`VPUNPCKHWD`).
+    fn u16_unpack_hi128(self, a: Self::U16, b: Self::U16) -> Self::U16;
+
+    /// Interleaves the low two `u32` words of `a` and `b` within each 128-bit lane (`VPUNPCKLDQ`).
+    fn u32_unpack_lo128(self, a: Self::U32, b: Self::U32) -> Self::U32;
+
+    /// Interleaves the high two `u32` words of `a` and `b` within each 128-bit lane (`VPUNPCKHDQ`).
+    fn u32_unpack_hi128(self, a: Self::U32, b: Self::U32) -> Self::U32;
+
+    /// Interleaves the low `u64` qword of `a` and `b` within each 128-bit lane (`VPUNPCKLQDQ`).
+    fn u64_unpack_lo128(self, a: Self::U64, b: Self::U64) -> Self::U64;
+
+    /// Interleaves the high `u64` qword of `a` and `b` within each 128-bit lane (`VPUNPCKHQDQ`).
+    fn u64_unpack_hi128(self, a: Self::U64, b: Self::U64) -> Self::U64;
+
     /// Reinterprets a `U8` register as `U128` (little-endian byte order).
     fn u8_to_u128(self, value: Self::U8) -> Self::U128;
 

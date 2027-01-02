@@ -21,7 +21,8 @@ use core::arch::x86_64::{
     _mm256_set1_epi32, _mm256_set1_epi64x, _mm256_setzero_si256, _mm256_shuffle_epi8,
     _mm256_shuffle_epi32, _mm256_slli_si256, _mm256_srli_epi64, _mm256_srli_si256,
     _mm256_storeu_si256, _mm256_sub_epi8, _mm256_sub_epi16, _mm256_sub_epi32, _mm256_sub_epi64,
-    _mm256_subs_epu8, _mm256_unpackhi_epi8, _mm256_unpackhi_epi64, _mm256_unpacklo_epi8,
+    _mm256_subs_epu8, _mm256_unpackhi_epi8, _mm256_unpackhi_epi16, _mm256_unpackhi_epi32,
+    _mm256_unpackhi_epi64, _mm256_unpacklo_epi8, _mm256_unpacklo_epi16, _mm256_unpacklo_epi32,
     _mm256_unpacklo_epi64, _mm256_xor_si256, _mm512_add_epi8, _mm512_add_epi16, _mm512_add_epi32,
     _mm512_add_epi64, _mm512_adds_epu8, _mm512_aesenc_epi128, _mm512_aesenclast_epi128,
     _mm512_and_si512, _mm512_andnot_si512, _mm512_broadcast_i32x4, _mm512_bslli_epi128,
@@ -38,8 +39,9 @@ use core::arch::x86_64::{
     _mm512_setr_epi64, _mm512_setzero_si512, _mm512_shuffle_epi8, _mm512_shuffle_epi32,
     _mm512_shuffle_i64x2, _mm512_srli_epi64, _mm512_storeu_si512, _mm512_sub_epi8,
     _mm512_sub_epi16, _mm512_sub_epi32, _mm512_sub_epi64, _mm512_subs_epu8,
-    _mm512_ternarylogic_epi32, _mm512_ternarylogic_epi64, _mm512_unpackhi_epi64,
-    _mm512_unpacklo_epi8, _mm512_unpacklo_epi64, _mm512_xor_si512,
+    _mm512_ternarylogic_epi32, _mm512_ternarylogic_epi64, _mm512_unpackhi_epi8,
+    _mm512_unpackhi_epi16, _mm512_unpackhi_epi32, _mm512_unpackhi_epi64, _mm512_unpacklo_epi8,
+    _mm512_unpacklo_epi16, _mm512_unpacklo_epi32, _mm512_unpacklo_epi64, _mm512_xor_si512,
 };
 
 use crate::{Operation, Simd, X86V3C, X86V4C};
@@ -2005,6 +2007,94 @@ impl X86V3C for NativeX86V3C {
     }
 
     #[inline(always)]
+    fn u8_unpack_lo128(self, a: __m256i, b: __m256i) -> __m256i {
+        #[target_feature(enable = "avx2")]
+        #[inline]
+        unsafe fn inner(a: __m256i, b: __m256i) -> __m256i {
+            _mm256_unpacklo_epi8(a, b)
+        }
+        // SAFETY: Token proves AVX2 is available.
+        unsafe { inner(a, b) }
+    }
+
+    #[inline(always)]
+    fn u8_unpack_hi128(self, a: __m256i, b: __m256i) -> __m256i {
+        #[target_feature(enable = "avx2")]
+        #[inline]
+        unsafe fn inner(a: __m256i, b: __m256i) -> __m256i {
+            _mm256_unpackhi_epi8(a, b)
+        }
+        // SAFETY: Token proves AVX2 is available.
+        unsafe { inner(a, b) }
+    }
+
+    #[inline(always)]
+    fn u16_unpack_lo128(self, a: __m256i, b: __m256i) -> __m256i {
+        #[target_feature(enable = "avx2")]
+        #[inline]
+        unsafe fn inner(a: __m256i, b: __m256i) -> __m256i {
+            _mm256_unpacklo_epi16(a, b)
+        }
+        // SAFETY: Token proves AVX2 is available.
+        unsafe { inner(a, b) }
+    }
+
+    #[inline(always)]
+    fn u16_unpack_hi128(self, a: __m256i, b: __m256i) -> __m256i {
+        #[target_feature(enable = "avx2")]
+        #[inline]
+        unsafe fn inner(a: __m256i, b: __m256i) -> __m256i {
+            _mm256_unpackhi_epi16(a, b)
+        }
+        // SAFETY: Token proves AVX2 is available.
+        unsafe { inner(a, b) }
+    }
+
+    #[inline(always)]
+    fn u32_unpack_lo128(self, a: __m256i, b: __m256i) -> __m256i {
+        #[target_feature(enable = "avx2")]
+        #[inline]
+        unsafe fn inner(a: __m256i, b: __m256i) -> __m256i {
+            _mm256_unpacklo_epi32(a, b)
+        }
+        // SAFETY: Token proves AVX2 is available.
+        unsafe { inner(a, b) }
+    }
+
+    #[inline(always)]
+    fn u32_unpack_hi128(self, a: __m256i, b: __m256i) -> __m256i {
+        #[target_feature(enable = "avx2")]
+        #[inline]
+        unsafe fn inner(a: __m256i, b: __m256i) -> __m256i {
+            _mm256_unpackhi_epi32(a, b)
+        }
+        // SAFETY: Token proves AVX2 is available.
+        unsafe { inner(a, b) }
+    }
+
+    #[inline(always)]
+    fn u64_unpack_lo128(self, a: __m256i, b: __m256i) -> __m256i {
+        #[target_feature(enable = "avx2")]
+        #[inline]
+        unsafe fn inner(a: __m256i, b: __m256i) -> __m256i {
+            _mm256_unpacklo_epi64(a, b)
+        }
+        // SAFETY: Token proves AVX2 is available.
+        unsafe { inner(a, b) }
+    }
+
+    #[inline(always)]
+    fn u64_unpack_hi128(self, a: __m256i, b: __m256i) -> __m256i {
+        #[target_feature(enable = "avx2")]
+        #[inline]
+        unsafe fn inner(a: __m256i, b: __m256i) -> __m256i {
+            _mm256_unpackhi_epi64(a, b)
+        }
+        // SAFETY: Token proves AVX2 is available.
+        unsafe { inner(a, b) }
+    }
+
+    #[inline(always)]
     fn u8_to_u128(self, value: __m256i) -> __m256i {
         value
     }
@@ -3381,6 +3471,94 @@ impl X86V3C for NativeX86V4C {
         }
         // SAFETY: Token proves AVX-512BW is available.
         unsafe { inner(value, indices) }
+    }
+
+    #[inline(always)]
+    fn u8_unpack_lo128(self, a: __m512i, b: __m512i) -> __m512i {
+        #[target_feature(enable = "avx512bw")]
+        #[inline]
+        unsafe fn inner(a: __m512i, b: __m512i) -> __m512i {
+            _mm512_unpacklo_epi8(a, b)
+        }
+        // SAFETY: Token proves AVX-512BW is available.
+        unsafe { inner(a, b) }
+    }
+
+    #[inline(always)]
+    fn u8_unpack_hi128(self, a: __m512i, b: __m512i) -> __m512i {
+        #[target_feature(enable = "avx512bw")]
+        #[inline]
+        unsafe fn inner(a: __m512i, b: __m512i) -> __m512i {
+            _mm512_unpackhi_epi8(a, b)
+        }
+        // SAFETY: Token proves AVX-512BW is available.
+        unsafe { inner(a, b) }
+    }
+
+    #[inline(always)]
+    fn u16_unpack_lo128(self, a: __m512i, b: __m512i) -> __m512i {
+        #[target_feature(enable = "avx512bw")]
+        #[inline]
+        unsafe fn inner(a: __m512i, b: __m512i) -> __m512i {
+            _mm512_unpacklo_epi16(a, b)
+        }
+        // SAFETY: Token proves AVX-512BW is available.
+        unsafe { inner(a, b) }
+    }
+
+    #[inline(always)]
+    fn u16_unpack_hi128(self, a: __m512i, b: __m512i) -> __m512i {
+        #[target_feature(enable = "avx512bw")]
+        #[inline]
+        unsafe fn inner(a: __m512i, b: __m512i) -> __m512i {
+            _mm512_unpackhi_epi16(a, b)
+        }
+        // SAFETY: Token proves AVX-512BW is available.
+        unsafe { inner(a, b) }
+    }
+
+    #[inline(always)]
+    fn u32_unpack_lo128(self, a: __m512i, b: __m512i) -> __m512i {
+        #[target_feature(enable = "avx512f")]
+        #[inline]
+        unsafe fn inner(a: __m512i, b: __m512i) -> __m512i {
+            _mm512_unpacklo_epi32(a, b)
+        }
+        // SAFETY: Token proves AVX-512F is available.
+        unsafe { inner(a, b) }
+    }
+
+    #[inline(always)]
+    fn u32_unpack_hi128(self, a: __m512i, b: __m512i) -> __m512i {
+        #[target_feature(enable = "avx512f")]
+        #[inline]
+        unsafe fn inner(a: __m512i, b: __m512i) -> __m512i {
+            _mm512_unpackhi_epi32(a, b)
+        }
+        // SAFETY: Token proves AVX-512F is available.
+        unsafe { inner(a, b) }
+    }
+
+    #[inline(always)]
+    fn u64_unpack_lo128(self, a: __m512i, b: __m512i) -> __m512i {
+        #[target_feature(enable = "avx512f")]
+        #[inline]
+        unsafe fn inner(a: __m512i, b: __m512i) -> __m512i {
+            _mm512_unpacklo_epi64(a, b)
+        }
+        // SAFETY: Token proves AVX-512F is available.
+        unsafe { inner(a, b) }
+    }
+
+    #[inline(always)]
+    fn u64_unpack_hi128(self, a: __m512i, b: __m512i) -> __m512i {
+        #[target_feature(enable = "avx512f")]
+        #[inline]
+        unsafe fn inner(a: __m512i, b: __m512i) -> __m512i {
+            _mm512_unpackhi_epi64(a, b)
+        }
+        // SAFETY: Token proves AVX-512F is available.
+        unsafe { inner(a, b) }
     }
 
     #[inline(always)]

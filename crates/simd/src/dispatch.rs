@@ -1,9 +1,11 @@
 //! Runtime dispatch to the fastest SIMD backend supported by the current CPU.
 
+#[cfg(all(target_arch = "x86_64", target_feature = "sse2", feature = "avx512"))]
+use crate::native::NativeX86V4C;
 #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
 use crate::native::{NativeArmV9, NativeNeon, NativeNeonSha3};
 #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
-use crate::native::{NativeX86V3, NativeX86V3C, NativeX86V4C};
+use crate::native::{NativeX86V3, NativeX86V3C};
 use crate::{Operation, Simd, emulated::EmulatedScalar};
 
 /// Executes `operation` unconditionally on [`EmulatedScalar`].
@@ -27,7 +29,8 @@ macro_rules! define_dispatch {
         /// around a whole kernel rather than inside a hot loop.
         ///
         /// Backend selection order:
-        /// - On `x86_64`: `NativeX86V4C` -> `NativeX86V3C` -> `NativeX86V3` -> `EmulatedScalar`.
+        /// - On `x86_64` (default): `NativeX86V3C` -> `NativeX86V3` -> `EmulatedScalar`.
+        /// - On `x86_64` (`feature = "avx512"`): `NativeX86V4C` -> `NativeX86V3C` -> `NativeX86V3` -> `EmulatedScalar`.
         /// - On `aarch64`: `NativeArmV9` -> `NativeNeonSha3` -> `NativeNeon` -> `EmulatedScalar`.
         /// - On all other targets: `EmulatedScalar`.
         #[inline]
@@ -45,8 +48,15 @@ macro_rules! define_dispatch {
     };
 }
 
-#[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+#[cfg(all(target_arch = "x86_64", target_feature = "sse2", feature = "avx512"))]
 define_dispatch!(NativeX86V4C, NativeX86V3C, NativeX86V3);
+
+#[cfg(all(
+    target_arch = "x86_64",
+    target_feature = "sse2",
+    not(feature = "avx512")
+))]
+define_dispatch!(NativeX86V3C, NativeX86V3);
 
 #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
 define_dispatch!(NativeArmV9, NativeNeonSha3, NativeNeon);

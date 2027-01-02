@@ -11,7 +11,8 @@ use crate::Neon;
 use crate::{
     ArmV9, EmulatedArmV9, EmulatedNeon, EmulatedScalar, EmulatedX86V3, EmulatedX86V3C,
     EmulatedX86V4C, Operation, Simd, X86V3C, X86V4C, check_consistent, check_dispatch, dispatch,
-    test_dispatch, transpose::transpose_4x4_u32,
+    test_dispatch,
+    transpose::{transpose_4x4_u32, transpose_16x16_u8_in_lanes},
 };
 
 // -----------------------------------------------------------------------------
@@ -494,6 +495,49 @@ impl<S: Simd, const IMM: i32> Operation<S> for GfAffineSlice<'_, IMM> {
     }
 }
 
+/// Applies a 16x16 byte transpose inside every 128-bit lane across 16 rows
+/// (64 elements total = four 16x16 blocks, exercising 2x16x16 on `X86V3C`
+/// and 4x16x16 on `X86V4C`).
+#[derive(Clone, Copy)]
+struct Transpose16x16BlocksOp<'a>(&'a [[u8; 64]; 16]);
+
+impl<S: Simd> Operation<S> for Transpose16x16BlocksOp<'_> {
+    type Output = [[u8; 64]; 16];
+
+    #[inline(always)]
+    fn portable(self, _simd: S) -> [[u8; 64]; 16] {
+        let mut out = [[0u8; 64]; 16];
+        for lane in 0..4 {
+            let base = lane * 16;
+            for r in 0..16 {
+                for (c, out_row) in out.iter_mut().enumerate() {
+                    out_row[base + r] = self.0[r][base + c];
+                }
+            }
+        }
+        out
+    }
+
+    #[inline(always)]
+    fn x86_v3c(self, simd: S) -> [[u8; 64]; 16]
+    where
+        S: X86V3C,
+    {
+        let mut out = [[0u8; 64]; 16];
+        let stride = S::U8_LANES;
+        let mut offset = 0;
+        while offset < 64 {
+            let rows: [S::U8; 16] = core::array::from_fn(|r| simd.u8_load(&self.0[r][offset..]));
+            let cols = transpose_16x16_u8_in_lanes(simd, rows);
+            for c in 0..16 {
+                simd.u8_store(cols[c], &mut out[c][offset..]);
+            }
+            offset += stride;
+        }
+        out
+    }
+}
+
 proptest! {
     #[test]
     fn mix_words_consistent_and_matches_reference(
@@ -623,6 +667,26 @@ proptest! {
             .map(|&b| crate::emulated::shared::gf2p8_affine_byte(mq, b, 0x63))
             .collect();
         prop_assert_eq!(got_aff, expected_aff);
+    }
+
+    #[test]
+    fn transpose_16x16_in_lanes_consistent_and_matches_reference(
+        rows in prop::collection::vec(prop::collection::vec(any::<u8>(), 64), 16),
+    ) {
+        let matrix: [[u8; 64]; 16] = core::array::from_fn(|r| {
+            let mut row = [0u8; 64];
+            row.copy_from_slice(&rows[r]);
+            row
+        });
+        let got = check_dispatch(Transpose16x16BlocksOp(&matrix));
+        for lane in 0..4 {
+            let base = lane * 16;
+            for r in 0..16 {
+                for c in 0..16 {
+                    prop_assert_eq!(got[c][base + r], matrix[r][base + c]);
+                }
+            }
+        }
     }
 }
 
@@ -1463,6 +1527,71 @@ proptest! {
                 &mut e8,
             );
             prop_assert_eq!(n8, e8, "x86_v3c u8/u128 bitcast");
+
+            let na8 = native.u8_load(&a[..32]);
+            let nb8 = native.u8_load(&b[..32]);
+            let ea8 = emu.u8_load(&a[..32]);
+            let eb8 = emu.u8_load(&b[..32]);
+            native.u8_store(native.u8_unpack_lo128(na8, nb8), &mut n8);
+            emu.u8_store(emu.u8_unpack_lo128(ea8, eb8), &mut e8);
+            prop_assert_eq!(n8, e8, "x86_v3c u8_unpack_lo128");
+            native.u8_store(native.u8_unpack_hi128(na8, nb8), &mut n8);
+            emu.u8_store(emu.u8_unpack_hi128(ea8, eb8), &mut e8);
+            prop_assert_eq!(n8, e8, "x86_v3c u8_unpack_hi128");
+            native.u8_store(
+                native.u16_to_u8(native.u16_unpack_lo128(native.u8_to_u16(na8), native.u8_to_u16(nb8))),
+                &mut n8,
+            );
+            emu.u8_store(
+                emu.u16_to_u8(emu.u16_unpack_lo128(emu.u8_to_u16(ea8), emu.u8_to_u16(eb8))),
+                &mut e8,
+            );
+            prop_assert_eq!(n8, e8, "x86_v3c u16_unpack_lo128");
+            native.u8_store(
+                native.u16_to_u8(native.u16_unpack_hi128(native.u8_to_u16(na8), native.u8_to_u16(nb8))),
+                &mut n8,
+            );
+            emu.u8_store(
+                emu.u16_to_u8(emu.u16_unpack_hi128(emu.u8_to_u16(ea8), emu.u8_to_u16(eb8))),
+                &mut e8,
+            );
+            prop_assert_eq!(n8, e8, "x86_v3c u16_unpack_hi128");
+            native.u8_store(
+                native.u32_to_u8(native.u32_unpack_lo128(native.u8_to_u32(na8), native.u8_to_u32(nb8))),
+                &mut n8,
+            );
+            emu.u8_store(
+                emu.u32_to_u8(emu.u32_unpack_lo128(emu.u8_to_u32(ea8), emu.u8_to_u32(eb8))),
+                &mut e8,
+            );
+            prop_assert_eq!(n8, e8, "x86_v3c u32_unpack_lo128");
+            native.u8_store(
+                native.u32_to_u8(native.u32_unpack_hi128(native.u8_to_u32(na8), native.u8_to_u32(nb8))),
+                &mut n8,
+            );
+            emu.u8_store(
+                emu.u32_to_u8(emu.u32_unpack_hi128(emu.u8_to_u32(ea8), emu.u8_to_u32(eb8))),
+                &mut e8,
+            );
+            prop_assert_eq!(n8, e8, "x86_v3c u32_unpack_hi128");
+            native.u8_store(
+                native.u64_to_u8(native.u64_unpack_lo128(native.u8_to_u64(na8), native.u8_to_u64(nb8))),
+                &mut n8,
+            );
+            emu.u8_store(
+                emu.u64_to_u8(emu.u64_unpack_lo128(emu.u8_to_u64(ea8), emu.u8_to_u64(eb8))),
+                &mut e8,
+            );
+            prop_assert_eq!(n8, e8, "x86_v3c u64_unpack_lo128");
+            native.u8_store(
+                native.u64_to_u8(native.u64_unpack_hi128(native.u8_to_u64(na8), native.u8_to_u64(nb8))),
+                &mut n8,
+            );
+            emu.u8_store(
+                emu.u64_to_u8(emu.u64_unpack_hi128(emu.u8_to_u64(ea8), emu.u8_to_u64(eb8))),
+                &mut e8,
+            );
+            prop_assert_eq!(n8, e8, "x86_v3c u64_unpack_hi128");
         }
         if let Some(native) = crate::native::NativeX86V4C::new() {
             let emu = EmulatedX86V4C;
@@ -1503,6 +1632,71 @@ proptest! {
             );
             emu.u8_store(emu.u128_to_u8(emu.u8_to_u128(emu.u8_load(&a))), &mut e8);
             prop_assert_eq!(n8, e8, "u8/u128 bitcast");
+
+            let na8 = native.u8_load(&a);
+            let nb8 = native.u8_load(&b);
+            let ea8 = emu.u8_load(&a);
+            let eb8 = emu.u8_load(&b);
+            native.u8_store(native.u8_unpack_lo128(na8, nb8), &mut n8);
+            emu.u8_store(emu.u8_unpack_lo128(ea8, eb8), &mut e8);
+            prop_assert_eq!(n8, e8, "u8_unpack_lo128");
+            native.u8_store(native.u8_unpack_hi128(na8, nb8), &mut n8);
+            emu.u8_store(emu.u8_unpack_hi128(ea8, eb8), &mut e8);
+            prop_assert_eq!(n8, e8, "u8_unpack_hi128");
+            native.u8_store(
+                native.u16_to_u8(native.u16_unpack_lo128(native.u8_to_u16(na8), native.u8_to_u16(nb8))),
+                &mut n8,
+            );
+            emu.u8_store(
+                emu.u16_to_u8(emu.u16_unpack_lo128(emu.u8_to_u16(ea8), emu.u8_to_u16(eb8))),
+                &mut e8,
+            );
+            prop_assert_eq!(n8, e8, "u16_unpack_lo128");
+            native.u8_store(
+                native.u16_to_u8(native.u16_unpack_hi128(native.u8_to_u16(na8), native.u8_to_u16(nb8))),
+                &mut n8,
+            );
+            emu.u8_store(
+                emu.u16_to_u8(emu.u16_unpack_hi128(emu.u8_to_u16(ea8), emu.u8_to_u16(eb8))),
+                &mut e8,
+            );
+            prop_assert_eq!(n8, e8, "u16_unpack_hi128");
+            native.u8_store(
+                native.u32_to_u8(native.u32_unpack_lo128(native.u8_to_u32(na8), native.u8_to_u32(nb8))),
+                &mut n8,
+            );
+            emu.u8_store(
+                emu.u32_to_u8(emu.u32_unpack_lo128(emu.u8_to_u32(ea8), emu.u8_to_u32(eb8))),
+                &mut e8,
+            );
+            prop_assert_eq!(n8, e8, "u32_unpack_lo128");
+            native.u8_store(
+                native.u32_to_u8(native.u32_unpack_hi128(native.u8_to_u32(na8), native.u8_to_u32(nb8))),
+                &mut n8,
+            );
+            emu.u8_store(
+                emu.u32_to_u8(emu.u32_unpack_hi128(emu.u8_to_u32(ea8), emu.u8_to_u32(eb8))),
+                &mut e8,
+            );
+            prop_assert_eq!(n8, e8, "u32_unpack_hi128");
+            native.u8_store(
+                native.u64_to_u8(native.u64_unpack_lo128(native.u8_to_u64(na8), native.u8_to_u64(nb8))),
+                &mut n8,
+            );
+            emu.u8_store(
+                emu.u64_to_u8(emu.u64_unpack_lo128(emu.u8_to_u64(ea8), emu.u8_to_u64(eb8))),
+                &mut e8,
+            );
+            prop_assert_eq!(n8, e8, "u64_unpack_lo128");
+            native.u8_store(
+                native.u64_to_u8(native.u64_unpack_hi128(native.u8_to_u64(na8), native.u8_to_u64(nb8))),
+                &mut n8,
+            );
+            emu.u8_store(
+                emu.u64_to_u8(emu.u64_unpack_hi128(emu.u8_to_u64(ea8), emu.u8_to_u64(eb8))),
+                &mut e8,
+            );
+            prop_assert_eq!(n8, e8, "u64_unpack_hi128");
 
             native.u8_store(native.aes_enc_round(native.u8_load(&a), native.u8_load(&b)), &mut n8);
             emu.u8_store(emu.aes_enc_round(emu.u8_load(&a), emu.u8_load(&b)), &mut e8);
