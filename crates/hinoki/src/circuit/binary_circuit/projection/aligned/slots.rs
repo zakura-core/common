@@ -1,10 +1,11 @@
 //! Put the repeated, binary-only slots first. All remaining slots retain
 //! their relative order, including every arithmetic word-addition interval.
 use super::super::transpose;
-use super::{Components, F, Plan, ProductSum, Table, Template, Templates};
+use super::{Components, F, Plan, ProductSum, Table, Template, Templates, gf_simd};
 use crate::circuit::binary_circuit::{Bits, NO_ALIGNED_GROUP};
 use crate::multicore::{TheBestReduce, prelude::*};
 use std::ops::Range;
+use zakura_simd::{Operation, Simd};
 
 const LANES_PER_BYTE: usize = u8::BITS as usize;
 const BYTE_PATTERNS: usize = 1 << LANES_PER_BYTE;
@@ -528,6 +529,7 @@ impl Shared {
     // Packed address = base + width * local_slot + lane. The low row
     // coordinates select the lane for every slot in this group. Contract
     // those coordinates with each lane scale just once.
+    #[cfg(test)]
     pub(in crate::circuit::binary_circuit::projection) fn evaluate(
         &self,
         plan: &Plan,
@@ -535,82 +537,272 @@ impl Shared {
         columns: &[F],
         address: impl Fn(usize) -> usize,
     ) -> F {
+        let mut sums = Vec::with_capacity(columns.len());
+        sums.resize_with(columns.len(), ProductSum::default);
+        let value = self.evaluate_into(plan, rows, columns, &mut sums, address);
+        let mut total = ProductSum::default();
+        for (sum, &column) in sums.into_iter().zip(columns) {
+            total.add(sum.sum(), column);
+        }
+        value + total.sum()
+    }
+
+    pub(in crate::circuit::binary_circuit::projection) fn evaluate_into(
+        &self,
+        plan: &Plan,
+        rows: &[F],
+        columns: &[F],
+        sums: &mut [ProductSum],
+        address: impl Fn(usize) -> usize,
+    ) -> F {
         match &self.templates {
-            Templates::Ordinary(t) => self.evaluate_templates(t, plan, rows, columns, address),
-            Templates::Layered(t) => self.evaluate_templates(t, plan, rows, columns, address),
+            Templates::Ordinary(t) => {
+                self.evaluate_templates_into(t, plan, rows, columns, sums, address)
+            }
+            Templates::Layered(t) => {
+                self.evaluate_templates_into(t, plan, rows, columns, sums, address)
+            }
         }
     }
 
-    fn evaluate_templates<const N: usize>(
+    fn evaluate_templates_into<const N: usize>(
         &self,
         templates: &[Template<N>],
         plan: &Plan,
         rows: &[F],
         columns: &[F],
+        sums: &mut [ProductSum],
         address: impl Fn(usize) -> usize,
     ) -> F {
-        let layout = plan.alignment.as_ref().unwrap();
-        let mut result = ProductSum::default();
-        let mut lanes = vec![];
-        let mut high = vec![];
-        for (&id, t) in layout.groups.iter().zip(templates) {
-            let slots = &plan.blocks[id].slots;
-            let width = t.scales.len();
-            if lanes.len() != width {
-                (lanes, high) = Table(rows, columns).split(width);
-            }
-            let base = address(slots.start);
-            // `Plan::slot_order` refuses any layout that breaks this.
-            assert_eq!(base % width, 0, "misaligned shared slot group");
-            let mut scales = [F::ZERO; N];
-            for (scale, &lane) in t.scales.iter().zip(&lanes) {
-                for (out, &x) in scales.iter_mut().zip(scale) {
-                    *out += lane * x;
-                }
-            }
-            let mut pos = base / width;
-            let mut offset = 0;
-            while offset < slots.len() {
-                let row = pos % high.len();
-                let count = (slots.len() - offset).min(high.len() - row);
-                let mut part = ProductSum::default();
-                let mut terms: [ProductSum; N] = std::array::from_fn(|_| ProductSum::default());
-                let coefficients = &t.components[1 + offset..1 + offset + count];
-                // The terms after the template's are zero in every slot.
-                for (entry, &weight) in coefficients.iter().zip(&high[row..row + count]) {
-                    for (term, &x) in terms[..t.terms].iter_mut().zip(&entry.0) {
-                        term.add(x, weight);
+        struct EvalOp<'a, const N: usize, A: Fn(usize) -> usize> {
+            templates: &'a [Template<N>],
+            plan: &'a Plan,
+            rows: &'a [F],
+            columns: &'a [F],
+            address: A,
+        }
+        impl<const N: usize, A: Fn(usize) -> usize, S: Simd> Operation<S> for EvalOp<'_, N, A> {
+            type Output = F;
+            fn portable(self, s: S) -> F {
+                let layout = self.plan.alignment.as_ref().unwrap();
+                let poly = gf_simd::poly_vec(s);
+                let l = S::U128_LANES;
+                let mut result = ProductSum::default();
+                let mut lanes = vec![];
+                let mut high = vec![];
+                for (&id, t) in layout.groups.iter().zip(self.templates) {
+                    let slots = &self.plan.blocks[id].slots;
+                    let width = t.scales.len();
+                    if lanes.len() != width {
+                        (lanes, high) = Table(self.rows, self.columns).split(width);
+                    }
+                    let base = (self.address)(slots.start);
+                    // `Plan::slot_order` refuses any layout that breaks this.
+                    assert_eq!(base % width, 0, "misaligned shared slot group");
+                    let mut scales = [F::ZERO; N];
+                    for (scale, &lane) in t.scales.iter().zip(&lanes) {
+                        for (out, &x) in scales.iter_mut().zip(scale) {
+                            *out += lane * x;
+                        }
+                    }
+                    let packed_scales = gf_simd::PackedScales::pack(s, &scales, t.terms);
+                    let mut pos = base / width;
+                    let mut offset = 0;
+                    while offset < slots.len() {
+                        let row = pos % high.len();
+                        let count = (slots.len() - offset).min(high.len() - row);
+                        let coefficients = &t.components[1 + offset..1 + offset + count];
+                        let weights = &high[row..row + count];
+                        let part = if S::U128_LANES == 1 {
+                            if t.terms == 3 {
+                                let mut terms: [ProductSum; 3] = Default::default();
+                                for (entry, &weight) in coefficients.iter().zip(weights) {
+                                    terms[0].add(entry.0[0], weight);
+                                    terms[1].add(entry.0[1], weight);
+                                    terms[2].add(entry.0[2], weight);
+                                }
+                                let mut p = ProductSum::default();
+                                for (term, &scale) in terms.into_iter().zip(&scales[..3]) {
+                                    p.add(term.sum(), scale);
+                                }
+                                p.sum()
+                            } else {
+                                let mut terms: [ProductSum; 7] = Default::default();
+                                for (entry, &weight) in coefficients.iter().zip(weights) {
+                                    for (term, &x) in terms.iter_mut().zip(&entry.0[..7]) {
+                                        term.add(x, weight);
+                                    }
+                                }
+                                let mut p = ProductSum::default();
+                                for (term, &scale) in terms.into_iter().zip(&scales[..7]) {
+                                    p.add(term.sum(), scale);
+                                }
+                                p.sum()
+                            }
+                        } else if S::U128_LANES == 2 && t.terms == 7 {
+                            let zero = s.u128_zero();
+                            let (mut lo0, mut lo1, mut lo2, mut lo3) = (zero, zero, zero, zero);
+                            let (mut m0, mut m1, mut m2, mut m3) = (zero, zero, zero, zero);
+                            let (mut hi0, mut hi1, mut hi2, mut hi3) = (zero, zero, zero, zero);
+                            for (entry, &weight) in coefficients.iter().zip(weights) {
+                                let wv = s.u128_splat(weight.bits());
+                                let wx = gf_simd::prep_kara(s, wv);
+                                let raw = F::slice_as_u128(&entry.0[..7]);
+                                let a0 = s.u128_load(&raw[0..2]);
+                                let a1 = s.u128_load(&raw[2..4]);
+                                let a2 = s.u128_load(&raw[4..6]);
+                                let a3 = gf_simd::load_vec(s, &raw[6..7]);
+                                gf_simd::acc_kara_pre(
+                                    s,
+                                    &mut lo0,
+                                    &mut m0,
+                                    &mut hi0,
+                                    a0,
+                                    gf_simd::prep_kara(s, a0),
+                                    wv,
+                                    wx,
+                                );
+                                gf_simd::acc_kara_pre(
+                                    s,
+                                    &mut lo1,
+                                    &mut m1,
+                                    &mut hi1,
+                                    a1,
+                                    gf_simd::prep_kara(s, a1),
+                                    wv,
+                                    wx,
+                                );
+                                gf_simd::acc_kara_pre(
+                                    s,
+                                    &mut lo2,
+                                    &mut m2,
+                                    &mut hi2,
+                                    a2,
+                                    gf_simd::prep_kara(s, a2),
+                                    wv,
+                                    wx,
+                                );
+                                gf_simd::acc_kara_pre(
+                                    s,
+                                    &mut lo3,
+                                    &mut m3,
+                                    &mut hi3,
+                                    a3,
+                                    gf_simd::prep_kara(s, a3),
+                                    wv,
+                                    wx,
+                                );
+                            }
+                            let mut reduced = [0u128; 8];
+                            s.u128_store(
+                                gf_simd::reduce_kara(s, lo0, m0, hi0, poly),
+                                &mut reduced[0..2],
+                            );
+                            s.u128_store(
+                                gf_simd::reduce_kara(s, lo1, m1, hi1, poly),
+                                &mut reduced[2..4],
+                            );
+                            s.u128_store(
+                                gf_simd::reduce_kara(s, lo2, m2, hi2, poly),
+                                &mut reduced[4..6],
+                            );
+                            s.u128_store(
+                                gf_simd::reduce_kara(s, lo3, m3, hi3, poly),
+                                &mut reduced[6..8],
+                            );
+                            let term_fields: [F; 7] =
+                                std::array::from_fn(|i| F::from_bits(reduced[i]));
+                            packed_scales.dot(s, &term_fields, &scales[..7], 7, poly)
+                        } else {
+                            let vecs = t.terms.div_ceil(l);
+                            let zero = s.u128_zero();
+                            let mut lo = [zero; 4];
+                            let mut mid = [zero; 4];
+                            let mut hi = [zero; 4];
+                            for (entry, &weight) in coefficients.iter().zip(weights) {
+                                let wv = s.u128_splat(weight.bits());
+                                let wx = gf_simd::prep_kara(s, wv);
+                                let raw = F::slice_as_u128(&entry.0[..t.terms]);
+                                for v in 0..vecs {
+                                    let a = gf_simd::load_vec(s, &raw[v * l..]);
+                                    let ax = gf_simd::prep_kara(s, a);
+                                    gf_simd::acc_kara_pre(
+                                        s,
+                                        &mut lo[v],
+                                        &mut mid[v],
+                                        &mut hi[v],
+                                        a,
+                                        ax,
+                                        wv,
+                                        wx,
+                                    );
+                                }
+                            }
+                            let mut reduced = [0u128; 8];
+                            for v in 0..vecs {
+                                let r = gf_simd::reduce_kara(s, lo[v], mid[v], hi[v], poly);
+                                let start = v * l;
+                                let take = (t.terms - start).min(l);
+                                gf_simd::store_vec(s, r, &mut reduced[start..start + take]);
+                            }
+                            let term_fields: [F; 7] =
+                                std::array::from_fn(|i| F::from_bits(reduced[i]));
+                            packed_scales.dot(
+                                s,
+                                &term_fields[..t.terms],
+                                &scales[..t.terms],
+                                t.terms,
+                                poly,
+                            )
+                        };
+                        result.add(part, self.columns[pos / high.len()]);
+                        offset += count;
+                        pos += count;
                     }
                 }
-                for (term, scale) in terms.into_iter().zip(scales).take(t.terms) {
-                    part.add(term.sum(), scale);
+                result.sum()
+            }
+        }
+        let shared = zakura_simd::dispatch(EvalOp {
+            templates,
+            plan,
+            rows,
+            columns,
+            address: &address,
+        });
+        if !self.updates.is_empty() {
+            // Batch gathers per block to overlap L2 loads of `rows` and feed
+            // `ProductSum::add_pairs` when updates stay in one column.
+            let layout = plan.alignment.as_ref().unwrap();
+            let row_log = rows.len().ilog2();
+            let row_mask = rows.len() - 1;
+            const BATCH: usize = 16;
+            let mut w_buf = [F::ZERO; BATCH];
+            let mut r_buf = [F::ZERO; BATCH];
+            let mut cols = [0usize; BATCH];
+            for (id, updates) in &self.updates {
+                let first = address(plan.blocks[*id].slots.start);
+                let stride = layout.positions[*id].width;
+                for chunk in updates.chunks(BATCH) {
+                    let n = chunk.len();
+                    for (k, &(register, weight)) in chunk.iter().enumerate() {
+                        let bit = first + (register - 1) * stride;
+                        cols[k] = bit >> row_log;
+                        w_buf[k] = weight;
+                        r_buf[k] = rows[bit & row_mask];
+                    }
+                    let col0 = cols[0];
+                    if cols[..n].iter().all(|&c| c == col0) {
+                        sums[col0].add_pairs(&w_buf[..n], &r_buf[..n]);
+                    } else {
+                        for k in 0..n {
+                            sums[cols[k]].add(w_buf[k], r_buf[k]);
+                        }
+                    }
                 }
-                result.add(part.sum(), columns[pos / high.len()]);
-                offset += count;
-                pos += count;
             }
         }
-        if self.updates.is_empty() {
-            return result.sum();
-        }
-        // Corrections in the same column share its equality weight. Fold
-        // the row products first, then apply the column weight once.
-        let row_log = rows.len().ilog2();
-        let row_mask = rows.len() - 1;
-        let mut corrections = Vec::with_capacity(columns.len());
-        corrections.resize_with(columns.len(), ProductSum::default);
-        for (id, updates) in &self.updates {
-            let first = address(plan.blocks[*id].slots.start);
-            let stride = layout.positions[*id].width;
-            for &(register, weight) in updates {
-                let bit = first + (register - 1) * stride;
-                corrections[bit >> row_log].add(weight, rows[bit & row_mask]);
-            }
-        }
-        for (correction, &column) in corrections.into_iter().zip(columns) {
-            result.add(correction.sum(), column);
-        }
-        result.sum()
+        shared
     }
 }
 
