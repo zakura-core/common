@@ -258,12 +258,17 @@ impl Plan {
 pub(super) trait Coefficient:
     Copy + std::ops::Add<Output = Self> + std::ops::AddAssign
 {
+    /// Ungrouped blocks keep one coefficient per destination.
+    const FLAT: bool = false;
+
     fn gate(x: F) -> Self;
     fn left(x: F) -> Self;
     fn right(x: F) -> Self;
 }
 
 impl Coefficient for F {
+    const FLAT: bool = true;
+
     fn gate(x: F) -> Self {
         x
     }
@@ -319,25 +324,6 @@ fn scatter<C: Coefficient>(code: &mut &[u32], work: &mut [C], weight: C) -> bool
         work[i as usize] += weight;
     }
     header & PRODUCT != 0
-}
-
-#[inline]
-fn product_weights_four(
-    gate: &impl Weights,
-    product: &impl Weights,
-    i: usize,
-    p: usize,
-) -> ([F; 4], [F; 4], [F; 4]) {
-    if crate::binary_field::opt_f_enabled()
-        && let (Some((glo, ghi)), Some((llo, lhi))) =
-            (gate.four_factored(i), product.four_factored(p))
-    {
-        crate::binary_field::triple_products_4(glo, ghi, llo, lhi)
-    } else {
-        let g = gate.four(i);
-        let l = product.four(p);
-        (g, l, independent_products(g, l))
-    }
 }
 
 // Keep the updates in gate order. The two products are independent even
@@ -486,7 +472,18 @@ impl Block {
                     let mut previous = C::gate(F::ZERO);
                     let paired = count / 4 * 4;
                     for base in (0..paired).step_by(4) {
-                        let (gs, ls, rs) = product_weights_four(gate, product, i + base, p + base);
+                        let (gs, ls, rs) = if crate::binary_field::opt_f_enabled()
+                            && let (Some((glo, ghi)), Some((llo, lhi))) = (
+                                gate.four_factored(i + base),
+                                product.four_factored(p + base),
+                            ) {
+                            crate::binary_field::triple_products_4(glo, ghi, llo, lhi)
+                        } else {
+                            let gs = gate.four(i + base);
+                            let ls = product.four(p + base);
+                            let rs = independent_products(gs, ls);
+                            (gs, ls, rs)
+                        };
                         for n in 0..4 {
                             let k = base + n;
                             let [carry, x, s] = run_weights::<C>(kind, gs[n], ls[n], rs[n]);
@@ -512,24 +509,28 @@ impl Block {
                     code = &code[6..];
                     continue;
                 }
-                // Runs and generic instructions have different widths.
-                // Inspect each header before using the compact stride.
-                if code.len() >= 16
-                    && code[0] > PRODUCT
-                    && code[4] > PRODUCT
-                    && code[8] > PRODUCT
-                    && code[12] > PRODUCT
-                {
-                    let (g, l, r) = product_weights_four(gate, product, i, p);
-                    for (n, short) in code[..16].chunks_exact(4).enumerate() {
-                        add_compact(work, short, g[n], l[n], r[n]);
-                    }
-                    i += 4;
-                    p += 4;
-                    code = &code[16..];
-                    continue;
-                }
+                // Only pair single compact instructions. A run or a
+                // generic instruction can also start at the next word.
                 if code.len() >= 8 && code[0] > PRODUCT && code[4] > PRODUCT {
+                    // Use the fused kernel when both sets of weights share
+                    // their respective high factor for all four gates.
+                    if C::FLAT
+                        && crate::binary_field::opt_f_enabled()
+                        && code.len() >= 16
+                        && code[8] > PRODUCT
+                        && code[12] > PRODUCT
+                        && let (Some((glo, ghi)), Some((llo, lhi))) =
+                            (gate.four_factored(i), product.four_factored(p))
+                    {
+                        let (g, l, r) = crate::binary_field::triple_products_4(glo, ghi, llo, lhi);
+                        for (n, short) in code[..16].chunks_exact(4).enumerate() {
+                            add_compact(work, short, g[n], l[n], r[n]);
+                        }
+                        i += 4;
+                        p += 4;
+                        code = &code[16..];
+                        continue;
+                    }
                     let g = [gate.at(i), gate.at(i + 1)];
                     let l = [product.at(p), product.at(p + 1)];
                     let r = independent_products(g, l);
