@@ -536,7 +536,7 @@ fn pallas_modulus_words() -> [u64; 4] {
     prime
 }
 
-#[inline(always)]
+#[cfg(test)]
 fn double_pallas_words(words: [u64; 4], modulus: [u64; 4]) -> ([u64; 4], bool) {
     let mut carry = 0u64;
     let doubled: [u64; 4] = words.map(|word| {
@@ -557,6 +557,70 @@ fn double_pallas_words(words: [u64; 4], modulus: [u64; 4]) -> ([u64; 4], bool) {
     } else {
         (reduced, true)
     }
+}
+
+fn mul_pallas_low<const N: usize, const M: usize>(words: [u64; N], low: [u64; 2]) -> [u64; M] {
+    assert_eq!(M, N + 2);
+    let mut result = [0; M];
+    for (i, word) in words.into_iter().map(u128::from).enumerate() {
+        let a = word * u128::from(low[0]) + u128::from(result[i]);
+        result[i] = a as u64;
+        let b = word * u128::from(low[1]) + u128::from(result[i + 1]) + (a >> 64);
+        result[i + 1] = b as u64;
+        result[i + 2] = (b >> 64) as u64;
+    }
+    result
+}
+
+/// Return the 255 subtraction flags of the modular doubling chain.
+///
+/// For `p = 2^254 + t`, the flags in reverse order are the quotient of
+/// `2^255 * x` by `p`. With `n = 2*x`, that quotient is
+/// `n - ceil(n*t / p)`. The difference between dividing `n*t` by
+/// `2^254` and dividing by `p` is below `2*t*t / 2^254`, which is less
+/// than one. Write `n*t = q*2^254 + r`. The ceiling is `q + 1` when
+/// `r > q*t`, and `q` otherwise.
+fn pallas_doubling_flags(words: [u64; 4], modulus: [u64; 4]) -> [u64; 4] {
+    const TOP_SHIFT: u32 = Fp::NUM_BITS - 1 - 3 * u64::BITS;
+    const SPILL_SHIFT: u32 = u64::BITS - TOP_SHIFT;
+    const TOP: u64 = 1 << TOP_SHIFT;
+    debug_assert_eq!(modulus[3], TOP);
+    debug_assert_eq!(modulus[2], 0);
+    debug_assert!(modulus[1] < TOP);
+    let mut carry = 0;
+    let n = words.map(|word| {
+        let shifted = (word << 1) | carry;
+        carry = word >> 63;
+        shifted
+    });
+    debug_assert_eq!(carry, 0);
+    let low = [modulus[0], modulus[1]];
+    let product: [u64; 6] = mul_pallas_low(n, low);
+    let quotient = [
+        (product[3] >> TOP_SHIFT) | (product[4] << SPILL_SHIFT),
+        (product[4] >> TOP_SHIFT) | (product[5] << SPILL_SHIFT),
+    ];
+    debug_assert_eq!(product[5] >> TOP_SHIFT, 0);
+    let remainder = [product[0], product[1], product[2], product[3] & (TOP - 1)];
+    let limit: [u64; 4] = mul_pallas_low(quotient, low);
+    let round_up = remainder.iter().rev().gt(limit.iter().rev());
+    let (low, carry) = quotient[0].overflowing_add(u64::from(round_up));
+    let delta = [low, quotient[1] + u64::from(carry), 0, 0];
+    let mut borrow = false;
+    let quotient: [u64; 4] = core::array::from_fn(|i| {
+        let (word, first) = n[i].overflowing_sub(delta[i]);
+        let (word, second) = word.overflowing_sub(u64::from(borrow));
+        borrow = first || second;
+        word
+    });
+    debug_assert!(!borrow);
+    let reversed = [quotient[3], quotient[2], quotient[1], quotient[0]].map(u64::reverse_bits);
+    [
+        (reversed[0] >> 1) | (reversed[1] << 63),
+        (reversed[1] >> 1) | (reversed[2] << 63),
+        (reversed[2] >> 1) | (reversed[3] << 63),
+        reversed[3] >> 1,
+    ]
 }
 
 /// A 256-bit doubling chain `c_j = 2^j * (-pad_weight) mod p`, storing the
@@ -627,18 +691,7 @@ fn pallas_bridge_chains_verifier(layout: Layout, claim: &Claim<'_>) -> PallasBri
         let start = layout.pallas_start() + 256 * i;
         let neg_weight = -pad_weight;
         let base = Canonical::new(neg_weight);
-        let mut words = canonical_words(neg_weight);
-        let mut subtracted_p = [0u64; 4];
-        for (limb, slot) in subtracted_p.iter_mut().enumerate() {
-            let mut mask = 0u64;
-            let limit = if limb < 3 { 64 } else { 63 };
-            for bit in 0..limit {
-                let (next, sub) = double_pallas_words(words, modulus_words);
-                mask |= u64::from(sub) << bit;
-                words = next;
-            }
-            *slot = mask;
-        }
+        let subtracted_p = pallas_doubling_flags(canonical_words(neg_weight), modulus_words);
         chains.push(PallasChain {
             start,
             base,
@@ -1710,6 +1763,40 @@ fn padding_terms(shape: Shape, start: usize, weights: &[F]) -> Vec<Weights> {
 mod tests {
     use super::*;
     use crate::{pcs::Wire, transcript::Blake2sTranscript};
+
+    #[test]
+    fn quotient_flags_match_canonical_doublings() {
+        let modulus = pallas_modulus_words();
+        let check = |value| {
+            let mut words = canonical_words(value);
+            let flags = pallas_doubling_flags(words, modulus);
+            for i in 0..Fp::NUM_BITS as usize {
+                let (next, reduced) = double_pallas_words(words, modulus);
+                assert_eq!((flags[i / 64] >> (i % 64)) & 1, u64::from(reduced));
+                words = next;
+            }
+            assert_eq!(flags[3] >> 63, 0);
+        };
+        for value in [
+            Fp::ZERO,
+            Fp::ONE,
+            -Fp::ONE,
+            -Fp::from(2),
+            Fp::from_raw([0, 0, 0, 1 << 62]),
+        ] {
+            check(value);
+        }
+        let mut state = 0x370c_92bf_5111_d4beu64;
+        let mut next = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        for _ in 0..4096 {
+            check(Fp::from_raw(core::array::from_fn(|_| next())));
+        }
+    }
 
     #[test]
     fn integer_product_binds_the_masked_quotient() {
