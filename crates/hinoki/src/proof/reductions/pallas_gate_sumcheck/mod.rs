@@ -11,9 +11,11 @@ use pasta_curves::{deferred::DeferredField, pallas::Base as Fp};
 
 use super::super::Batch;
 
+#[cfg(test)]
+use super::sumcheck::eq_table;
 use super::{
     masked_pallas::{Affine, Exchange},
-    sumcheck::{WORK_BITS, arity, eq_table, fold},
+    sumcheck::{WORK_BITS, arity, fold},
 };
 #[cfg(feature = "multicore")]
 use crate::circuit::relation::scatter_jobs;
@@ -425,15 +427,32 @@ impl Layout {
         });
     }
 
+    pub(super) fn reduce_masked_verifier(
+        &self,
+        claim: Affine,
+        exchange: &mut Exchange<'_>,
+    ) -> Option<(Vec<Fp>, Vec<Affine>)> {
+        self.reduce_masked_inner(None, claim, exchange)
+    }
+
     pub(super) fn reduce_masked(
         &self,
         relation: &Relation,
         batch: &Batch,
         witness: Option<&[Fp]>,
+        claim: Affine,
+        exchange: &mut Exchange<'_>,
+    ) -> Option<(Vec<Fp>, Vec<Affine>)> {
+        let tables = witness.map(|witness| self.tables(relation, batch, witness));
+        self.reduce_masked_inner(tables, claim, exchange)
+    }
+
+    fn reduce_masked_inner(
+        &self,
+        mut tables: Option<ProverTables>,
         mut claim: Affine,
         exchange: &mut Exchange<'_>,
     ) -> Option<(Vec<Fp>, Vec<Affine>)> {
-        let mut tables = witness.map(|witness| self.tables(relation, batch, witness));
         let mut point = Vec::with_capacity(self.rounds);
         for _ in 0..self.rounds {
             let coefficients = tables
@@ -496,63 +515,112 @@ impl Layout {
         let eq = product_weights_scaled(point, product_terms(&self.groups), scale);
         let mut next = 0;
         let mut power = Fp::ONE;
+        #[cfg(feature = "std")]
+        let plan = relation.verifier_plan();
         // What weights the factors of each run of products, and a group's
         // bit products.
-        let groups: Vec<_> = (self.groups.iter())
-            .map(|group| {
-                let mut weights = Vec::with_capacity(group.degree);
-                for _ in 0..group.degree {
-                    let previous = power;
-                    power *= eta;
-                    weights.push(if shared { power } else { previous });
-                    project(next, power);
-                    next += 1;
-                }
-                let run = group.run.map(|run| relation.product_run(run));
-                // `zip` drops the terms a short table cannot weight. Slicing
-                // makes that case panic.
-                let (run_weights, bit_weights) =
-                    eq[..group.terms + group.bit_groups].split_at(group.terms);
-                let bits = (group.bit_groups != 0).then_some((weights[0], weights[1], bit_weights));
-                let run =
-                    run.map(|run| (run, RunWeights::new(run, relation, run_weights, weights)));
-                (run, bits)
-            })
-            .collect();
+        let mut group_factor_weights: Vec<Vec<Fp>> = Vec::with_capacity(self.groups.len());
+        let mut group_bits: Vec<Option<(Fp, Fp, &[Fp])>> = Vec::with_capacity(self.groups.len());
+        for group in &self.groups {
+            let mut weights = Vec::with_capacity(group.degree);
+            for _ in 0..group.degree {
+                let previous = power;
+                power *= eta;
+                weights.push(if shared { power } else { previous });
+                project(next, power);
+                next += 1;
+            }
+            let (_, bit_weights) = eq[..group.terms + group.bit_groups].split_at(group.terms);
+            group_bits.push((group.bit_groups != 0).then_some((
+                weights[0],
+                weights[1],
+                bit_weights,
+            )));
+            group_factor_weights.push(weights);
+        }
         // The weights are worked out as they are added to the slots, a job
         // at a time. Several workers take the jobs, so a long run is cut
         // into pieces.
         let equations = &batch.equations;
-        #[cfg(feature = "multicore")]
-        if shared {
-            let mut jobs = Vec::new();
-            for (run, bits) in &groups {
-                if let Some((run, weights)) = run {
-                    const PRODUCTS_PER_JOB: usize = 1 << 11;
-                    let eq = weights.eq.chunks(PRODUCTS_PER_JOB);
-                    jobs.extend(
-                        (run.pieces(PRODUCTS_PER_JOB).zip(eq))
-                            .map(|(run, eq)| Job::Products(run, eq, weights)),
-                    );
-                }
+        #[cfg(feature = "std")]
+        let used_plan = if let Some(plan) = plan {
+            project_products_planned(
+                plan,
+                relation,
+                equations,
+                &eq,
+                &group_factor_weights,
+                &self.groups,
+                shared,
+                &mut batch.words,
+            );
+            for bits in &group_bits {
                 if let Some((right, left, bit_weights)) = *bits {
-                    jobs.push(Job::Bits(right, left, bit_weights));
+                    if shared {
+                        #[cfg(feature = "multicore")]
+                        scatter_jobs(&mut batch.words, 1, |_, words| {
+                            Job::Bits(right, left, bit_weights)
+                                .add::<false>(relation, equations, words)
+                        });
+                    } else {
+                        let mut words = batch.words.as_mut_slice();
+                        Job::Bits(right, left, bit_weights)
+                            .add::<true>(relation, equations, &mut words);
+                    }
                 }
             }
-            scatter_jobs(&mut batch.words, jobs.len(), |job, words| {
-                jobs[job].add::<false>(relation, equations, words)
-            });
-        }
-        if !shared {
-            let mut words = batch.words.as_mut_slice();
-            for (run, bits) in &groups {
-                if let Some((run, weights)) = run {
-                    Job::Products(*run, weights.eq, weights)
-                        .add::<true>(relation, equations, &mut words);
+            true
+        } else {
+            false
+        };
+        #[cfg(not(feature = "std"))]
+        let used_plan = false;
+        if !used_plan {
+            let groups: Vec<_> = self
+                .groups
+                .iter()
+                .zip(group_factor_weights)
+                .zip(group_bits)
+                .map(|((group, weights), bits)| {
+                    let run = group.run.map(|run| relation.product_run(run));
+                    let (run_weights, _) =
+                        eq[..group.terms + group.bit_groups].split_at(group.terms);
+                    let run =
+                        run.map(|run| (run, RunWeights::new(run, relation, run_weights, weights)));
+                    (run, bits)
+                })
+                .collect();
+            #[cfg(feature = "multicore")]
+            if shared {
+                let mut jobs = Vec::new();
+                for (run, bits) in &groups {
+                    if let Some((run, weights)) = run {
+                        const PRODUCTS_PER_JOB: usize = 1 << 11;
+                        let eq = weights.eq.chunks(PRODUCTS_PER_JOB);
+                        jobs.extend(
+                            (run.pieces(PRODUCTS_PER_JOB).zip(eq))
+                                .map(|(run, eq)| Job::Products(run, eq, weights)),
+                        );
+                    }
+                    if let Some((right, left, bit_weights)) = *bits {
+                        jobs.push(Job::Bits(right, left, bit_weights));
+                    }
                 }
-                if let Some((right, left, bit_weights)) = *bits {
-                    Job::Bits(right, left, bit_weights)
-                        .add::<true>(relation, equations, &mut words);
+                scatter_jobs(&mut batch.words, jobs.len(), |job, words| {
+                    jobs[job].add::<false>(relation, equations, words)
+                });
+            }
+            if !shared {
+                let mut words = batch.words.as_mut_slice();
+                for (run, bits) in &groups {
+                    if let Some((run, weights)) = run {
+                        Job::Products(*run, weights.eq, weights)
+                            .add::<true>(relation, equations, &mut words);
+                    }
+                    if let Some((right, left, bit_weights)) = *bits {
+                        Job::Bits(right, left, bit_weights)
+                            .add::<true>(relation, equations, &mut words);
+                    }
                 }
             }
         }
@@ -590,6 +658,334 @@ struct RunWeights<'a> {
     /// coefficients for its products, so this spares a product one
     /// multiplication.
     last: Vec<Fp>,
+}
+
+/// Evaluate one non-last product column into a compact L1/L2-hot accumulator,
+/// factoring out the column's constant `eta` weight so it does zero `eta` multiplies.
+#[cfg(feature = "std")]
+#[inline]
+fn accumulate_non_last_col(
+    col: &crate::circuit::relation::ProductColPlan,
+    coeffs: &[Fp],
+    eq: &[Fp],
+    acc: &mut [Fp],
+) {
+    use crate::circuit::relation::col_op;
+    let mut c_idx = 0usize;
+    let entries = &col.entries;
+    for (win, &w) in col.offsets.windows(2).zip(eq) {
+        let slice = &entries[win[0] as usize..win[1] as usize];
+        let mut prev = Fp::ZERO;
+        for &entry in slice {
+            if entry < (1 << col_op::SHIFT) {
+                acc[entry as usize] += w;
+            } else if entry < (2 << col_op::SHIFT) {
+                acc[(entry & col_op::SLOT_MASK) as usize] -= w;
+            } else {
+                let local = (entry & col_op::SLOT_MASK) as usize;
+                match entry >> col_op::SHIFT {
+                    col_op::MUL_SAVE => {
+                        prev = w * coeffs[col.coeffs[c_idx] as usize];
+                        c_idx += 1;
+                    }
+                    col_op::SAME => (),
+                    col_op::NEG => prev = -prev,
+                    col_op::DOUBLE => prev = prev.double(),
+                    col_op::NEG_DOUBLE => prev = -prev.double(),
+                    col_op::W_POS2 => prev = w.double(),
+                    col_op::W_NEG2 => prev = -w.double(),
+                    col_op::W_POS3 => prev = w.double() + w,
+                    col_op::W_NEG3 => prev = -(w.double() + w),
+                    col_op::W_POS6 => prev = (w.double() + w).double(),
+                    _ => prev = -(w.double() + w).double(),
+                }
+                acc[local] += prev;
+            }
+        }
+    }
+}
+
+/// Evaluate the last product column using precomputed `factor_last * equations[eq] * prod_coeff`
+/// values and deferred `Sum` accumulation so single- and two-term forms skip Montgomery reduction
+/// inside the product loop and zero `factor_last` multiplies happen at merge time.
+#[cfg(feature = "std")]
+#[inline]
+#[allow(clippy::too_many_arguments)]
+fn accumulate_last_col_sum(
+    col: &crate::circuit::relation::ProductColPlan,
+    coeffs: &[Fp],
+    equations: &[Fp],
+    factor_last: Fp,
+    eq: &[Fp],
+    eq_scaled: &mut Vec<Fp>,
+    ec_vals: &mut Vec<Fp>,
+    acc_sum: &mut Vec<Sum>,
+    gen_updates: &mut Vec<(u32, Fp)>,
+) {
+    use crate::circuit::relation::{col_op, prod_op};
+    eq_scaled.clear();
+    eq_scaled.extend(
+        col.last_eqs
+            .iter()
+            .map(|&eq_idx| factor_last * equations[eq_idx as usize]),
+    );
+    ec_vals.clear();
+    ec_vals.extend(col.last_ecs.iter().map(|entry| {
+        let v = eq_scaled[entry.local_eq as usize];
+        match entry.op {
+            prod_op::ONE => v,
+            prod_op::NEG_ONE => -v,
+            prod_op::MUL => v * coeffs[entry.coeff as usize],
+            prod_op::POS_3 => v.double() + v,
+            prod_op::NEG_3 => -(v.double() + v),
+            prod_op::POS_6 => (v.double() + v).double(),
+            prod_op::NEG_6 => -(v.double() + v).double(),
+            op if op >= prod_op::NEG_POW2_BASE => {
+                let mut x = v;
+                for _ in 0..(op - prod_op::NEG_POW2_BASE + 1) {
+                    x = x.double();
+                }
+                -x
+            }
+            op => {
+                let mut x = v;
+                for _ in 0..(op - prod_op::POS_POW2_BASE + 1) {
+                    x = x.double();
+                }
+                x
+            }
+        }
+    }));
+
+    acc_sum.clear();
+    acc_sum.resize(col.slots.len(), Sum::default());
+    gen_updates.clear();
+    let entries = &col.entries;
+    let mut c_idx = 0usize;
+    for ((win, &w_eq), &ec_idx) in col.offsets.windows(2).zip(eq).zip(&col.prod_ec_idx) {
+        if ec_idx == u32::MAX {
+            continue;
+        }
+        let ec = ec_vals[ec_idx as usize];
+        let slice = &entries[win[0] as usize..win[1] as usize];
+        if slice.len() == 1 {
+            let entry = slice[0];
+            if entry < (1 << col_op::SHIFT) {
+                Fp::mul_accumulate(&mut acc_sum[entry as usize], &w_eq, &ec);
+                continue;
+            }
+            if entry < (2 << col_op::SHIFT) {
+                let nec = -ec;
+                Fp::mul_accumulate(
+                    &mut acc_sum[(entry & col_op::SLOT_MASK) as usize],
+                    &w_eq,
+                    &nec,
+                );
+                continue;
+            }
+        }
+        let mut neg_ec: Option<Fp> = None;
+        let mut w_prod: Option<Fp> = None;
+        let mut prev = Fp::ZERO;
+        let defer = slice.len() <= 2;
+        for &entry in slice {
+            if entry < (1 << col_op::SHIFT) {
+                if defer {
+                    Fp::mul_accumulate(&mut acc_sum[entry as usize], &w_eq, &ec);
+                } else {
+                    let w = *w_prod.get_or_insert_with(|| w_eq * ec);
+                    gen_updates.push((entry, w));
+                }
+            } else if entry < (2 << col_op::SHIFT) {
+                let local = entry & col_op::SLOT_MASK;
+                if defer {
+                    let nec = *neg_ec.get_or_insert_with(|| -ec);
+                    Fp::mul_accumulate(&mut acc_sum[local as usize], &w_eq, &nec);
+                } else {
+                    let w = *w_prod.get_or_insert_with(|| w_eq * ec);
+                    gen_updates.push((local, -w));
+                }
+            } else {
+                let w = *w_prod.get_or_insert_with(|| w_eq * ec);
+                let local = entry & col_op::SLOT_MASK;
+                match entry >> col_op::SHIFT {
+                    col_op::MUL_SAVE => {
+                        prev = w * coeffs[col.coeffs[c_idx] as usize];
+                        c_idx += 1;
+                    }
+                    col_op::SAME => (),
+                    col_op::NEG => prev = -prev,
+                    col_op::DOUBLE => prev = prev.double(),
+                    col_op::NEG_DOUBLE => prev = -prev.double(),
+                    col_op::W_POS2 => prev = w.double(),
+                    col_op::W_NEG2 => prev = -w.double(),
+                    col_op::W_POS3 => prev = w.double() + w,
+                    col_op::W_NEG3 => prev = -(w.double() + w),
+                    col_op::W_POS6 => prev = (w.double() + w).double(),
+                    _ => prev = -(w.double() + w).double(),
+                }
+                gen_updates.push((local, prev));
+            }
+        }
+    }
+}
+
+#[cfg(feature = "std")]
+#[allow(clippy::too_many_arguments)]
+fn project_products_planned(
+    plan: &crate::circuit::relation::VerifierPlan,
+    relation: &Relation,
+    equations: &[Fp],
+    eq: &[Fp],
+    group_factor_weights: &[Vec<Fp>],
+    layout_groups: &[Group],
+    shared: bool,
+    words: &mut [Fp],
+) {
+    use crate::circuit::relation::col_op;
+    let coeffs = relation.coefficients();
+    let tasks: Vec<(&crate::circuit::relation::ProductColPlan, Fp, &[Fp], bool)> = layout_groups
+        .iter()
+        .zip(group_factor_weights)
+        .filter_map(|(lg, weights)| {
+            let run_idx = lg.run?;
+            let cols = &plan.product_cols[run_idx];
+            let run_eq = &eq[..lg.terms];
+            Some((cols, weights, run_eq))
+        })
+        .flat_map(|(cols, weights, run_eq)| {
+            let n = cols.len();
+            cols.iter()
+                .zip(weights)
+                .enumerate()
+                .map(move |(i, (col, &factor))| (col, factor, run_eq, i + 1 == n))
+        })
+        .collect();
+
+    #[cfg(feature = "multicore")]
+    if shared && tasks.len() > 1 {
+        let accs: Vec<Vec<Fp>> = tasks
+            .par_iter()
+            .map(|&(col, factor, run_eq, is_last)| {
+                if is_last {
+                    let mut eq_scaled = Vec::new();
+                    let mut ec_vals = Vec::new();
+                    let mut acc_sum = Vec::new();
+                    let mut gen_updates = Vec::new();
+                    accumulate_last_col_sum(
+                        col,
+                        coeffs,
+                        equations,
+                        factor,
+                        run_eq,
+                        &mut eq_scaled,
+                        &mut ec_vals,
+                        &mut acc_sum,
+                        &mut gen_updates,
+                    );
+                    let mut out: Vec<Fp> = acc_sum.into_iter().map(Fp::reduce).collect();
+                    for (local, val) in gen_updates {
+                        out[local as usize] += val;
+                    }
+                    out
+                } else {
+                    let mut acc = vec![Fp::ZERO; col.slots.len()];
+                    accumulate_non_last_col(col, coeffs, run_eq, &mut acc);
+                    acc
+                }
+            })
+            .collect();
+        const MIN_SLOTS: usize = 1 << 12;
+        let len = (words.len().div_ceil(current_num_threads())).max(MIN_SLOTS);
+        words
+            .par_chunks_mut(len)
+            .enumerate()
+            .for_each(|(piece, slice)| {
+                let start = piece * len;
+                let end = start + slice.len();
+                for ((col, factor, _, is_last), acc) in tasks.iter().zip(&accs) {
+                    let lo = col.slots.partition_point(|&s| (s as usize) < start);
+                    let hi = col.slots.partition_point(|&s| (s as usize) < end);
+                    if *is_last || *factor == Fp::ONE {
+                        for (&slot, &val) in col.slots[lo..hi].iter().zip(&acc[lo..hi]) {
+                            slice[slot as usize - start] += val;
+                        }
+                    } else {
+                        for (&slot, &val) in col.slots[lo..hi].iter().zip(&acc[lo..hi]) {
+                            slice[slot as usize - start] += *factor * val;
+                        }
+                    }
+                }
+            });
+        return;
+    }
+
+    let mut acc = Vec::with_capacity(plan.max_col_slots);
+    let mut eq_scaled = Vec::new();
+    let mut ec_vals = Vec::new();
+    let mut acc_sum = Vec::new();
+    let mut gen_updates = Vec::new();
+    for (col, factor, run_eq, is_last) in tasks {
+        let slots = &col.slots;
+        if is_last {
+            accumulate_last_col_sum(
+                col,
+                coeffs,
+                equations,
+                factor,
+                run_eq,
+                &mut eq_scaled,
+                &mut ec_vals,
+                &mut acc_sum,
+                &mut gen_updates,
+            );
+            for (&slot, &sum) in slots.iter().zip(&acc_sum) {
+                words[slot as usize] += Fp::reduce(sum);
+            }
+            for &(local, val) in &gen_updates {
+                words[slots[local as usize] as usize] += val;
+            }
+        } else if factor == Fp::ONE {
+            let entries = &col.entries;
+            let mut c_idx = 0usize;
+            for (win, &w) in col.offsets.windows(2).zip(run_eq) {
+                let mut prev = Fp::ZERO;
+                for &entry in &entries[win[0] as usize..win[1] as usize] {
+                    if entry < (1 << col_op::SHIFT) {
+                        words[slots[entry as usize] as usize] += w;
+                    } else if entry < (2 << col_op::SHIFT) {
+                        words[slots[(entry & col_op::SLOT_MASK) as usize] as usize] -= w;
+                    } else {
+                        let local = (entry & col_op::SLOT_MASK) as usize;
+                        match entry >> col_op::SHIFT {
+                            col_op::MUL_SAVE => {
+                                prev = w * coeffs[col.coeffs[c_idx] as usize];
+                                c_idx += 1;
+                            }
+                            col_op::SAME => (),
+                            col_op::NEG => prev = -prev,
+                            col_op::DOUBLE => prev = prev.double(),
+                            col_op::NEG_DOUBLE => prev = -prev.double(),
+                            col_op::W_POS2 => prev = w.double(),
+                            col_op::W_NEG2 => prev = -w.double(),
+                            col_op::W_POS3 => prev = w.double() + w,
+                            col_op::W_NEG3 => prev = -(w.double() + w),
+                            col_op::W_POS6 => prev = (w.double() + w).double(),
+                            _ => prev = -(w.double() + w).double(),
+                        }
+                        words[slots[local] as usize] += prev;
+                    }
+                }
+            }
+        } else {
+            acc.clear();
+            acc.resize(slots.len(), Fp::ZERO);
+            accumulate_non_last_col(col, coeffs, run_eq, &mut acc);
+            for (&slot, &val) in slots.iter().zip(&acc) {
+                words[slot as usize] += factor * val;
+            }
+        }
+    }
 }
 
 impl<'a> RunWeights<'a> {

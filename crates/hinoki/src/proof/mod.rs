@@ -287,7 +287,11 @@ impl HinokiKey {
         transcript
     }
 
-    fn batch(&self, instance: &[&[Fp]], transcript: &mut Blake2sTranscript) -> Batch {
+    fn batch_header(
+        &self,
+        instance: &[&[Fp]],
+        transcript: &mut Blake2sTranscript,
+    ) -> (Vec<Fp>, Fp, Fp) {
         let relation = &self.relation;
         // The weight of each equation: the leading entries of the table that
         // the sampled point gives.
@@ -296,8 +300,16 @@ impl HinokiKey {
             .collect();
         let equations = product_weights(&point, relation.equations.len());
         let coordinate_mix = point.first().copied().unwrap_or(Fp::ZERO);
-        let mut words = vec![Fp::ZERO; relation.slots.len()];
         let mut constant = relation.batch_constant(&equations);
+        for &(equation, cell) in &relation.public {
+            constant -= equations[equation] * relation.public_cell(instance, cell);
+        }
+        (equations, coordinate_mix, constant)
+    }
+
+    fn batch_from_header(&self, equations: Vec<Fp>, coordinate_mix: Fp, constant: Fp) -> Batch {
+        let relation = &self.relation;
+        let mut words = vec![Fp::ZERO; relation.slots.len()];
         if current_num_threads() > 1 {
             scatter(&mut words, |piece| {
                 add_batch_words(relation, &equations, piece)
@@ -305,15 +317,17 @@ impl HinokiKey {
         } else {
             add_batch_words(relation, &equations, &mut words.as_mut_slice());
         }
-        for &(equation, cell) in &relation.public {
-            constant -= equations[equation] * relation.public_cell(instance, cell);
-        }
         Batch {
             equations,
             coordinate_mix,
             words,
             constant,
         }
+    }
+
+    fn batch(&self, instance: &[&[Fp]], transcript: &mut Blake2sTranscript) -> Batch {
+        let (equations, coordinate_mix, constant) = self.batch_header(instance, transcript);
+        self.batch_from_header(equations, coordinate_mix, constant)
     }
 
     fn masked_circuit<'a>(&'a self, operands: Option<&'a Operands>) -> Option<MaskedCircuit<'a>> {

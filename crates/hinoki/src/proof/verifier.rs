@@ -89,6 +89,14 @@ impl HinokiKey {
     }
 
     fn verify_inner(&self, instance: &[&[Fp]], proof: &HinokiProof) -> Option<()> {
+        #[cfg(all(feature = "multicore", not(feature = "verifier-fingerprint")))]
+        if crate::multicore::current_num_threads() > 1 {
+            return self.verify_parallel(instance, proof);
+        }
+        self.verify_serial(instance, proof)
+    }
+
+    fn verify_serial(&self, instance: &[&[Fp]], proof: &HinokiProof) -> Option<()> {
         #[cfg(feature = "verifier-fingerprint")]
         capture::stage(Stage::Instance);
         self.accepts_instance(instance).then_some(())?;
@@ -152,5 +160,48 @@ impl HinokiKey {
         // The binary projection needs only the reduced claim and its digest.
         drop((bridge, terminal));
         opening.verify_opening(reduction, &proof.opening)
+    }
+
+    #[cfg(all(feature = "multicore", not(feature = "verifier-fingerprint")))]
+    fn verify_parallel(&self, instance: &[&[Fp]], proof: &HinokiProof) -> Option<()> {
+        self.accepts_instance(instance).then_some(())?;
+        let mut transcript = self.transcript(instance, proof.root, &proof.binding);
+        transcript.absorb_slice(TRANSCRIPT_TAG);
+        check_work(&mut transcript, proof.nonce)?;
+        let (equations, coordinate_mix, constant) = self.batch_header(instance, &mut transcript);
+        let pallas_replay = masked_pallas::replay_verify(
+            self.pallas,
+            &self.relation,
+            constant,
+            &proof.pallas,
+            &mut transcript,
+        )?;
+        let bits_replay =
+            self.bits
+                .replay_verify(self.shape.log_bits(), &proof.bits, &mut transcript)?;
+        let mut context = [0; 32];
+        transcript.fill_sampling_bytes(&mut context);
+        let opening = self.opening(proof.root, &proof.binding, context, None);
+        let (bitz_replay, reduction_digest) =
+            opening.replay_reduction(self.opening, &proof.opening)?;
+        // Every challenge and transcript digest needed by both halves is now
+        // known, so the arithmetic evaluation pipeline and the binary circuit
+        // projection run concurrently on the shared pool.
+        let (arithmetic, binary_opening) = crate::multicore::join(
+            || {
+                let mut batch = self.batch_from_header(equations, coordinate_mix, constant);
+                let bridge =
+                    masked_pallas::finish_verify(pallas_replay, &self.relation, &mut batch);
+                let terminal = self.bits.finish_verify(&batch.words, bits_replay);
+                drop(batch);
+                let (rows, columns) = opening_weights(self, &terminal, true);
+                let claim = open_claim(&proof.bits, &terminal, &bridge, &rows, &columns);
+                opening.finish_reduction(bitz_replay, self.opening, &claim)
+            },
+            || opening.verify_binary_prefix(reduction_digest, &proof.opening),
+        );
+        let arithmetic = arithmetic?;
+        let (binary, opening_exchange) = binary_opening?;
+        opening.finish_opening(opening_exchange, arithmetic, binary)
     }
 }

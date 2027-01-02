@@ -216,6 +216,7 @@ pub(super) fn fold_claim_from_weights(
         let mut exps1 = [0u64; STEP];
         let mut imgs0 = [F::ZERO; STEP];
         let mut imgs1 = [F::ZERO; STEP];
+        let mut coeffs = [F::ZERO; STEP];
         for ((d, s0), s1) in rows
             .chunks_mut(STEP)
             .zip(weights[0].chunks(STEP))
@@ -228,26 +229,13 @@ pub(super) fn fold_claim_from_weights(
             }
             powers.word_images_batch(&exps0[..n], &mut imgs0[..n]);
             powers.word_images_batch(&exps1[..n], &mut imgs1[..n]);
-            let mut i = 0;
-            while i + 4 <= n {
-                let mut coeffs = [F::ZERO; 4];
-                for k in 0..4 {
-                    let mut ps = ProductSum::default();
-                    ps.add(alpha0, imgs0[i + k]);
-                    ps.add(alpha1, imgs1[i + k]);
-                    coeffs[k] = ps.sum() + alpha_sum;
-                }
-                let scaled = independent_products([d[i], d[i + 1], d[i + 2], d[i + 3]], coeffs);
-                d[i..i + 4].copy_from_slice(&scaled);
-                i += 4;
-            }
-            while i < n {
+            for i in 0..n {
                 let mut ps = ProductSum::default();
                 ps.add(alpha0, imgs0[i]);
                 ps.add(alpha1, imgs1[i]);
-                d[i] *= ps.sum() + alpha_sum;
-                i += 1;
+                coeffs[i] = ps.sum() + alpha_sum;
             }
+            crate::binary_field::mul_assign_slice(&mut d[..n], &coeffs[..n]);
         }
     } else {
         for ((slot, &w0), &w1) in rows.iter_mut().zip(&weights[0]).zip(&weights[1]) {

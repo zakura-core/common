@@ -453,6 +453,28 @@ impl Opening<'_> {
         Ok(PairedProof { reduction, opening })
     }
 
+    pub(super) fn replay_reduction(
+        &self,
+        layout: bitz::Layout,
+        proof: &PairedProof,
+    ) -> Option<(bitz::VerifierReduction, [u8; 32])> {
+        let mut reduction = self.exchange(FP64_REDUCTION_DOMAIN, Wire::Verify(&proof.reduction));
+        let state = bitz::replay_verifier(&mut reduction, layout)?;
+        // Every reduction message and work nonce has been absorbed. A
+        // verifier can hand off the digest only after consuming the wire.
+        let digest = reduction.completed_verifier_digest()?;
+        Some((state, digest))
+    }
+
+    pub(super) fn finish_reduction(
+        &self,
+        state: bitz::VerifierReduction,
+        layout: bitz::Layout,
+        claim: &bitz::Claim<'_>,
+    ) -> Option<SumClaimGf<'static>> {
+        bitz::finish_verifier(state, layout, claim)
+    }
+
     pub(super) fn verify_reduction(
         &self,
         layout: bitz::Layout,
@@ -461,14 +483,42 @@ impl Opening<'_> {
     ) -> Option<(SumClaimGf<'static>, [u8; 32])> {
         #[cfg(feature = "verifier-fingerprint")]
         capture::stage(Stage::Fp64Reduction);
-        let mut reduction = self.exchange(FP64_REDUCTION_DOMAIN, Wire::Verify(&proof.reduction));
-        let arithmetic = bitz::reduce(&mut reduction, layout, claim, None)?;
-        // Every reduction message and work nonce has been absorbed. A
-        // verifier can hand off the digest only after consuming the wire.
-        let digest = reduction.completed_verifier_digest()?;
+        let (state, digest) = self.replay_reduction(layout, proof)?;
+        let arithmetic = self.finish_reduction(state, layout, claim)?;
         #[cfg(feature = "verifier-fingerprint")]
         capture::claim(|claims| claims.arithmetic = Some(arithmetic.capture(self.shape)));
         Some((arithmetic, digest))
+    }
+
+    pub(super) fn verify_binary_prefix<'a>(
+        &'a self,
+        reduction_digest: [u8; 32],
+        proof: &'a PairedProof,
+    ) -> Option<(Option<SumClaimGf<'a>>, Exchange<'a>)> {
+        let mut opening = self.exchange(RING_SWITCH_DOMAIN, Wire::Verify(&proof.opening));
+        opening.transcript.absorb_slice(&reduction_digest);
+        let binary = self.masked_binary_claim(&mut opening, None)?;
+        Some((binary, opening))
+    }
+
+    #[cfg(all(feature = "multicore", not(feature = "verifier-fingerprint")))]
+    pub(super) fn finish_opening(
+        &self,
+        mut opening: Exchange<'_>,
+        arithmetic: SumClaimGf<'static>,
+        binary: Option<SumClaimGf<'_>>,
+    ) -> Option<()> {
+        let claim = batch(&mut opening, arithmetic, binary);
+        let (weights, target) =
+            ring_switch::reduce_masked(&mut opening, self.shape, claim, self.binary_masks, None)?;
+        let claim = PackedClaim {
+            root: self.root.0,
+            binding: self.binding,
+            context: opening.context(),
+            weights,
+            target,
+        };
+        beep::verify(self.policy, claim, opening.remaining()).then_some(())
     }
 
     pub(super) fn verify_opening(
@@ -478,9 +528,7 @@ impl Opening<'_> {
     ) -> Option<()> {
         #[cfg(feature = "verifier-fingerprint")]
         capture::stage(Stage::RingSwitch);
-        let mut opening = self.exchange(RING_SWITCH_DOMAIN, Wire::Verify(&proof.opening));
-        opening.transcript.absorb_slice(&reduction_digest);
-        let binary = self.masked_binary_claim(&mut opening, None)?;
+        let (binary, mut opening) = self.verify_binary_prefix(reduction_digest, proof)?;
         #[cfg(feature = "verifier-fingerprint")]
         capture::claim(|claims| {
             claims.binary = binary.as_ref().map(|binary| binary.capture(self.shape))
@@ -738,6 +786,173 @@ impl Exchange<'_> {
     }
 }
 
+/// Precomputed 8x8 GF(2) bit-matrix representation of a [`BitLinearMap`] for
+/// GFNI (`VGF2P8AFFINEQB`) evaluation.
+///
+/// `matrices[j][i]` encodes the 8x8 matrix mapping input byte `i` to output
+/// byte `j` using Intel SDM `VGF2P8AFFINEQB` row ordering (`byte[7 - r]` holds
+/// the mask for output bit `r`), stored row-major by output byte `j` so the
+/// inner loop over input bytes `0..num_in_bytes` streams contiguously from L1.
+struct GfniMatrices {
+    num_in_bytes: usize,
+    matrices: [[u64; 16]; 16],
+}
+
+impl GfniMatrices {
+    fn from_tables(tables: &[[F; 256]]) -> Self {
+        let num_in_bytes = tables.len().min(16);
+        let mut matrices = [[0u64; 16]; 16];
+        for (i, table) in tables[..num_in_bytes].iter().enumerate() {
+            let basis: [[u8; 16]; 8] = core::array::from_fn(|c| table[1usize << c].to_bytes());
+            for (j, out_row) in matrices.iter_mut().enumerate() {
+                let mut rows = [0u8; 8];
+                for r in 0..8 {
+                    let mut row = 0u8;
+                    for (c, col) in basis.iter().enumerate() {
+                        row |= ((col[j] >> r) & 1) << c;
+                    }
+                    rows[7 - r] = row;
+                }
+                out_row[i] = u64::from_le_bytes(rows);
+            }
+        }
+        Self {
+            num_in_bytes,
+            matrices,
+        }
+    }
+}
+
+struct HasGfni;
+
+impl<S: zakura_simd::Simd> zakura_simd::Operation<S> for HasGfni {
+    type Output = bool;
+
+    #[inline(always)]
+    fn portable(self, _s: S) -> bool {
+        false
+    }
+
+    #[inline(always)]
+    fn x86_v3c(self, _s: S) -> bool
+    where
+        S: zakura_simd::X86V3C,
+    {
+        true
+    }
+}
+
+struct ApplyBitLinearMapTile<'a> {
+    tables: &'a [[F; 256]],
+    gfni: Option<&'a GfniMatrices>,
+    src: &'a [F],
+    dst: &'a mut [F],
+}
+
+#[inline(always)]
+fn apply_lut_tile(tables: &[[F; 256]], src: &[F], dst: &mut [F]) {
+    let lo_tables = &tables[..8.min(tables.len())];
+    let hi_tables = if tables.len() > 8 {
+        &tables[8..16.min(tables.len())]
+    } else {
+        &[]
+    };
+    for (&w, o) in src.iter().zip(dst.iter_mut()) {
+        let lo = (w.bits() as u64).to_le_bytes();
+        *o = lo
+            .iter()
+            .zip(lo_tables)
+            .fold(F::ZERO, |s, (&b, t)| s + t[b as usize]);
+    }
+    if !hi_tables.is_empty() {
+        for (&w, o) in src.iter().zip(dst.iter_mut()) {
+            let hi = ((w.bits() >> 64) as u64).to_le_bytes();
+            *o = hi
+                .iter()
+                .zip(hi_tables)
+                .fold(*o, |s, (&b, t)| s + t[b as usize]);
+        }
+    }
+}
+
+/// Evaluates `BitLinearMap` in batches of `16 * S::U128_LANES` elements
+/// (32 elements per batch on 256-bit `X86V3C`, 64 on 512-bit `X86V4C`) using
+/// lane-local 16x16 byte transposes and `VGF2P8AFFINEQB`.
+#[inline(always)]
+fn apply_gfni_tile<S: zakura_simd::X86V3C>(
+    s: S,
+    gfni: &GfniMatrices,
+    tables: &[[F; 256]],
+    src: &[F],
+    dst: &mut [F],
+) {
+    let n = gfni.num_in_bytes;
+    let l = S::U128_LANES;
+    let batch = 16 * l;
+    let src_u128 = F::slice_as_u128(src);
+    let dst_u128 = F::slice_as_u128_mut(dst);
+
+    let mut base = 0;
+    while base + batch <= src.len() {
+        let rows: [S::U8; 16] =
+            core::array::from_fn(|r| s.u128_to_u8(s.u128_load(&src_u128[base + r * l..])));
+        let cols = zakura_simd::transpose::transpose_16x16_u8_in_lanes(s, rows);
+
+        let mut out_cols = [s.u8_splat(0); 16];
+        for (acc, mat_row) in out_cols.iter_mut().zip(&gfni.matrices) {
+            let mut sum = s.u64_splat(0);
+            let mut i = 0;
+            while i + 2 <= n {
+                let m0 = s.u64_to_u8(s.u64_splat(mat_row[i]));
+                let m1 = s.u64_to_u8(s.u64_splat(mat_row[i + 1]));
+                let t0 = s.u8_to_u64(s.u8_gf_affine::<0>(cols[i], m0));
+                let t1 = s.u8_to_u64(s.u8_gf_affine::<0>(cols[i + 1], m1));
+                sum = s.u64_eor3(sum, t0, t1);
+                i += 2;
+            }
+            if i < n {
+                let m = s.u64_to_u8(s.u64_splat(mat_row[i]));
+                sum = s.u64_xor(sum, s.u8_to_u64(s.u8_gf_affine::<0>(cols[i], m)));
+            }
+            *acc = s.u64_to_u8(sum);
+        }
+
+        let out_rows = zakura_simd::transpose::transpose_16x16_u8_in_lanes(s, out_cols);
+        for (r, row) in out_rows.into_iter().enumerate() {
+            s.u128_store(s.u8_to_u128(row), &mut dst_u128[base + r * l..]);
+        }
+        base += batch;
+    }
+    if base < src.len() {
+        apply_lut_tile(tables, &src[base..], &mut dst[base..]);
+    }
+}
+
+impl<S: zakura_simd::Simd> zakura_simd::Operation<S> for ApplyBitLinearMapTile<'_> {
+    type Output = ();
+
+    #[inline(always)]
+    fn portable(self, _s: S) {
+        apply_lut_tile(self.tables, self.src, self.dst);
+    }
+
+    #[inline(always)]
+    fn x86_v3c(self, s: S)
+    where
+        S: zakura_simd::X86V3C,
+    {
+        let owned;
+        let gfni = match self.gfni {
+            Some(m) => m,
+            None => {
+                owned = GfniMatrices::from_tables(self.tables);
+                &owned
+            }
+        };
+        apply_gfni_tile(s, gfni, self.tables, self.src, self.dst);
+    }
+}
+
 /// Lookup tables for a binary linear form in groups of eight coefficients.
 pub(super) struct BitLinearMap {
     tables: Vec<[F; 256]>,
@@ -779,36 +994,33 @@ impl BitLinearMap {
     pub(super) fn apply_slice(&self, input: &[F]) -> Vec<F> {
         use crate::multicore::prelude::*;
         let mut out = vec![F::ZERO; input.len()];
-        if crate::binary_field::opt_f_enabled() {
-            let lo_tables = &self.tables[..8.min(self.tables.len())];
-            let hi_tables = if self.tables.len() > 8 {
-                &self.tables[8..]
-            } else {
-                &[]
-            };
+        if input.is_empty() || self.tables.is_empty() {
+            return out;
+        }
+        if input.len() >= 32 && zakura_simd::dispatch(HasGfni) {
+            let gfni = GfniMatrices::from_tables(&self.tables);
             const TILE: usize = 1024;
             #[cfg(feature = "multicore")]
             let iter = input.par_chunks(TILE).zip(out.par_chunks_mut(TILE));
             #[cfg(not(feature = "multicore"))]
             let iter = input.chunks(TILE).zip(out.chunks_mut(TILE));
             iter.for_each(|(src, dst)| {
-                for (&w, o) in src.iter().zip(dst.iter_mut()) {
-                    let lo = (w.bits() as u64).to_le_bytes();
-                    *o = lo
-                        .iter()
-                        .zip(lo_tables)
-                        .fold(F::ZERO, |s, (&b, t)| s + t[b as usize]);
-                }
-                if !hi_tables.is_empty() {
-                    for (&w, o) in src.iter().zip(dst.iter_mut()) {
-                        let hi = ((w.bits() >> 64) as u64).to_le_bytes();
-                        *o = hi
-                            .iter()
-                            .zip(hi_tables)
-                            .fold(*o, |s, (&b, t)| s + t[b as usize]);
-                    }
-                }
+                zakura_simd::dispatch(ApplyBitLinearMapTile {
+                    tables: &self.tables,
+                    gfni: Some(&gfni),
+                    src,
+                    dst,
+                });
             });
+            return out;
+        }
+        if crate::binary_field::opt_f_enabled() {
+            const TILE: usize = 1024;
+            #[cfg(feature = "multicore")]
+            let iter = input.par_chunks(TILE).zip(out.par_chunks_mut(TILE));
+            #[cfg(not(feature = "multicore"))]
+            let iter = input.chunks(TILE).zip(out.chunks_mut(TILE));
+            iter.for_each(|(src, dst)| apply_lut_tile(&self.tables, src, dst));
             return out;
         }
         input
@@ -884,5 +1096,88 @@ mod opening_tests {
         };
         assert_eq!(exchange.challenge(0), Some(Vec::new()));
         assert!(exchange.into_bytes().is_empty());
+    }
+
+    #[test]
+    fn bit_linear_map_gfni_matches_scalar_across_all_backends() {
+        let mut state = 0x517c_c1b7_2722_0a95_9e37_79b9_7f4a_7c15_u128;
+        let mut next = || {
+            state = state
+                .wrapping_mul(0x2360_ed05_1fc6_5da4_4385_df64_9fcc_f645)
+                .wrapping_add(0x5851_f42d_4c95_7f2d_1405_7b7e_f767_814f);
+            F::from_bits(state ^ (state >> 67))
+        };
+
+        for &ncoefs in &[0usize, 1, 5, 8, 13, 64, 71, 127, 128, 136] {
+            let coefs: Vec<F> = (0..ncoefs).map(|_| next()).collect();
+            let map = BitLinearMap::new(&coefs);
+            let gfni = GfniMatrices::from_tables(&map.tables);
+
+            for &len in &[0usize, 1, 7, 15, 31, 32, 33, 63, 64, 65, 97] {
+                let input: Vec<F> = (0..len)
+                    .map(|i| match i {
+                        0 => F::ZERO,
+                        1 => F::ONE,
+                        2 => F::from_bits(u128::MAX),
+                        _ => next(),
+                    })
+                    .collect();
+                let expected: Vec<F> = input.iter().map(|w| map.at(0, &w.to_bytes())).collect();
+
+                // Verify the public apply_slice API matches scalar BitLinearMap::at.
+                assert_eq!(
+                    map.apply_slice(&input),
+                    expected,
+                    "apply_slice ncoefs={ncoefs} len={len}"
+                );
+
+                // Verify every emulated backend (Scalar, Neon, ArmV9, X86V3,
+                // X86V3C 32B GFNI, X86V4C 64B GFNI) produces identical outputs.
+                struct CheckOp<'a> {
+                    tables: &'a [[F; 256]],
+                    gfni: &'a GfniMatrices,
+                    input: &'a [F],
+                }
+                impl<S: zakura_simd::Simd> zakura_simd::Operation<S> for CheckOp<'_> {
+                    type Output = Vec<F>;
+                    fn portable(self, s: S) -> Vec<F> {
+                        let mut dst = vec![F::ZERO; self.input.len()];
+                        ApplyBitLinearMapTile {
+                            tables: self.tables,
+                            gfni: Some(self.gfni),
+                            src: self.input,
+                            dst: &mut dst,
+                        }
+                        .portable(s);
+                        dst
+                    }
+                    fn x86_v3c(self, s: S) -> Vec<F>
+                    where
+                        S: zakura_simd::X86V3C,
+                    {
+                        let mut dst = vec![F::ZERO; self.input.len()];
+                        ApplyBitLinearMapTile {
+                            tables: self.tables,
+                            gfni: Some(self.gfni),
+                            src: self.input,
+                            dst: &mut dst,
+                        }
+                        .x86_v3c(s);
+                        dst
+                    }
+                }
+                zakura_simd::check_consistent(|| CheckOp {
+                    tables: &map.tables,
+                    gfni: &gfni,
+                    input: &input,
+                });
+                let got = zakura_simd::test_dispatch(CheckOp {
+                    tables: &map.tables,
+                    gfni: &gfni,
+                    input: &input,
+                });
+                assert_eq!(got, expected, "check_consistent ncoefs={ncoefs} len={len}");
+            }
+        }
     }
 }

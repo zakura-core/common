@@ -1004,6 +1004,12 @@ pub(crate) struct Relation {
     #[cfg(debug_assertions)]
     #[cfg_attr(any(feature = "device-key", feature = "device-prover"), serde(skip))]
     copy_checks: Vec<(Cell, Atom)>,
+    /// Verifier-only precomputed plans for `batch` linear terms and factored
+    /// product projection. Built in [`Self::discard_witness_program`], never
+    /// hashed into key digests, and skipped during device-key serialization.
+    #[cfg(feature = "std")]
+    #[cfg_attr(any(feature = "device-key", feature = "device-prover"), serde(skip))]
+    verifier_plan: Option<VerifierPlan>,
     steps: Vec<PackedStep>,
     // Keep the larger payloads out of the common read and bit-product steps.
     witness_polys: Vec<WitnessPoly>,
@@ -1016,6 +1022,478 @@ pub(crate) struct Relation {
     // Each selected table once, however many queries select from it, so a
     // serialized key holds one copy too.
     witness_tables: Vec<Vec<Vec<Fp>>>,
+}
+
+/// Compact verifier-only term opcodes for `Relation::terms` doubling chains.
+#[cfg(feature = "std")]
+pub(crate) mod term_op {
+    use ff::Field;
+    use pasta_curves::pallas::Base as Fp;
+
+    pub(crate) const ZERO: u8 = 0;
+    pub(crate) const ONE: u8 = 1;
+    pub(crate) const NEG_ONE: u8 = 2;
+    pub(crate) const MUL_LEAF: u8 = 3;
+    pub(crate) const MUL_SAVE: u8 = 4;
+    pub(crate) const SAME: u8 = 5;
+    pub(crate) const NEG: u8 = 6;
+    pub(crate) const DOUBLE: u8 = 7;
+    pub(crate) const NEG_DOUBLE: u8 = 8;
+    pub(crate) const WEIGHT_POS2: u8 = 9;
+    pub(crate) const WEIGHT_NEG2: u8 = 10;
+    pub(crate) const WEIGHT_POS3: u8 = 11;
+    pub(crate) const WEIGHT_NEG3: u8 = 12;
+    pub(crate) const WEIGHT_POS4: u8 = 13;
+    pub(crate) const WEIGHT_NEG4: u8 = 14;
+    pub(crate) const WEIGHT_POS6: u8 = 15;
+    pub(crate) const WEIGHT_NEG6: u8 = 16;
+    pub(crate) const WEIGHT_POS8: u8 = 17;
+    pub(crate) const WEIGHT_NEG8: u8 = 18;
+    pub(crate) const WEIGHT_POS12: u8 = 19;
+    pub(crate) const WEIGHT_NEG12: u8 = 20;
+    pub(crate) const WEIGHT_POS16: u8 = 21;
+    pub(crate) const WEIGHT_NEG16: u8 = 22;
+    pub(crate) const WEIGHT_POS24: u8 = 23;
+    pub(crate) const WEIGHT_NEG24: u8 = 24;
+    pub(crate) const UNSET: u8 = 255;
+
+    #[inline(always)]
+    pub(crate) fn small_weight_op(value: Fp) -> Option<u8> {
+        let two = Fp::ONE.double();
+        if value == two {
+            return Some(WEIGHT_POS2);
+        }
+        if value == -two {
+            return Some(WEIGHT_NEG2);
+        }
+        let three = two + Fp::ONE;
+        if value == three {
+            return Some(WEIGHT_POS3);
+        }
+        if value == -three {
+            return Some(WEIGHT_NEG3);
+        }
+        let four = two.double();
+        if value == four {
+            return Some(WEIGHT_POS4);
+        }
+        if value == -four {
+            return Some(WEIGHT_NEG4);
+        }
+        let six = three.double();
+        if value == six {
+            return Some(WEIGHT_POS6);
+        }
+        if value == -six {
+            return Some(WEIGHT_NEG6);
+        }
+        let eight = four.double();
+        if value == eight {
+            return Some(WEIGHT_POS8);
+        }
+        if value == -eight {
+            return Some(WEIGHT_NEG8);
+        }
+        let twelve = six.double();
+        if value == twelve {
+            return Some(WEIGHT_POS12);
+        }
+        if value == -twelve {
+            return Some(WEIGHT_NEG12);
+        }
+        let sixteen = eight.double();
+        if value == sixteen {
+            return Some(WEIGHT_POS16);
+        }
+        if value == -sixteen {
+            return Some(WEIGHT_NEG16);
+        }
+        let twenty_four = twelve.double();
+        if value == twenty_four {
+            return Some(WEIGHT_POS24);
+        }
+        if value == -twenty_four {
+            return Some(WEIGHT_NEG24);
+        }
+        None
+    }
+
+    #[inline(always)]
+    pub(crate) fn eval_small_weight(op: u8, w: Fp) -> Fp {
+        match op {
+            WEIGHT_POS2 => w.double(),
+            WEIGHT_NEG2 => -w.double(),
+            WEIGHT_POS3 => w.double() + w,
+            WEIGHT_NEG3 => -(w.double() + w),
+            WEIGHT_POS4 => w.double().double(),
+            WEIGHT_NEG4 => -w.double().double(),
+            WEIGHT_POS6 => (w.double() + w).double(),
+            WEIGHT_NEG6 => -(w.double() + w).double(),
+            WEIGHT_POS8 => w.double().double().double(),
+            WEIGHT_NEG8 => -w.double().double().double(),
+            WEIGHT_POS12 => (w.double() + w).double().double(),
+            WEIGHT_NEG12 => -(w.double() + w).double().double(),
+            WEIGHT_POS16 => w.double().double().double().double(),
+            WEIGHT_NEG16 => -w.double().double().double().double(),
+            WEIGHT_POS24 => (w.double() + w).double().double().double(),
+            WEIGHT_NEG24 => -(w.double() + w).double().double().double(),
+            _ => unreachable!("invalid small weight opcode"),
+        }
+    }
+}
+
+/// Compact per-product coefficient opcodes for the last factor of a product run.
+#[cfg(feature = "std")]
+pub(crate) mod prod_op {
+    pub(crate) const ZERO: u8 = 0;
+    pub(crate) const ONE: u8 = 1;
+    pub(crate) const NEG_ONE: u8 = 2;
+    pub(crate) const MUL: u8 = 3;
+    // POS_POW2_BASE + (k - 1) for 2^k, k in 1..=6.
+    pub(crate) const POS_POW2_BASE: u8 = 4;
+    // NEG_POW2_BASE + (k - 1) for -2^k, k in 1..=6.
+    pub(crate) const NEG_POW2_BASE: u8 = 10;
+    pub(crate) const MAX_POW2_SHIFT: usize = 6;
+    pub(crate) const POS_3: u8 = 16;
+    pub(crate) const NEG_3: u8 = 17;
+    pub(crate) const POS_6: u8 = 18;
+    pub(crate) const NEG_6: u8 = 19;
+}
+
+/// Compact entry opcodes for [`ProductColPlan::entries`] (stored in high 4 bits).
+#[cfg(feature = "std")]
+pub(crate) mod col_op {
+    pub(crate) const SHIFT: u32 = 28;
+    pub(crate) const SLOT_MASK: u32 = (1 << SHIFT) - 1;
+    pub(crate) const ONE: u32 = 0;
+    pub(crate) const NEG_ONE: u32 = 1;
+    pub(crate) const MUL_SAVE: u32 = 2;
+    pub(crate) const SAME: u32 = 3;
+    pub(crate) const NEG: u32 = 4;
+    pub(crate) const DOUBLE: u32 = 5;
+    pub(crate) const NEG_DOUBLE: u32 = 6;
+    pub(crate) const W_POS2: u32 = 7;
+    pub(crate) const W_NEG2: u32 = 8;
+    pub(crate) const W_POS3: u32 = 9;
+    pub(crate) const W_NEG3: u32 = 10;
+    pub(crate) const W_POS6: u32 = 11;
+    pub(crate) const W_NEG6: u32 = 12;
+}
+
+/// Compact per-product `(equation, product_coeff)` entry for the last column
+/// of a product run, evaluated once per distinct pair per verify call.
+#[cfg(feature = "std")]
+pub(crate) struct LastEcEntry {
+    /// Index into `ProductColPlan::last_eqs`.
+    pub(crate) local_eq: u32,
+    /// `prod_op::*` opcode (never `ZERO`).
+    pub(crate) op: u8,
+    /// Coefficient index in `Relation::coefficients()` when `op == prod_op::MUL`.
+    pub(crate) coeff: u32,
+}
+
+/// Verifier-only precomputed plan for one factor column of a product run.
+#[cfg(feature = "std")]
+pub(crate) struct ProductColPlan {
+    /// Distinct global slot indices touched by this column, sorted ascending.
+    pub(crate) slots: Vec<Var>,
+    /// Start/end offsets into `entries` for each product (`len == run.len() + 1`).
+    pub(crate) offsets: Vec<u32>,
+    /// Packed `(op << 28) | local_slot_index` entries (`col_op::ONE == 0`).
+    pub(crate) entries: Vec<u32>,
+    /// Coefficient indices consumed by `col_op::MUL_SAVE` entries, in order.
+    pub(crate) coeffs: Vec<u32>,
+    /// Last column only: distinct global equation indices used by this run.
+    pub(crate) last_eqs: Vec<u32>,
+    /// Last column only: distinct `(local_eq, prod_op, coeff)` pairs for this run.
+    pub(crate) last_ecs: Vec<LastEcEntry>,
+    /// Last column only: index into `last_ecs` per product, or `u32::MAX` for zero coeff.
+    pub(crate) prod_ec_idx: Vec<u32>,
+}
+
+#[cfg(feature = "std")]
+pub(crate) struct VerifierPlan {
+    /// Per-term opcodes parallel to `Relation::terms` for `equation.linear` spans.
+    term_ops: Vec<u8>,
+    /// Per-product-group, per-factor-column compact plans.
+    pub(crate) product_cols: Vec<Vec<ProductColPlan>>,
+    /// Largest `slots.len()` across all product columns.
+    pub(crate) max_col_slots: usize,
+}
+
+#[cfg(feature = "std")]
+impl VerifierPlan {
+    fn build(relation: &Relation) -> Self {
+        let coeffs = relation.coefficients();
+        let small_ops: Vec<Option<u8>> = coeffs
+            .iter()
+            .map(|&c| term_op::small_weight_op(c))
+            .collect();
+
+        // 1. Build term_ops for linear equation spans.
+        let mut term_ops = vec![term_op::UNSET; relation.terms.len()];
+        for equation in &relation.equations {
+            let r = span(&equation.linear);
+            if r.is_empty() {
+                continue;
+            }
+            if term_ops[r.start..r.end]
+                .iter()
+                .any(|&op| op != term_op::UNSET)
+            {
+                continue;
+            }
+            let mut has_prev = false;
+            let mut prev_val = Fp::ZERO;
+            let mut prev_idx: Option<usize> = None;
+            for (offset, &(_, c)) in relation.terms[r.clone()].iter().enumerate() {
+                let idx = r.start + offset;
+                let op = match c {
+                    Coefficient::ZERO => {
+                        has_prev = false;
+                        prev_idx = None;
+                        term_op::ZERO
+                    }
+                    Coefficient::ONE => {
+                        has_prev = false;
+                        prev_idx = None;
+                        term_op::ONE
+                    }
+                    Coefficient::NEG_ONE => {
+                        has_prev = false;
+                        prev_idx = None;
+                        term_op::NEG_ONE
+                    }
+                    _ => {
+                        let val = coeffs[c.0 as usize];
+                        let chained = if has_prev {
+                            if val == prev_val {
+                                Some(term_op::SAME)
+                            } else if val == -prev_val {
+                                Some(term_op::NEG)
+                            } else if val == prev_val.double() {
+                                Some(term_op::DOUBLE)
+                            } else if val == -prev_val.double() {
+                                Some(term_op::NEG_DOUBLE)
+                            } else {
+                                None
+                            }
+                        } else {
+                            None
+                        };
+                        let op = if let Some(ch) = chained {
+                            // If the producer of `prev` was a lazy mul, promote it so
+                            // multicore `Piece` workers still populate `prev`.
+                            if let Some(pidx) = prev_idx
+                                && term_ops[pidx] == term_op::MUL_LEAF
+                            {
+                                term_ops[pidx] = term_op::MUL_SAVE;
+                            }
+                            ch
+                        } else if let Some(small) = small_ops[c.0 as usize] {
+                            small
+                        } else {
+                            term_op::MUL_LEAF
+                        };
+                        has_prev = true;
+                        prev_val = val;
+                        prev_idx = Some(idx);
+                        op
+                    }
+                };
+                term_ops[idx] = op;
+            }
+        }
+
+        // 2. Build product coefficient opcode lookup for the last factor column.
+        let prod_coeff_lut: Vec<u8> = coeffs
+            .iter()
+            .enumerate()
+            .map(|(i, &val)| match i {
+                0 => prod_op::ZERO,
+                1 => prod_op::ONE,
+                2 => prod_op::NEG_ONE,
+                _ => {
+                    let mut p = Fp::ONE;
+                    for shift in 1..=prod_op::MAX_POW2_SHIFT {
+                        p = p.double();
+                        if val == p {
+                            return prod_op::POS_POW2_BASE + (shift as u8 - 1);
+                        }
+                        if val == -p {
+                            return prod_op::NEG_POW2_BASE + (shift as u8 - 1);
+                        }
+                    }
+                    let three = Fp::ONE.double() + Fp::ONE;
+                    if val == three {
+                        return prod_op::POS_3;
+                    }
+                    if val == -three {
+                        return prod_op::NEG_3;
+                    }
+                    let six = three.double();
+                    if val == six {
+                        return prod_op::POS_6;
+                    }
+                    if val == -six {
+                        return prod_op::NEG_6;
+                    }
+                    prod_op::MUL
+                }
+            })
+            .collect();
+
+        // 3. Build compact per-column plans for every product group.
+        let mut product_cols = Vec::with_capacity(relation.product_groups.len());
+        let mut max_col_slots = 0usize;
+        let two = Fp::ONE.double();
+        let three = two + Fp::ONE;
+        let six = three.double();
+        for run in relation.product_runs() {
+            let degree = run.degree;
+            let mut cols: Vec<Vec<Var>> = vec![Vec::new(); degree];
+            for (_, forms) in run.iter() {
+                for (c, form) in forms.enumerate() {
+                    for &(slot, coeff) in &relation.terms[span(&form)] {
+                        if coeff != Coefficient::ZERO {
+                            cols[c].push(slot);
+                        }
+                    }
+                }
+            }
+            let slot_maps: Vec<(Vec<Var>, HashMap<Var, u32, FormBuild>)> = cols
+                .into_iter()
+                .map(|mut slots| {
+                    slots.sort_unstable();
+                    slots.dedup();
+                    assert!(
+                        slots.len() < (1 << col_op::SHIFT),
+                        "column slot count exceeds compact entry encoding"
+                    );
+                    max_col_slots = max_col_slots.max(slots.len());
+                    let mut map =
+                        HashMap::with_capacity_and_hasher(slots.len(), FormBuild::default());
+                    for (local, &slot) in slots.iter().enumerate() {
+                        map.insert(slot, local as u32);
+                    }
+                    (slots, map)
+                })
+                .collect();
+
+            let mut plans: Vec<ProductColPlan> = slot_maps
+                .iter()
+                .enumerate()
+                .map(|(c, (slots, _))| {
+                    let is_last = c + 1 == degree;
+                    let mut offsets = Vec::with_capacity(run.len() + 1);
+                    offsets.push(0);
+                    ProductColPlan {
+                        slots: slots.clone(),
+                        offsets,
+                        entries: Vec::new(),
+                        coeffs: Vec::new(),
+                        last_eqs: Vec::new(),
+                        last_ecs: Vec::new(),
+                        prod_ec_idx: if is_last {
+                            Vec::with_capacity(run.len())
+                        } else {
+                            Vec::new()
+                        },
+                    }
+                })
+                .collect();
+
+            let mut eq_map: HashMap<u32, u32, FormBuild> =
+                HashMap::with_hasher(FormBuild::default());
+            let mut ec_map: HashMap<(u32, u32), u32, FormBuild> =
+                HashMap::with_hasher(FormBuild::default());
+            for (term, forms) in run.iter() {
+                for (c, form) in forms.enumerate() {
+                    let plan = &mut plans[c];
+                    let map = &slot_maps[c].1;
+                    let mut has_prev = false;
+                    let mut prev_val = Fp::ZERO;
+                    for &(slot, coeff) in &relation.terms[span(&form)] {
+                        if coeff == Coefficient::ZERO {
+                            continue;
+                        }
+                        let local = map[&slot];
+                        let op = match coeff {
+                            Coefficient::ONE => {
+                                has_prev = false;
+                                col_op::ONE
+                            }
+                            Coefficient::NEG_ONE => {
+                                has_prev = false;
+                                col_op::NEG_ONE
+                            }
+                            _ => {
+                                let val = coeffs[coeff.0 as usize];
+                                let op = if has_prev && val == prev_val {
+                                    col_op::SAME
+                                } else if has_prev && val == -prev_val {
+                                    col_op::NEG
+                                } else if has_prev && val == prev_val.double() {
+                                    col_op::DOUBLE
+                                } else if has_prev && val == -prev_val.double() {
+                                    col_op::NEG_DOUBLE
+                                } else if val == two {
+                                    col_op::W_POS2
+                                } else if val == -two {
+                                    col_op::W_NEG2
+                                } else if val == three {
+                                    col_op::W_POS3
+                                } else if val == -three {
+                                    col_op::W_NEG3
+                                } else if val == six {
+                                    col_op::W_POS6
+                                } else if val == -six {
+                                    col_op::W_NEG6
+                                } else {
+                                    plan.coeffs.push(coeff.0);
+                                    col_op::MUL_SAVE
+                                };
+                                has_prev = true;
+                                prev_val = val;
+                                op
+                            }
+                        };
+                        plan.entries.push((op << col_op::SHIFT) | local);
+                    }
+                    plan.offsets.push(plan.entries.len() as u32);
+                }
+                let last_plan = &mut plans[degree - 1];
+                let pop = prod_coeff_lut[term.coefficient.0 as usize];
+                if pop == prod_op::ZERO {
+                    last_plan.prod_ec_idx.push(u32::MAX);
+                } else {
+                    let local_eq = *eq_map.entry(term.equation).or_insert_with(|| {
+                        let id = last_plan.last_eqs.len() as u32;
+                        last_plan.last_eqs.push(term.equation);
+                        id
+                    });
+                    let ec_key = (local_eq, term.coefficient.0);
+                    let ec_idx = *ec_map.entry(ec_key).or_insert_with(|| {
+                        let id = last_plan.last_ecs.len() as u32;
+                        last_plan.last_ecs.push(LastEcEntry {
+                            local_eq,
+                            op: pop,
+                            coeff: term.coefficient.0,
+                        });
+                        id
+                    });
+                    last_plan.prod_ec_idx.push(ec_idx);
+                }
+            }
+            product_cols.push(plans);
+        }
+
+        Self {
+            term_ops,
+            product_cols,
+            max_col_slots,
+        }
+    }
 }
 
 #[cfg(feature = "std")]
@@ -1365,6 +1843,8 @@ impl FieldSide {
                 advice_len: layout.advice_len,
                 #[cfg(debug_assertions)]
                 copy_checks,
+                #[cfg(feature = "std")]
+                verifier_plan: None,
                 steps: Vec::new(),
                 witness_polys: Vec::new(),
                 witness_products: Vec::new(),
@@ -1674,7 +2154,61 @@ impl Relation {
 
     /// [`Self::add_scaled_terms`] for the slots that `words` holds.
     pub(crate) fn add_scaled_terms_in(&self, words: &mut impl Words, range: &Span, weight: Fp) {
-        for &(slot, coefficient) in &self.terms[span(range)] {
+        let r = span(range);
+        let terms = &self.terms[r.clone()];
+        #[cfg(feature = "std")]
+        if let Some(plan) = &self.verifier_plan {
+            let ops = &plan.term_ops[r];
+            let len = ops.len();
+            if len != 0 && ops[0] != term_op::UNSET {
+                let mut prev = Fp::ZERO;
+                let mut i = 0;
+                while i < len {
+                    let (slot, coefficient) = terms[i];
+                    let op = ops[i];
+                    if op == term_op::DOUBLE {
+                        // Tight loop over contiguous doubling chains (most linear terms).
+                        prev = prev.double();
+                        words.add(slot, || prev);
+                        i += 1;
+                        while i < len && ops[i] == term_op::DOUBLE {
+                            prev = prev.double();
+                            words.add(terms[i].0, || prev);
+                            i += 1;
+                        }
+                        continue;
+                    }
+                    match op {
+                        term_op::ONE => words.add(slot, || weight),
+                        term_op::NEG_ONE => words.sub(slot, weight),
+                        term_op::MUL_LEAF => {
+                            words.add(slot, || weight * self.coefficient(coefficient))
+                        }
+                        term_op::ZERO => (),
+                        term_op::MUL_SAVE => {
+                            prev = weight * self.coefficient(coefficient);
+                            words.add(slot, || prev);
+                        }
+                        term_op::SAME => words.add(slot, || prev),
+                        term_op::NEG => {
+                            prev = -prev;
+                            words.add(slot, || prev);
+                        }
+                        term_op::NEG_DOUBLE => {
+                            prev = -prev.double();
+                            words.add(slot, || prev);
+                        }
+                        small => {
+                            prev = term_op::eval_small_weight(small, weight);
+                            words.add(slot, || prev);
+                        }
+                    }
+                    i += 1;
+                }
+                return;
+            }
+        }
+        for &(slot, coefficient) in terms {
             match coefficient {
                 Coefficient::ZERO => (),
                 Coefficient::ONE => words.add(slot, || weight),
@@ -1682,6 +2216,11 @@ impl Relation {
                 _ => words.add(slot, || weight * self.coefficient(coefficient)),
             }
         }
+    }
+
+    #[cfg(feature = "std")]
+    pub(crate) fn verifier_plan(&self) -> Option<&VerifierPlan> {
+        self.verifier_plan.as_ref()
     }
 
     fn terms(&self, range: &Span) -> impl ExactSizeIterator<Item = (Var, Fp)> + '_ {
@@ -1700,6 +2239,7 @@ impl Relation {
         self.witness_tables = Vec::new();
         self.binary.discard_witness_tables();
         self.binary.forget_evaluation();
+        self.verifier_plan = Some(VerifierPlan::build(self));
     }
 
     /// Physical cells read by witness instructions, excluding copy diagnostics.

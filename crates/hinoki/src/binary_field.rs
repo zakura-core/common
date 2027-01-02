@@ -11,15 +11,260 @@ use core::ops::{Add, AddAssign, Mul, MulAssign, Sub};
     target_endian = "little"
 ))]
 use crate::binary_field_aarch64 as aarch64;
-#[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
+#[cfg(any(
+    test,
+    all(target_arch = "x86_64", target_endian = "little", feature = "std"),
+    all(
+        target_arch = "aarch64",
+        target_feature = "neon",
+        target_endian = "little",
+        feature = "std",
+        not(target_feature = "aes")
+    )
+))]
+use crate::binary_field_simd as simd;
+#[cfg(all(target_arch = "x86_64", target_endian = "little", feature = "std"))]
 use crate::binary_field_x86 as x86;
 
-#[inline(always)]
-pub(crate) const fn opt_f_enabled() -> bool {
-    #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
-    {
-        use_opt_pclmul128()
+#[cfg(all(target_arch = "x86_64", target_endian = "little", feature = "std"))]
+mod rt_x86 {
+    use core::sync::atomic::{AtomicU8, Ordering};
+    use std::sync::OnceLock;
+    use zakura_simd::{
+        Operation, Simd,
+        native::{NativeX86V3, NativeX86V3C},
+    };
+
+    const TAG_UNINIT: u8 = 0;
+    const TAG_SCALAR: u8 = 1;
+    const TAG_PCLMUL: u8 = 2;
+    const TAG_WIDE: u8 = 3;
+
+    static TAG: AtomicU8 = AtomicU8::new(TAG_UNINIT);
+
+    #[derive(Clone, Copy)]
+    pub(super) enum Backend {
+        V3C(NativeX86V3C),
+        V3(NativeX86V3),
+        Pclmul128,
+        Scalar,
     }
+
+    static BACKEND: OnceLock<Backend> = OnceLock::new();
+
+    #[cold]
+    fn init() -> Backend {
+        let b = if let Some(t) = NativeX86V3C::new() {
+            TAG.store(TAG_WIDE, Ordering::Relaxed);
+            Backend::V3C(t)
+        } else if let Some(t) = NativeX86V3::new() {
+            TAG.store(TAG_WIDE, Ordering::Relaxed);
+            Backend::V3(t)
+        } else if std::arch::is_x86_feature_detected!("pclmulqdq") {
+            TAG.store(TAG_PCLMUL, Ordering::Relaxed);
+            Backend::Pclmul128
+        } else {
+            TAG.store(TAG_SCALAR, Ordering::Relaxed);
+            Backend::Scalar
+        };
+        *BACKEND.get_or_init(|| b)
+    }
+
+    #[inline(always)]
+    fn tag() -> u8 {
+        let t = TAG.load(Ordering::Relaxed);
+        if t != TAG_UNINIT {
+            return t;
+        }
+        let _ = init();
+        TAG.load(Ordering::Relaxed)
+    }
+
+    #[inline(always)]
+    pub(super) fn backend() -> Backend {
+        match BACKEND.get() {
+            Some(&b) => b,
+            None => init(),
+        }
+    }
+
+    #[inline(always)]
+    pub(super) fn has_pclmul() -> bool {
+        if cfg!(target_feature = "pclmulqdq") {
+            return true;
+        }
+        tag() >= TAG_PCLMUL
+    }
+
+    #[inline(always)]
+    pub(super) fn has_wide_simd() -> bool {
+        if cfg!(all(
+            target_feature = "avx2",
+            target_feature = "ssse3",
+            target_feature = "sse4.2",
+            target_feature = "bmi2",
+            target_feature = "pclmulqdq"
+        )) {
+            return true;
+        }
+        tag() >= TAG_WIDE
+    }
+
+    #[inline(always)]
+    pub(super) fn exec_simd<O, R>(op: O) -> Option<R>
+    where
+        O: Operation<NativeX86V3C, Output = R> + Operation<NativeX86V3, Output = R>,
+    {
+        match backend() {
+            Backend::V3C(t) => Some(t.execute_portable(op)),
+            Backend::V3(t) => Some(t.execute(op)),
+            Backend::Pclmul128 | Backend::Scalar => None,
+        }
+    }
+}
+
+#[cfg(all(
+    target_arch = "aarch64",
+    target_feature = "neon",
+    target_endian = "little",
+    feature = "std",
+    not(target_feature = "aes")
+))]
+#[allow(unsafe_code)]
+mod rt_aarch64 {
+    use core::arch::aarch64::vmull_p64;
+    use core::sync::atomic::{AtomicU8, Ordering};
+    use std::sync::OnceLock;
+    use zakura_simd::{
+        Operation, Simd,
+        native::{NativeArmV9, NativeNeon, NativeNeonSha3},
+    };
+
+    const TAG_UNINIT: u8 = 0;
+    const TAG_SCALAR: u8 = 1;
+    const TAG_NEON: u8 = 2;
+
+    static TAG: AtomicU8 = AtomicU8::new(TAG_UNINIT);
+
+    #[derive(Clone, Copy)]
+    pub(super) enum Backend {
+        ArmV9(NativeArmV9),
+        NeonSha3(NativeNeonSha3),
+        Neon(NativeNeon),
+        Scalar,
+    }
+
+    static BACKEND: OnceLock<Backend> = OnceLock::new();
+
+    #[cold]
+    fn init() -> Backend {
+        let b = if let Some(t) = NativeArmV9::new() {
+            TAG.store(TAG_NEON, Ordering::Relaxed);
+            Backend::ArmV9(t)
+        } else if let Some(t) = NativeNeonSha3::new() {
+            TAG.store(TAG_NEON, Ordering::Relaxed);
+            Backend::NeonSha3(t)
+        } else if let Some(t) = NativeNeon::new() {
+            TAG.store(TAG_NEON, Ordering::Relaxed);
+            Backend::Neon(t)
+        } else {
+            TAG.store(TAG_SCALAR, Ordering::Relaxed);
+            Backend::Scalar
+        };
+        *BACKEND.get_or_init(|| b)
+    }
+
+    #[inline(always)]
+    fn tag() -> u8 {
+        let t = TAG.load(Ordering::Relaxed);
+        if t != TAG_UNINIT {
+            return t;
+        }
+        let _ = init();
+        TAG.load(Ordering::Relaxed)
+    }
+
+    #[inline(always)]
+    pub(super) fn has_simd() -> bool {
+        tag() == TAG_NEON
+    }
+
+    #[inline(always)]
+    pub(super) fn exec_simd<O, R>(op: O) -> Option<R>
+    where
+        O: Operation<NativeArmV9, Output = R>
+            + Operation<NativeNeonSha3, Output = R>
+            + Operation<NativeNeon, Output = R>,
+    {
+        let b = match BACKEND.get() {
+            Some(&b) => b,
+            None => init(),
+        };
+        match b {
+            Backend::ArmV9(t) => Some(t.execute(op)),
+            Backend::NeonSha3(t) => Some(t.execute(op)),
+            Backend::Neon(t) => Some(t.execute(op)),
+            Backend::Scalar => None,
+        }
+    }
+
+    // Lean single-element runtime-dispatched PMULL helpers for hot scalar
+    // calls (`F128::mul`, `F128::square`, `ProductSum::add`, `ProductSum::sum`)
+    // that avoid `OnceLock` acquire barriers, 4-way dispatch switches, and
+    // GPR->NEON round-trips on inputs already passed in general registers.
+
+    #[target_feature(enable = "neon,aes")]
+    pub(super) unsafe fn mul_128(a: u128, b: u128) -> u128 {
+        let a0 = a as u64;
+        let a1 = (a >> 64) as u64;
+        let b0 = b as u64;
+        let b1 = (b >> 64) as u64;
+        let lo = vmull_p64(a0, b0);
+        let hi = vmull_p64(a1, b1);
+        let mid = vmull_p64(a0 ^ a1, b0 ^ b1);
+        let cross = mid ^ lo ^ hi;
+        let upper = vmull_p64((hi >> 64) as u64, 0x87);
+        let m = cross ^ upper;
+        let lower = vmull_p64(hi as u64 ^ (m >> 64) as u64, 0x87);
+        lo ^ lower ^ (m << 64)
+    }
+
+    #[target_feature(enable = "neon,aes")]
+    pub(super) unsafe fn square_128(a: u128) -> u128 {
+        let a0 = a as u64;
+        let a1 = (a >> 64) as u64;
+        let lo = vmull_p64(a0, a0);
+        let hi = vmull_p64(a1, a1);
+        let upper = vmull_p64((hi >> 64) as u64, 0x87);
+        let lower = vmull_p64(hi as u64 ^ (upper >> 64) as u64, 0x87);
+        lo ^ lower ^ (upper << 64)
+    }
+
+    #[target_feature(enable = "neon,aes")]
+    pub(super) unsafe fn add_product_kara(acc: &mut [u128; 3], a: u128, b: u128) {
+        let a0 = a as u64;
+        let a1 = (a >> 64) as u64;
+        let b0 = b as u64;
+        let b1 = (b >> 64) as u64;
+        acc[0] ^= vmull_p64(a0, b0);
+        acc[1] ^= vmull_p64(a0 ^ a1, b0 ^ b1);
+        acc[2] ^= vmull_p64(a1, b1);
+    }
+
+    #[target_feature(enable = "neon,aes")]
+    pub(super) unsafe fn reduce_karatsuba_128(parts: [u128; 3]) -> u128 {
+        let lo = parts[0];
+        let hi = parts[2];
+        let cross = parts[1] ^ lo ^ hi;
+        let upper = vmull_p64((hi >> 64) as u64, 0x87);
+        let m = cross ^ upper;
+        let lower = vmull_p64(hi as u64 ^ (m >> 64) as u64, 0x87);
+        lo ^ lower ^ (m << 64)
+    }
+}
+
+#[inline(always)]
+pub(crate) fn opt_f_enabled() -> bool {
     #[cfg(all(
         target_arch = "aarch64",
         target_feature = "neon",
@@ -29,13 +274,34 @@ pub(crate) const fn opt_f_enabled() -> bool {
     {
         use_opt_aarch64()
     }
+    #[cfg(all(
+        target_arch = "aarch64",
+        target_feature = "neon",
+        target_endian = "little",
+        feature = "std",
+        not(target_feature = "aes")
+    ))]
+    {
+        rt_aarch64::has_simd()
+    }
+    #[cfg(all(target_arch = "x86_64", target_endian = "little", feature = "std"))]
+    {
+        rt_x86::has_pclmul()
+    }
     #[cfg(not(any(
-        all(target_arch = "x86_64", feature = "experimental-field"),
+        all(target_arch = "x86_64", target_endian = "little", feature = "std"),
         all(
             target_arch = "aarch64",
             target_feature = "neon",
             target_feature = "aes",
             target_endian = "little"
+        ),
+        all(
+            target_arch = "aarch64",
+            target_feature = "neon",
+            target_endian = "little",
+            feature = "std",
+            not(target_feature = "aes")
         )
     )))]
     {
@@ -44,7 +310,7 @@ pub(crate) const fn opt_f_enabled() -> bool {
 }
 
 #[inline(always)]
-pub(crate) const fn fused_bind_batch_enabled() -> bool {
+pub(crate) fn fused_bind_batch_enabled() -> bool {
     #[cfg(all(
         target_arch = "aarch64",
         target_feature = "neon",
@@ -54,11 +320,35 @@ pub(crate) const fn fused_bind_batch_enabled() -> bool {
     {
         use_opt_aarch64()
     }
-    #[cfg(not(all(
+    #[cfg(all(
         target_arch = "aarch64",
         target_feature = "neon",
-        target_feature = "aes",
-        target_endian = "little"
+        target_endian = "little",
+        feature = "std",
+        not(target_feature = "aes")
+    ))]
+    {
+        rt_aarch64::has_simd()
+    }
+    #[cfg(all(target_arch = "x86_64", target_endian = "little", feature = "std"))]
+    {
+        rt_x86::has_wide_simd()
+    }
+    #[cfg(not(any(
+        all(target_arch = "x86_64", target_endian = "little", feature = "std"),
+        all(
+            target_arch = "aarch64",
+            target_feature = "neon",
+            target_feature = "aes",
+            target_endian = "little"
+        ),
+        all(
+            target_arch = "aarch64",
+            target_feature = "neon",
+            target_endian = "little",
+            feature = "std",
+            not(target_feature = "aes")
+        )
     )))]
     {
         false
@@ -74,23 +364,6 @@ pub(crate) const fn fused_bind_batch_enabled() -> bool {
 #[inline(always)]
 const fn use_opt_aarch64() -> bool {
     true
-}
-
-#[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
-#[inline(always)]
-const fn use_opt_pclmul128() -> bool {
-    cfg!(target_feature = "pclmulqdq")
-}
-
-#[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
-#[inline(always)]
-const fn use_opt_vpclmul256() -> bool {
-    // The 256-bit kernels also call 128-bit helpers for tails and reduction.
-    cfg!(all(
-        target_feature = "pclmulqdq",
-        target_feature = "avx2",
-        target_feature = "vpclmulqdq"
-    ))
 }
 
 #[repr(transparent)]
@@ -121,15 +394,64 @@ impl F128 {
             target_feature = "neon",
             target_endian = "little"
         ),
-        all(target_arch = "x86_64", feature = "merkle-batches")
+        all(target_arch = "x86_64", target_endian = "little", feature = "std")
     ))]
-    #[allow(unsafe_code)]
+    #[allow(unsafe_code, dead_code)]
     pub(crate) fn slice_bytes(fields: &[Self]) -> &[u8] {
         // SAFETY: the type is a transparent `u128`, which has no padding and
         // whose bytes in memory are its little-endian encoding on these
         // targets. The length in bytes is that of the slice, and `u8` has no
         // alignment to keep.
         unsafe { core::slice::from_raw_parts(fields.as_ptr().cast(), size_of_val(fields)) }
+    }
+
+    #[inline(always)]
+    #[allow(unsafe_code, dead_code)]
+    pub(crate) fn slice_as_u128(fields: &[Self]) -> &[u128] {
+        // SAFETY: `F128` is `#[repr(transparent)]` over `u128`.
+        unsafe { core::slice::from_raw_parts(fields.as_ptr().cast(), fields.len()) }
+    }
+
+    #[inline(always)]
+    #[allow(unsafe_code, dead_code)]
+    pub(crate) fn slice_as_u128_mut(fields: &mut [Self]) -> &mut [u128] {
+        // SAFETY: `F128` is `#[repr(transparent)]` over `u128`.
+        unsafe { core::slice::from_raw_parts_mut(fields.as_mut_ptr().cast(), fields.len()) }
+    }
+
+    #[inline(always)]
+    #[allow(unsafe_code, dead_code)]
+    pub(crate) fn pairs_as_u128(pairs: &[[Self; 2]]) -> &[u128] {
+        // SAFETY: `[F128; 2]` has the exact layout of two contiguous `u128`s.
+        unsafe { core::slice::from_raw_parts(pairs.as_ptr().cast(), pairs.len() * 2) }
+    }
+
+    #[inline(always)]
+    #[allow(unsafe_code, dead_code)]
+    pub(crate) fn pairs_as_u128_mut(pairs: &mut [[Self; 2]]) -> &mut [[u128; 2]] {
+        // SAFETY: `[F128; 2]` has the exact layout of `[u128; 2]`.
+        unsafe { core::slice::from_raw_parts_mut(pairs.as_mut_ptr().cast(), pairs.len()) }
+    }
+
+    #[inline(always)]
+    #[allow(unsafe_code, dead_code)]
+    pub(crate) fn array8_as_u128(arr: &[Self; 8]) -> &[u128; 8] {
+        // SAFETY: `F128` is `#[repr(transparent)]` over `u128`.
+        unsafe { &*arr.as_ptr().cast::<[u128; 8]>() }
+    }
+
+    #[inline(always)]
+    #[allow(unsafe_code, dead_code)]
+    pub(crate) fn array8x8_as_u128(arr: &[[Self; 8]; 8]) -> &[[u128; 8]; 8] {
+        // SAFETY: `F128` is `#[repr(transparent)]` over `u128`.
+        unsafe { &*arr.as_ptr().cast::<[[u128; 8]; 8]>() }
+    }
+
+    #[inline(always)]
+    #[allow(unsafe_code, dead_code)]
+    pub(crate) fn lookup_as_u128(arr: &[Self; 256]) -> &[u128; 256] {
+        // SAFETY: `F128` is `#[repr(transparent)]` over `u128`.
+        unsafe { &*arr.as_ptr().cast::<[u128; 256]>() }
     }
 
     pub(crate) fn from_bytes(bytes: [u8; 16]) -> Self {
@@ -158,9 +480,9 @@ impl F128 {
     #[inline(always)]
     #[allow(unsafe_code)]
     pub(crate) fn square(self) -> Self {
-        #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
-        if use_opt_pclmul128() {
-            // SAFETY: `use_opt_pclmul128()` requires PCLMULQDQ at build time.
+        #[cfg(all(target_arch = "x86_64", target_endian = "little", feature = "std"))]
+        if rt_x86::has_pclmul() {
+            // SAFETY: `rt_x86::has_pclmul()` verified PCLMULQDQ at runtime.
             return Self(unsafe { x86::square_128(self.0) });
         }
         #[cfg(all(
@@ -173,6 +495,17 @@ impl F128 {
             // SAFETY: target guarantees little-endian AArch64 NEON + AES/PMULL.
             return Self(unsafe { aarch64::square_128(self.0) });
         }
+        #[cfg(all(
+            target_arch = "aarch64",
+            target_feature = "neon",
+            target_endian = "little",
+            feature = "std",
+            not(target_feature = "aes")
+        ))]
+        if rt_aarch64::has_simd() {
+            // SAFETY: `rt_aarch64::has_simd()` verified NEON + AES/PMULL at runtime.
+            return Self(unsafe { rt_aarch64::square_128(self.0) });
+        }
         // Squaring a binary polynomial has no cross term.
         let low = self.0 as u64;
         let high = (self.0 >> 64) as u64;
@@ -184,9 +517,9 @@ impl F128 {
     #[allow(unsafe_code)]
     pub(crate) fn inverse(self) -> Self {
         assert_ne!(self, Self::ZERO);
-        #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
-        if use_opt_pclmul128() {
-            // SAFETY: `use_opt_pclmul128()` requires PCLMULQDQ at build time.
+        #[cfg(all(target_arch = "x86_64", target_endian = "little", feature = "std"))]
+        if rt_x86::has_pclmul() {
+            // SAFETY: `rt_x86::has_pclmul()` verified PCLMULQDQ at runtime.
             return Self(unsafe { x86::inverse_128(self.0) });
         }
         #[cfg(all(
@@ -198,6 +531,16 @@ impl F128 {
         if use_opt_aarch64() {
             // SAFETY: target guarantees little-endian AArch64 NEON + AES/PMULL.
             return Self(unsafe { aarch64::inverse_128(self.0) });
+        }
+        #[cfg(all(
+            target_arch = "aarch64",
+            target_feature = "neon",
+            target_endian = "little",
+            feature = "std",
+            not(target_feature = "aes")
+        ))]
+        if let Some(res) = rt_aarch64::exec_simd(simd::Inverse128 { a: self.0 }) {
+            return Self(res);
         }
         self.pow(u128::MAX - 1)
     }
@@ -242,9 +585,9 @@ impl Mul for F128 {
     #[inline(always)]
     #[allow(unsafe_code)]
     fn mul(self, rhs: Self) -> Self {
-        #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
-        if use_opt_pclmul128() {
-            // SAFETY: `use_opt_pclmul128()` requires PCLMULQDQ at build time.
+        #[cfg(all(target_arch = "x86_64", target_endian = "little", feature = "std"))]
+        if rt_x86::has_pclmul() {
+            // SAFETY: `rt_x86::has_pclmul()` verified PCLMULQDQ at runtime.
             return Self(unsafe { x86::mul_128(self.0, rhs.0) });
         }
         #[cfg(all(
@@ -256,6 +599,17 @@ impl Mul for F128 {
         if use_opt_aarch64() {
             // SAFETY: target guarantees little-endian AArch64 NEON + AES/PMULL.
             return Self(unsafe { aarch64::mul_128(self.0, rhs.0) });
+        }
+        #[cfg(all(
+            target_arch = "aarch64",
+            target_feature = "neon",
+            target_endian = "little",
+            feature = "std",
+            not(target_feature = "aes")
+        ))]
+        if rt_aarch64::has_simd() {
+            // SAFETY: `rt_aarch64::has_simd()` verified NEON + AES/PMULL at runtime.
+            return Self(unsafe { rt_aarch64::mul_128(self.0, rhs.0) });
         }
         Self(product(self.0, rhs.0))
     }
@@ -287,15 +641,20 @@ fn reduce_product([low, middle, high]: [u128; 3]) -> u128 {
 #[inline(always)]
 #[allow(unsafe_code)]
 pub(crate) fn independent_products<const N: usize>(a: [F128; N], b: [F128; N]) -> [F128; N] {
-    #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
-    if N >= 2 && use_opt_vpclmul256() {
-        // SAFETY: `use_opt_vpclmul256()` requires all three target features.
-        return unsafe { x86::independent_products_256::<N>(a, b) };
-    }
-    #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
-    if use_opt_pclmul128() {
-        // SAFETY: `use_opt_pclmul128()` requires PCLMULQDQ at build time.
-        return unsafe { x86::independent_products_128::<N>(a, b) };
+    #[cfg(all(target_arch = "x86_64", target_endian = "little", feature = "std"))]
+    {
+        if N >= 2
+            && let Some(out) = rt_x86::exec_simd(simd::IndependentProducts {
+                a: a.map(F128::bits),
+                b: b.map(F128::bits),
+            })
+        {
+            return out.map(F128::from_bits);
+        }
+        if rt_x86::has_pclmul() {
+            // SAFETY: `rt_x86::has_pclmul()` verified PCLMULQDQ at runtime.
+            return unsafe { x86::independent_products_128::<N>(a, b) };
+        }
     }
     #[cfg(all(
         target_arch = "aarch64",
@@ -307,6 +666,19 @@ pub(crate) fn independent_products<const N: usize>(a: [F128; N], b: [F128; N]) -
         // SAFETY: target guarantees little-endian AArch64 NEON + AES/PMULL.
         return unsafe { aarch64::independent_products::<N>(a, b) };
     }
+    #[cfg(all(
+        target_arch = "aarch64",
+        target_feature = "neon",
+        target_endian = "little",
+        feature = "std",
+        not(target_feature = "aes")
+    ))]
+    if let Some(out) = rt_aarch64::exec_simd(simd::IndependentProducts {
+        a: a.map(F128::bits),
+        b: b.map(F128::bits),
+    }) {
+        return out.map(F128::from_bits);
+    }
     let parts: [[u128; 3]; N] = core::array::from_fn(|i| product_parts(a[i], b[i]));
     parts.map(|p| F128(reduce_product(p)))
 }
@@ -316,6 +688,13 @@ pub(crate) fn independent_products<const N: usize>(a: [F128; N], b: [F128; N]) -
 #[inline(always)]
 #[allow(unsafe_code)]
 pub(super) fn low_limb_products<const N: usize>(a: [F128; N], low: u64) -> [F128; N] {
+    #[cfg(all(target_arch = "x86_64", target_endian = "little", feature = "std"))]
+    if let Some(out) = rt_x86::exec_simd(simd::LowLimbProducts {
+        a: a.map(F128::bits),
+        low,
+    }) {
+        return out.map(F128::from_bits);
+    }
     #[cfg(all(
         target_arch = "aarch64",
         target_feature = "neon",
@@ -325,6 +704,19 @@ pub(super) fn low_limb_products<const N: usize>(a: [F128; N], low: u64) -> [F128
     if use_opt_aarch64() {
         // SAFETY: target guarantees little-endian AArch64 NEON + AES/PMULL.
         return unsafe { aarch64::low_limb_products::<N>(a, low) };
+    }
+    #[cfg(all(
+        target_arch = "aarch64",
+        target_feature = "neon",
+        target_endian = "little",
+        feature = "std",
+        not(target_feature = "aes")
+    ))]
+    if let Some(out) = rt_aarch64::exec_simd(simd::LowLimbProducts {
+        a: a.map(F128::bits),
+        low,
+    }) {
+        return out.map(F128::from_bits);
     }
     a.map(|a| F128(low_limb_product(a.0, low)))
 }
@@ -339,6 +731,7 @@ fn low_limb_product(a: u128, low: u64) -> u128 {
 
 /// Accumulate the three parts from the active multiplication backend
 /// and reduce once. Each backend combines the middle term differently.
+#[repr(transparent)]
 #[derive(Default)]
 pub(super) struct ProductSum([u128; 3]);
 
@@ -348,21 +741,25 @@ impl ProductSum {
     #[allow(unsafe_code)]
     pub(crate) fn add_pairs(&mut self, a: &[F128], b: &[F128]) {
         assert_eq!(a.len(), b.len());
-        #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
-        if a.len() >= 2 && use_opt_vpclmul256() {
-            // SAFETY: `use_opt_vpclmul256()` requires all three target features.
-            unsafe {
-                x86::add_pairs_256(&mut self.0, a, b);
+        #[cfg(all(target_arch = "x86_64", target_endian = "little", feature = "std"))]
+        {
+            if a.len() >= 2
+                && rt_x86::exec_simd(simd::AddPairs {
+                    acc: &mut self.0,
+                    a: F128::slice_as_u128(a),
+                    b: F128::slice_as_u128(b),
+                })
+                .is_some()
+            {
+                return;
             }
-            return;
-        }
-        #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
-        if use_opt_pclmul128() {
-            // SAFETY: `use_opt_pclmul128()` requires PCLMULQDQ at build time.
-            unsafe {
-                x86::add_pairs_128(&mut self.0, a, b);
+            if rt_x86::has_pclmul() {
+                // SAFETY: `rt_x86::has_pclmul()` verified PCLMULQDQ at runtime.
+                unsafe {
+                    x86::add_pairs_128(&mut self.0, a, b);
+                }
+                return;
             }
-            return;
         }
         #[cfg(all(
             target_arch = "aarch64",
@@ -375,6 +772,22 @@ impl ProductSum {
             unsafe {
                 aarch64::add_pairs(&mut self.0, a, b);
             }
+            return;
+        }
+        #[cfg(all(
+            target_arch = "aarch64",
+            target_feature = "neon",
+            target_endian = "little",
+            feature = "std",
+            not(target_feature = "aes")
+        ))]
+        if rt_aarch64::exec_simd(simd::AddPairs {
+            acc: &mut self.0,
+            a: F128::slice_as_u128(a),
+            b: F128::slice_as_u128(b),
+        })
+        .is_some()
+        {
             return;
         }
         let (left, tail_a) = a.as_chunks::<2>();
@@ -394,9 +807,9 @@ impl ProductSum {
     #[inline(always)]
     #[allow(unsafe_code)]
     pub(crate) fn add(&mut self, left: F128, right: F128) {
-        #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
-        if use_opt_pclmul128() {
-            // SAFETY: `use_opt_pclmul128()` requires PCLMULQDQ at build time.
+        #[cfg(all(target_arch = "x86_64", target_endian = "little", feature = "std"))]
+        if rt_x86::has_pclmul() {
+            // SAFETY: `rt_x86::has_pclmul()` verified PCLMULQDQ at runtime.
             unsafe {
                 x86::add_product_128(&mut self.0, left, right);
             }
@@ -415,6 +828,20 @@ impl ProductSum {
             }
             return;
         }
+        #[cfg(all(
+            target_arch = "aarch64",
+            target_feature = "neon",
+            target_endian = "little",
+            feature = "std",
+            not(target_feature = "aes")
+        ))]
+        if rt_aarch64::has_simd() {
+            // SAFETY: `rt_aarch64::has_simd()` verified NEON + AES/PMULL at runtime.
+            unsafe {
+                rt_aarch64::add_product_kara(&mut self.0, left.0, right.0);
+            }
+            return;
+        }
         for (sum, product) in self.0.iter_mut().zip(product_parts(left, right)) {
             *sum ^= product;
         }
@@ -423,9 +850,9 @@ impl ProductSum {
     #[inline]
     #[allow(unsafe_code)]
     pub(crate) fn sum(self) -> F128 {
-        #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
-        if use_opt_pclmul128() {
-            // SAFETY: `use_opt_pclmul128()` requires PCLMULQDQ at build time.
+        #[cfg(all(target_arch = "x86_64", target_endian = "little", feature = "std"))]
+        if rt_x86::has_pclmul() {
+            // SAFETY: `rt_x86::has_pclmul()` verified PCLMULQDQ at runtime.
             return F128(unsafe { x86::reduce_karatsuba_128(self.0) });
         }
         #[cfg(all(
@@ -438,12 +865,23 @@ impl ProductSum {
             // SAFETY: target guarantees little-endian AArch64 NEON + AES/PMULL.
             return F128(unsafe { aarch64::reduce_schoolbook_128(self.0) });
         }
+        #[cfg(all(
+            target_arch = "aarch64",
+            target_feature = "neon",
+            target_endian = "little",
+            feature = "std",
+            not(target_feature = "aes")
+        ))]
+        if rt_aarch64::has_simd() {
+            // SAFETY: `rt_aarch64::has_simd()` verified NEON + AES/PMULL at runtime.
+            return F128(unsafe { rt_aarch64::reduce_karatsuba_128(self.0) });
+        }
         F128(reduce_product(self.0))
     }
 
     #[inline(always)]
     #[cfg(any(
-        all(target_arch = "x86_64", feature = "experimental-field"),
+        all(target_arch = "x86_64", target_endian = "little", feature = "std"),
         all(
             target_arch = "aarch64",
             target_feature = "neon",
@@ -453,6 +891,20 @@ impl ProductSum {
     ))]
     pub(crate) fn raw_mut(&mut self) -> &mut [u128; 3] {
         &mut self.0
+    }
+
+    #[inline(always)]
+    #[allow(unsafe_code, dead_code)]
+    fn array8_raw_mut(arr: &mut [Self; 8]) -> &mut [[u128; 3]; 8] {
+        // SAFETY: `ProductSum` is `#[repr(transparent)]` over `[u128; 3]`.
+        unsafe { &mut *arr.as_mut_ptr().cast::<[[u128; 3]; 8]>() }
+    }
+
+    #[inline(always)]
+    #[allow(unsafe_code, dead_code)]
+    fn array8x8_raw_mut(arr: &mut [[Self; 8]; 8]) -> &mut [[[u128; 3]; 8]; 8] {
+        // SAFETY: `ProductSum` is `#[repr(transparent)]` over `[u128; 3]`.
+        unsafe { &mut *arr.as_mut_ptr().cast::<[[[u128; 3]; 8]; 8]>() }
     }
 }
 
@@ -629,26 +1081,157 @@ pub(crate) fn equality_table(point: &[F128]) -> Vec<F128> {
 // of the loop, above this stage's store. Behind a call the fact covers one
 // call only.
 
+#[cfg(any(
+    all(target_arch = "x86_64", target_endian = "little", feature = "std"),
+    all(
+        target_arch = "aarch64",
+        target_feature = "neon",
+        target_endian = "little",
+        feature = "std",
+        not(target_feature = "aes")
+    )
+))]
+fn with_u128_rows<R>(rows: &[Vec<F128>], f: impl FnOnce(&[&[u128]]) -> R) -> R {
+    if rows.len() <= 16 {
+        let mut refs: [&[u128]; 16] = [&[]; 16];
+        for (slot, row) in refs.iter_mut().zip(rows) {
+            *slot = F128::slice_as_u128(row);
+        }
+        f(&refs[..rows.len()])
+    } else {
+        let refs: Vec<&[u128]> = rows.iter().map(|r| F128::slice_as_u128(r)).collect();
+        f(&refs)
+    }
+}
+
+#[cfg(any(
+    all(target_arch = "x86_64", target_endian = "little", feature = "std"),
+    all(
+        target_arch = "aarch64",
+        target_feature = "neon",
+        target_endian = "little",
+        feature = "std",
+        not(target_feature = "aes")
+    )
+))]
+fn with_u128_row_slices<R>(rows: &[&[F128]], f: impl FnOnce(&[&[u128]]) -> R) -> R {
+    if rows.len() <= 16 {
+        let mut refs: [&[u128]; 16] = [&[]; 16];
+        for (slot, row) in refs.iter_mut().zip(rows) {
+            *slot = F128::slice_as_u128(row);
+        }
+        f(&refs[..rows.len()])
+    } else {
+        let refs: Vec<&[u128]> = rows.iter().map(|r| F128::slice_as_u128(r)).collect();
+        f(&refs)
+    }
+}
+
+#[cfg(any(
+    all(target_arch = "x86_64", target_endian = "little", feature = "std"),
+    all(
+        target_arch = "aarch64",
+        target_feature = "neon",
+        target_endian = "little",
+        feature = "std",
+        not(target_feature = "aes")
+    )
+))]
+fn with_u128_twiddles<R>(twiddles: &[Vec<F128>], f: impl FnOnce(&[&[u128]]) -> R) -> R {
+    if twiddles.len() <= 32 {
+        let mut refs: [&[u128]; 32] = [&[]; 32];
+        for (slot, row) in refs.iter_mut().zip(twiddles) {
+            *slot = F128::slice_as_u128(row);
+        }
+        f(&refs[..twiddles.len()])
+    } else {
+        let refs: Vec<&[u128]> = twiddles.iter().map(|r| F128::slice_as_u128(r)).collect();
+        f(&refs)
+    }
+}
+
+#[cfg(any(
+    all(target_arch = "x86_64", target_endian = "little", feature = "std"),
+    all(
+        target_arch = "aarch64",
+        target_feature = "neon",
+        target_endian = "little",
+        feature = "std",
+        not(target_feature = "aes")
+    )
+))]
+fn with_u128_factors<R>(
+    factors: &[(Vec<F128>, Vec<F128>)],
+    f: impl FnOnce(&[(&[u128], &[u128])]) -> R,
+) -> R {
+    if factors.len() <= 16 {
+        let mut refs: [(&[u128], &[u128]); 16] = [(&[], &[]); 16];
+        for (slot, (outer, powers)) in refs.iter_mut().zip(factors) {
+            *slot = (F128::slice_as_u128(outer), F128::slice_as_u128(powers));
+        }
+        f(&refs[..factors.len()])
+    } else {
+        let refs: Vec<(&[u128], &[u128])> = factors
+            .iter()
+            .map(|(outer, powers)| (F128::slice_as_u128(outer), F128::slice_as_u128(powers)))
+            .collect();
+        f(&refs)
+    }
+}
+
+#[cfg(any(
+    all(target_arch = "x86_64", target_endian = "little", feature = "std"),
+    all(
+        target_arch = "aarch64",
+        target_feature = "neon",
+        target_endian = "little",
+        feature = "std",
+        not(target_feature = "aes")
+    )
+))]
+fn with_u128_factor_slices<R>(
+    factors: &[(&[F128], &[F128])],
+    f: impl FnOnce(&[(&[u128], &[u128])]) -> R,
+) -> R {
+    if factors.len() <= 16 {
+        let mut refs: [(&[u128], &[u128]); 16] = [(&[], &[]); 16];
+        for (slot, &(outer, powers)) in refs.iter_mut().zip(factors) {
+            *slot = (F128::slice_as_u128(outer), F128::slice_as_u128(powers));
+        }
+        f(&refs[..factors.len()])
+    } else {
+        let refs: Vec<(&[u128], &[u128])> = factors
+            .iter()
+            .map(|&(outer, powers)| (F128::slice_as_u128(outer), F128::slice_as_u128(powers)))
+            .collect();
+        f(&refs)
+    }
+}
+
 #[inline(never)]
 #[allow(unsafe_code)]
 pub(crate) fn mul_slices(a: &[F128], b: &[F128], out: &mut [F128]) {
     assert_eq!(a.len(), b.len());
     assert_eq!(a.len(), out.len());
-    #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
-    if a.len() >= 2 && use_opt_vpclmul256() {
-        // SAFETY: `use_opt_vpclmul256()` requires all three target features.
-        unsafe {
-            x86::mul_slices_256(a, b, out);
+    #[cfg(all(target_arch = "x86_64", target_endian = "little", feature = "std"))]
+    {
+        if a.len() >= 2
+            && rt_x86::exec_simd(simd::MulSlices {
+                a: F128::slice_as_u128(a),
+                b: F128::slice_as_u128(b),
+                out: F128::slice_as_u128_mut(out),
+            })
+            .is_some()
+        {
+            return;
         }
-        return;
-    }
-    #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
-    if use_opt_pclmul128() {
-        // SAFETY: `use_opt_pclmul128()` requires PCLMULQDQ at build time.
-        unsafe {
-            x86::mul_slices_128(a, b, out);
+        if rt_x86::has_pclmul() {
+            // SAFETY: `rt_x86::has_pclmul()` verified PCLMULQDQ at runtime.
+            unsafe {
+                x86::mul_slices_128(a, b, out);
+            }
+            return;
         }
-        return;
     }
     #[cfg(all(
         target_arch = "aarch64",
@@ -663,6 +1246,22 @@ pub(crate) fn mul_slices(a: &[F128], b: &[F128], out: &mut [F128]) {
         }
         return;
     }
+    #[cfg(all(
+        target_arch = "aarch64",
+        target_feature = "neon",
+        target_endian = "little",
+        feature = "std",
+        not(target_feature = "aes")
+    ))]
+    if rt_aarch64::exec_simd(simd::MulSlices {
+        a: F128::slice_as_u128(a),
+        b: F128::slice_as_u128(b),
+        out: F128::slice_as_u128_mut(out),
+    })
+    .is_some()
+    {
+        return;
+    }
     for ((&x, &y), o) in a.iter().zip(b).zip(out) {
         *o = x * y;
     }
@@ -672,21 +1271,24 @@ pub(crate) fn mul_slices(a: &[F128], b: &[F128], out: &mut [F128]) {
 #[allow(unsafe_code)]
 pub(crate) fn mul_assign_slice(a: &mut [F128], b: &[F128]) {
     assert_eq!(a.len(), b.len());
-    #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
-    if a.len() >= 2 && use_opt_vpclmul256() {
-        // SAFETY: `use_opt_vpclmul256()` requires all three target features.
-        unsafe {
-            x86::mul_assign_slice_256(a, b);
+    #[cfg(all(target_arch = "x86_64", target_endian = "little", feature = "std"))]
+    {
+        if a.len() >= 2
+            && rt_x86::exec_simd(simd::MulAssignSlice {
+                a: F128::slice_as_u128_mut(a),
+                b: F128::slice_as_u128(b),
+            })
+            .is_some()
+        {
+            return;
         }
-        return;
-    }
-    #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
-    if use_opt_pclmul128() {
-        // SAFETY: `use_opt_pclmul128()` requires PCLMULQDQ at build time.
-        unsafe {
-            x86::mul_assign_slice_128(a, b);
+        if rt_x86::has_pclmul() {
+            // SAFETY: `rt_x86::has_pclmul()` verified PCLMULQDQ at runtime.
+            unsafe {
+                x86::mul_assign_slice_128(a, b);
+            }
+            return;
         }
-        return;
     }
     #[cfg(all(
         target_arch = "aarch64",
@@ -701,6 +1303,21 @@ pub(crate) fn mul_assign_slice(a: &mut [F128], b: &[F128]) {
         }
         return;
     }
+    #[cfg(all(
+        target_arch = "aarch64",
+        target_feature = "neon",
+        target_endian = "little",
+        feature = "std",
+        not(target_feature = "aes")
+    ))]
+    if rt_aarch64::exec_simd(simd::MulAssignSlice {
+        a: F128::slice_as_u128_mut(a),
+        b: F128::slice_as_u128(b),
+    })
+    .is_some()
+    {
+        return;
+    }
     for (x, &y) in a.iter_mut().zip(b) {
         *x *= y;
     }
@@ -710,21 +1327,24 @@ pub(crate) fn mul_assign_slice(a: &mut [F128], b: &[F128]) {
 #[allow(unsafe_code)]
 pub(crate) fn square_slice(src: &[F128], dst: &mut [F128]) {
     assert_eq!(src.len(), dst.len());
-    #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
-    if src.len() >= 2 && use_opt_vpclmul256() {
-        // SAFETY: `use_opt_vpclmul256()` requires all three target features.
-        unsafe {
-            x86::square_slice_256(src, dst);
+    #[cfg(all(target_arch = "x86_64", target_endian = "little", feature = "std"))]
+    {
+        if src.len() >= 2
+            && rt_x86::exec_simd(simd::SquareSlice {
+                src: F128::slice_as_u128(src),
+                dst: F128::slice_as_u128_mut(dst),
+            })
+            .is_some()
+        {
+            return;
         }
-        return;
-    }
-    #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
-    if use_opt_pclmul128() {
-        // SAFETY: `use_opt_pclmul128()` requires PCLMULQDQ at build time.
-        unsafe {
-            x86::square_slice_128(src, dst);
+        if rt_x86::has_pclmul() {
+            // SAFETY: `rt_x86::has_pclmul()` verified PCLMULQDQ at runtime.
+            unsafe {
+                x86::square_slice_128(src, dst);
+            }
+            return;
         }
-        return;
     }
     #[cfg(all(
         target_arch = "aarch64",
@@ -739,6 +1359,21 @@ pub(crate) fn square_slice(src: &[F128], dst: &mut [F128]) {
         }
         return;
     }
+    #[cfg(all(
+        target_arch = "aarch64",
+        target_feature = "neon",
+        target_endian = "little",
+        feature = "std",
+        not(target_feature = "aes")
+    ))]
+    if rt_aarch64::exec_simd(simd::SquareSlice {
+        src: F128::slice_as_u128(src),
+        dst: F128::slice_as_u128_mut(dst),
+    })
+    .is_some()
+    {
+        return;
+    }
     for (&x, o) in src.iter().zip(dst) {
         *o = x.square();
     }
@@ -748,21 +1383,25 @@ pub(crate) fn square_slice(src: &[F128], dst: &mut [F128]) {
 #[allow(unsafe_code)]
 pub(crate) fn mul_scalar_into(src: &[F128], dst: &mut [F128], scalar: F128) {
     assert_eq!(src.len(), dst.len());
-    #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
-    if src.len() >= 2 && use_opt_vpclmul256() {
-        // SAFETY: `use_opt_vpclmul256()` requires all three target features.
-        unsafe {
-            x86::mul_scalar_into_256(src, dst, scalar);
+    #[cfg(all(target_arch = "x86_64", target_endian = "little", feature = "std"))]
+    {
+        if src.len() >= 2
+            && rt_x86::exec_simd(simd::MulScalarInto {
+                src: F128::slice_as_u128(src),
+                dst: F128::slice_as_u128_mut(dst),
+                scalar: scalar.0,
+            })
+            .is_some()
+        {
+            return;
         }
-        return;
-    }
-    #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
-    if use_opt_pclmul128() {
-        // SAFETY: `use_opt_pclmul128()` requires PCLMULQDQ at build time.
-        unsafe {
-            x86::mul_scalar_into_128(src, dst, scalar);
+        if rt_x86::has_pclmul() {
+            // SAFETY: `rt_x86::has_pclmul()` verified PCLMULQDQ at runtime.
+            unsafe {
+                x86::mul_scalar_into_128(src, dst, scalar);
+            }
+            return;
         }
-        return;
     }
     #[cfg(all(
         target_arch = "aarch64",
@@ -777,6 +1416,22 @@ pub(crate) fn mul_scalar_into(src: &[F128], dst: &mut [F128], scalar: F128) {
         }
         return;
     }
+    #[cfg(all(
+        target_arch = "aarch64",
+        target_feature = "neon",
+        target_endian = "little",
+        feature = "std",
+        not(target_feature = "aes")
+    ))]
+    if rt_aarch64::exec_simd(simd::MulScalarInto {
+        src: F128::slice_as_u128(src),
+        dst: F128::slice_as_u128_mut(dst),
+        scalar: scalar.0,
+    })
+    .is_some()
+    {
+        return;
+    }
     for (&x, o) in src.iter().zip(dst) {
         *o = x * scalar;
     }
@@ -785,21 +1440,24 @@ pub(crate) fn mul_scalar_into(src: &[F128], dst: &mut [F128], scalar: F128) {
 #[inline(never)]
 #[allow(unsafe_code)]
 pub(crate) fn mul_scalar_in_place(data: &mut [F128], scalar: F128) {
-    #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
-    if data.len() >= 2 && use_opt_vpclmul256() {
-        // SAFETY: `use_opt_vpclmul256()` requires all three target features.
-        unsafe {
-            x86::mul_scalar_in_place_256(data, scalar);
+    #[cfg(all(target_arch = "x86_64", target_endian = "little", feature = "std"))]
+    {
+        if data.len() >= 2
+            && rt_x86::exec_simd(simd::MulScalarInPlace {
+                data: F128::slice_as_u128_mut(data),
+                scalar: scalar.0,
+            })
+            .is_some()
+        {
+            return;
         }
-        return;
-    }
-    #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
-    if use_opt_pclmul128() {
-        // SAFETY: `use_opt_pclmul128()` requires PCLMULQDQ at build time.
-        unsafe {
-            x86::mul_scalar_in_place_128(data, scalar);
+        if rt_x86::has_pclmul() {
+            // SAFETY: `rt_x86::has_pclmul()` verified PCLMULQDQ at runtime.
+            unsafe {
+                x86::mul_scalar_in_place_128(data, scalar);
+            }
+            return;
         }
-        return;
     }
     #[cfg(all(
         target_arch = "aarch64",
@@ -814,6 +1472,21 @@ pub(crate) fn mul_scalar_in_place(data: &mut [F128], scalar: F128) {
         }
         return;
     }
+    #[cfg(all(
+        target_arch = "aarch64",
+        target_feature = "neon",
+        target_endian = "little",
+        feature = "std",
+        not(target_feature = "aes")
+    ))]
+    if rt_aarch64::exec_simd(simd::MulScalarInPlace {
+        data: F128::slice_as_u128_mut(data),
+        scalar: scalar.0,
+    })
+    .is_some()
+    {
+        return;
+    }
     for x in data {
         *x *= scalar;
     }
@@ -823,21 +1496,25 @@ pub(crate) fn mul_scalar_in_place(data: &mut [F128], scalar: F128) {
 #[allow(unsafe_code)]
 pub(crate) fn mul_and_xor_scalar(lo: &mut [F128], hi: &mut [F128], scalar: F128) {
     assert_eq!(lo.len(), hi.len());
-    #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
-    if lo.len() >= 2 && use_opt_vpclmul256() {
-        // SAFETY: `use_opt_vpclmul256()` requires all three target features.
-        unsafe {
-            x86::mul_and_xor_scalar_256(lo, hi, scalar);
+    #[cfg(all(target_arch = "x86_64", target_endian = "little", feature = "std"))]
+    {
+        if lo.len() >= 2
+            && rt_x86::exec_simd(simd::MulAndXorScalar {
+                lo: F128::slice_as_u128_mut(lo),
+                hi: F128::slice_as_u128_mut(hi),
+                scalar: scalar.0,
+            })
+            .is_some()
+        {
+            return;
         }
-        return;
-    }
-    #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
-    if use_opt_pclmul128() {
-        // SAFETY: `use_opt_pclmul128()` requires PCLMULQDQ at build time.
-        unsafe {
-            x86::mul_and_xor_scalar_128(lo, hi, scalar);
+        if rt_x86::has_pclmul() {
+            // SAFETY: `rt_x86::has_pclmul()` verified PCLMULQDQ at runtime.
+            unsafe {
+                x86::mul_and_xor_scalar_128(lo, hi, scalar);
+            }
+            return;
         }
-        return;
     }
     #[cfg(all(
         target_arch = "aarch64",
@@ -852,6 +1529,22 @@ pub(crate) fn mul_and_xor_scalar(lo: &mut [F128], hi: &mut [F128], scalar: F128)
         }
         return;
     }
+    #[cfg(all(
+        target_arch = "aarch64",
+        target_feature = "neon",
+        target_endian = "little",
+        feature = "std",
+        not(target_feature = "aes")
+    ))]
+    if rt_aarch64::exec_simd(simd::MulAndXorScalar {
+        lo: F128::slice_as_u128_mut(lo),
+        hi: F128::slice_as_u128_mut(hi),
+        scalar: scalar.0,
+    })
+    .is_some()
+    {
+        return;
+    }
     for (l, h) in lo.iter_mut().zip(hi) {
         let p = *l * scalar;
         *l += p;
@@ -864,21 +1557,26 @@ pub(crate) fn mul_and_xor_scalar(lo: &mut [F128], hi: &mut [F128], scalar: F128)
 pub(crate) fn mul_add_scalar_into(lo: &[F128], hi: &[F128], out: &mut [F128], scalar: F128) {
     assert_eq!(lo.len(), hi.len());
     assert_eq!(lo.len(), out.len());
-    #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
-    if lo.len() >= 2 && use_opt_vpclmul256() {
-        // SAFETY: `use_opt_vpclmul256()` requires all three target features.
-        unsafe {
-            x86::mul_add_scalar_into_256(lo, hi, out, scalar);
+    #[cfg(all(target_arch = "x86_64", target_endian = "little", feature = "std"))]
+    {
+        if lo.len() >= 2
+            && rt_x86::exec_simd(simd::MulAddScalarInto {
+                lo: F128::slice_as_u128(lo),
+                hi: F128::slice_as_u128(hi),
+                out: F128::slice_as_u128_mut(out),
+                scalar: scalar.0,
+            })
+            .is_some()
+        {
+            return;
         }
-        return;
-    }
-    #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
-    if use_opt_pclmul128() {
-        // SAFETY: `use_opt_pclmul128()` requires PCLMULQDQ at build time.
-        unsafe {
-            x86::mul_add_scalar_into_128(lo, hi, out, scalar);
+        if rt_x86::has_pclmul() {
+            // SAFETY: `rt_x86::has_pclmul()` verified PCLMULQDQ at runtime.
+            unsafe {
+                x86::mul_add_scalar_into_128(lo, hi, out, scalar);
+            }
+            return;
         }
-        return;
     }
     #[cfg(all(
         target_arch = "aarch64",
@@ -893,6 +1591,23 @@ pub(crate) fn mul_add_scalar_into(lo: &[F128], hi: &[F128], out: &mut [F128], sc
         }
         return;
     }
+    #[cfg(all(
+        target_arch = "aarch64",
+        target_feature = "neon",
+        target_endian = "little",
+        feature = "std",
+        not(target_feature = "aes")
+    ))]
+    if rt_aarch64::exec_simd(simd::MulAddScalarInto {
+        lo: F128::slice_as_u128(lo),
+        hi: F128::slice_as_u128(hi),
+        out: F128::slice_as_u128_mut(out),
+        scalar: scalar.0,
+    })
+    .is_some()
+    {
+        return;
+    }
     for ((&l, &h), o) in lo.iter().zip(hi).zip(out) {
         *o = l + h * scalar;
     }
@@ -901,21 +1616,24 @@ pub(crate) fn mul_add_scalar_into(lo: &[F128], hi: &[F128], out: &mut [F128], sc
 #[inline(never)]
 #[allow(unsafe_code)]
 pub(crate) fn bind_pairs_in_place(values: &mut [F128], x: F128) {
-    #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
-    if values.len() >= 4 && use_opt_vpclmul256() {
-        // SAFETY: `use_opt_vpclmul256()` requires all three target features.
-        unsafe {
-            x86::bind_pairs_256(values, x);
+    #[cfg(all(target_arch = "x86_64", target_endian = "little", feature = "std"))]
+    {
+        if values.len() >= 4
+            && rt_x86::exec_simd(simd::BindPairsInPlace {
+                values: F128::slice_as_u128_mut(values),
+                x: x.0,
+            })
+            .is_some()
+        {
+            return;
         }
-        return;
-    }
-    #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
-    if use_opt_pclmul128() {
-        // SAFETY: `use_opt_pclmul128()` requires PCLMULQDQ at build time.
-        unsafe {
-            x86::bind_pairs_128(values, x);
+        if rt_x86::has_pclmul() {
+            // SAFETY: `rt_x86::has_pclmul()` verified PCLMULQDQ at runtime.
+            unsafe {
+                x86::bind_pairs_128(values, x);
+            }
+            return;
         }
-        return;
     }
     #[cfg(all(
         target_arch = "aarch64",
@@ -930,6 +1648,21 @@ pub(crate) fn bind_pairs_in_place(values: &mut [F128], x: F128) {
         }
         return;
     }
+    #[cfg(all(
+        target_arch = "aarch64",
+        target_feature = "neon",
+        target_endian = "little",
+        feature = "std",
+        not(target_feature = "aes")
+    ))]
+    if rt_aarch64::exec_simd(simd::BindPairsInPlace {
+        values: F128::slice_as_u128_mut(values),
+        x: x.0,
+    })
+    .is_some()
+    {
+        return;
+    }
     for i in 0..values.len() / 2 {
         values[i] = interpolate(values[2 * i], values[2 * i + 1], x);
     }
@@ -939,21 +1672,25 @@ pub(crate) fn bind_pairs_in_place(values: &mut [F128], x: F128) {
 #[allow(unsafe_code)]
 pub(crate) fn bind_halves_in_place(lo: &mut [F128], hi: &[F128], x: F128) {
     assert_eq!(lo.len(), hi.len());
-    #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
-    if lo.len() >= 2 && use_opt_vpclmul256() {
-        // SAFETY: `use_opt_vpclmul256()` requires all three target features.
-        unsafe {
-            x86::bind_halves_256(lo, hi, x);
+    #[cfg(all(target_arch = "x86_64", target_endian = "little", feature = "std"))]
+    {
+        if lo.len() >= 2
+            && rt_x86::exec_simd(simd::BindHalvesInPlace {
+                lo: F128::slice_as_u128_mut(lo),
+                hi: F128::slice_as_u128(hi),
+                x: x.0,
+            })
+            .is_some()
+        {
+            return;
         }
-        return;
-    }
-    #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
-    if use_opt_pclmul128() {
-        // SAFETY: `use_opt_pclmul128()` requires PCLMULQDQ at build time.
-        unsafe {
-            x86::bind_halves_128(lo, hi, x);
+        if rt_x86::has_pclmul() {
+            // SAFETY: `rt_x86::has_pclmul()` verified PCLMULQDQ at runtime.
+            unsafe {
+                x86::bind_halves_128(lo, hi, x);
+            }
+            return;
         }
-        return;
     }
     #[cfg(all(
         target_arch = "aarch64",
@@ -968,6 +1705,22 @@ pub(crate) fn bind_halves_in_place(lo: &mut [F128], hi: &[F128], x: F128) {
         }
         return;
     }
+    #[cfg(all(
+        target_arch = "aarch64",
+        target_feature = "neon",
+        target_endian = "little",
+        feature = "std",
+        not(target_feature = "aes")
+    ))]
+    if rt_aarch64::exec_simd(simd::BindHalvesInPlace {
+        lo: F128::slice_as_u128_mut(lo),
+        hi: F128::slice_as_u128(hi),
+        x: x.0,
+    })
+    .is_some()
+    {
+        return;
+    }
     for (l, &h) in lo.iter_mut().zip(hi) {
         *l = interpolate(*l, h, x);
     }
@@ -976,15 +1729,20 @@ pub(crate) fn bind_halves_in_place(lo: &mut [F128], hi: &[F128], x: F128) {
 #[allow(unsafe_code)]
 pub(crate) fn sumcheck_dot_round(a: &[F128], b: &[F128]) -> [F128; 2] {
     assert_eq!(a.len(), b.len());
-    #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
-    if a.len() >= 4 && use_opt_vpclmul256() {
-        // SAFETY: `use_opt_vpclmul256()` requires all three target features.
-        return unsafe { x86::sumcheck_dot_round_256(a, b) };
-    }
-    #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
-    if use_opt_pclmul128() {
-        // SAFETY: `use_opt_pclmul128()` requires PCLMULQDQ at build time.
-        return unsafe { x86::sumcheck_dot_round_128(a, b) };
+    #[cfg(all(target_arch = "x86_64", target_endian = "little", feature = "std"))]
+    {
+        if a.len() >= 4
+            && let Some(res) = rt_x86::exec_simd(simd::SumcheckDotRound {
+                a: F128::slice_as_u128(a),
+                b: F128::slice_as_u128(b),
+            })
+        {
+            return res.map(F128::from_bits);
+        }
+        if rt_x86::has_pclmul() {
+            // SAFETY: `rt_x86::has_pclmul()` verified PCLMULQDQ at runtime.
+            return unsafe { x86::sumcheck_dot_round_128(a, b) };
+        }
     }
     #[cfg(all(
         target_arch = "aarch64",
@@ -995,6 +1753,19 @@ pub(crate) fn sumcheck_dot_round(a: &[F128], b: &[F128]) -> [F128; 2] {
     if use_opt_aarch64() {
         // SAFETY: target guarantees little-endian AArch64 NEON + AES/PMULL.
         return unsafe { aarch64::sumcheck_dot_round(a, b) };
+    }
+    #[cfg(all(
+        target_arch = "aarch64",
+        target_feature = "neon",
+        target_endian = "little",
+        feature = "std",
+        not(target_feature = "aes")
+    ))]
+    if let Some(res) = rt_aarch64::exec_simd(simd::SumcheckDotRound {
+        a: F128::slice_as_u128(a),
+        b: F128::slice_as_u128(b),
+    }) {
+        return res.map(F128::from_bits);
     }
     let mut endpoint = ProductSum::default();
     let mut quadratic = ProductSum::default();
@@ -1015,15 +1786,21 @@ pub(crate) fn fold_sumcheck_dot_round(
     at: F128,
 ) -> [F128; 2] {
     assert_eq!(left.len(), right.len());
-    #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
-    if left.len() >= 8 && use_opt_vpclmul256() {
-        // SAFETY: `use_opt_vpclmul256()` requires all three target features.
-        return unsafe { x86::fold_sumcheck_dot_round_256(left, right, at) };
-    }
-    #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
-    if use_opt_pclmul128() {
-        // SAFETY: `use_opt_pclmul128()` requires PCLMULQDQ at build time.
-        return unsafe { x86::fold_sumcheck_dot_round_128(left, right, at) };
+    #[cfg(all(target_arch = "x86_64", target_endian = "little", feature = "std"))]
+    {
+        if left.len() >= 8
+            && let Some(res) = rt_x86::exec_simd(simd::FoldSumcheckDotRound {
+                left: F128::slice_as_u128_mut(left),
+                right: F128::slice_as_u128_mut(right),
+                at: at.0,
+            })
+        {
+            return res.map(F128::from_bits);
+        }
+        if rt_x86::has_pclmul() {
+            // SAFETY: `rt_x86::has_pclmul()` verified PCLMULQDQ at runtime.
+            return unsafe { x86::fold_sumcheck_dot_round_128(left, right, at) };
+        }
     }
     #[cfg(all(
         target_arch = "aarch64",
@@ -1034,6 +1811,20 @@ pub(crate) fn fold_sumcheck_dot_round(
     if use_opt_aarch64() {
         // SAFETY: target guarantees little-endian AArch64 NEON + AES/PMULL.
         return unsafe { aarch64::fold_sumcheck_dot_round(left, right, at) };
+    }
+    #[cfg(all(
+        target_arch = "aarch64",
+        target_feature = "neon",
+        target_endian = "little",
+        feature = "std",
+        not(target_feature = "aes")
+    ))]
+    if let Some(res) = rt_aarch64::exec_simd(simd::FoldSumcheckDotRound {
+        left: F128::slice_as_u128_mut(left),
+        right: F128::slice_as_u128_mut(right),
+        at: at.0,
+    }) {
+        return res.map(F128::from_bits);
     }
     let len = left.len();
     let mut constant = ProductSum::default();
@@ -1081,15 +1872,21 @@ pub(crate) fn fold_sumcheck_dot_round(
 
 #[allow(unsafe_code)]
 pub(crate) fn dot_interleaved_pairs(pairs: &[[F128; 2]], weights: &[F128]) -> [F128; 2] {
-    #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
-    if pairs.len() >= 2 && weights.len() >= 2 && use_opt_vpclmul256() {
-        // SAFETY: `use_opt_vpclmul256()` requires all three target features.
-        return unsafe { x86::dot_interleaved_pairs_256(pairs, weights) };
-    }
-    #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
-    if use_opt_pclmul128() {
-        // SAFETY: `use_opt_pclmul128()` requires PCLMULQDQ at build time.
-        return unsafe { x86::dot_interleaved_pairs_128(pairs, weights) };
+    #[cfg(all(target_arch = "x86_64", target_endian = "little", feature = "std"))]
+    {
+        if pairs.len() >= 2
+            && weights.len() >= 2
+            && let Some(res) = rt_x86::exec_simd(simd::DotInterleavedPairs {
+                pairs: F128::pairs_as_u128(pairs),
+                weights: F128::slice_as_u128(weights),
+            })
+        {
+            return res.map(F128::from_bits);
+        }
+        if rt_x86::has_pclmul() {
+            // SAFETY: `rt_x86::has_pclmul()` verified PCLMULQDQ at runtime.
+            return unsafe { x86::dot_interleaved_pairs_128(pairs, weights) };
+        }
     }
     #[cfg(all(
         target_arch = "aarch64",
@@ -1100,6 +1897,19 @@ pub(crate) fn dot_interleaved_pairs(pairs: &[[F128; 2]], weights: &[F128]) -> [F
     if use_opt_aarch64() {
         // SAFETY: target guarantees little-endian AArch64 NEON + AES/PMULL.
         return unsafe { aarch64::dot_interleaved_pairs(pairs, weights) };
+    }
+    #[cfg(all(
+        target_arch = "aarch64",
+        target_feature = "neon",
+        target_endian = "little",
+        feature = "std",
+        not(target_feature = "aes")
+    ))]
+    if let Some(res) = rt_aarch64::exec_simd(simd::DotInterleavedPairs {
+        pairs: F128::pairs_as_u128(pairs),
+        weights: F128::slice_as_u128(weights),
+    }) {
+        return res.map(F128::from_bits);
     }
     let mut sums: [ProductSum; 2] = Default::default();
     for (pair, &b) in pairs.iter().zip(weights) {
@@ -1114,21 +1924,28 @@ pub(crate) fn dot_interleaved_pairs(pairs: &[[F128; 2]], weights: &[F128]) -> [F
 pub(crate) fn batch_weights_kernel(weights: &mut [F128], gamma: &[F128], rows: &[Vec<F128>]) {
     assert_eq!(gamma.len(), rows.len() + 1);
     assert!(rows.iter().all(|row| row.len() == weights.len()));
-    #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
-    if weights.len() >= 2 && use_opt_vpclmul256() {
-        // SAFETY: `use_opt_vpclmul256()` requires all three target features.
-        unsafe {
-            x86::batch_weights_256(weights, gamma, rows);
+    #[cfg(all(target_arch = "x86_64", target_endian = "little", feature = "std"))]
+    {
+        if weights.len() >= 2 && rt_x86::has_wide_simd() {
+            let ran = with_u128_rows(rows, |row_refs| {
+                rt_x86::exec_simd(simd::BatchWeights {
+                    weights: F128::slice_as_u128_mut(weights),
+                    gamma: F128::slice_as_u128(gamma),
+                    rows: row_refs,
+                })
+                .is_some()
+            });
+            if ran {
+                return;
+            }
         }
-        return;
-    }
-    #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
-    if use_opt_pclmul128() {
-        // SAFETY: `use_opt_pclmul128()` requires PCLMULQDQ at build time.
-        unsafe {
-            x86::batch_weights_128(weights, gamma, rows);
+        if rt_x86::has_pclmul() {
+            // SAFETY: `rt_x86::has_pclmul()` verified PCLMULQDQ at runtime.
+            unsafe {
+                x86::batch_weights_128(weights, gamma, rows);
+            }
+            return;
         }
-        return;
     }
     #[cfg(all(
         target_arch = "aarch64",
@@ -1141,6 +1958,23 @@ pub(crate) fn batch_weights_kernel(weights: &mut [F128], gamma: &[F128], rows: &
         unsafe {
             aarch64::batch_weights(weights, gamma, rows);
         }
+        return;
+    }
+    #[cfg(all(
+        target_arch = "aarch64",
+        target_feature = "neon",
+        target_endian = "little",
+        feature = "std",
+        not(target_feature = "aes")
+    ))]
+    if rt_aarch64::has_simd() {
+        with_u128_rows(rows, |row_refs| {
+            rt_aarch64::exec_simd(simd::BatchWeights {
+                weights: F128::slice_as_u128_mut(weights),
+                gamma: F128::slice_as_u128(gamma),
+                rows: row_refs,
+            });
+        });
         return;
     }
     let (&weight, coefficients) = gamma.split_first().unwrap();
@@ -1168,21 +2002,29 @@ pub(crate) fn batch_interleaved_kernel(
             .iter()
             .all(|(outer, powers)| outer.len() >= weights.len() / lanes && powers.len() >= lanes)
     );
-    #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
-    if lanes >= 2 && lanes.is_multiple_of(2) && use_opt_vpclmul256() {
-        // SAFETY: `use_opt_vpclmul256()` requires all three target features.
-        unsafe {
-            x86::batch_interleaved_256(weights, gamma0, factors, lanes);
+    #[cfg(all(target_arch = "x86_64", target_endian = "little", feature = "std"))]
+    {
+        if rt_x86::has_wide_simd() {
+            let ran = with_u128_factors(factors, |factor_refs| {
+                rt_x86::exec_simd(simd::BatchInterleaved {
+                    weights: F128::slice_as_u128_mut(weights),
+                    gamma0: gamma0.0,
+                    factors: factor_refs,
+                    lanes,
+                })
+                .is_some()
+            });
+            if ran {
+                return;
+            }
         }
-        return;
-    }
-    #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
-    if use_opt_pclmul128() {
-        // SAFETY: `use_opt_pclmul128()` requires PCLMULQDQ at build time.
-        unsafe {
-            x86::batch_interleaved_128(weights, gamma0, factors, lanes);
+        if rt_x86::has_pclmul() {
+            // SAFETY: `rt_x86::has_pclmul()` verified PCLMULQDQ at runtime.
+            unsafe {
+                x86::batch_interleaved_128(weights, gamma0, factors, lanes);
+            }
+            return;
         }
-        return;
     }
     #[cfg(all(
         target_arch = "aarch64",
@@ -1195,6 +2037,24 @@ pub(crate) fn batch_interleaved_kernel(
         unsafe {
             aarch64::batch_interleaved(weights, gamma0, factors, lanes);
         }
+        return;
+    }
+    #[cfg(all(
+        target_arch = "aarch64",
+        target_feature = "neon",
+        target_endian = "little",
+        feature = "std",
+        not(target_feature = "aes")
+    ))]
+    if rt_aarch64::has_simd() {
+        with_u128_factors(factors, |factor_refs| {
+            rt_aarch64::exec_simd(simd::BatchInterleaved {
+                weights: F128::slice_as_u128_mut(weights),
+                gamma0: gamma0.0,
+                factors: factor_refs,
+                lanes,
+            });
+        });
         return;
     }
     for (i, chunk) in weights.chunks_exact_mut(lanes).enumerate() {
@@ -1220,12 +2080,28 @@ pub(crate) fn bind_and_batch_weights(
     let half = weights.len() / 2;
     assert_eq!(gamma.len(), rows.len() + 1);
     assert!(rows.iter().all(|row| row.len() == half));
-    #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
-    if use_opt_pclmul128() {
-        bind_pairs_in_place(weights, x);
-        let owned_rows: Vec<Vec<F128>> = rows.iter().map(|row| row.to_vec()).collect();
-        batch_weights_kernel(&mut weights[..half], gamma, &owned_rows);
-        return;
+    #[cfg(all(target_arch = "x86_64", target_endian = "little", feature = "std"))]
+    {
+        if rt_x86::has_wide_simd() {
+            let ran = with_u128_row_slices(rows, |row_refs| {
+                rt_x86::exec_simd(simd::BindAndBatchWeights {
+                    weights: F128::slice_as_u128_mut(weights),
+                    x: x.0,
+                    gamma: F128::slice_as_u128(gamma),
+                    rows: row_refs,
+                })
+                .is_some()
+            });
+            if ran {
+                return;
+            }
+        }
+        if rt_x86::has_pclmul() {
+            bind_pairs_in_place(weights, x);
+            let owned_rows: Vec<Vec<F128>> = rows.iter().map(|row| row.to_vec()).collect();
+            batch_weights_kernel(&mut weights[..half], gamma, &owned_rows);
+            return;
+        }
     }
     #[cfg(all(
         target_arch = "aarch64",
@@ -1239,6 +2115,24 @@ pub(crate) fn bind_and_batch_weights(
         unsafe {
             aarch64::bind_and_batch_weights(weights, x, gamma, rows);
         }
+        return;
+    }
+    #[cfg(all(
+        target_arch = "aarch64",
+        target_feature = "neon",
+        target_endian = "little",
+        feature = "std",
+        not(target_feature = "aes")
+    ))]
+    if rt_aarch64::has_simd() {
+        with_u128_row_slices(rows, |row_refs| {
+            rt_aarch64::exec_simd(simd::BindAndBatchWeights {
+                weights: F128::slice_as_u128_mut(weights),
+                x: x.0,
+                gamma: F128::slice_as_u128(gamma),
+                rows: row_refs,
+            });
+        });
         return;
     }
     let (&weight, coefficients) = gamma.split_first().unwrap();
@@ -1271,15 +2165,32 @@ pub(crate) fn bind_and_batch_interleaved(
             .iter()
             .all(|(outer, powers)| outer.len() >= half / lanes && powers.len() >= lanes)
     );
-    #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
-    if use_opt_pclmul128() {
-        bind_pairs_in_place(weights, x);
-        let owned_factors: Vec<(Vec<F128>, Vec<F128>)> = factors
-            .iter()
-            .map(|(outer, powers)| (outer.to_vec(), powers.to_vec()))
-            .collect();
-        batch_interleaved_kernel(&mut weights[..half], gamma0, &owned_factors, lanes);
-        return;
+    #[cfg(all(target_arch = "x86_64", target_endian = "little", feature = "std"))]
+    {
+        if rt_x86::has_wide_simd() {
+            let ran = with_u128_factor_slices(factors, |factor_refs| {
+                rt_x86::exec_simd(simd::BindAndBatchInterleaved {
+                    weights: F128::slice_as_u128_mut(weights),
+                    x: x.0,
+                    gamma0: gamma0.0,
+                    factors: factor_refs,
+                    lanes,
+                })
+                .is_some()
+            });
+            if ran {
+                return;
+            }
+        }
+        if rt_x86::has_pclmul() {
+            bind_pairs_in_place(weights, x);
+            let owned_factors: Vec<(Vec<F128>, Vec<F128>)> = factors
+                .iter()
+                .map(|(outer, powers)| (outer.to_vec(), powers.to_vec()))
+                .collect();
+            batch_interleaved_kernel(&mut weights[..half], gamma0, &owned_factors, lanes);
+            return;
+        }
     }
     #[cfg(all(
         target_arch = "aarch64",
@@ -1293,6 +2204,25 @@ pub(crate) fn bind_and_batch_interleaved(
         unsafe {
             aarch64::bind_and_batch_interleaved(weights, x, gamma0, factors, lanes);
         }
+        return;
+    }
+    #[cfg(all(
+        target_arch = "aarch64",
+        target_feature = "neon",
+        target_endian = "little",
+        feature = "std",
+        not(target_feature = "aes")
+    ))]
+    if rt_aarch64::has_simd() {
+        with_u128_factor_slices(factors, |factor_refs| {
+            rt_aarch64::exec_simd(simd::BindAndBatchInterleaved {
+                weights: F128::slice_as_u128_mut(weights),
+                x: x.0,
+                gamma0: gamma0.0,
+                factors: factor_refs,
+                lanes,
+            });
+        });
         return;
     }
     let c_odd = gamma0 * x;
@@ -1325,6 +2255,20 @@ pub(crate) fn deep_eval_and_sumcheck(
     assert_eq!(deep_out.len(), deep_rows.len());
     let pairs_len = message.len() / 2;
     assert!(deep_rows.iter().all(|row| row.len() == pairs_len));
+    #[cfg(all(target_arch = "x86_64", target_endian = "little", feature = "std"))]
+    if rt_x86::has_wide_simd() {
+        let res = with_u128_row_slices(deep_rows, |row_refs| {
+            rt_x86::exec_simd(simd::DeepEvalAndSumcheck {
+                message: F128::slice_as_u128(message),
+                weights: F128::slice_as_u128(weights),
+                deep_rows: row_refs,
+                deep_out: F128::pairs_as_u128_mut(deep_out),
+            })
+        });
+        if let Some(res) = res {
+            return res.map(F128::from_bits);
+        }
+    }
     #[cfg(all(
         target_arch = "aarch64",
         target_feature = "neon",
@@ -1335,6 +2279,26 @@ pub(crate) fn deep_eval_and_sumcheck(
         // SAFETY: target guarantees little-endian AArch64 NEON + AES/PMULL,
         // and the assertions above validate all slice lengths.
         return unsafe { aarch64::deep_eval_and_sumcheck(message, weights, deep_rows, deep_out) };
+    }
+    #[cfg(all(
+        target_arch = "aarch64",
+        target_feature = "neon",
+        target_endian = "little",
+        feature = "std",
+        not(target_feature = "aes")
+    ))]
+    if rt_aarch64::has_simd() {
+        let res = with_u128_row_slices(deep_rows, |row_refs| {
+            rt_aarch64::exec_simd(simd::DeepEvalAndSumcheck {
+                message: F128::slice_as_u128(message),
+                weights: F128::slice_as_u128(weights),
+                deep_rows: row_refs,
+                deep_out: F128::pairs_as_u128_mut(deep_out),
+            })
+        });
+        if let Some(res) = res {
+            return res.map(F128::from_bits);
+        }
     }
     let (pairs, _) = message.as_chunks::<2>();
     for (dst, row) in deep_out.iter_mut().zip(deep_rows) {
@@ -1357,15 +2321,24 @@ pub(crate) fn gkr_eval_block(
             .into_iter()
             .all(|len| len >= low.len())
     );
-    #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
-    if low.len() >= 2 && use_opt_vpclmul256() {
-        // SAFETY: `use_opt_vpclmul256()` requires all three target features.
-        return unsafe { x86::gkr_eval_block_256(low, a0, a1, b0, b1, send_one) };
-    }
-    #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
-    if use_opt_pclmul128() {
-        // SAFETY: `use_opt_pclmul128()` requires PCLMULQDQ at build time.
-        return unsafe { x86::gkr_eval_block_128(low, a0, a1, b0, b1, send_one) };
+    #[cfg(all(target_arch = "x86_64", target_endian = "little", feature = "std"))]
+    {
+        if low.len() >= 2
+            && let Some(res) = rt_x86::exec_simd(simd::GkrEvalBlock {
+                low: F128::slice_as_u128(low),
+                a0: F128::slice_as_u128(a0),
+                a1: F128::slice_as_u128(a1),
+                b0: F128::slice_as_u128(b0),
+                b1: F128::slice_as_u128(b1),
+                send_one,
+            })
+        {
+            return res.map(F128::from_bits);
+        }
+        if rt_x86::has_pclmul() {
+            // SAFETY: `rt_x86::has_pclmul()` verified PCLMULQDQ at runtime.
+            return unsafe { x86::gkr_eval_block_128(low, a0, a1, b0, b1, send_one) };
+        }
     }
     #[cfg(all(
         target_arch = "aarch64",
@@ -1377,6 +2350,23 @@ pub(crate) fn gkr_eval_block(
         // SAFETY: The target guarantees little-endian AArch64 NEON + AES/PMULL.
         // Each input covers the prefix of length `low.len()`.
         return unsafe { aarch64::gkr_eval_block(low, a0, a1, b0, b1, send_one) };
+    }
+    #[cfg(all(
+        target_arch = "aarch64",
+        target_feature = "neon",
+        target_endian = "little",
+        feature = "std",
+        not(target_feature = "aes")
+    ))]
+    if let Some(res) = rt_aarch64::exec_simd(simd::GkrEvalBlock {
+        low: F128::slice_as_u128(low),
+        a0: F128::slice_as_u128(a0),
+        a1: F128::slice_as_u128(a1),
+        b0: F128::slice_as_u128(b0),
+        b1: F128::slice_as_u128(b1),
+        send_one,
+    }) {
+        return res.map(F128::from_bits);
     }
     let mut endpoint = ProductSum::default();
     let mut quadratic = ProductSum::default();
@@ -1421,19 +2411,33 @@ pub(crate) fn gkr_fold_round_block(
         .into_iter()
         .all(|len| len >= low.len())
     );
-    #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
-    if low.len() >= 2 && use_opt_vpclmul256() {
-        // SAFETY: `use_opt_vpclmul256()` requires all three target features.
-        return unsafe {
-            x86::gkr_fold_round_block_256(low, a0, a1, b0, b1, a2, a3, b2, b3, challenge, send_one)
-        };
-    }
-    #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
-    if use_opt_pclmul128() {
-        // SAFETY: `use_opt_pclmul128()` requires PCLMULQDQ at build time.
-        return unsafe {
-            x86::gkr_fold_round_block_128(low, a0, a1, b0, b1, a2, a3, b2, b3, challenge, send_one)
-        };
+    #[cfg(all(target_arch = "x86_64", target_endian = "little", feature = "std"))]
+    {
+        if low.len() >= 2
+            && let Some(res) = rt_x86::exec_simd(simd::GkrFoldRoundBlock {
+                low: F128::slice_as_u128(low),
+                a0: F128::slice_as_u128_mut(a0),
+                a1: F128::slice_as_u128_mut(a1),
+                b0: F128::slice_as_u128_mut(b0),
+                b1: F128::slice_as_u128_mut(b1),
+                a2: F128::slice_as_u128(a2),
+                a3: F128::slice_as_u128(a3),
+                b2: F128::slice_as_u128(b2),
+                b3: F128::slice_as_u128(b3),
+                challenge: challenge.0,
+                send_one,
+            })
+        {
+            return res.map(F128::from_bits);
+        }
+        if rt_x86::has_pclmul() {
+            // SAFETY: `rt_x86::has_pclmul()` verified PCLMULQDQ at runtime.
+            return unsafe {
+                x86::gkr_fold_round_block_128(
+                    low, a0, a1, b0, b1, a2, a3, b2, b3, challenge, send_one,
+                )
+            };
+        }
     }
     #[cfg(all(
         target_arch = "aarch64",
@@ -1447,6 +2451,28 @@ pub(crate) fn gkr_fold_round_block(
         return unsafe {
             aarch64::gkr_fold_round_block(low, a0, a1, b0, b1, a2, a3, b2, b3, challenge, send_one)
         };
+    }
+    #[cfg(all(
+        target_arch = "aarch64",
+        target_feature = "neon",
+        target_endian = "little",
+        feature = "std",
+        not(target_feature = "aes")
+    ))]
+    if let Some(res) = rt_aarch64::exec_simd(simd::GkrFoldRoundBlock {
+        low: F128::slice_as_u128(low),
+        a0: F128::slice_as_u128_mut(a0),
+        a1: F128::slice_as_u128_mut(a1),
+        b0: F128::slice_as_u128_mut(b0),
+        b1: F128::slice_as_u128_mut(b1),
+        a2: F128::slice_as_u128(a2),
+        a3: F128::slice_as_u128(a3),
+        b2: F128::slice_as_u128(b2),
+        b3: F128::slice_as_u128(b3),
+        challenge: challenge.0,
+        send_one,
+    }) {
+        return res.map(F128::from_bits);
     }
     let mut endpoint = ProductSum::default();
     let mut quadratic = ProductSum::default();
@@ -1482,21 +2508,29 @@ pub(crate) fn evaluate_coset_kernel(
         assert!(values.len().is_multiple_of(width));
         assert!(table.len() >= values.len() / width);
     }
-    #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
-    if use_opt_vpclmul256() {
-        // SAFETY: `use_opt_vpclmul256()` requires all three target features.
-        unsafe {
-            x86::evaluate_coset_256(values, lanes, shifts, twiddles);
+    #[cfg(all(target_arch = "x86_64", target_endian = "little", feature = "std"))]
+    {
+        if rt_x86::has_wide_simd() {
+            let ran = with_u128_twiddles(twiddles, |tw_refs| {
+                rt_x86::exec_simd(simd::EvaluateCoset {
+                    values: F128::slice_as_u128_mut(values),
+                    lanes,
+                    shifts: F128::slice_as_u128(shifts),
+                    twiddles: tw_refs,
+                })
+                .is_some()
+            });
+            if ran {
+                return;
+            }
         }
-        return;
-    }
-    #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
-    if use_opt_pclmul128() {
-        // SAFETY: `use_opt_pclmul128()` requires PCLMULQDQ at build time.
-        unsafe {
-            x86::evaluate_coset_128(values, lanes, shifts, twiddles);
+        if rt_x86::has_pclmul() {
+            // SAFETY: `rt_x86::has_pclmul()` verified PCLMULQDQ at runtime.
+            unsafe {
+                x86::evaluate_coset_128(values, lanes, shifts, twiddles);
+            }
+            return;
         }
-        return;
     }
     #[cfg(all(
         target_arch = "aarch64",
@@ -1511,6 +2545,24 @@ pub(crate) fn evaluate_coset_kernel(
         unsafe {
             aarch64::evaluate_coset(values, lanes, shifts, twiddles);
         }
+        return;
+    }
+    #[cfg(all(
+        target_arch = "aarch64",
+        target_feature = "neon",
+        target_endian = "little",
+        feature = "std",
+        not(target_feature = "aes")
+    ))]
+    if rt_aarch64::has_simd() {
+        with_u128_twiddles(twiddles, |tw_refs| {
+            rt_aarch64::exec_simd(simd::EvaluateCoset {
+                values: F128::slice_as_u128_mut(values),
+                lanes,
+                shifts: F128::slice_as_u128(shifts),
+                twiddles: tw_refs,
+            });
+        });
         return;
     }
     let mut stages = (0..twiddles.len()).rev();
@@ -1560,21 +2612,26 @@ pub(crate) fn evaluate_rows_kernel(
     assert_eq!(output.len(), lanes);
     assert!(lanes > 0);
     assert_eq!(Some(coefficients.len()), weights.len().checked_mul(lanes));
-    #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
-    if lanes >= 2 && use_opt_vpclmul256() {
-        // SAFETY: `use_opt_vpclmul256()` requires all three target features.
-        unsafe {
-            x86::evaluate_rows_256(coefficients, weights, lanes, output);
+    #[cfg(all(target_arch = "x86_64", target_endian = "little", feature = "std"))]
+    {
+        if lanes >= 2
+            && rt_x86::exec_simd(simd::EvaluateRows {
+                coefficients: F128::slice_as_u128(coefficients),
+                weights: F128::slice_as_u128(weights),
+                lanes,
+                output: F128::slice_as_u128_mut(output),
+            })
+            .is_some()
+        {
+            return;
         }
-        return;
-    }
-    #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
-    if use_opt_pclmul128() {
-        // SAFETY: `use_opt_pclmul128()` requires PCLMULQDQ at build time.
-        unsafe {
-            x86::evaluate_rows_128(coefficients, weights, lanes, output);
+        if rt_x86::has_pclmul() {
+            // SAFETY: `rt_x86::has_pclmul()` verified PCLMULQDQ at runtime.
+            unsafe {
+                x86::evaluate_rows_128(coefficients, weights, lanes, output);
+            }
+            return;
         }
-        return;
     }
     #[cfg(all(
         target_arch = "aarch64",
@@ -1587,6 +2644,23 @@ pub(crate) fn evaluate_rows_kernel(
         unsafe {
             aarch64::evaluate_rows(coefficients, weights, lanes, output);
         }
+        return;
+    }
+    #[cfg(all(
+        target_arch = "aarch64",
+        target_feature = "neon",
+        target_endian = "little",
+        feature = "std",
+        not(target_feature = "aes")
+    ))]
+    if rt_aarch64::exec_simd(simd::EvaluateRows {
+        coefficients: F128::slice_as_u128(coefficients),
+        weights: F128::slice_as_u128(weights),
+        lanes,
+        output: F128::slice_as_u128_mut(output),
+    })
+    .is_some()
+    {
         return;
     }
     let mut sums: Vec<_> = (0..lanes).map(|_| ProductSum::default()).collect();
@@ -1607,21 +2681,25 @@ pub(crate) fn word_images_batch(rows: &[Vec<F128>; 6], exponents: &[u64], out: &
     assert!(rows[..5].iter().all(|row| row.len() >= 1 << 11));
     assert!(rows[5].len() >= 1 << 9);
     assert_eq!(exponents.len(), out.len());
-    #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
-    if exponents.len() >= 2 && use_opt_vpclmul256() {
-        // SAFETY: `use_opt_vpclmul256()` requires all three target features.
-        unsafe {
-            x86::word_images_batch_256(rows, exponents, out);
+    #[cfg(all(target_arch = "x86_64", target_endian = "little", feature = "std"))]
+    {
+        if exponents.len() >= 2
+            && rt_x86::exec_simd(simd::WordImagesBatch {
+                rows: core::array::from_fn(|r| F128::slice_as_u128(&rows[r])),
+                exponents,
+                out: F128::slice_as_u128_mut(out),
+            })
+            .is_some()
+        {
+            return;
         }
-        return;
-    }
-    #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
-    if use_opt_pclmul128() {
-        // SAFETY: `use_opt_pclmul128()` requires PCLMULQDQ at build time.
-        unsafe {
-            x86::word_images_batch_128(rows, exponents, out);
+        if rt_x86::has_pclmul() {
+            // SAFETY: `rt_x86::has_pclmul()` verified PCLMULQDQ at runtime.
+            unsafe {
+                x86::word_images_batch_128(rows, exponents, out);
+            }
+            return;
         }
-        return;
     }
     #[cfg(all(
         target_arch = "aarch64",
@@ -1634,6 +2712,22 @@ pub(crate) fn word_images_batch(rows: &[Vec<F128>; 6], exponents: &[u64], out: &
         unsafe {
             aarch64::word_images_batch(rows, exponents, out);
         }
+        return;
+    }
+    #[cfg(all(
+        target_arch = "aarch64",
+        target_feature = "neon",
+        target_endian = "little",
+        feature = "std",
+        not(target_feature = "aes")
+    ))]
+    if rt_aarch64::exec_simd(simd::WordImagesBatch {
+        rows: core::array::from_fn(|r| F128::slice_as_u128(&rows[r])),
+        exponents,
+        out: F128::slice_as_u128_mut(out),
+    })
+    .is_some()
+    {
         return;
     }
     const WINDOW: usize = 11;
@@ -1658,15 +2752,20 @@ pub(crate) fn ring_switch_packed_round(
 ) -> [F128; 2] {
     assert!(matches!(width, 1 | 2 | 4 | 8));
     assert!(words.len() <= weights.len() / (64 / width));
-    #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
-    if use_opt_vpclmul256() {
-        // SAFETY: `use_opt_vpclmul256()` requires all three target features.
-        return unsafe { x86::ring_switch_packed_round_256(words, weights, lookup, width) };
-    }
-    #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
-    if use_opt_pclmul128() {
-        // SAFETY: `use_opt_pclmul128()` requires PCLMULQDQ at build time.
-        return unsafe { x86::ring_switch_packed_round_128(words, weights, lookup, width) };
+    #[cfg(all(target_arch = "x86_64", target_endian = "little", feature = "std"))]
+    {
+        if let Some(res) = rt_x86::exec_simd(simd::RingSwitchPackedRound {
+            words,
+            weights: F128::slice_as_u128(weights),
+            lookup: F128::lookup_as_u128(lookup),
+            width,
+        }) {
+            return res.map(F128::from_bits);
+        }
+        if rt_x86::has_pclmul() {
+            // SAFETY: `rt_x86::has_pclmul()` verified PCLMULQDQ at runtime.
+            return unsafe { x86::ring_switch_packed_round_128(words, weights, lookup, width) };
+        }
     }
     #[cfg(all(
         target_arch = "aarch64",
@@ -1677,6 +2776,21 @@ pub(crate) fn ring_switch_packed_round(
     if use_opt_aarch64() {
         // SAFETY: target guarantees little-endian AArch64 NEON + AES/PMULL.
         return unsafe { aarch64::ring_switch_packed_round(words, weights, lookup, width) };
+    }
+    #[cfg(all(
+        target_arch = "aarch64",
+        target_feature = "neon",
+        target_endian = "little",
+        feature = "std",
+        not(target_feature = "aes")
+    ))]
+    if let Some(res) = rt_aarch64::exec_simd(simd::RingSwitchPackedRound {
+        words,
+        weights: F128::slice_as_u128(weights),
+        lookup: F128::lookup_as_u128(lookup),
+        width,
+    }) {
+        return res.map(F128::from_bits);
     }
     let mut endpoint = ProductSum::default();
     let mut quadratic = ProductSum::default();
@@ -1707,19 +2821,23 @@ pub(crate) fn ring_switch_bind_and_packed_round(
 ) -> [F128; 2] {
     assert!(matches!(width, 1 | 2 | 4 | 8));
     assert!(words.len() <= weights.len() / (2 * (u64::BITS as usize / width)));
-    #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
-    if use_opt_vpclmul256() {
-        // SAFETY: `use_opt_vpclmul256()` requires all three target features.
-        return unsafe {
-            x86::ring_switch_bind_and_packed_round_256(words, weights, x, lookup, width)
-        };
-    }
-    #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
-    if use_opt_pclmul128() {
-        // SAFETY: `use_opt_pclmul128()` requires PCLMULQDQ at build time.
-        return unsafe {
-            x86::ring_switch_bind_and_packed_round_128(words, weights, x, lookup, width)
-        };
+    #[cfg(all(target_arch = "x86_64", target_endian = "little", feature = "std"))]
+    {
+        if let Some(res) = rt_x86::exec_simd(simd::RingSwitchBindAndPackedRound {
+            words,
+            weights: F128::slice_as_u128_mut(weights),
+            x: x.0,
+            lookup: F128::lookup_as_u128(lookup),
+            width,
+        }) {
+            return res.map(F128::from_bits);
+        }
+        if rt_x86::has_pclmul() {
+            // SAFETY: `rt_x86::has_pclmul()` verified PCLMULQDQ at runtime.
+            return unsafe {
+                x86::ring_switch_bind_and_packed_round_128(words, weights, x, lookup, width)
+            };
+        }
     }
     #[cfg(all(
         target_arch = "aarch64",
@@ -1732,6 +2850,22 @@ pub(crate) fn ring_switch_bind_and_packed_round(
         return unsafe {
             aarch64::ring_switch_bind_and_packed_round(words, weights, x, lookup, width)
         };
+    }
+    #[cfg(all(
+        target_arch = "aarch64",
+        target_feature = "neon",
+        target_endian = "little",
+        feature = "std",
+        not(target_feature = "aes")
+    ))]
+    if let Some(res) = rt_aarch64::exec_simd(simd::RingSwitchBindAndPackedRound {
+        words,
+        weights: F128::slice_as_u128_mut(weights),
+        x: x.0,
+        lookup: F128::lookup_as_u128(lookup),
+        width,
+    }) {
+        return res.map(F128::from_bits);
     }
     bind_pairs_in_place(weights, x);
     let half = weights.len() / 2;
@@ -1754,47 +2888,46 @@ pub(crate) fn gkr_cross_sums_2fold(
     right_sums: &[F128; 8],
     intersections: &[[F128; 8]; 8],
 ) {
-    #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
-    if use_opt_vpclmul256() {
-        // SAFETY: `use_opt_vpclmul256()` requires all three target features.
-        unsafe {
-            x86::gkr_cross_sums_2fold_256(
-                acc_left,
-                acc_right,
-                acc_cross,
-                left0,
-                right0,
-                scale0,
-                left1,
-                right1,
-                scale1,
-                left_sums,
-                right_sums,
-                intersections,
-            );
+    #[cfg(all(target_arch = "x86_64", target_endian = "little", feature = "std"))]
+    {
+        if rt_x86::exec_simd(simd::GkrCrossSums2Fold {
+            acc_left: ProductSum::array8_raw_mut(acc_left),
+            acc_right: ProductSum::array8_raw_mut(acc_right),
+            acc_cross: ProductSum::array8x8_raw_mut(acc_cross),
+            left0: F128::array8_as_u128(left0),
+            right0: F128::array8_as_u128(right0),
+            scale0: scale0.0,
+            left1: F128::array8_as_u128(left1),
+            right1: F128::array8_as_u128(right1),
+            scale1: scale1.0,
+            left_sums: F128::array8_as_u128(left_sums),
+            right_sums: F128::array8_as_u128(right_sums),
+            intersections: F128::array8x8_as_u128(intersections),
+        })
+        .is_some()
+        {
+            return;
         }
-        return;
-    }
-    #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
-    if use_opt_pclmul128() {
-        // SAFETY: `use_opt_pclmul128()` requires PCLMULQDQ at build time.
-        unsafe {
-            x86::gkr_cross_sums_2fold_128(
-                acc_left,
-                acc_right,
-                acc_cross,
-                left0,
-                right0,
-                scale0,
-                left1,
-                right1,
-                scale1,
-                left_sums,
-                right_sums,
-                intersections,
-            );
+        if rt_x86::has_pclmul() {
+            // SAFETY: `rt_x86::has_pclmul()` verified PCLMULQDQ at runtime.
+            unsafe {
+                x86::gkr_cross_sums_2fold_128(
+                    acc_left,
+                    acc_right,
+                    acc_cross,
+                    left0,
+                    right0,
+                    scale0,
+                    left1,
+                    right1,
+                    scale1,
+                    left_sums,
+                    right_sums,
+                    intersections,
+                );
+            }
+            return;
         }
-        return;
     }
     #[cfg(all(
         target_arch = "aarch64",
@@ -1822,6 +2955,31 @@ pub(crate) fn gkr_cross_sums_2fold(
         }
         return;
     }
+    #[cfg(all(
+        target_arch = "aarch64",
+        target_feature = "neon",
+        target_endian = "little",
+        feature = "std",
+        not(target_feature = "aes")
+    ))]
+    if rt_aarch64::exec_simd(simd::GkrCrossSums2Fold {
+        acc_left: ProductSum::array8_raw_mut(acc_left),
+        acc_right: ProductSum::array8_raw_mut(acc_right),
+        acc_cross: ProductSum::array8x8_raw_mut(acc_cross),
+        left0: F128::array8_as_u128(left0),
+        right0: F128::array8_as_u128(right0),
+        scale0: scale0.0,
+        left1: F128::array8_as_u128(left1),
+        right1: F128::array8_as_u128(right1),
+        scale1: scale1.0,
+        left_sums: F128::array8_as_u128(left_sums),
+        right_sums: F128::array8_as_u128(right_sums),
+        intersections: F128::array8x8_as_u128(intersections),
+    })
+    .is_some()
+    {
+        return;
+    }
     for i in 0..8 {
         acc_left[i].add(left0[i] + left1[i], left_sums[i]);
         acc_right[i].add(scale0 * right0[i] + scale1 * right1[i], right_sums[i]);
@@ -1846,35 +3004,35 @@ pub(crate) fn eval_blocks_product_strip(
     assert_eq!(p_w.len(), g_w.len());
     assert_eq!(p_w.len(), left_v.len());
     assert_eq!(p_w.len(), right_v.len());
-    #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
-    if p_w.len() >= 2 && use_opt_vpclmul256() {
-        // SAFETY: `use_opt_vpclmul256()` requires all three target features.
-        unsafe {
-            x86::eval_blocks_product_strip_256(
-                &mut left_sum.0,
-                &mut right_sum.0,
-                p_w,
-                g_w,
-                left_v,
-                right_v,
-            );
+    #[cfg(all(target_arch = "x86_64", target_endian = "little", feature = "std"))]
+    {
+        if p_w.len() >= 2
+            && rt_x86::exec_simd(simd::EvalBlocksProductStrip {
+                left_acc: &mut left_sum.0,
+                right_acc: &mut right_sum.0,
+                p_w: F128::slice_as_u128(p_w),
+                g_w: F128::slice_as_u128(g_w),
+                left_v: F128::slice_as_u128(left_v),
+                right_v: F128::slice_as_u128(right_v),
+            })
+            .is_some()
+        {
+            return;
         }
-        return;
-    }
-    #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
-    if use_opt_pclmul128() {
-        // SAFETY: `use_opt_pclmul128()` requires PCLMULQDQ at build time.
-        unsafe {
-            x86::eval_blocks_product_strip_128(
-                &mut left_sum.0,
-                &mut right_sum.0,
-                p_w,
-                g_w,
-                left_v,
-                right_v,
-            );
+        if rt_x86::has_pclmul() {
+            // SAFETY: `rt_x86::has_pclmul()` verified PCLMULQDQ at runtime.
+            unsafe {
+                x86::eval_blocks_product_strip_128(
+                    &mut left_sum.0,
+                    &mut right_sum.0,
+                    p_w,
+                    g_w,
+                    left_v,
+                    right_v,
+                );
+            }
+            return;
         }
-        return;
     }
     #[cfg(all(
         target_arch = "aarch64",
@@ -1896,6 +3054,25 @@ pub(crate) fn eval_blocks_product_strip(
         }
         return;
     }
+    #[cfg(all(
+        target_arch = "aarch64",
+        target_feature = "neon",
+        target_endian = "little",
+        feature = "std",
+        not(target_feature = "aes")
+    ))]
+    if rt_aarch64::exec_simd(simd::EvalBlocksProductStrip {
+        left_acc: &mut left_sum.0,
+        right_acc: &mut right_sum.0,
+        p_w: F128::slice_as_u128(p_w),
+        g_w: F128::slice_as_u128(g_w),
+        left_v: F128::slice_as_u128(left_v),
+        right_v: F128::slice_as_u128(right_v),
+    })
+    .is_some()
+    {
+        return;
+    }
     for i in 0..p_w.len() {
         left_sum.add(p_w[i], left_v[i]);
         right_sum.add(p_w[i] * g_w[i], right_v[i]);
@@ -1909,15 +3086,24 @@ pub(crate) fn triple_products_4(
     l_lo: [F128; 4],
     l_hi: F128,
 ) -> ([F128; 4], [F128; 4], [F128; 4]) {
-    #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
-    if use_opt_vpclmul256() {
-        // SAFETY: `use_opt_vpclmul256()` requires all three target features.
-        return unsafe { x86::triple_products_4_256(g_lo, g_hi, l_lo, l_hi) };
-    }
-    #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
-    if use_opt_pclmul128() {
-        // SAFETY: `use_opt_pclmul128()` requires PCLMULQDQ at build time.
-        return unsafe { x86::triple_products_4_128(g_lo, g_hi, l_lo, l_hi) };
+    #[cfg(all(target_arch = "x86_64", target_endian = "little", feature = "std"))]
+    {
+        if let Some((gs, ls, rs)) = rt_x86::exec_simd(simd::TripleProducts4 {
+            g_lo: g_lo.map(F128::bits),
+            g_hi: g_hi.0,
+            l_lo: l_lo.map(F128::bits),
+            l_hi: l_hi.0,
+        }) {
+            return (
+                gs.map(F128::from_bits),
+                ls.map(F128::from_bits),
+                rs.map(F128::from_bits),
+            );
+        }
+        if rt_x86::has_pclmul() {
+            // SAFETY: `rt_x86::has_pclmul()` verified PCLMULQDQ at runtime.
+            return unsafe { x86::triple_products_4_128(g_lo, g_hi, l_lo, l_hi) };
+        }
     }
     #[cfg(all(
         target_arch = "aarch64",
@@ -1928,6 +3114,25 @@ pub(crate) fn triple_products_4(
     if use_opt_aarch64() {
         // SAFETY: target guarantees little-endian AArch64 NEON + AES/PMULL.
         return unsafe { aarch64::triple_products_4(g_lo, g_hi, l_lo, l_hi) };
+    }
+    #[cfg(all(
+        target_arch = "aarch64",
+        target_feature = "neon",
+        target_endian = "little",
+        feature = "std",
+        not(target_feature = "aes")
+    ))]
+    if let Some((gs, ls, rs)) = rt_aarch64::exec_simd(simd::TripleProducts4 {
+        g_lo: g_lo.map(F128::bits),
+        g_hi: g_hi.0,
+        l_lo: l_lo.map(F128::bits),
+        l_hi: l_hi.0,
+    }) {
+        return (
+            gs.map(F128::from_bits),
+            ls.map(F128::from_bits),
+            rs.map(F128::from_bits),
+        );
     }
     let gs = independent_products(g_lo, [g_hi; 4]);
     let ls = independent_products(l_lo, [l_hi; 4]);
@@ -2296,7 +3501,7 @@ mod tests {
         }
     }
 
-    #[cfg(all(target_arch = "x86_64", feature = "experimental-field"))]
+    #[cfg(all(target_arch = "x86_64", target_endian = "little", feature = "std"))]
     #[test]
     #[allow(unsafe_code)]
     fn x86_backends_match_portable_reference() {
@@ -2319,8 +3524,8 @@ mod tests {
             .map(|x| F128(reference_product(x.0, x.0)))
             .collect();
 
-        if use_opt_pclmul128() {
-            // SAFETY: PCLMULQDQ guaranteed by the build target.
+        if rt_x86::has_pclmul() {
+            // SAFETY: `rt_x86::has_pclmul()` verified PCLMULQDQ at runtime.
             unsafe {
                 for i in 0..64 {
                     assert_eq!(x86::mul_128(a[i].0, b[i].0), ref_prod[i].0);
@@ -2342,27 +3547,668 @@ mod tests {
                 }
             }
         }
+    }
 
-        if use_opt_vpclmul256() {
-            // SAFETY: AVX2 + VPCLMULQDQ guaranteed by the build target.
-            unsafe {
-                for &len in &[0, 1, 2, 3, 4, 5, 7, 8, 9, 15, 16, 17, 63, 64, 65, 257] {
-                    let exp = ref_prod[..len]
-                        .iter()
-                        .copied()
-                        .fold(F128::ZERO, |x, y| x + y)
-                        .0;
-                    let mut acc = [0u128; 3];
-                    x86::add_pairs_256(&mut acc, &a[..len], &b[..len]);
-                    assert_eq!(x86::reduce_karatsuba_128(acc), exp, "256 dot len={len}");
-                    let mut out256 = vec![F128::ZERO; len];
-                    x86::mul_slices_256(&a[..len], &b[..len], &mut out256);
-                    assert_eq!(out256, ref_prod[..len]);
-                    x86::square_slice_256(&a[..len], &mut out256);
-                    assert_eq!(out256, ref_sq[..len]);
-                }
+    #[test]
+    fn simd_kernels_consistent_and_match_reference() {
+        use zakura_simd::{Operation, Simd, check_consistent, check_dispatch, test_dispatch};
+
+        let mut state = 0xfeed_face_dead_beef_0123_4567_89ab_cdefu128;
+        let mut next = || {
+            state = state
+                .wrapping_mul(0x2360_ed05_1fc6_5da4_4385_df64_9fcc_f645)
+                .wrapping_add(0x5851_f42d_4c95_7f2d_1405_7b7e_f767_814f);
+            state ^ (state >> 67)
+        };
+        let corners: [u128; 8] = [0, 1, 2, 0x87, 1 << 63, 1 << 64, 1 << 127, u128::MAX];
+        let a: Vec<u128> = (0..70)
+            .map(|i| if i < 8 { corners[i] } else { next() })
+            .collect();
+        let b: Vec<u128> = (0..70)
+            .map(|i| if i < 8 { corners[7 - i] } else { next() })
+            .collect();
+        let c: Vec<u128> = (0..70).map(|_| next()).collect();
+        let d: Vec<u128> = (0..70).map(|_| next()).collect();
+        let ref_prod: Vec<u128> = a
+            .iter()
+            .zip(&b)
+            .map(|(&x, &y)| reference_product(x, y))
+            .collect();
+        let ref_sq: Vec<u128> = a.iter().map(|&x| reference_product(x, x)).collect();
+
+        // Scalar ops: Mul128, Square128, Inverse128, AddProduct + ReduceKaratsuba
+        for i in 0..16 {
+            assert_eq!(
+                check_dispatch(simd::Mul128 { a: a[i], b: b[i] }),
+                ref_prod[i]
+            );
+            assert_eq!(check_dispatch(simd::Square128 { a: a[i] }), ref_sq[i]);
+            if a[i] != 0 {
+                let inv = check_dispatch(simd::Inverse128 { a: a[i] });
+                assert_eq!(reference_product(a[i], inv), 1);
             }
         }
+
+        // IndependentProducts & LowLimbProducts (1..=7 to hit all lane-width remainders)
+        let a5: [u128; 5] = core::array::from_fn(|i| a[i]);
+        let b5: [u128; 5] = core::array::from_fn(|i| b[i]);
+        assert_eq!(
+            check_dispatch(simd::IndependentProducts { a: a5, b: b5 }),
+            ref_prod[..5]
+        );
+        let low_s = next() as u64;
+        let exp_low5: [u128; 5] = core::array::from_fn(|i| reference_product(a5[i], low_s as u128));
+        assert_eq!(
+            check_dispatch(simd::LowLimbProducts { a: a5, low: low_s }),
+            exp_low5
+        );
+
+        // TripleProducts4
+        let g_lo: [u128; 4] = core::array::from_fn(|i| a[i]);
+        let l_lo: [u128; 4] = core::array::from_fn(|i| b[i]);
+        let full_s = next();
+        let short_s = (next() as u64) as u128;
+        let (gs, ls, rs) = check_dispatch(simd::TripleProducts4 {
+            g_lo,
+            g_hi: full_s,
+            l_lo,
+            l_hi: short_s,
+        });
+        for k in 0..4 {
+            let eg = reference_product(g_lo[k], full_s);
+            let el = reference_product(l_lo[k], short_s);
+            assert_eq!(gs[k], eg);
+            assert_eq!(ls[k], el);
+            assert_eq!(rs[k], reference_product(eg, el));
+        }
+
+        // Bulk kernels across all lane boundaries (1, 2, 4)
+        let lens = [0usize, 1, 2, 3, 4, 5, 7, 8, 9, 15, 16, 17, 33, 65];
+        for &len in &lens {
+            // AddPairs + AddProduct + ReduceKaratsuba
+            let exp_dot = ref_prod[..len].iter().fold(0u128, |acc, &x| acc ^ x);
+            struct DotCheck<'a>(&'a [u128], &'a [u128], u128, u128);
+            impl<S: Simd> Operation<S> for DotCheck<'_> {
+                type Output = u128;
+                fn portable(self, s: S) -> u128 {
+                    let mut acc = [0u128; 3];
+                    simd::AddProduct {
+                        acc: &mut acc,
+                        a: self.2,
+                        b: self.3,
+                    }
+                    .portable(s);
+                    simd::AddPairs {
+                        acc: &mut acc,
+                        a: self.0,
+                        b: self.1,
+                    }
+                    .portable(s);
+                    simd::ReduceKaratsuba { parts: acc }.portable(s)
+                }
+            }
+            check_consistent(|| DotCheck(&a[..len], &b[..len], 31, 17));
+            assert_eq!(
+                test_dispatch(DotCheck(&a[..len], &b[..len], 31, 17)),
+                exp_dot ^ reference_product(31, 17),
+                "AddPairs len={len}"
+            );
+
+            // MulSlices, MulAssignSlice, SquareSlice
+            struct VecOutCheck<'a>(&'a [u128], &'a [u128], u8);
+            impl<S: Simd> Operation<S> for VecOutCheck<'_> {
+                type Output = Vec<u128>;
+                fn portable(self, s: S) -> Vec<u128> {
+                    match self.2 {
+                        0 => {
+                            let mut out = vec![0u128; self.0.len()];
+                            simd::MulSlices {
+                                a: self.0,
+                                b: self.1,
+                                out: &mut out,
+                            }
+                            .portable(s);
+                            out
+                        }
+                        1 => {
+                            let mut out = self.0.to_vec();
+                            simd::MulAssignSlice {
+                                a: &mut out,
+                                b: self.1,
+                            }
+                            .portable(s);
+                            out
+                        }
+                        _ => {
+                            let mut out = vec![0u128; self.0.len()];
+                            simd::SquareSlice {
+                                src: self.0,
+                                dst: &mut out,
+                            }
+                            .portable(s);
+                            out
+                        }
+                    }
+                }
+            }
+            check_consistent(|| VecOutCheck(&a[..len], &b[..len], 0));
+            assert_eq!(
+                test_dispatch(VecOutCheck(&a[..len], &b[..len], 0)),
+                ref_prod[..len]
+            );
+            check_consistent(|| VecOutCheck(&a[..len], &b[..len], 1));
+            assert_eq!(
+                test_dispatch(VecOutCheck(&a[..len], &b[..len], 1)),
+                ref_prod[..len]
+            );
+            check_consistent(|| VecOutCheck(&a[..len], &b[..len], 2));
+            assert_eq!(
+                test_dispatch(VecOutCheck(&a[..len], &b[..len], 2)),
+                ref_sq[..len]
+            );
+
+            // Scalar kernels (both short and full scalars)
+            for &sc in &[short_s, full_s] {
+                let exp_sc: Vec<u128> =
+                    a[..len].iter().map(|&x| reference_product(x, sc)).collect();
+                struct ScalarCheck<'a>(&'a [u128], &'a [u128], u128, u8);
+                impl<S: Simd> Operation<S> for ScalarCheck<'_> {
+                    type Output = Vec<u128>;
+                    fn portable(self, s: S) -> Vec<u128> {
+                        match self.3 {
+                            0 => {
+                                let mut out = vec![0u128; self.0.len()];
+                                simd::MulScalarInto {
+                                    src: self.0,
+                                    dst: &mut out,
+                                    scalar: self.2,
+                                }
+                                .portable(s);
+                                out
+                            }
+                            1 => {
+                                let mut data = self.0.to_vec();
+                                simd::MulScalarInPlace {
+                                    data: &mut data,
+                                    scalar: self.2,
+                                }
+                                .portable(s);
+                                data
+                            }
+                            2 => {
+                                let mut lo = self.0.to_vec();
+                                let mut hi = vec![0u128; self.0.len()];
+                                simd::MulAndXorScalar {
+                                    lo: &mut lo,
+                                    hi: &mut hi,
+                                    scalar: self.2,
+                                }
+                                .portable(s);
+                                lo.extend(hi);
+                                lo
+                            }
+                            3 => {
+                                let mut out = vec![0u128; self.0.len()];
+                                simd::MulAddScalarInto {
+                                    lo: self.0,
+                                    hi: self.1,
+                                    out: &mut out,
+                                    scalar: self.2,
+                                }
+                                .portable(s);
+                                out
+                            }
+                            4 => {
+                                let mut v = self.0.to_vec();
+                                simd::BindPairsInPlace {
+                                    values: &mut v,
+                                    x: self.2,
+                                }
+                                .portable(s);
+                                v.truncate(self.0.len() / 2);
+                                v
+                            }
+                            _ => {
+                                let mut lo = self.0.to_vec();
+                                simd::BindHalvesInPlace {
+                                    lo: &mut lo,
+                                    hi: self.1,
+                                    x: self.2,
+                                }
+                                .portable(s);
+                                lo
+                            }
+                        }
+                    }
+                }
+                for kind in 0..6u8 {
+                    check_consistent(|| ScalarCheck(&a[..len], &b[..len], sc, kind));
+                }
+                assert_eq!(
+                    test_dispatch(ScalarCheck(&a[..len], &b[..len], sc, 0)),
+                    exp_sc
+                );
+                assert_eq!(
+                    test_dispatch(ScalarCheck(&a[..len], &b[..len], sc, 1)),
+                    exp_sc
+                );
+                let mut exp_xor: Vec<u128> =
+                    a[..len].iter().zip(&exp_sc).map(|(&x, &p)| x ^ p).collect();
+                exp_xor.extend(&exp_sc);
+                assert_eq!(
+                    test_dispatch(ScalarCheck(&a[..len], &b[..len], sc, 2)),
+                    exp_xor
+                );
+                let exp_madd: Vec<u128> = (0..len)
+                    .map(|i| a[i] ^ reference_product(b[i], sc))
+                    .collect();
+                assert_eq!(
+                    test_dispatch(ScalarCheck(&a[..len], &b[..len], sc, 3)),
+                    exp_madd
+                );
+                let exp_bp: Vec<u128> = (0..len / 2)
+                    .map(|i| a[2 * i] ^ reference_product(a[2 * i] ^ a[2 * i + 1], sc))
+                    .collect();
+                assert_eq!(
+                    test_dispatch(ScalarCheck(&a[..len], &b[..len], sc, 4)),
+                    exp_bp
+                );
+                let exp_bh: Vec<u128> = (0..len)
+                    .map(|i| a[i] ^ reference_product(a[i] ^ b[i], sc))
+                    .collect();
+                assert_eq!(
+                    test_dispatch(ScalarCheck(&a[..len], &b[..len], sc, 5)),
+                    exp_bh
+                );
+            }
+
+            // SumcheckDotRound & FoldSumcheckDotRound
+            check_consistent(|| simd::SumcheckDotRound {
+                a: &a[..len],
+                b: &b[..len],
+            });
+            let exp_sc = reference_round(
+                &a[..len].iter().copied().map(F128).collect::<Vec<_>>(),
+                &b[..len].iter().copied().map(F128).collect::<Vec<_>>(),
+            );
+            assert_eq!(
+                test_dispatch(simd::SumcheckDotRound {
+                    a: &a[..len],
+                    b: &b[..len],
+                }),
+                exp_sc.map(F128::bits)
+            );
+
+            struct FoldScCheck<'a>(&'a [u128], &'a [u128], u128);
+            impl<S: Simd> Operation<S> for FoldScCheck<'_> {
+                type Output = (Vec<u128>, Vec<u128>, [u128; 2]);
+                fn portable(self, s: S) -> Self::Output {
+                    let mut l = self.0.to_vec();
+                    let mut r = self.1.to_vec();
+                    let res = simd::FoldSumcheckDotRound {
+                        left: &mut l,
+                        right: &mut r,
+                        at: self.2,
+                    }
+                    .portable(s);
+                    let half = self.0.len().div_ceil(2);
+                    l.truncate(half);
+                    r.truncate(half);
+                    (l, r, res)
+                }
+            }
+            check_consistent(|| FoldScCheck(&a[..len], &b[..len], full_s));
+
+            // DotInterleavedPairs
+            let flat_pairs: Vec<u128> = (0..len).flat_map(|i| [a[i], c[i]]).collect();
+            check_consistent(|| simd::DotInterleavedPairs {
+                pairs: &flat_pairs,
+                weights: &b[..len],
+            });
+
+            // GkrEvalBlock & GkrFoldRoundBlock
+            for send_one in [false, true] {
+                check_consistent(|| simd::GkrEvalBlock {
+                    low: &a[..len],
+                    a0: &b[..len],
+                    a1: &c[..len],
+                    b0: &d[..len],
+                    b1: &a[..len],
+                    send_one,
+                });
+                struct GkrFoldCheck<'a>(&'a [u128], &'a [u128], &'a [u128], &'a [u128], u128, bool);
+                impl<S: Simd> Operation<S> for GkrFoldCheck<'_> {
+                    type Output = (Vec<u128>, [u128; 2]);
+                    fn portable(self, s: S) -> Self::Output {
+                        let mut a0 = self.1.to_vec();
+                        let mut a1 = self.2.to_vec();
+                        let mut b0 = self.3.to_vec();
+                        let mut b1 = self.0.to_vec();
+                        let res = simd::GkrFoldRoundBlock {
+                            low: self.0,
+                            a0: &mut a0,
+                            a1: &mut a1,
+                            b0: &mut b0,
+                            b1: &mut b1,
+                            a2: self.2,
+                            a3: self.3,
+                            b2: self.0,
+                            b3: self.1,
+                            challenge: self.4,
+                            send_one: self.5,
+                        }
+                        .portable(s);
+                        a0.extend(a1);
+                        a0.extend(b0);
+                        a0.extend(b1);
+                        (a0, res)
+                    }
+                }
+                check_consistent(|| {
+                    GkrFoldCheck(&a[..len], &b[..len], &c[..len], &d[..len], full_s, send_one)
+                });
+            }
+
+            // EvalBlocksProductStrip
+            struct StripCheck<'a>(&'a [u128], &'a [u128], &'a [u128], &'a [u128]);
+            impl<S: Simd> Operation<S> for StripCheck<'_> {
+                type Output = [u128; 2];
+                fn portable(self, s: S) -> [u128; 2] {
+                    let mut l = [0u128; 3];
+                    let mut r = [0u128; 3];
+                    simd::EvalBlocksProductStrip {
+                        left_acc: &mut l,
+                        right_acc: &mut r,
+                        p_w: self.0,
+                        g_w: self.1,
+                        left_v: self.2,
+                        right_v: self.3,
+                    }
+                    .portable(s);
+                    [
+                        simd::ReduceKaratsuba { parts: l }.portable(s),
+                        simd::ReduceKaratsuba { parts: r }.portable(s),
+                    ]
+                }
+            }
+            check_consistent(|| StripCheck(&a[..len], &b[..len], &c[..len], &d[..len]));
+        }
+
+        // BatchWeights & BindAndBatchWeights
+        let gamma = [next(), next(), next(), next()];
+        let row_slices: [&[u128]; 3] = [&b[..17], &c[..17], &d[..17]];
+        struct BatchCheck<'a>(&'a [u128], &'a [u128], &'a [&'a [u128]]);
+        impl<S: Simd> Operation<S> for BatchCheck<'_> {
+            type Output = Vec<u128>;
+            fn portable(self, s: S) -> Vec<u128> {
+                let mut w = self.0.to_vec();
+                simd::BatchWeights {
+                    weights: &mut w,
+                    gamma: self.1,
+                    rows: self.2,
+                }
+                .portable(s);
+                w
+            }
+        }
+        check_consistent(|| BatchCheck(&a[..17], &gamma, &row_slices));
+
+        struct BindBatchCheck<'a>(&'a [u128], u128, &'a [u128], &'a [&'a [u128]]);
+        impl<S: Simd> Operation<S> for BindBatchCheck<'_> {
+            type Output = Vec<u128>;
+            fn portable(self, s: S) -> Vec<u128> {
+                let mut w = self.0.to_vec();
+                simd::BindAndBatchWeights {
+                    weights: &mut w,
+                    x: self.1,
+                    gamma: self.2,
+                    rows: self.3,
+                }
+                .portable(s);
+                w.truncate(self.0.len() / 2);
+                w
+            }
+        }
+        check_consistent(|| BindBatchCheck(&a[..34], full_s, &gamma, &row_slices));
+
+        // BatchInterleaved & BindAndBatchInterleaved
+        for &lanes in &[1usize, 3, 4, 7, 8] {
+            let chunks = 3;
+            let n = chunks * lanes;
+            let f0_o = &b[..chunks];
+            let f0_p = &c[..lanes];
+            let f1_o = &d[..chunks];
+            let f1_p = &a[..lanes];
+            let facs = [(f0_o, f0_p), (f1_o, f1_p)];
+            struct InterCheck<'a>(&'a [u128], u128, &'a [(&'a [u128], &'a [u128])], usize);
+            impl<S: Simd> Operation<S> for InterCheck<'_> {
+                type Output = Vec<u128>;
+                fn portable(self, s: S) -> Vec<u128> {
+                    let mut w = self.0.to_vec();
+                    simd::BatchInterleaved {
+                        weights: &mut w,
+                        gamma0: self.1,
+                        factors: self.2,
+                        lanes: self.3,
+                    }
+                    .portable(s);
+                    w
+                }
+            }
+            check_consistent(|| InterCheck(&a[..n], full_s, &facs, lanes));
+
+            struct BindInterCheck<'a>(
+                &'a [u128],
+                u128,
+                u128,
+                &'a [(&'a [u128], &'a [u128])],
+                usize,
+            );
+            impl<S: Simd> Operation<S> for BindInterCheck<'_> {
+                type Output = Vec<u128>;
+                fn portable(self, s: S) -> Vec<u128> {
+                    let mut w = self.0.to_vec();
+                    simd::BindAndBatchInterleaved {
+                        weights: &mut w,
+                        x: self.1,
+                        gamma0: self.2,
+                        factors: self.3,
+                        lanes: self.4,
+                    }
+                    .portable(s);
+                    w.truncate(self.0.len() / 2);
+                    w
+                }
+            }
+            check_consistent(|| BindInterCheck(&a[..2 * n], short_s, full_s, &facs, lanes));
+        }
+
+        // DeepEvalAndSumcheck (0, 2, 5 rows)
+        for &nrows in &[0usize, 2, 5] {
+            let pairs = 17;
+            let dr_vecs: Vec<Vec<u128>> = (0..nrows)
+                .map(|_| (0..pairs).map(|_| next()).collect())
+                .collect();
+            let dr_refs: Vec<&[u128]> = dr_vecs.iter().map(Vec::as_slice).collect();
+            struct DeepCheck<'a>(&'a [u128], &'a [u128], &'a [&'a [u128]]);
+            impl<S: Simd> Operation<S> for DeepCheck<'_> {
+                type Output = (Vec<[u128; 2]>, [u128; 2]);
+                fn portable(self, s: S) -> Self::Output {
+                    let mut out = vec![[0u128; 2]; self.2.len()];
+                    let sc = simd::DeepEvalAndSumcheck {
+                        message: self.0,
+                        weights: self.1,
+                        deep_rows: self.2,
+                        deep_out: &mut out,
+                    }
+                    .portable(s);
+                    (out, sc)
+                }
+            }
+            check_consistent(|| DeepCheck(&a[..2 * pairs], &b[..2 * pairs], &dr_refs));
+        }
+
+        // EvaluateCoset & EvaluateRows
+        let shifts = [short_s, full_s, short_s];
+        let t0: Vec<u128> = (0..4).map(|_| next()).collect();
+        let t1: Vec<u128> = (0..2).map(|_| next()).collect();
+        let t2: Vec<u128> = vec![next()];
+        let tws: [&[u128]; 3] = [&t0, &t1, &t2];
+        struct CosetCheck<'a>(&'a [u128], usize, &'a [u128], &'a [&'a [u128]]);
+        impl<S: Simd> Operation<S> for CosetCheck<'_> {
+            type Output = Vec<u128>;
+            fn portable(self, s: S) -> Vec<u128> {
+                let mut v = self.0.to_vec();
+                simd::EvaluateCoset {
+                    values: &mut v,
+                    lanes: self.1,
+                    shifts: self.2,
+                    twiddles: self.3,
+                }
+                .portable(s);
+                v
+            }
+        }
+        check_consistent(|| CosetCheck(&a[..32], 4, &shifts, &tws));
+
+        for &lanes in &[1usize, 3, 4, 9] {
+            let nrows = 5;
+            let coeffs: Vec<u128> = (0..nrows * lanes).map(|_| next()).collect();
+            struct RowsCheck<'a>(&'a [u128], &'a [u128], usize);
+            impl<S: Simd> Operation<S> for RowsCheck<'_> {
+                type Output = Vec<u128>;
+                fn portable(self, s: S) -> Vec<u128> {
+                    let mut out = vec![0u128; self.2];
+                    simd::EvaluateRows {
+                        coefficients: self.0,
+                        weights: self.1,
+                        lanes: self.2,
+                        output: &mut out,
+                    }
+                    .portable(s);
+                    out
+                }
+            }
+            check_consistent(|| RowsCheck(&coeffs, &b[..nrows], lanes));
+        }
+
+        // WordImagesBatch
+        let wrows: [Vec<u128>; 6] = core::array::from_fn(|r| {
+            let sz = if r < 5 { 1 << 11 } else { 1 << 9 };
+            (0..sz).map(|_| next()).collect()
+        });
+        let wrow_refs: [&[u128]; 6] = core::array::from_fn(|r| wrows[r].as_slice());
+        let exps: Vec<u64> = (0..11).map(|_| next() as u64).collect();
+        struct WordImgCheck<'a>([&'a [u128]; 6], &'a [u64]);
+        impl<S: Simd> Operation<S> for WordImgCheck<'_> {
+            type Output = Vec<u128>;
+            fn portable(self, s: S) -> Vec<u128> {
+                let mut out = vec![0u128; self.1.len()];
+                simd::WordImagesBatch {
+                    rows: self.0,
+                    exponents: self.1,
+                    out: &mut out,
+                }
+                .portable(s);
+                out
+            }
+        }
+        check_consistent(|| WordImgCheck(wrow_refs, &exps));
+
+        // RingSwitchPackedRound & RingSwitchBindAndPackedRound
+        let lookup: [u128; 256] = core::array::from_fn(|_| next());
+        for &width in &[1usize, 2, 4, 8] {
+            let per_word = 64 / width;
+            let words = [next() as u64, next() as u64];
+            let weights: Vec<u128> = (0..2 * per_word).map(|_| next()).collect();
+            check_consistent(|| simd::RingSwitchPackedRound {
+                words: &words,
+                weights: &weights,
+                lookup: &lookup,
+                width,
+            });
+            for extra in [0usize, 1, 7] {
+                let init_w: Vec<u128> = (0..4 * per_word + extra).map(|_| next()).collect();
+                struct RsBindCheck<'a>(&'a [u64], &'a [u128], u128, &'a [u128; 256], usize);
+                impl<S: Simd> Operation<S> for RsBindCheck<'_> {
+                    type Output = (Vec<u128>, [u128; 2]);
+                    fn portable(self, s: S) -> Self::Output {
+                        let mut w = self.1.to_vec();
+                        let res = simd::RingSwitchBindAndPackedRound {
+                            words: self.0,
+                            weights: &mut w,
+                            x: self.2,
+                            lookup: self.3,
+                            width: self.4,
+                        }
+                        .portable(s);
+                        w.truncate(self.1.len() / 2);
+                        (w, res)
+                    }
+                }
+                check_consistent(|| RsBindCheck(&words, &init_w, full_s, &lookup, width));
+            }
+        }
+
+        // GkrCrossSums2Fold
+        let left0: [u128; 8] = core::array::from_fn(|_| next());
+        let right0: [u128; 8] = core::array::from_fn(|_| next());
+        let left1: [u128; 8] = core::array::from_fn(|_| next());
+        let right1: [u128; 8] = core::array::from_fn(|_| next());
+        let left_sums: [u128; 8] = core::array::from_fn(|_| next());
+        let right_sums: [u128; 8] = core::array::from_fn(|_| next());
+        let intersections: [[u128; 8]; 8] =
+            core::array::from_fn(|_| core::array::from_fn(|_| next()));
+        struct CrossCheck<'a> {
+            left0: &'a [u128; 8],
+            right0: &'a [u128; 8],
+            scale0: u128,
+            left1: &'a [u128; 8],
+            right1: &'a [u128; 8],
+            scale1: u128,
+            left_sums: &'a [u128; 8],
+            right_sums: &'a [u128; 8],
+            intersections: &'a [[u128; 8]; 8],
+        }
+        impl<S: Simd> Operation<S> for CrossCheck<'_> {
+            type Output = ([u128; 8], [u128; 8], [[u128; 8]; 8]);
+            fn portable(self, s: S) -> Self::Output {
+                let mut acc_l = [[0u128; 3]; 8];
+                let mut acc_r = [[0u128; 3]; 8];
+                let mut acc_c = [[[0u128; 3]; 8]; 8];
+                simd::GkrCrossSums2Fold {
+                    acc_left: &mut acc_l,
+                    acc_right: &mut acc_r,
+                    acc_cross: &mut acc_c,
+                    left0: self.left0,
+                    right0: self.right0,
+                    scale0: self.scale0,
+                    left1: self.left1,
+                    right1: self.right1,
+                    scale1: self.scale1,
+                    left_sums: self.left_sums,
+                    right_sums: self.right_sums,
+                    intersections: self.intersections,
+                }
+                .portable(s);
+                let rl = acc_l.map(|parts| simd::ReduceKaratsuba { parts }.portable(s));
+                let rr = acc_r.map(|parts| simd::ReduceKaratsuba { parts }.portable(s));
+                let rc =
+                    acc_c.map(|row| row.map(|parts| simd::ReduceKaratsuba { parts }.portable(s)));
+                (rl, rr, rc)
+            }
+        }
+        check_consistent(|| CrossCheck {
+            left0: &left0,
+            right0: &right0,
+            scale0: full_s,
+            left1: &left1,
+            right1: &right1,
+            scale1: short_s,
+            left_sums: &left_sums,
+            right_sums: &right_sums,
+            intersections: &intersections,
+        });
     }
 
     #[cfg(all(

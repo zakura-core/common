@@ -1008,7 +1008,20 @@ fn verify_bit_sumcheck(
     let rows = equality_table(row_point);
     let columns = equality_table(column_point);
     let mut weight = terms.into_iter().fold(F::ZERO, |value, (r, c)| {
-        value + dot(&rows, &r) * dot(&columns, &c)
+        let mut col_sum = F::ZERO;
+        for (&cw, &cv) in columns.iter().zip(&c) {
+            if cv != F::ZERO {
+                col_sum += if cv == F::ONE { cw } else { cw * cv };
+            }
+        }
+        if col_sum == F::ZERO {
+            return value;
+        }
+        let Some(start) = r.iter().position(|&v| v != F::ZERO) else {
+            return value;
+        };
+        let end = r.iter().rposition(|&v| v != F::ZERO).unwrap() + 1;
+        value + dot(&rows[start..end], &r[start..end]) * col_sum
     });
     if let Some(binary) = binary {
         weight += binary.evaluate(&rows, &columns);

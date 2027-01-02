@@ -2178,17 +2178,83 @@ impl BinaryWeights<'_> {
             #[cfg(feature = "std")]
             BinaryProjection::Prepared { slots, inverse } => {
                 // Restore the slot contribution before adding independent bindings.
-                let mut value = self.layout.evaluate_slots(slots, rows, columns, &mut sums);
-                if let Some(bindings) = &self.layout.bindings {
-                    value += slots.shared_value(rows, columns, |i| bindings.placement.address(i));
-                }
+                #[cfg(feature = "multicore")]
+                let mut value = if crate::multicore::current_num_threads() > 1
+                    && slots.len() > rows.len()
+                {
+                    let mut v = self.layout.evaluate_slots(slots, rows, columns, &mut sums);
+                    if let Some(bindings) = &self.layout.bindings {
+                        v += slots.shared_value_into(rows, columns, &mut sums, |i| {
+                            bindings.placement.address(i)
+                        });
+                    }
+                    v + fold_columns(&mut sums, columns)
+                } else {
+                    self.layout
+                        .for_each_fragment(slots, rows, |column, coefficients, weights| {
+                            sums[column].add_pairs(coefficients, weights);
+                        });
+                    let v = self.layout.bindings.as_ref().map_or(Gf::ZERO, |bindings| {
+                        slots.shared_value_into(rows, columns, &mut sums, |i| {
+                            bindings.placement.address(i)
+                        })
+                    });
+                    v + fold_columns(&mut sums, columns)
+                };
+                #[cfg(not(feature = "multicore"))]
+                let mut value = {
+                    self.layout
+                        .for_each_fragment(slots, rows, |column, coefficients, weights| {
+                            sums[column].add_pairs(coefficients, weights);
+                        });
+                    let v = self.layout.bindings.as_ref().map_or(Gf::ZERO, |bindings| {
+                        slots.shared_value_into(rows, columns, &mut sums, |i| {
+                            bindings.placement.address(i)
+                        })
+                    });
+                    v + fold_columns(&mut sums, columns)
+                };
+                let _ = &mut value;
                 value * *inverse
             }
         };
         if let Some(bindings) = &self.layout.bindings {
+            // Batch gathers per binding chunk to overlap L2 loads of `rows` and
+            // feed `ProductSum::add_pairs` when updates stay in one column.
+            const BATCH: usize = 16;
+            let mut w_buf = [Gf::ZERO; BATCH];
+            let mut r_buf = [Gf::ZERO; BATCH];
+            let mut cols = [0usize; BATCH];
+            let mut len = 0usize;
+            let flush = |sums: &mut [ProductSum],
+                         w_buf: &[Gf; BATCH],
+                         r_buf: &[Gf; BATCH],
+                         cols: &[usize; BATCH],
+                         len: &mut usize| {
+                let n = *len;
+                if n == 0 {
+                    return;
+                }
+                let col0 = cols[0];
+                if n >= 2 && cols[..n].iter().all(|&c| c == col0) {
+                    sums[col0].add_pairs(&w_buf[..n], &r_buf[..n]);
+                } else {
+                    for k in 0..n {
+                        sums[cols[k]].add(w_buf[k], r_buf[k]);
+                    }
+                }
+                *len = 0;
+            };
             bindings.apply(|bit, coefficient| {
-                sums[bit >> row_log].add(coefficient, rows[bit & row_mask]);
+                cols[len] = bit >> row_log;
+                w_buf[len] = coefficient;
+                r_buf[len] = rows[bit & row_mask];
+                len += 1;
+                if len == BATCH {
+                    flush(&mut sums, &w_buf, &r_buf, &cols, &mut len);
+                }
             });
+            flush(&mut sums, &w_buf, &r_buf, &cols, &mut len);
             value += fold_columns(&mut sums, columns);
         }
         value * self.scale

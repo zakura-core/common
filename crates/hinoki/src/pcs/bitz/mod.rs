@@ -538,13 +538,13 @@ fn pallas_modulus_words() -> [u64; 4] {
 
 #[inline(always)]
 fn double_pallas_words(words: [u64; 4], modulus: [u64; 4]) -> ([u64; 4], bool) {
-    let mut carry = 0u64;
-    let doubled: [u64; 4] = words.map(|word| {
-        let next = (word << 1) | carry;
-        carry = word >> 63;
-        next
-    });
-    debug_assert_eq!(carry, 0);
+    let doubled = [
+        words[0] << 1,
+        (words[1] << 1) | (words[0] >> 63),
+        (words[2] << 1) | (words[1] >> 63),
+        (words[3] << 1) | (words[2] >> 63),
+    ];
+    debug_assert_eq!(words[3] >> 63, 0);
     let mut borrow = false;
     let reduced = core::array::from_fn(|i| {
         let (difference, first) = doubled[i].overflowing_sub(modulus[i]);
@@ -556,6 +556,26 @@ fn double_pallas_words(words: [u64; 4], modulus: [u64; 4]) -> ([u64; 4], bool) {
         (doubled, false)
     } else {
         (reduced, true)
+    }
+}
+
+#[inline(always)]
+fn sub_pallas_words(a: [u64; 4], b: [u64; 4]) -> [u64; 4] {
+    let mut borrow = false;
+    core::array::from_fn(|i| {
+        let (difference, first) = a[i].overflowing_sub(b[i]);
+        let (difference, second) = difference.overflowing_sub(u64::from(borrow));
+        borrow = first || second;
+        difference
+    })
+}
+
+#[inline(always)]
+fn neg_pallas_words(words: [u64; 4], modulus: [u64; 4]) -> [u64; 4] {
+    if words == [0; 4] {
+        [0; 4]
+    } else {
+        sub_pallas_words(modulus, words)
     }
 }
 
@@ -599,6 +619,7 @@ fn step_residue_mod_q(r: u64, sub_p: usize, q: u64, qp: u64) -> (u64, usize) {
 }
 
 fn pallas_bridge_chains_verifier(layout: Layout, claim: &Claim<'_>) -> PallasBridgeChains {
+    let modulus_words = pallas_modulus_words();
     let mut column_terms = Vec::with_capacity(COLUMNS * layout.column_bits);
     let mut target = claim.pallas_target;
     let mut weight = Fp::ONE;
@@ -606,19 +627,18 @@ fn pallas_bridge_chains_verifier(layout: Layout, claim: &Claim<'_>) -> PallasBri
     for (i, &masked) in claim.announced_columns.iter().enumerate() {
         target -= weight * Fp::from(masked);
         let start = layout.column_start() + 64 * i;
-        let mut coefficient = weight;
+        let mut coeff_words = canonical_words(weight);
         for j in 0..layout.column_bits {
             let signed = if (masked >> j) & 1 == 0 {
-                coefficient
+                coeff_words
             } else {
-                -coefficient
+                neg_pallas_words(coeff_words, modulus_words)
             };
-            column_terms.push((start + j, Canonical::new(signed)));
-            coefficient = coefficient.double();
+            column_terms.push((start + j, Canonical::from_words(signed)));
+            coeff_words = double_pallas_words(coeff_words, modulus_words).0;
         }
         weight *= radix;
     }
-    let modulus_words = pallas_modulus_words();
     let mut chains = Vec::with_capacity(claim.pallas_weights.len());
     for (i, &pad_weight) in claim.pallas_weights.iter().enumerate() {
         if pad_weight == Fp::ZERO {
@@ -760,20 +780,28 @@ fn build_fp64_chains(layout: Layout, claim: &Claim<'_>, announced: &[u128]) -> F
     }
 }
 
-/// Fused single-core verifier path: reads transcript messages before GKR
-/// without allocating `Vec<Factor>`, projects all fold, Pallas-fingerprint,
-/// and fp64-equation doubling chains directly into sparse `padding` and
-/// `target`, and computes the fold claim directly from integer weights without
-/// materializing the full `row_images` tables.
-fn reduce_verifier(
+/// Transcript replay output from [`replay_verifier`], independent of the
+/// arithmetic/bridge claims so the binary circuit reduction can run alongside
+/// [`finish_verifier`].
+pub(crate) struct VerifierReduction {
+    announced: Vec<u128>,
+    pallas_announced: u64,
+    primes: [prime_fingerprints::Prime; prime_fingerprints::COUNT],
+    prime_masked_quots: [u64; prime_fingerprints::COUNT],
+    fp64_masked_quots: [u64; COORDINATES],
+    data_point: Vec<F>,
+    branch: F,
+    target: F,
+    mask_weights: Vec<F>,
+}
+
+/// Replay the BitZ transcript and GKR verifier rounds without reading `claim`.
+pub(super) fn replay_verifier(
     exchange: &mut Exchange<'_>,
     layout: Layout,
-    claim: &Claim<'_>,
-) -> Option<SumClaimGf<'static>> {
+) -> Option<VerifierReduction> {
     let powers = &*POWERS;
     let shape = layout.shape;
-    let shape_rows = shape.rows();
-    let columns = shape.columns();
     let active_columns = layout.active_columns;
     let fold_bits = layout.fold_bits();
     let width_bytes = fold_bits.div_ceil(8);
@@ -828,7 +856,46 @@ fn reduce_verifier(
         &mut masks,
         gkr::WitnessProducts::Reuse,
     )?;
-    let (mut target, mask_weights) = masks.finish(exchange, terminal)?;
+    let (target, mask_weights) = masks.finish(exchange, terminal)?;
+    Some(VerifierReduction {
+        announced,
+        pallas_announced,
+        primes,
+        prime_masked_quots,
+        fp64_masked_quots,
+        data_point,
+        branch,
+        target,
+        mask_weights,
+    })
+}
+
+/// Fused verifier projection that consumes [`VerifierReduction`] and computes
+/// the sparse `padding` and fold claim directly from integer weights without
+/// materializing `Vec<Factor>` or `row_images`.
+pub(super) fn finish_verifier(
+    state: VerifierReduction,
+    layout: Layout,
+    claim: &Claim<'_>,
+) -> Option<SumClaimGf<'static>> {
+    let VerifierReduction {
+        announced,
+        pallas_announced,
+        primes,
+        prime_masked_quots,
+        fp64_masked_quots,
+        data_point,
+        branch,
+        mut target,
+        mask_weights,
+    } = state;
+    let powers = &*POWERS;
+    let shape = layout.shape;
+    let shape_rows = shape.rows();
+    let columns = shape.columns();
+    let active_columns = layout.active_columns;
+    let fold_bits = layout.fold_bits();
+    let pad = layout.quotient_start();
     let (lane_point, row_point) = data_point.split_at(shape.columns_log + FOLD_LOG);
     let lanes = equality_table(lane_point);
     let row_low = equality_table(row_point);
@@ -838,36 +905,34 @@ fn reduce_verifier(
 
     // 1. Fold trees: each fold i lives on lane `width + layout.lane(i)`.
     let n_fold_rows = fold_bits.min(shape_rows);
+    debug_assert!(n_fold_rows <= 128);
+    let mut fold_imgs = [F::ZERO; 128];
+    let mut fold_scaled = [F::ZERO; 128];
     for (i, &masked) in announced.iter().enumerate() {
         let scale = branches[1] * lanes[layout.lane(i)];
         let base_pad = layout.first_bit + WORD_BITS * i - first_bit;
-        let mut j = 0;
-        while j + 4 <= n_fold_rows {
-            let imgs = core::array::from_fn::<_, 4, _>(|k| {
-                let bit = j + k;
-                let img = if (masked >> bit) & 1 == 0 {
-                    powers.pow2_neg(bit)
-                } else {
-                    powers.pow2_pos(bit)
-                };
-                img + F::ONE
-            });
-            let rw = [row_low[j], row_low[j + 1], row_low[j + 2], row_low[j + 3]];
-            let scaled = crate::binary_field::independent_products(rw, [scale; 4]);
-            let contribs = crate::binary_field::independent_products(scaled, imgs);
-            for k in 0..4 {
-                padding[base_pad + j + k] += contribs[k];
-            }
-            j += 4;
-        }
-        while j < n_fold_rows {
+        for (j, slot) in fold_imgs[..n_fold_rows].iter_mut().enumerate() {
             let img = if (masked >> j) & 1 == 0 {
                 powers.pow2_neg(j)
             } else {
                 powers.pow2_pos(j)
             };
-            padding[base_pad + j] += (scale * row_low[j]) * (img + F::ONE);
-            j += 1;
+            *slot = img + F::ONE;
+        }
+        crate::binary_field::mul_scalar_into(
+            &row_low[..n_fold_rows],
+            &mut fold_scaled[..n_fold_rows],
+            scale,
+        );
+        crate::binary_field::mul_assign_slice(
+            &mut fold_scaled[..n_fold_rows],
+            &fold_imgs[..n_fold_rows],
+        );
+        for (dst, &val) in padding[base_pad..base_pad + n_fold_rows]
+            .iter_mut()
+            .zip(&fold_scaled[..n_fold_rows])
+        {
+            *dst += val;
         }
     }
 
@@ -924,9 +989,11 @@ fn reduce_verifier(
 
         // 2a. Column terms, fused across all 3 primes.
         {
-            const CHUNK: usize = 64;
+            const CHUNK: usize = 256;
             let mut exps = [[0u64; CHUNK]; prime_fingerprints::COUNT];
             let mut imgs = [[F::ZERO; CHUNK]; prime_fingerprints::COUNT];
+            let mut combined = [F::ZERO; CHUNK];
+            let mut tmp = [F::ZERO; CHUNK];
             for (chunk_idx, chunk) in column_terms.chunks(CHUNK).enumerate() {
                 let n = chunk.len();
                 for p_idx in 0..prime_fingerprints::COUNT {
@@ -937,18 +1004,48 @@ fn reduce_verifier(
                     powers.word_images_batch(&exps[p_idx][..n], &mut imgs[p_idx][..n]);
                 }
                 let base_pos = 1 + chunk_idx * CHUNK;
-                for i in 0..n {
-                    let pos = base_pos + i;
-                    let (rw, sc, sc_sum) = if pos < shape_rows {
-                        (row_low[pos], scale_lo, scale_lo_sum)
-                    } else {
-                        (row_low[pos - shape_rows], scale_hi, scale_hi_sum)
-                    };
-                    let mut ps = crate::binary_field::ProductSum::default();
-                    ps.add(sc[0], imgs[0][i]);
-                    ps.add(sc[1], imgs[1][i]);
-                    ps.add(sc[2], imgs[2][i]);
-                    padding[chunk[i].0 - first_bit] += rw * (ps.sum() + sc_sum);
+                if base_pos + n <= shape_rows {
+                    crate::binary_field::mul_scalar_into(
+                        &imgs[0][..n],
+                        &mut combined[..n],
+                        scale_lo[0],
+                    );
+                    crate::binary_field::mul_add_scalar_into(
+                        &combined[..n],
+                        &imgs[1][..n],
+                        &mut tmp[..n],
+                        scale_lo[1],
+                    );
+                    crate::binary_field::mul_add_scalar_into(
+                        &tmp[..n],
+                        &imgs[2][..n],
+                        &mut combined[..n],
+                        scale_lo[2],
+                    );
+                    for v in &mut combined[..n] {
+                        *v += scale_lo_sum;
+                    }
+                    crate::binary_field::mul_assign_slice(
+                        &mut combined[..n],
+                        &row_low[base_pos..base_pos + n],
+                    );
+                    for (i, &(addr, _)) in chunk.iter().enumerate() {
+                        padding[addr - first_bit] += combined[i];
+                    }
+                } else {
+                    for i in 0..n {
+                        let pos = base_pos + i;
+                        let (rw, sc, sc_sum) = if pos < shape_rows {
+                            (row_low[pos], scale_lo, scale_lo_sum)
+                        } else {
+                            (row_low[pos - shape_rows], scale_hi, scale_hi_sum)
+                        };
+                        let mut ps = crate::binary_field::ProductSum::default();
+                        ps.add(sc[0], imgs[0][i]);
+                        ps.add(sc[1], imgs[1][i]);
+                        ps.add(sc[2], imgs[2][i]);
+                        padding[chunk[i].0 - first_bit] += rw * (ps.sum() + sc_sum);
+                    }
                 }
             }
         }
@@ -962,6 +1059,8 @@ fn reduce_verifier(
             let mut img = [F::ZERO; LANES];
             let mut sq = [F::ZERO; LANES];
             let mut mult = [F::ONE; LANES];
+            let mut combined = [F::ZERO; BATCH];
+            let mut rw = [F::ZERO; BATCH];
             for (batch_idx, batch) in chains.chunks(BATCH).enumerate() {
                 let b = batch.len();
                 let active = b * prime_fingerprints::COUNT;
@@ -984,8 +1083,6 @@ fn reduce_verifier(
                         } else {
                             (scale_hi, scale_hi_sum, batch_pos - shape_rows + j)
                         };
-                        let mut combined = [F::ZERO; BATCH];
-                        let mut rw = [F::ZERO; BATCH];
                         for k in 0..BATCH {
                             let mut ps = crate::binary_field::ProductSum::default();
                             ps.add(sc[0], img[k]);
@@ -994,17 +1091,9 @@ fn reduce_verifier(
                             combined[k] = ps.sum() + sc_sum;
                             rw[k] = row_low[row_off + k * 256];
                         }
-                        let c0 = crate::binary_field::independent_products(
-                            [rw[0], rw[1], rw[2], rw[3]],
-                            [combined[0], combined[1], combined[2], combined[3]],
-                        );
-                        let c1 = crate::binary_field::independent_products(
-                            [rw[4], rw[5], rw[6], rw[7]],
-                            [combined[4], combined[5], combined[6], combined[7]],
-                        );
-                        for k in 0..4 {
-                            padding[batch[k].start + j - first_bit] += c0[k];
-                            padding[batch[4 + k].start + j - first_bit] += c1[k];
+                        crate::binary_field::mul_assign_slice(&mut combined[..BATCH], &rw[..BATCH]);
+                        for k in 0..BATCH {
+                            padding[batch[k].start + j - first_bit] += combined[k];
                         }
                     } else {
                         for (k, chain) in batch.iter().enumerate() {
@@ -1124,7 +1213,7 @@ fn reduce_verifier(
                                         group_width: usize,
                                         base_pos: usize,
                                         padding: &mut [F]| {
-                const BATCH: usize = 8;
+                const BATCH: usize = 32;
                 let mut c = [0u64; BATCH];
                 let mut neg_c = [0u64; BATCH];
                 let mut pos_img = [F::ZERO; BATCH];
@@ -1134,8 +1223,8 @@ fn reduce_verifier(
                 let mut to_mul = [F::ZERO; BATCH];
                 let mut mulled = [F::ZERO; BATCH];
                 let mut sub_flags = [false; BATCH];
-                let mut rw_buf = [F::ZERO; BATCH];
-                let mut coeff_buf = [F::ZERO; BATCH];
+                let mut rw_buf = Vec::with_capacity(BATCH * group_width);
+                let mut coeff_buf = Vec::with_capacity(BATCH * group_width);
                 for (batch_idx, batch) in chains.chunks(BATCH).enumerate() {
                     let b = batch.len();
                     for (k, chain) in batch.iter().enumerate() {
@@ -1146,23 +1235,56 @@ fn reduce_verifier(
                     powers.word_images_batch(&neg_c[..b], &mut neg_img[..b]);
                     let batch_pos = base_pos + batch_idx * BATCH * group_width;
                     let all_below = batch_pos + b * group_width <= shape_rows;
-                    for j in 0..group_width {
-                        if all_below {
+                    if all_below {
+                        let total = b * group_width;
+                        rw_buf.clear();
+                        coeff_buf.clear();
+                        for j in 0..group_width {
                             for (k, chain) in batch.iter().enumerate() {
                                 let comp = ((chain.complemented >> j) & 1) != 0;
-                                coeff_buf[k] =
-                                    (if comp { neg_img[k] } else { pos_img[k] }) + F::ONE;
-                                rw_buf[k] = row_low[batch_pos + k * group_width + j];
+                                coeff_buf
+                                    .push((if comp { neg_img[k] } else { pos_img[k] }) + F::ONE);
+                                rw_buf.push(row_low[batch_pos + k * group_width + j]);
                             }
-                            crate::binary_field::mul_scalar_in_place(&mut rw_buf[..b], scale_lo);
-                            crate::binary_field::mul_assign_slice(
-                                &mut rw_buf[..b],
-                                &coeff_buf[..b],
-                            );
+                            if j + 1 < group_width {
+                                crate::binary_field::square_slice(&pos_img[..b], &mut sq_pos[..b]);
+                                crate::binary_field::square_slice(&neg_img[..b], &mut sq_neg[..b]);
+                                for k in 0..b {
+                                    let (doubled, carry) = c[k].overflowing_add(c[k]);
+                                    let sub = carry | (doubled >= MODULUS);
+                                    c[k] = if sub {
+                                        doubled.wrapping_sub(MODULUS)
+                                    } else {
+                                        doubled
+                                    };
+                                    sub_flags[k] = sub;
+                                    to_mul[k] = if sub { sq_pos[k] } else { sq_neg[k] };
+                                }
+                                crate::binary_field::mul_scalar_into(
+                                    &to_mul[..b],
+                                    &mut mulled[..b],
+                                    c_sub_mod,
+                                );
+                                for k in 0..b {
+                                    let sub = sub_flags[k];
+                                    pos_img[k] = if sub { mulled[k] } else { sq_pos[k] };
+                                    neg_img[k] = if sub { sq_neg[k] } else { mulled[k] };
+                                }
+                            }
+                        }
+                        crate::binary_field::mul_assign_slice(
+                            &mut rw_buf[..total],
+                            &coeff_buf[..total],
+                        );
+                        crate::binary_field::mul_scalar_in_place(&mut rw_buf[..total], scale_lo);
+                        for j in 0..group_width {
+                            let off = j * b;
                             for (k, chain) in batch.iter().enumerate() {
-                                padding[chain.start + j - first_bit] += rw_buf[k];
+                                padding[chain.start + j - first_bit] += rw_buf[off + k];
                             }
-                        } else {
+                        }
+                    } else {
+                        for j in 0..group_width {
                             for (k, chain) in batch.iter().enumerate() {
                                 let comp = ((chain.complemented >> j) & 1) != 0;
                                 let img = if comp { neg_img[k] } else { pos_img[k] };
@@ -1174,30 +1296,30 @@ fn reduce_verifier(
                                 };
                                 padding[chain.start + j - first_bit] += w * (img + F::ONE);
                             }
-                        }
-                        if j + 1 < group_width {
-                            crate::binary_field::square_slice(&pos_img[..b], &mut sq_pos[..b]);
-                            crate::binary_field::square_slice(&neg_img[..b], &mut sq_neg[..b]);
-                            for k in 0..b {
-                                let (doubled, carry) = c[k].overflowing_add(c[k]);
-                                let sub = carry | (doubled >= MODULUS);
-                                c[k] = if sub {
-                                    doubled.wrapping_sub(MODULUS)
-                                } else {
-                                    doubled
-                                };
-                                sub_flags[k] = sub;
-                                to_mul[k] = if sub { sq_pos[k] } else { sq_neg[k] };
-                            }
-                            crate::binary_field::mul_scalar_into(
-                                &to_mul[..b],
-                                &mut mulled[..b],
-                                c_sub_mod,
-                            );
-                            for k in 0..b {
-                                let sub = sub_flags[k];
-                                pos_img[k] = if sub { mulled[k] } else { sq_pos[k] };
-                                neg_img[k] = if sub { sq_neg[k] } else { mulled[k] };
+                            if j + 1 < group_width {
+                                crate::binary_field::square_slice(&pos_img[..b], &mut sq_pos[..b]);
+                                crate::binary_field::square_slice(&neg_img[..b], &mut sq_neg[..b]);
+                                for k in 0..b {
+                                    let (doubled, carry) = c[k].overflowing_add(c[k]);
+                                    let sub = carry | (doubled >= MODULUS);
+                                    c[k] = if sub {
+                                        doubled.wrapping_sub(MODULUS)
+                                    } else {
+                                        doubled
+                                    };
+                                    sub_flags[k] = sub;
+                                    to_mul[k] = if sub { sq_pos[k] } else { sq_neg[k] };
+                                }
+                                crate::binary_field::mul_scalar_into(
+                                    &to_mul[..b],
+                                    &mut mulled[..b],
+                                    c_sub_mod,
+                                );
+                                for k in 0..b {
+                                    let sub = sub_flags[k];
+                                    pos_img[k] = if sub { mulled[k] } else { sq_pos[k] };
+                                    neg_img[k] = if sub { sq_neg[k] } else { mulled[k] };
+                                }
                             }
                         }
                     }
@@ -1207,13 +1329,14 @@ fn reduce_verifier(
             project_complemented(&fold_chains[coord], fold_bits, 1, &mut padding);
             // Round chains have `complemented == 0`.
             {
-                const BATCH: usize = 8;
+                const BATCH: usize = 32;
                 let mut c = [0u64; BATCH];
                 let mut pos_img = [F::ZERO; BATCH];
                 let mut sq = [F::ZERO; BATCH];
-                let mut mult = [F::ONE; BATCH];
-                let mut rw_buf = [F::ZERO; BATCH];
-                let mut coeff_buf = [F::ZERO; BATCH];
+                let mut mulled = [F::ZERO; BATCH];
+                let mut sub_flags = [false; BATCH];
+                let mut rw_buf = Vec::with_capacity(BATCH * 64);
+                let mut coeff_buf = Vec::with_capacity(BATCH * 64);
                 let base_pos = 1 + n_fold;
                 for (batch_idx, batch) in round_chains[coord].chunks(BATCH).enumerate() {
                     let b = batch.len();
@@ -1223,21 +1346,50 @@ fn reduce_verifier(
                     powers.word_images_batch(&c[..b], &mut pos_img[..b]);
                     let batch_pos = base_pos + batch_idx * BATCH * 64;
                     let all_below = batch_pos + b * 64 <= shape_rows;
-                    for j in 0..64 {
-                        if all_below {
+                    if all_below {
+                        let total = b * 64;
+                        rw_buf.clear();
+                        coeff_buf.clear();
+                        for j in 0..64 {
                             for k in 0..b {
-                                coeff_buf[k] = pos_img[k] + F::ONE;
-                                rw_buf[k] = row_low[batch_pos + k * 64 + j];
+                                coeff_buf.push(pos_img[k] + F::ONE);
+                                rw_buf.push(row_low[batch_pos + k * 64 + j]);
                             }
-                            crate::binary_field::mul_scalar_in_place(&mut rw_buf[..b], scale_lo);
-                            crate::binary_field::mul_assign_slice(
-                                &mut rw_buf[..b],
-                                &coeff_buf[..b],
-                            );
+                            if j < 63 {
+                                crate::binary_field::square_slice(&pos_img[..b], &mut sq[..b]);
+                                crate::binary_field::mul_scalar_into(
+                                    &sq[..b],
+                                    &mut mulled[..b],
+                                    c_sub_mod,
+                                );
+                                for k in 0..b {
+                                    let (doubled, carry) = c[k].overflowing_add(c[k]);
+                                    let sub = carry || doubled >= MODULUS;
+                                    c[k] = if sub {
+                                        doubled.wrapping_sub(MODULUS)
+                                    } else {
+                                        doubled
+                                    };
+                                    sub_flags[k] = sub;
+                                }
+                                for k in 0..b {
+                                    pos_img[k] = if sub_flags[k] { mulled[k] } else { sq[k] };
+                                }
+                            }
+                        }
+                        crate::binary_field::mul_assign_slice(
+                            &mut rw_buf[..total],
+                            &coeff_buf[..total],
+                        );
+                        crate::binary_field::mul_scalar_in_place(&mut rw_buf[..total], scale_lo);
+                        for j in 0..64 {
+                            let off = j * b;
                             for (k, chain) in batch.iter().enumerate() {
-                                padding[chain.start + j - first_bit] += rw_buf[k];
+                                padding[chain.start + j - first_bit] += rw_buf[off + k];
                             }
-                        } else {
+                        }
+                    } else {
+                        for j in 0..64 {
                             for (k, chain) in batch.iter().enumerate() {
                                 let pos = batch_pos + k * 64 + j;
                                 let w = if pos < shape_rows {
@@ -1247,24 +1399,27 @@ fn reduce_verifier(
                                 };
                                 padding[chain.start + j - first_bit] += w * (pos_img[k] + F::ONE);
                             }
-                        }
-                        if j < 63 {
-                            crate::binary_field::square_slice(&pos_img[..b], &mut sq[..b]);
-                            for k in 0..b {
-                                let (doubled, carry) = c[k].overflowing_add(c[k]);
-                                let sub = carry || doubled >= MODULUS;
-                                c[k] = if sub {
-                                    doubled.wrapping_sub(MODULUS)
-                                } else {
-                                    doubled
-                                };
-                                mult[k] = if sub { c_sub_mod } else { F::ONE };
+                            if j < 63 {
+                                crate::binary_field::square_slice(&pos_img[..b], &mut sq[..b]);
+                                crate::binary_field::mul_scalar_into(
+                                    &sq[..b],
+                                    &mut mulled[..b],
+                                    c_sub_mod,
+                                );
+                                for k in 0..b {
+                                    let (doubled, carry) = c[k].overflowing_add(c[k]);
+                                    let sub = carry || doubled >= MODULUS;
+                                    c[k] = if sub {
+                                        doubled.wrapping_sub(MODULUS)
+                                    } else {
+                                        doubled
+                                    };
+                                    sub_flags[k] = sub;
+                                }
+                                for k in 0..b {
+                                    pos_img[k] = if sub_flags[k] { mulled[k] } else { sq[k] };
+                                }
                             }
-                            crate::binary_field::mul_slices(
-                                &sq[..b],
-                                &mult[..b],
-                                &mut pos_img[..b],
-                            );
                         }
                     }
                 }
@@ -1345,6 +1500,15 @@ fn reduce_verifier(
         .extend(padding_terms(shape, layout.first_bit, &padding));
     result.mask_weights = mask_weights;
     Some(result)
+}
+
+fn reduce_verifier(
+    exchange: &mut Exchange<'_>,
+    layout: Layout,
+    claim: &Claim<'_>,
+) -> Option<SumClaimGf<'static>> {
+    let state = replay_verifier(exchange, layout)?;
+    finish_verifier(state, layout, claim)
 }
 
 pub(super) fn reduce(

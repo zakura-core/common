@@ -7,7 +7,9 @@ use alloc::vec::Vec;
 use ff::Field;
 use pasta_curves::{deferred::DeferredField, pallas::Base as Fp};
 
-use super::{Batch, Sum, add_coefficients, eq_table, product_weights};
+#[cfg(test)]
+use super::eq_table;
+use super::{Batch, Sum, add_coefficients, product_weights};
 use crate::circuit::relation::{
     HIGH_BITS, HIGH_SUBSETS, SELECTION_LOG, SIDE_BITS, SIDE_SUBSETS, SplitSelection,
     monomial_coefficients,
@@ -249,7 +251,11 @@ pub(super) fn project(
     let (middle, _) = rest.split_at(SIDE_BITS);
 
     let weights_for_monomials = |at: &[Fp], scale: Fp| {
-        let mut weights: Vec<_> = eq_table(at).into_iter().map(|weight| [weight]).collect();
+        let mut weights = [[Fp::ZERO]; SIDE_SUBSETS];
+        let eq = product_weights(at, SIDE_SUBSETS);
+        for (dst, w) in weights.iter_mut().zip(eq) {
+            dst[0] = w;
+        }
         monomial_coefficients(&mut weights, SIDE_BITS);
         for [weight] in &mut weights {
             *weight *= scale;
@@ -258,7 +264,7 @@ pub(super) fn project(
     };
     let low = weights_for_monomials(low, a);
     let middle = weights_for_monomials(middle, b);
-    let selection_weights = eq_table(indices);
+    let selection_weights = product_weights(indices, 1 << SELECTION_LOG);
     // Contract the two coordinates before mixing them, once per entry.
     let mut sums = [[Sum::default(); 2]; HIGH_SUBSETS];
     for ([x, y], weight) in selection.coefficients.iter().zip(selection_weights) {

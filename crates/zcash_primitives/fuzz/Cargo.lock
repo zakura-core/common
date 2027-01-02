@@ -1294,6 +1294,7 @@ dependencies = [
  "ruzstd",
  "zakura-halo2-proofs",
  "zakura-pasta-curves",
+ "zakura-simd",
 ]
 
 [[package]]
@@ -1517,6 +1518,10 @@ dependencies = [
  "zcash_spec",
  "zip32",
 ]
+
+[[package]]
+name = "zakura-simd"
+version = "0.1.0"
 
 [[package]]
 name = "zakura-sinsemilla"

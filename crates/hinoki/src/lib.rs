@@ -4,19 +4,20 @@
 //! using the BitZ GKR reduction and BEEP. This implementation is experimental
 //! and needs a complete soundness and zero-knowledge analysis.
 //!
-//! On x86-64, binary field multiplication uses PCLMULQDQ when the build
-//! target guarantees it (e.g. `-C target-feature=+pclmulqdq` or a compatible
-//! `target-cpu`). On little-endian AArch64 targets with `aes` (PMULL), batch
-//! binary field kernels are selected automatically, including in `no_std`
-//! builds. Other targets use portable multiplication.
+//! On `std` builds, binary field arithmetic and `BitLinearMap` automatically
+//! dispatch at runtime via `zakura-simd` to the fastest instructions supported
+//! by the host CPU: 256-bit AVX2 `VPCLMULQDQ`+`GFNI` (2-wide, zero AVX-512
+//! downclocking), AVX2+`PCLMULQDQ` (2-wide), or `PCLMULQDQ` on x86-64, and
+//! `NEON+PMULL` (with `EOR3` when `SHA3` is available) on AArch64. On
+//! little-endian AArch64 targets with compile-time `aes` (PMULL), batch binary
+//! field kernels are selected automatically, including in `no_std` builds.
+//! Other targets use portable multiplication.
 //!
 //! Without the default `std` feature the crate builds on `core` and `alloc` with
 //! only the low-memory prover, which `device-prover` enables.
 //!
-//! The `experimental-field` feature requires `std`. Hinoki selects x86-64
-//! batch kernels at compile time. PCLMULQDQ enables 128-bit batches.
-//! Targets with PCLMULQDQ, AVX2 and VPCLMULQDQ also use 256-bit batches.
-//! Targets without PCLMULQDQ use scalar arithmetic.
+//! The `experimental-field` feature is retained as a compatibility alias for
+//! `std`.
 
 #![cfg_attr(not(feature = "std"), no_std)]
 #![deny(missing_debug_implementations)]
@@ -43,11 +44,8 @@ mod binary_field;
     target_endian = "little"
 ))]
 mod binary_field_aarch64;
-#[cfg(all(
-    target_arch = "x86_64",
-    target_endian = "little",
-    feature = "experimental-field"
-))]
+mod binary_field_simd;
+#[cfg(all(target_arch = "x86_64", target_endian = "little", feature = "std"))]
 mod binary_field_x86;
 mod circuit;
 mod digest_input;

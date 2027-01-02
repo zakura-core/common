@@ -147,6 +147,9 @@ pub(super) fn reduce(
     let packed_map = if crate::binary_field::opt_f_enabled() {
         let mut sums = vec![F::ZERO; LANES];
         for (&weight, &dual) in claim.lane_weights.iter().zip(&basis.dual) {
+            if weight == F::ZERO {
+                continue;
+            }
             let mut cur = weight;
             for dst in &mut sums {
                 *dst += dual * batch.at(0, &cur.to_bytes());

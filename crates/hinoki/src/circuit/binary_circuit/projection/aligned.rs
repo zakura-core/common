@@ -14,6 +14,398 @@ use crate::{
     transcript::BufferedHasher,
 };
 use std::collections::HashMap;
+use zakura_simd::{Operation, Simd};
+
+/// Zero-`unsafe` `zakura-simd` `GF(2^128)` Karatsuba + `EOR3` helpers shared
+/// by `aligned.rs` and `aligned/slots.rs`.
+pub(super) mod gf_simd {
+    use super::F;
+    use zakura_simd::Simd;
+
+    const POLY_DUP: u128 = 0x87 | (0x87u128 << 64);
+    const MAX_LANES: usize = 4;
+
+    #[inline(always)]
+    pub(super) fn poly_vec<S: Simd>(s: S) -> S::U128 {
+        s.u128_splat(POLY_DUP)
+    }
+
+    #[inline(always)]
+    pub(super) fn prep_kara<S: Simd>(s: S, a: S::U128) -> S::U128 {
+        s.u128_xor(a, s.u128_shr64(a))
+    }
+
+    #[inline(always)]
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn acc_kara_pre<S: Simd>(
+        s: S,
+        lo: &mut S::U128,
+        mid: &mut S::U128,
+        hi: &mut S::U128,
+        a: S::U128,
+        ax: S::U128,
+        b: S::U128,
+        bx: S::U128,
+    ) {
+        *lo = s.u128_xor(*lo, s.u128_clmul_lo_lo(a, b));
+        *hi = s.u128_xor(*hi, s.u128_clmul_hi_hi(a, b));
+        *mid = s.u128_xor(*mid, s.u128_clmul_lo_lo(ax, bx));
+    }
+
+    #[inline(always)]
+    pub(super) fn reduce_kara<S: Simd>(
+        s: S,
+        lo: S::U128,
+        mid: S::U128,
+        hi: S::U128,
+        poly: S::U128,
+    ) -> S::U128 {
+        let cross = s.u128_eor3(mid, lo, hi);
+        let upper = s.u128_clmul_hi_hi(hi, poly);
+        let m = s.u128_xor(cross, upper);
+        let spill = s.u128_xor(hi, s.u128_shr64(m));
+        let lower = s.u128_clmul_lo_lo(spill, poly);
+        s.u128_eor3(lo, lower, s.u128_shl64(m))
+    }
+
+    #[inline(always)]
+    fn load_pair<S: Simd>(s: S, a0: u128, a1: u128) -> S::U128 {
+        debug_assert!(S::U128_LANES == 2);
+        let mut buf = [0u128; MAX_LANES];
+        buf[0] = a0;
+        buf[1] = a1;
+        s.u128_load(&buf[..S::U128_LANES])
+    }
+
+    #[inline(always)]
+    fn load_quad<S: Simd>(s: S, a0: u128, a1: u128, a2: u128, a3: u128) -> S::U128 {
+        debug_assert!(S::U128_LANES == 4);
+        let buf = [a0, a1, a2, a3];
+        s.u128_load(&buf[..S::U128_LANES])
+    }
+
+    #[inline(always)]
+    pub(super) fn store_vec<S: Simd>(s: S, v: S::U128, out: &mut [u128]) {
+        let l = S::U128_LANES;
+        if out.len() >= l {
+            s.u128_store(v, &mut out[..l]);
+            return;
+        }
+        let mut buf = [0u128; MAX_LANES];
+        s.u128_store(v, &mut buf[..l]);
+        out.copy_from_slice(&buf[..out.len()]);
+    }
+
+    #[inline(always)]
+    pub(super) fn load_vec<S: Simd>(s: S, slice: &[u128]) -> S::U128 {
+        let l = S::U128_LANES;
+        if slice.len() >= l {
+            return s.u128_load(&slice[..l]);
+        }
+        let mut buf = [0u128; MAX_LANES];
+        buf[..slice.len()].copy_from_slice(slice);
+        s.u128_load(&buf[..l])
+    }
+
+    /// Compact scale representation for fixed `terms` (`3` or `7`).
+    /// On `U128_LANES == 1` (`Neon`/`NeonSha3`/`ArmV9`), keeps raw `[F; 7]`
+    /// (112B) and runs fully unrolled `ProductSum::add` with zero call
+    /// overhead or stack spills. On `U128_LANES >= 2` (`X86V3`/`X86V3C`/
+    /// `X86V4C`), packs 2 or 4 terms per vector Karatsuba lane (`14` VPCLMULs
+    /// for all 7 terms on `X86V3C`).
+    #[derive(Clone, Copy)]
+    pub(super) struct PackedScales<V> {
+        b: [V; 4],
+        bx: [V; 4],
+    }
+
+    impl<V: Copy> PackedScales<V> {
+        #[inline(always)]
+        pub(super) fn pack<S: Simd<U128 = V>>(s: S, scales: &[F], terms: usize) -> Self {
+            let zero = s.u128_zero();
+            let mut b = [zero; 4];
+            let mut bx = [zero; 4];
+            if S::U128_LANES == 2 {
+                if terms == 3 {
+                    b[0] = load_pair(s, scales[0].bits(), scales[1].bits());
+                    b[1] = load_pair(s, scales[2].bits(), 0);
+                    bx[0] = prep_kara(s, b[0]);
+                    bx[1] = prep_kara(s, b[1]);
+                } else {
+                    debug_assert_eq!(terms, 7);
+                    b[0] = load_pair(s, scales[0].bits(), scales[1].bits());
+                    b[1] = load_pair(s, scales[2].bits(), scales[3].bits());
+                    b[2] = load_pair(s, scales[4].bits(), scales[5].bits());
+                    b[3] = load_pair(s, scales[6].bits(), 0);
+                    bx[0] = prep_kara(s, b[0]);
+                    bx[1] = prep_kara(s, b[1]);
+                    bx[2] = prep_kara(s, b[2]);
+                    bx[3] = prep_kara(s, b[3]);
+                }
+            } else if S::U128_LANES == 4 {
+                if terms == 3 {
+                    b[0] = load_quad(s, scales[0].bits(), scales[1].bits(), scales[2].bits(), 0);
+                    bx[0] = prep_kara(s, b[0]);
+                } else {
+                    debug_assert_eq!(terms, 7);
+                    b[0] = load_quad(
+                        s,
+                        scales[0].bits(),
+                        scales[1].bits(),
+                        scales[2].bits(),
+                        scales[3].bits(),
+                    );
+                    b[1] = load_quad(s, scales[4].bits(), scales[5].bits(), scales[6].bits(), 0);
+                    bx[0] = prep_kara(s, b[0]);
+                    bx[1] = prep_kara(s, b[1]);
+                }
+            }
+            Self { b, bx }
+        }
+
+        #[inline(always)]
+        pub(super) fn dot<S: Simd<U128 = V>>(
+            &self,
+            s: S,
+            coeffs: &[F],
+            raw_scales: &[F],
+            terms: usize,
+            poly: V,
+        ) -> F {
+            if S::U128_LANES == 1 {
+                let mut sum = super::ProductSum::default();
+                if terms == 3 {
+                    sum.add(coeffs[0], raw_scales[0]);
+                    sum.add(coeffs[1], raw_scales[1]);
+                    sum.add(coeffs[2], raw_scales[2]);
+                } else {
+                    debug_assert_eq!(terms, 7);
+                    sum.add(coeffs[0], raw_scales[0]);
+                    sum.add(coeffs[1], raw_scales[1]);
+                    sum.add(coeffs[2], raw_scales[2]);
+                    sum.add(coeffs[3], raw_scales[3]);
+                    sum.add(coeffs[4], raw_scales[4]);
+                    sum.add(coeffs[5], raw_scales[5]);
+                    sum.add(coeffs[6], raw_scales[6]);
+                }
+                return sum.sum();
+            }
+            let c = F::slice_as_u128(&coeffs[..terms]);
+            let mut lo = s.u128_zero();
+            let mut mid = s.u128_zero();
+            let mut hi = s.u128_zero();
+            if terms == 3 {
+                if S::U128_LANES == 2 {
+                    let a0 = s.u128_load(&c[0..2]);
+                    let a1 = load_pair(s, c[2], 0);
+                    acc_kara_pre(
+                        s,
+                        &mut lo,
+                        &mut mid,
+                        &mut hi,
+                        a0,
+                        prep_kara(s, a0),
+                        self.b[0],
+                        self.bx[0],
+                    );
+                    acc_kara_pre(
+                        s,
+                        &mut lo,
+                        &mut mid,
+                        &mut hi,
+                        a1,
+                        prep_kara(s, a1),
+                        self.b[1],
+                        self.bx[1],
+                    );
+                } else {
+                    let a0 = load_quad(s, c[0], c[1], c[2], 0);
+                    acc_kara_pre(
+                        s,
+                        &mut lo,
+                        &mut mid,
+                        &mut hi,
+                        a0,
+                        prep_kara(s, a0),
+                        self.b[0],
+                        self.bx[0],
+                    );
+                }
+            } else if S::U128_LANES == 2 {
+                let a0 = s.u128_load(&c[0..2]);
+                let a1 = s.u128_load(&c[2..4]);
+                let a2 = s.u128_load(&c[4..6]);
+                let a3 = load_pair(s, c[6], 0);
+                acc_kara_pre(
+                    s,
+                    &mut lo,
+                    &mut mid,
+                    &mut hi,
+                    a0,
+                    prep_kara(s, a0),
+                    self.b[0],
+                    self.bx[0],
+                );
+                acc_kara_pre(
+                    s,
+                    &mut lo,
+                    &mut mid,
+                    &mut hi,
+                    a1,
+                    prep_kara(s, a1),
+                    self.b[1],
+                    self.bx[1],
+                );
+                acc_kara_pre(
+                    s,
+                    &mut lo,
+                    &mut mid,
+                    &mut hi,
+                    a2,
+                    prep_kara(s, a2),
+                    self.b[2],
+                    self.bx[2],
+                );
+                acc_kara_pre(
+                    s,
+                    &mut lo,
+                    &mut mid,
+                    &mut hi,
+                    a3,
+                    prep_kara(s, a3),
+                    self.b[3],
+                    self.bx[3],
+                );
+            } else {
+                let a0 = s.u128_load(&c[0..4]);
+                let a1 = load_quad(s, c[4], c[5], c[6], 0);
+                acc_kara_pre(
+                    s,
+                    &mut lo,
+                    &mut mid,
+                    &mut hi,
+                    a0,
+                    prep_kara(s, a0),
+                    self.b[0],
+                    self.bx[0],
+                );
+                acc_kara_pre(
+                    s,
+                    &mut lo,
+                    &mut mid,
+                    &mut hi,
+                    a1,
+                    prep_kara(s, a1),
+                    self.b[1],
+                    self.bx[1],
+                );
+            }
+            F::from_bits(s.u128_xor_fold(reduce_kara(s, lo, mid, hi, poly)))
+        }
+    }
+
+    /// Multiply `[w0, w1, w2]` by scalar `q` using shared Karatsuba
+    /// preprocessing and `S::U128_LANES`-wide carry-less multiply.
+    #[inline(always)]
+    pub(super) fn mul_3_by_q<S: Simd>(s: S, w: [F; 3], q: F, poly: S::U128) -> [F; 3] {
+        #[cfg(all(
+            target_arch = "aarch64",
+            target_feature = "neon",
+            target_feature = "aes",
+            target_endian = "little"
+        ))]
+        {
+            let _ = (s, poly);
+            crate::binary_field::independent_products(w, [q; 3])
+        }
+        #[cfg(not(all(
+            target_arch = "aarch64",
+            target_feature = "neon",
+            target_feature = "aes",
+            target_endian = "little"
+        )))]
+        {
+            let qv = s.u128_splat(q.bits());
+            let qvx = prep_kara(s, qv);
+            if S::U128_LANES == 1 {
+                let mul1 = |x: F| {
+                    let a = s.u128_splat(x.bits());
+                    let ax = prep_kara(s, a);
+                    let lo = s.u128_clmul_lo_lo(a, qv);
+                    let hi = s.u128_clmul_hi_hi(a, qv);
+                    let mid = s.u128_clmul_lo_lo(ax, qvx);
+                    F::from_bits(s.u128_xor_fold(reduce_kara(s, lo, mid, hi, poly)))
+                };
+                return [mul1(w[0]), mul1(w[1]), mul1(w[2])];
+            }
+            let mut out = [0u128; 4];
+            if S::U128_LANES == 2 {
+                let a0 = load_pair(s, w[0].bits(), w[1].bits());
+                let a1 = load_pair(s, w[2].bits(), 0);
+                let r0 = reduce_kara(
+                    s,
+                    s.u128_clmul_lo_lo(a0, qv),
+                    s.u128_clmul_lo_lo(prep_kara(s, a0), qvx),
+                    s.u128_clmul_hi_hi(a0, qv),
+                    poly,
+                );
+                let r1 = reduce_kara(
+                    s,
+                    s.u128_clmul_lo_lo(a1, qv),
+                    s.u128_clmul_lo_lo(prep_kara(s, a1), qvx),
+                    s.u128_clmul_hi_hi(a1, qv),
+                    poly,
+                );
+                s.u128_store(r0, &mut out[0..2]);
+                s.u128_store(r1, &mut out[2..4]);
+            } else {
+                let a0 = load_quad(s, w[0].bits(), w[1].bits(), w[2].bits(), 0);
+                let r0 = reduce_kara(
+                    s,
+                    s.u128_clmul_lo_lo(a0, qv),
+                    s.u128_clmul_lo_lo(prep_kara(s, a0), qvx),
+                    s.u128_clmul_hi_hi(a0, qv),
+                    poly,
+                );
+                s.u128_store(r0, &mut out[0..4]);
+            }
+            [
+                F::from_bits(out[0]),
+                F::from_bits(out[1]),
+                F::from_bits(out[2]),
+            ]
+        }
+    }
+
+    /// Fill `out` with `Table(lo, hi).at(base + k)` for `k in 0..out.len()`,
+    /// using `binary_field::mul_scalar_into` once per contiguous row segment.
+    pub(super) fn fill_table_slice(lo: &[F], hi: &[F], base: usize, out: &mut [F]) {
+        let width = lo.len();
+        debug_assert!(width.is_power_of_two());
+        let mask = width - 1;
+        let shift = width.trailing_zeros();
+        let mut pos = base;
+        let mut rem = out;
+        while !rem.is_empty() {
+            let start = pos & mask;
+            let take = rem.len().min(width - start);
+            let scale = hi[pos >> shift];
+            if scale == F::ZERO {
+                rem[..take].fill(F::ZERO);
+            } else if scale == F::ONE {
+                rem[..take].copy_from_slice(&lo[start..start + take]);
+            } else {
+                crate::binary_field::mul_scalar_into(
+                    &lo[start..start + take],
+                    &mut rem[..take],
+                    scale,
+                );
+            }
+            pos += take;
+            rem = &mut rem[take..];
+        }
+    }
+}
 
 /// Where a block's gates and products are in their sumchecks. Those of the
 /// blocks of a group take turns, `width` apart from the `lane` of each.
@@ -108,8 +500,8 @@ impl CoalescedImports {
         template: &Template<N>,
         pending: &mut [Vec<(usize, F)>],
     ) {
-        let mut scales = Vec::with_capacity(template.scales.len() + self.lane_sets.len());
-        scales.extend_from_slice(&template.scales);
+        let mut raw_scales = Vec::with_capacity(template.scales.len() + self.lane_sets.len());
+        raw_scales.extend_from_slice(&template.scales);
         for lanes in &self.lane_sets {
             let mut sum = [F::ZERO; N];
             for &lane in lanes {
@@ -117,16 +509,108 @@ impl CoalescedImports {
                     *out += scale;
                 }
             }
-            scales.push(sum);
+            raw_scales.push(sum);
         }
-        for routes in self.routes.chunk_by(|a, b| a.owner == b.owner) {
-            layout
-                .pending_for(pending, routes[0].owner as usize)
-                .extend(routes.iter().map(|r| {
-                    let weight = template.components[r.component]
-                        .scaled_terms(&scales[r.scale], template.terms);
-                    (r.register as usize, weight)
-                }));
+        #[cfg(all(
+            target_arch = "aarch64",
+            target_feature = "neon",
+            target_feature = "aes",
+            target_endian = "little"
+        ))]
+        {
+            let terms = template.terms;
+            for routes in self.routes.chunk_by(|a, b| a.owner == b.owner) {
+                let queue = layout.pending_for(pending, routes[0].owner as usize);
+                if terms == 7 {
+                    queue.extend(routes.iter().map(|r| {
+                        let c = &template.components[r.component].0;
+                        let rs = &raw_scales[r.scale];
+                        let mut sum = ProductSum::default();
+                        sum.add(c[0], rs[0]);
+                        sum.add(c[1], rs[1]);
+                        sum.add(c[2], rs[2]);
+                        sum.add(c[3], rs[3]);
+                        sum.add(c[4], rs[4]);
+                        sum.add(c[5], rs[5]);
+                        sum.add(c[6], rs[6]);
+                        (r.register as usize, sum.sum())
+                    }));
+                } else {
+                    queue.extend(routes.iter().map(|r| {
+                        let c = &template.components[r.component].0;
+                        let rs = &raw_scales[r.scale];
+                        let mut sum = ProductSum::default();
+                        for (&t, &sc) in c[..terms].iter().zip(&rs[..terms]) {
+                            sum.add(t, sc);
+                        }
+                        (r.register as usize, sum.sum())
+                    }));
+                }
+            }
+        }
+        #[cfg(not(all(
+            target_arch = "aarch64",
+            target_feature = "neon",
+            target_feature = "aes",
+            target_endian = "little"
+        )))]
+        {
+            struct SendOp<'a, const N: usize> {
+                imports: &'a CoalescedImports,
+                layout: &'a Layout,
+                template: &'a Template<N>,
+                raw_scales: &'a [[F; N]],
+                pending: &'a mut [Vec<(usize, F)>],
+            }
+            impl<const N: usize, S: Simd> Operation<S> for SendOp<'_, N> {
+                type Output = ();
+                fn portable(self, s: S) {
+                    let poly = gf_simd::poly_vec(s);
+                    let terms = self.template.terms;
+                    let packed_scales: Vec<_> = if S::U128_LANES == 1 {
+                        Vec::new()
+                    } else {
+                        self.raw_scales
+                            .iter()
+                            .map(|scale| gf_simd::PackedScales::pack(s, scale, terms))
+                            .collect()
+                    };
+                    for routes in self.imports.routes.chunk_by(|a, b| a.owner == b.owner) {
+                        let queue = self
+                            .layout
+                            .pending_for(self.pending, routes[0].owner as usize);
+                        if S::U128_LANES == 1 {
+                            queue.extend(routes.iter().map(|r| {
+                                let c = &self.template.components[r.component].0;
+                                let rs = &self.raw_scales[r.scale];
+                                let mut sum = ProductSum::default();
+                                for (&t, &sc) in c[..terms].iter().zip(&rs[..terms]) {
+                                    sum.add(t, sc);
+                                }
+                                (r.register as usize, sum.sum())
+                            }));
+                        } else {
+                            queue.extend(routes.iter().map(|r| {
+                                let weight = packed_scales[r.scale].dot(
+                                    s,
+                                    &self.template.components[r.component].0[..terms],
+                                    &self.raw_scales[r.scale],
+                                    terms,
+                                    poly,
+                                );
+                                (r.register as usize, weight)
+                            }));
+                        }
+                    }
+                }
+            }
+            zakura_simd::dispatch(SendOp {
+                imports: self,
+                layout,
+                template,
+                raw_scales: &raw_scales,
+                pending,
+            });
         }
     }
 }
@@ -392,6 +876,7 @@ struct Template<const N: usize> {
     terms: usize,
 }
 
+#[cfg(feature = "parallel-projection")]
 impl<const N: usize> Template<N> {
     /// The weight of register `j` in `lane`.
     #[inline]
@@ -412,6 +897,7 @@ impl<const N: usize> Components<N> {
     }
 
     /// [`Self::scaled`] when every term after the first `terms` is zero.
+    #[cfg(feature = "parallel-projection")]
     #[inline]
     fn scaled_terms(&self, scales: &[F; N], terms: usize) -> F {
         if terms == N {
@@ -709,30 +1195,46 @@ impl Plan {
         // is kept, and storage that large is new to the process each time.
         let longest = |layered: bool| {
             (layout.groups.iter().map(|&i| &self.blocks[i]))
-                .filter(|b| (b.hidden_len != 0 || N == 3) == layered)
+                .filter(|b| (b.hidden_len != 0) == layered)
                 .map(|b| b.work_len())
                 .max()
                 .unwrap_or(0)
         };
-        let (plain_len, layered_len) = (longest(false), longest(true));
-        type Scratch<const N: usize> = (Vec<Components<3>>, Vec<Components<N>>);
-        let template = |(plain_work, work): &mut Scratch<N>, i: usize| {
+        let (max_work, max_layered_work) = (
+            layout
+                .groups
+                .iter()
+                .map(|&i| self.blocks[i].work_len())
+                .max()
+                .unwrap_or(0),
+            longest(true),
+        );
+        let max_hidden = layout
+            .groups
+            .iter()
+            .map(|&i| self.blocks[i].hidden_len)
+            .max()
+            .unwrap_or(0);
+        // For N == 7 layered groups, evaluate gates using 3 components (48B/reg
+        // instead of 112B/reg) and keep the 4 temporary-layer components in a
+        // separate slice so zero-valued terms are never read or XORed.
+        struct Scratch {
+            low: Vec<Components<3>>,
+            high: Vec<Components<4>>,
+            q_buf: Vec<F>,
+        }
+        let template = |scratch: &mut Scratch, i: usize| -> Option<Template<N>> {
             let b = &self.blocks[i];
             let p = layout.positions[i];
-            let hidden_table = if b.hidden_len > 0 {
-                let (lo, hi, left, right) = hidden?;
-                Some((Table(lo, hi), [left, right]))
-            } else {
-                None
-            };
             let kept = 1 + b.slots.len() + b.imports.len();
-            if b.hidden_len == 0 && N > 3 {
-                // The gates give a register three terms and nothing adds
-                // to the others, so the group is evaluated with three.
-                plain_work.reserve_exact(plain_len.saturating_sub(plain_work.len()));
-                let (lanes, _) = b.evaluate_template_in::<3>(plain_work, p, gates, products, None);
-                b.propagate(plain_work);
-                let (first, imports) = plain_work.split_at(b.imports_start());
+            scratch
+                .low
+                .reserve_exact(max_work.saturating_sub(scratch.low.len()));
+            let (lanes, _) =
+                b.evaluate_template_in::<3>(&mut scratch.low, p, gates, products, None);
+            if b.hidden_len == 0 {
+                b.propagate(&mut scratch.low);
+                let (first, imports) = scratch.low.split_at(b.imports_start());
                 let components = (first[..1 + b.slots.len()].iter().chain(imports))
                     .map(|register| {
                         let mut terms = [F::ZERO; N];
@@ -750,35 +1252,127 @@ impl Plan {
                 return Some(Template {
                     components,
                     scales,
-                    terms: 3,
+                    terms: N.min(3),
                 });
             }
-            work.reserve_exact(layered_len.saturating_sub(work.len()));
-            let (scales, hl) = b.evaluate_template_in(work, p, gates, products, hidden_table);
-            if b.hidden_len == 0 {
-                b.propagate(work);
-            } else {
-                let (_, hi, _, _) = hidden?;
-                b.layer_propagate(work, |k, w| {
-                    let q = Table(&hl, hi).at(p.hidden / p.width + k);
-                    let mut a = [F::ZERO; N];
-                    let mut b = [F::ZERO; N];
-                    // The lane scales already carry the two layer factors.
-                    a[3] = q;
-                    for (out, &term) in b[4..].iter_mut().zip(&w.0[..3]) {
-                        *out = term * q;
+            let (hlo, hi, left, right) = hidden?;
+            debug_assert_eq!(N, 7);
+            let (hs, hl) = Table(hlo, hi).split(p.width);
+            // Reuse gate/product lane sums already computed in `lanes` (`[x, y, xy]`).
+            let scales = (lanes.iter().zip(hs))
+                .map(|(lane, z)| {
+                    super::Block::scales_of_lane(lane[0], lane[1], Some([left * z, right * z]))
+                })
+                .collect();
+            scratch
+                .high
+                .reserve_exact(max_layered_work.saturating_sub(scratch.high.len()));
+            scratch.high.clear();
+            scratch.high.resize(b.work_len(), Components([F::ZERO; 4]));
+            scratch
+                .q_buf
+                .reserve_exact(max_hidden.saturating_sub(scratch.q_buf.len()));
+            scratch.q_buf.clear();
+            scratch.q_buf.resize(b.hidden_len, F::ZERO);
+            gf_simd::fill_table_slice(&hl, hi, p.hidden / p.width, &mut scratch.q_buf);
+
+            struct PropOp<'a> {
+                block: &'a super::Block,
+                low: &'a mut [Components<3>],
+                high: &'a mut [Components<4>],
+                q_buf: &'a [F],
+            }
+            impl<S: Simd> Operation<S> for PropOp<'_> {
+                type Output = ();
+                fn portable(self, s: S) {
+                    let poly = gf_simd::poly_vec(s);
+                    let mut code = &*self.block.layered;
+                    let mut cursor = self.block.hidden_len;
+                    for j in (1 + self.block.slots.len()..self.block.imports_start()).rev() {
+                        let w_lo = self.low[j].0;
+                        let w_hi = self.high[j].0;
+                        let hi_nz =
+                            (w_hi[0].bits() | w_hi[1].bits() | w_hi[2].bits() | w_hi[3].bits())
+                                != 0;
+                        let header = code[0];
+                        let nonlinear = header & super::PRODUCT != 0;
+                        let n = (header & !super::PRODUCT) as usize;
+                        let dsts = &code[1..1 + n];
+                        code = &code[1 + n..];
+                        if hi_nz {
+                            for &idx in dsts {
+                                let idx = idx as usize;
+                                let lo_dst = &mut self.low[idx].0;
+                                lo_dst[0] += w_lo[0];
+                                lo_dst[1] += w_lo[1];
+                                lo_dst[2] += w_lo[2];
+                                let hi_dst = &mut self.high[idx].0;
+                                hi_dst[0] += w_hi[0];
+                                hi_dst[1] += w_hi[1];
+                                hi_dst[2] += w_hi[2];
+                                hi_dst[3] += w_hi[3];
+                            }
+                        } else {
+                            for &idx in dsts {
+                                let lo_dst = &mut self.low[idx as usize].0;
+                                lo_dst[0] += w_lo[0];
+                                lo_dst[1] += w_lo[1];
+                                lo_dst[2] += w_lo[2];
+                            }
+                        }
+                        if nonlinear {
+                            cursor -= 1;
+                            let q = self.q_buf[cursor];
+                            let na = (code[0] & !super::PRODUCT) as usize;
+                            for &idx in &code[1..1 + na] {
+                                self.high[idx as usize].0[0] += q;
+                            }
+                            code = &code[1 + na..];
+                            let nb = (code[0] & !super::PRODUCT) as usize;
+                            let b_terms = gf_simd::mul_3_by_q(s, w_lo, q, poly);
+                            for &idx in &code[1..1 + nb] {
+                                let hi_dst = &mut self.high[idx as usize].0;
+                                hi_dst[1] += b_terms[0];
+                                hi_dst[2] += b_terms[1];
+                                hi_dst[3] += b_terms[2];
+                            }
+                            code = &code[1 + nb..];
+                        }
                     }
-                    [Components(a), Components(b)]
-                });
+                    assert!(code.is_empty() && cursor == 0);
+                }
             }
+            zakura_simd::dispatch(PropOp {
+                block: b,
+                low: &mut scratch.low,
+                high: &mut scratch.high,
+                q_buf: &scratch.q_buf,
+            });
             let mut components = Vec::with_capacity(kept);
-            components.extend_from_slice(&work[..1 + b.slots.len()]);
-            components.extend_from_slice(&work[b.imports_start()..]);
-            let terms = if b.hidden_len == 0 { N.min(3) } else { N };
+            components.extend(
+                scratch.low[..1 + b.slots.len()]
+                    .iter()
+                    .zip(&scratch.high[..1 + b.slots.len()])
+                    .chain(
+                        scratch.low[b.imports_start()..b.work_len()]
+                            .iter()
+                            .zip(&scratch.high[b.imports_start()..b.work_len()]),
+                    )
+                    .map(|(lo, hi)| {
+                        Components(
+                            [
+                                lo.0[0], lo.0[1], lo.0[2], hi.0[0], hi.0[1], hi.0[2], hi.0[3],
+                            ]
+                            .as_slice()
+                            .try_into()
+                            .unwrap(),
+                        )
+                    }),
+            );
             Some(Template {
                 components,
                 scales,
-                terms,
+                terms: N,
             })
         };
         // A worker takes every group that is its number after a multiple of
@@ -788,7 +1382,11 @@ impl Plan {
         let parts: Vec<Vec<_>> = (0..workers)
             .into_par_iter()
             .map(|worker| {
-                let mut scratch = Scratch::<N>::default();
+                let mut scratch = Scratch {
+                    low: Vec::new(),
+                    high: Vec::new(),
+                    q_buf: Vec::new(),
+                };
                 let own = groups.iter().skip(worker).step_by(workers);
                 own.map(|&i| template(&mut scratch, i)).collect()
             })
@@ -924,6 +1522,18 @@ impl Plan {
                 imports.send(layout, template, &mut pending);
             }
         }
+        // Precompute `hi * left` and `hi * right` once for ungrouped temporary
+        // products so each hidden product needs 2 multiplies instead of 3,
+        // without allocating per-block `q` buffers that thrash L1 cache.
+        let (hi_left, hi_right) = if let Some((_, hi, left, right)) = hidden {
+            let mut hl = vec![F::ZERO; hi.len()];
+            let mut hr = vec![F::ZERO; hi.len()];
+            crate::binary_field::mul_scalar_into(hi, &mut hl, left);
+            crate::binary_field::mul_scalar_into(hi, &mut hr, right);
+            (hl, hr)
+        } else {
+            (Vec::new(), Vec::new())
+        };
         let mut constant = F::ZERO;
         for (i, b) in self.blocks.iter().enumerate().rev() {
             let p = layout.positions[i];
@@ -944,10 +1554,19 @@ impl Plan {
                         for (reg, w) in std::mem::take(&mut pending[i]) {
                             work[reg] += w;
                         }
-                        let (lo, hi, left, right) = hidden?;
+                        let (lo, _, _, _) = hidden?;
+                        let width = lo.len();
+                        let mask = width - 1;
+                        let shift = width.trailing_zeros();
                         b.layer_propagate(work, |k, w| {
-                            let q = Table(lo, hi).at(p.hidden + k);
-                            [q * left, q * right * w]
+                            let idx = p.hidden + k;
+                            let row = lo[idx & mask];
+                            let col = idx >> shift;
+                            let [a, qr] = crate::binary_field::independent_products(
+                                [row; 2],
+                                [hi_left[col], hi_right[col]],
+                            );
+                            [a, qr * w]
                         });
                         for (&(owner, r), &w) in b.imports.iter().zip(&work[b.imports_start()..]) {
                             layout
@@ -972,7 +1591,6 @@ impl Plan {
                     buffer.extend_from_slice(&scratch[1..1 + n]);
                     continue;
                 }
-
                 // Register zero holds the constant. Borrow the last finished
                 // slot for it, or shift just the initial block into place.
                 buffer.resize(base + b.work_len(), F::ZERO);
@@ -992,35 +1610,158 @@ impl Plan {
                 continue;
             }
             let t = &templates[p.group];
-            let combine = |j: usize| t.weight(j, p.lane);
-            constant += combine(0);
-            if shared {
-                if !pending[i].is_empty() {
-                    updates.push((i, std::mem::take(&mut pending[i])));
+            let coalesced = coalesced_imports.get(p.group).is_some_and(Option::is_some);
+            #[cfg(all(
+                target_arch = "aarch64",
+                target_feature = "neon",
+                target_feature = "aes",
+                target_endian = "little"
+            ))]
+            {
+                let terms = t.terms;
+                let rs = &t.scales[p.lane];
+                let combine = |j: usize| {
+                    let c = &t.components[j].0;
+                    let mut sum = ProductSum::default();
+                    if terms == 7 {
+                        sum.add(c[0], rs[0]);
+                        sum.add(c[1], rs[1]);
+                        sum.add(c[2], rs[2]);
+                        sum.add(c[3], rs[3]);
+                        sum.add(c[4], rs[4]);
+                        sum.add(c[5], rs[5]);
+                        sum.add(c[6], rs[6]);
+                    } else {
+                        for (&term, &sc) in c[..terms].iter().zip(&rs[..terms]) {
+                            sum.add(term, sc);
+                        }
+                    }
+                    sum.sum()
+                };
+                constant += combine(0);
+                if shared {
+                    if !pending[i].is_empty() {
+                        updates.push((i, std::mem::take(&mut pending[i])));
+                    }
+                } else {
+                    buffer.resize(start + n, F::ZERO);
+                    let output = &mut buffer[start..];
+                    for (j, w) in output.iter_mut().enumerate() {
+                        *w = combine(j + 1);
+                    }
+                    for (register, weight) in std::mem::take(&mut pending[i]) {
+                        output[register - 1] += weight;
+                    }
                 }
-            } else {
-                buffer.resize(start + n, F::ZERO);
-                let output = &mut buffer[start..];
-                for (j, w) in output.iter_mut().enumerate() {
-                    *w = combine(j + 1)
-                }
-                for (register, weight) in std::mem::take(&mut pending[i]) {
-                    output[register - 1] += weight;
+                if !coalesced {
+                    let mut first = 1 + n;
+                    for run in b.imports.chunk_by(|a, b| a.0 == b.0) {
+                        layout.pending_for(&mut pending, run[0].0 as usize).extend(
+                            run.iter()
+                                .enumerate()
+                                .map(|(j, &(_, r))| (r as usize, combine(first + j))),
+                        );
+                        first += run.len();
+                    }
                 }
             }
-            if coalesced_imports.get(p.group).is_some_and(Option::is_some) {
-                continue;
-            }
-            // Consecutive imports often all come from the preceding block.
-            // Extend by the whole run so its buffer can grow in one allocation.
-            let mut first = 1 + n;
-            for run in b.imports.chunk_by(|a, b| a.0 == b.0) {
-                layout.pending_for(&mut pending, run[0].0 as usize).extend(
-                    run.iter()
-                        .enumerate()
-                        .map(|(j, &(_, r))| (r as usize, combine(first + j))),
-                );
-                first += run.len();
+            #[cfg(not(all(
+                target_arch = "aarch64",
+                target_feature = "neon",
+                target_feature = "aes",
+                target_endian = "little"
+            )))]
+            {
+                struct CombineOp<'a, const N: usize> {
+                    template: &'a Template<N>,
+                    lane: usize,
+                    slots: usize,
+                    shared: bool,
+                    imports: &'a [(u32, u32)],
+                    coalesced: bool,
+                    layout: &'a Layout,
+                    pending: &'a mut [Vec<(usize, F)>],
+                    output: Option<&'a mut [F]>,
+                    block_id: usize,
+                    updates: &'a mut Vec<(usize, Vec<(usize, F)>)>,
+                }
+                impl<const N: usize, S: Simd> Operation<S> for CombineOp<'_, N> {
+                    type Output = F;
+                    fn portable(self, s: S) -> F {
+                        let t = self.template;
+                        let terms = t.terms;
+                        let raw_scales = &t.scales[self.lane];
+                        let poly = gf_simd::poly_vec(s);
+                        let packed = if S::U128_LANES == 1 {
+                            None
+                        } else {
+                            Some(gf_simd::PackedScales::pack(s, raw_scales, terms))
+                        };
+                        let combine = |j: usize| {
+                            let c = &t.components[j].0;
+                            if let Some(ref p) = packed {
+                                p.dot(s, &c[..terms], raw_scales, terms, poly)
+                            } else {
+                                let mut sum = ProductSum::default();
+                                for (&term, &sc) in c[..terms].iter().zip(&raw_scales[..terms]) {
+                                    sum.add(term, sc);
+                                }
+                                sum.sum()
+                            }
+                        };
+                        let c0 = combine(0);
+                        if self.shared {
+                            if !self.pending[self.block_id].is_empty() {
+                                self.updates.push((
+                                    self.block_id,
+                                    std::mem::take(&mut self.pending[self.block_id]),
+                                ));
+                            }
+                        } else if let Some(output) = self.output {
+                            for (j, w) in output.iter_mut().enumerate() {
+                                *w = combine(j + 1);
+                            }
+                            for (register, weight) in
+                                std::mem::take(&mut self.pending[self.block_id])
+                            {
+                                output[register - 1] += weight;
+                            }
+                        }
+                        if !self.coalesced {
+                            let mut first = 1 + self.slots;
+                            for run in self.imports.chunk_by(|a, b| a.0 == b.0) {
+                                self.layout
+                                    .pending_for(self.pending, run[0].0 as usize)
+                                    .extend(
+                                        run.iter()
+                                            .enumerate()
+                                            .map(|(j, &(_, r))| (r as usize, combine(first + j))),
+                                    );
+                                first += run.len();
+                            }
+                        }
+                        c0
+                    }
+                }
+                let output = if shared {
+                    None
+                } else {
+                    buffer.resize(start + n, F::ZERO);
+                    Some(&mut buffer[start..])
+                };
+                constant += zakura_simd::dispatch(CombineOp {
+                    template: t,
+                    lane: p.lane,
+                    slots: n,
+                    shared,
+                    imports: &b.imports,
+                    coalesced,
+                    layout,
+                    pending: &mut pending,
+                    output,
+                    block_id: i,
+                    updates: &mut updates,
+                });
             }
         }
         assert_eq!(buffer.len(), bits);
@@ -1180,6 +1921,56 @@ mod tests {
             for i in 0..=width * high.len() - 4 {
                 assert_eq!(table.four(i), std::array::from_fn(|k| table.at(i + k)));
             }
+        }
+    }
+
+    #[test]
+    fn gf_simd_dot_and_mul3_consistent_across_all_backends() {
+        struct CheckOp {
+            c3: [F; 3],
+            s3: [F; 3],
+            c7: [F; 7],
+            s7: [F; 7],
+            q: F,
+        }
+        impl<S: Simd> Operation<S> for CheckOp {
+            type Output = (F, F, [F; 3]);
+            fn portable(self, s: S) -> Self::Output {
+                let poly = gf_simd::poly_vec(s);
+                let p3 = gf_simd::PackedScales::pack(s, &self.s3, 3);
+                let p7 = gf_simd::PackedScales::pack(s, &self.s7, 7);
+                (
+                    p3.dot(s, &self.c3, &self.s3, 3, poly),
+                    p7.dot(s, &self.c7, &self.s7, 7, poly),
+                    gf_simd::mul_3_by_q(s, self.c3, self.q, poly),
+                )
+            }
+        }
+        let mut seed = 0x243f_6a88_85a3_08d3_u128;
+        let mut next = || {
+            seed = seed
+                .wrapping_mul(0x2545_f491_4f6c_dd1d)
+                .wrapping_add(0x9e37_79b9_7f4a_7c15);
+            F::from_bits(seed ^ (seed.rotate_left(61)))
+        };
+        for _ in 0..16 {
+            let c3 = std::array::from_fn(|_| next());
+            let s3 = std::array::from_fn(|_| next());
+            let c7 = std::array::from_fn(|_| next());
+            let s7 = std::array::from_fn(|_| next());
+            let q = next();
+            let expected = (
+                c3.iter()
+                    .zip(&s3)
+                    .fold(F::ZERO, |acc, (&a, &b)| acc + a * b),
+                c7.iter()
+                    .zip(&s7)
+                    .fold(F::ZERO, |acc, (&a, &b)| acc + a * b),
+                c3.map(|a| a * q),
+            );
+            zakura_simd::check_consistent(|| CheckOp { c3, s3, c7, s7, q });
+            let actual = zakura_simd::dispatch(CheckOp { c3, s3, c7, s7, q });
+            assert_eq!(actual, expected);
         }
     }
 

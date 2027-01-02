@@ -23,6 +23,10 @@ pub(crate) mod blake2s_neon;
 #[cfg(all(feature = "std", target_arch = "x86_64", target_endian = "little"))]
 pub(crate) mod blake2s_avx2;
 
+// Portable runtime-dispatched multi-way BLAKE2s / BLAKE2Xs via `zakura-simd`.
+#[cfg(feature = "std")]
+pub(crate) mod blake2s_simd_portable;
+
 const WORK_DOMAIN: &str = "Halo2 BitZ opening proof of work v1";
 
 // The sumcheck rounds grind under their own domain. The batched search

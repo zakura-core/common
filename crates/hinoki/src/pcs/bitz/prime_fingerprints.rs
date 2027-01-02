@@ -105,6 +105,10 @@ fn mul_mod(a: u64, b: u64, modulus: u64) -> u64 {
 pub(crate) struct Canonical([u64; 4]);
 
 impl Canonical {
+    pub(crate) fn from_words(words: [u64; 4]) -> Self {
+        Self(words)
+    }
+
     pub(crate) fn new(value: Fp) -> Self {
         let bytes = value.to_repr();
         let words = bytes.as_chunks::<8>().0;
