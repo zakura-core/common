@@ -8,7 +8,8 @@ from payment_timings import OPERATIONS, ROUNDS, SIZES, THREADS
 from payment_timings_slack import describe_trigger, message
 
 URL = "https://github.com/zakura-core/common"
-SETUPS = [(machine, build) for machine in ("skylake", "zen5") for build in ("shipped", "tuned")]
+SETUPS = [(machine, build) for machine in ("ice-lake", "skylake", "zen5")
+          for build in ("shipped", "tuned")]
 
 
 def report(machine="skylake", build="shipped", change=0, changes=None, compared=True):
@@ -28,9 +29,9 @@ def report(machine="skylake", build="shipped", change=0, changes=None, compared=
     return dict(setup=setup, machine=dict(cpu="Test <CPU>", cpus=4), samples=samples)
 
 
-def four(**last):
+def all_setups(**last):
     """Reports of all setups, where only the last one differs."""
-    return [report(*setup) for setup in SETUPS[:3]] + [report(*SETUPS[3], **last)]
+    return [report(*setup) for setup in SETUPS[:-1]] + [report(*SETUPS[-1], **last)]
 
 
 def send(reports, failed=False):
@@ -65,13 +66,15 @@ class PaymentTimingsSlackTest(unittest.TestCase):
                          "started by hand on refs/heads/x")
 
     def test_shows_the_result_and_the_times_on_4_threads_of_every_setup(self):
-        blocks = send(four(change=-0.2, changes={(2, "verify", 4): -0.3, (5, "prove", 4): 0}))
-        self.assertEqual(headline(blocks), ":stopwatch: Payment timings: faster on 1 of 4 setups")
+        blocks = send(all_setups(change=-0.2, changes={(2, "verify", 4): -0.3, (5, "prove", 4): 0}))
+        self.assertEqual(headline(blocks), ":stopwatch: Payment timings: faster on 1 of 6 setups")
         self.assertEqual(blocks[1]["text"]["text"],
                          "PR\n`bbb` compared with `aaa` · <https://run|Open run>")
         self.assertEqual(blocks[2]["text"]["text"], "*Payments on 4 threads*")
         self.assertEqual(cells(blocks[3]), [
             ["Setup", "2x2 prove", "2x2 verify", "5x5 prove", "5x5 verify"],
+            ["Ice Lake · default build"] + ["1,000 ms, same"] * 4,
+            ["Ice Lake · all speedups"] + ["1,000 ms, same"] * 4,
             ["Skylake · default build"] + ["1,000 ms, same"] * 4,
             ["Skylake · all speedups"] + ["1,000 ms, same"] * 4,
             ["Zen 5 · default build"] + ["1,000 ms, same"] * 4,
@@ -79,14 +82,15 @@ class PaymentTimingsSlackTest(unittest.TestCase):
              "800 ms, -20.0%"]])
 
     def test_every_table_is_in_a_closed_box_with_its_result(self):
-        blocks = send(four(change=-0.2))
+        blocks = send(all_setups(change=-0.2))
         self.assertEqual(titles(blocks), [
+            "Ice Lake · default build: no change", "Ice Lake · all speedups: no change",
             "Skylake · default build: no change", "Skylake · all speedups: no change",
             "Zen 5 · default build: no change", "Zen 5 · all speedups: 20.0% faster",
             "What do these mean?"])
         for box in boxes(blocks):
             self.assertTrue(box["is_collapsible"] and box["default_collapsed"])
-        cpu, table = boxes(blocks)[3]["child_blocks"]
+        cpu, table = boxes(blocks)[5]["child_blocks"]
         self.assertEqual(cpu["elements"][0]["text"], "Test &lt;CPU&gt;, 4 vCPUs")
         rows = cells(table)
         self.assertEqual([row[:2] for row in rows[1:]],
@@ -96,17 +100,17 @@ class PaymentTimingsSlackTest(unittest.TestCase):
                          {("1,000 ms", "800 ms", "-20.0% ± 0.0%")})
 
     def test_marks_noise_as_the_same_but_shows_its_size(self):
-        table = boxes(send(four(change=0.009)))[3]["child_blocks"][1]
+        table = boxes(send(all_setups(change=0.009)))[5]["child_blocks"][1]
         self.assertEqual({row[4] for row in cells(table)[1:]}, {"same (+0.9% ± 0.0%)"})
 
     def test_says_how_many_measurements_changed_and_in_which_direction(self):
         some = {(2, "prove", 1): 0.02, (5, "prove", 4): 0.04}
-        blocks = send(four(changes=some))
-        self.assertIn("slower on 1 of 4 setups", headline(blocks))
-        self.assertEqual(titles(blocks)[3], "Zen 5 · all speedups: 2 of 8 measurements 2.0–4.0% slower")
-        blocks = send(four(changes={**some, (2, "verify", 1): -0.03}))
-        self.assertIn("slower on 1, faster on 1 of 4 setups", headline(blocks))
-        self.assertEqual(titles(blocks)[3], "Zen 5 · all speedups: 1 of 8 faster, 2 slower")
+        blocks = send(all_setups(changes=some))
+        self.assertIn("slower on 1 of 6 setups", headline(blocks))
+        self.assertEqual(titles(blocks)[5], "Zen 5 · all speedups: 2 of 8 measurements 2.0–4.0% slower")
+        blocks = send(all_setups(changes={**some, (2, "verify", 1): -0.03}))
+        self.assertIn("slower on 1, faster on 1 of 6 setups", headline(blocks))
+        self.assertEqual(titles(blocks)[5], "Zen 5 · all speedups: 1 of 8 faster, 2 slower")
 
     def test_reports_a_revision_with_nothing_to_compare(self):
         blocks = send([report(*setup, compared=False) for setup in SETUPS])
@@ -118,7 +122,7 @@ class PaymentTimingsSlackTest(unittest.TestCase):
     def test_says_that_a_run_failed_or_left_out_a_setup(self):
         blocks = send([report()], failed=True)
         self.assertEqual(headline(blocks), ":red_circle: Payment timings failed")
-        self.assertIn("1 of 4 setups finished", blocks[1]["text"]["text"])
+        self.assertIn("1 of 6 setups finished", blocks[1]["text"]["text"])
         self.assertEqual(len(send([], failed=True)), 2)
 
     def test_stays_within_the_limits_of_slack(self):
