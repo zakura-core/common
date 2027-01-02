@@ -242,11 +242,13 @@ impl Slabs {
             .collect()
     }
 
-    /// Reuse slab components with the copy scales in witness-lane order.
+    /// Pair slab components with the copy scales in witness-lane order.
+    /// Move the coefficient allocation into the last group that needs it.
     pub(super) fn witness_templates<const N: usize>(
         &self,
+        plan: &Plan,
         layout: &Layout,
-        templates: Vec<Template<N>>,
+        mut templates: Vec<Template<N>>,
     ) -> Vec<Template<N>> {
         let mut scales = vec![Vec::new(); layout.groups.len()];
         for (i, p) in layout.positions.iter().enumerate() {
@@ -259,15 +261,36 @@ impl Slabs {
                 scales[p.group].push(templates[family].scales[copy]);
             }
         }
+        let family_of = |i: usize| {
+            self.owners[i]
+                .expect("every witness group has a slab shape")
+                .0
+        };
+        let mut last_group = vec![0; templates.len()];
+        for (group, &block) in layout.groups.iter().enumerate() {
+            last_group[family_of(block)] = group;
+        }
         layout
             .groups
             .iter()
             .zip(scales)
-            .map(|(&i, scales)| {
-                let (family, _) = self.owners[i].expect("every witness group has a slab shape");
-                let template = &templates[family];
+            .enumerate()
+            .map(|(group, (&i, scales))| {
+                let family = family_of(i);
+                let template = &mut templates[family];
+                // The constant and imports have already been applied. Keep
+                // the leading constant's index so witness slots still start
+                // at one, and omit the trailing import coefficients.
+                let slots = 1 + plan.blocks[i].slots.len();
+                let components = if last_group[family] == group {
+                    let mut owned = std::mem::take(&mut template.components);
+                    owned.truncate(slots);
+                    owned
+                } else {
+                    template.components[..slots].to_vec()
+                };
                 Template {
-                    components: template.components.clone(),
+                    components,
                     scales,
                     terms: template.terms,
                 }

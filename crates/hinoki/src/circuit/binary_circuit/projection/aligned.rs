@@ -1137,7 +1137,7 @@ impl Plan {
         #[cfg(feature = "benchmark-slab-layout")]
         let templates = if let Some(slabs) = &layout.slabs {
             if shared {
-                slabs.witness_templates(layout, templates)
+                slabs.witness_templates(self, layout, templates)
             } else {
                 Vec::new()
             }
