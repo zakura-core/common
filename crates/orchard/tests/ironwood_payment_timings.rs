@@ -27,9 +27,13 @@ use orchard::{
     value::NoteValue,
 };
 use rand::{SeedableRng, rngs::StdRng};
+use rayon::prelude::*;
 use zpq_blake2_144::{KeyMode, SigningKey};
 
 const VERIFICATIONS_PER_PROOF: usize = 5;
+/// Payments verified at once, as a node does with those of a block: two for each of 4 threads.
+/// `scripts/payment_timings.py` has this number too.
+const TOGETHER: usize = 8;
 const SIGHASH: [u8; 32] = [5; 32];
 
 /// A payment that spends `N` notes of nonzero value into `N` notes of nonzero value, and the
@@ -110,6 +114,14 @@ fn measure<const N: usize>(proofs: usize) {
             report(N, "verify", start, proof.as_ref().len());
             assert!(valid);
         }
+    }
+    if rayon::current_num_threads() > 1 {
+        let start = Instant::now();
+        let valid = (0..TOGETHER)
+            .into_par_iter()
+            .all(|index| verifier.verify(&instance, 0, &proofs[index % proofs.len()]));
+        report(N, "verify-together", start, proofs[0].as_ref().len());
+        assert!(valid);
     }
 }
 

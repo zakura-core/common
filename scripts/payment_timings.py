@@ -25,6 +25,13 @@ MARKER = "payment-timing "
 SIZES = (2, 5)
 OPERATIONS = ("prove", "verify")
 THREADS = (1, 4)
+# Runs with more than one thread also verify this many payments at once, as a node does with those
+# of a block. The time of a block is calculated from it, since a block would take much longer to
+# time. Threads that share a core slow each other down, so the time of one payment doesn't tell.
+TOGETHER = "verify-together"
+TOGETHER_PAYMENTS = 8
+# Bytes of proofs in a block.
+BLOCKS = (2_000_000, 4_000_000)
 # Two runs of the same program can differ by 5%, and the samples within a run by much less. So
 # the number of rounds sets the precision, and each run takes few samples. When a run is slow,
 # take fewer samples (`--proofs`) rather than fewer rounds.
@@ -36,13 +43,14 @@ T_99 = 3.250
 BUILD_NOISE = 0.01
 
 
-def parse_samples(output):
+def parse_samples(output, threads):
     """The samples that one run printed. Fails unless it measured every payment."""
     # The test runner can print the name of the test on the line of the first sample.
     samples = [json.loads(line.split(MARKER, 1)[1])
                for line in output.splitlines() if MARKER in line]
     measured = {(sample["notes"], sample["operation"]) for sample in samples}
-    expected = {(notes, operation) for notes in SIZES for operation in OPERATIONS}
+    operations = OPERATIONS + ((TOGETHER,) if threads > 1 else ())
+    expected = {(notes, operation) for notes in SIZES for operation in operations}
     if measured != expected:
         raise ValueError(f"expected samples of {sorted(expected)}, got {sorted(measured)}")
     return samples
@@ -55,7 +63,7 @@ def run_build(executable, threads, proofs):
     if result.returncode != 0:
         print(result.stdout, flush=True)
         raise SystemExit(f"{executable} failed with status {result.returncode}")
-    return parse_samples(result.stdout)
+    return parse_samples(result.stdout, threads)
 
 
 def place(executable, slot, size):
@@ -118,6 +126,29 @@ def describe_change(before, after):
     return f"{change:+.1%} ± {margin:.1%}" + ("" if real else " (noise)")
 
 
+def block_times(samples, summary):
+    """For each block size and payment, and for each build, how many payments fit and how long 4
+    threads take to verify them. Has the form of a summary, to measure the change."""
+    blocks = defaultdict(dict)
+    for notes in SIZES:
+        for build, together in summary[notes, TOGETHER, max(THREADS)].items():
+            proof_bytes = statistics.mean(
+                sample["bytes"] for sample in samples if sample["build"] == build
+                and sample["notes"] == notes and sample["operation"] == "prove")
+            for size in BLOCKS:
+                payments = int(size // proof_bytes)
+                scale = payments / TOGETHER_PAYMENTS
+                blocks[size, notes][build] = dict(
+                    payments=payments, ms=together["ms"] * scale,
+                    rounds=[ms * scale for ms in together["rounds"]])
+    return dict(sorted(blocks.items()))
+
+
+def describe_payments(builds):
+    counts = [str(builds[build]["payments"]) for build in ("before", "after") if build in builds]
+    return " → ".join(dict.fromkeys(counts))
+
+
 def proof_sizes(samples, build, notes):
     sizes = [sample["bytes"] for sample in samples
              if sample["build"] == build and sample["notes"] == notes]
@@ -142,15 +173,26 @@ def render(samples, builds, title, machine):
                 if compared:
                     cells.append(describe_change(row["before"], row["after"]))
                 lines.append("| " + " | ".join(cells) + " |")
+    times = [f"Time, {build}" for build in builds] + (["Change"] if compared else [])
+    lines += ["", "| Block, calculated | Payments | " + " | ".join(times) + " |",
+              "| --- | ---: |" + " ---: |" * len(times)]
+    for (size, notes), row in block_times(samples, summary).items():
+        cells = [f"{size // 1_000_000} MB of {notes}×{notes}", describe_payments(row)]
+        cells += [f'{row[build]["ms"] / 1000:.2f} s' for build in builds]
+        if compared:
+            cells.append(describe_change(row["before"], row["after"]))
+        lines.append("| " + " | ".join(cells) + " |")
     lines += ["", "| Payment | " + " | ".join(f"Proof bytes, {build}" for build in builds) + " |",
               "| --- |" + " ---: |" * len(builds)]
     for notes in SIZES:
         sizes = " | ".join(proof_sizes(samples, build, notes) for build in builds)
         lines.append(f"| {notes}×{notes} | {sizes} |")
     lines += ["", f"Times are medians over {ROUNDS} runs. The change is the mean over pairs of "
-              "runs, with a 99% margin. A change within the margin is marked as noise, and so is one "
-              "of up to 1%, by which two builds of the same code can differ. Compare times of "
-              "different tables only if they have the same CPU model."]
+              "runs, with a 99% margin. A change within the margin is marked as noise, and so is "
+              "one of up to 1%, by which two builds of the same code can differ. Compare times "
+              "of different tables only if they have the same CPU model.",
+              "", "A block is verified on 4 threads, and its size counts only the proofs. Its time "
+              f"is calculated from that of {TOGETHER_PAYMENTS} payments verified at once."]
     return "\n".join(lines) + "\n"
 
 

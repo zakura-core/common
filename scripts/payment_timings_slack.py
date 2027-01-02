@@ -3,8 +3,9 @@
 
 Reads the samples.json that `payment_timings.py` wrote for each build and machine, and the
 GitHub event that started the run. Posts one message to the incoming webhook in SLACK_WEBHOOK,
-which decides the channel. The message shows the result and the times on 4 threads. The full table
-of each setup, a build on a machine, is in a box that the reader can open.
+which decides the channel. The message shows the result, the times on 4 threads and how long a
+full block takes to verify. The full tables of each setup, a build on a machine, are in a box
+that the reader can open.
 """
 import argparse
 import json
@@ -13,7 +14,8 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-from payment_timings import (BUILD_NOISE, OPERATIONS, ROUNDS, SIZES, measure_change,
+from payment_timings import (BUILD_NOISE, OPERATIONS, ROUNDS, SIZES, THREADS,
+                             TOGETHER_PAYMENTS, block_times, describe_payments, measure_change,
                              summarize)
 
 # What readers call the machines and builds of the workflow.
@@ -30,6 +32,9 @@ EXPLANATION = f"""\
 adds the optional faster code and the newer instructions of the CPU.
 • A *2x2* payment spends 2 notes and creates 2, and a *5x5* payment 5 and 5. The sender \
 *proves* a payment, and every node *verifies* it.
+• A *full block* has as many payments as fit in 2 MB or 4 MB, counting only their proofs. Its \
+other data leaves room for fewer. Its time is calculated from that of {TOGETHER_PAYMENTS} payments \
+verified at once.
 • Times are medians. A *change* is the average of {ROUNDS} comparisons, each of the old and the \
 new program run one after the other. Its ± is a 99% margin.
 • *Same* means that the change is within its margin or at most {BUILD_NOISE:.0%}, by which two \
@@ -98,6 +103,10 @@ def milliseconds(ms):
     return f"{ms:,.0f} ms" if ms >= 100 else f"{ms:.1f} ms"
 
 
+def seconds(ms):
+    return f"{ms / 1000:.2f} s"
+
+
 def table(rows, numbers):
     """A Slack table. The last `numbers` columns are aligned to the right."""
     left = len(rows[0]) - numbers
@@ -107,30 +116,59 @@ def table(rows, numbers):
                 rows=[[dict(type="raw_text", text=cell) for cell in row] for row in rows])
 
 
-def shown_row(setup, summary):
-    row = [name_setup(setup)]
-    for notes in SIZES:
-        for operation in OPERATIONS:
-            builds = summary[notes, operation, SHOWN_THREADS]
-            cell = milliseconds(builds["after"]["ms"])
-            if "before" in builds:
-                change, _margin, real = measure_change(builds["before"], builds["after"])
-                cell += f", {change:+.1%}" if real else ", same"
-            row.append(cell)
-    return row
+def shown_cell(builds, show):
+    """The time and its change, in short. `show` formats a time."""
+    time = show(builds["after"]["ms"])
+    if "before" not in builds:
+        return time
+    change, _margin, real = measure_change(builds["before"], builds["after"])
+    return time + (f", {change:+.1%}" if real else ", same")
 
 
-def full_table(summary):
-    rows = [("Payment", "Threads", "Before", "After", "Change")]
-    for (notes, operation, threads), builds in sorted(summary.items()):
-        before, text = "-", "-"
-        if "before" in builds:
-            before = milliseconds(builds["before"]["ms"])
-            change, margin, real = measure_change(builds["before"], builds["after"])
-            text = f"{change:+.1%} ± {margin:.1%}"
-            text = text if real else f"same ({text})"
-        rows.append((f"{notes}x{notes} {operation}", str(threads), before,
-                     milliseconds(builds["after"]["ms"]), text))
+def full_cells(builds, show):
+    """The time before, the time after, and the change with its margin."""
+    after = show(builds["after"]["ms"])
+    if "before" not in builds:
+        return ["-", after, "-"]
+    change, margin, real = measure_change(builds["before"], builds["after"])
+    text = f"{change:+.1%} ± {margin:.1%}"
+    return [show(builds["before"]["ms"]), after, text if real else f"same ({text})"]
+
+
+def name_block(size, notes):
+    return f"{size // 1_000_000} MB, {notes}x{notes}"
+
+
+def shown_payments(reports, summaries):
+    rows = [["Setup"] + [f"{notes}x{notes} {operation}"
+                         for notes in SIZES for operation in OPERATIONS]]
+    for report, summary in zip(reports, summaries):
+        rows.append([name_setup(report["setup"])] + [
+            shown_cell(summary[notes, operation, SHOWN_THREADS], milliseconds)
+            for notes in SIZES for operation in OPERATIONS])
+    return table(rows, numbers=4)
+
+
+def shown_blocks(reports, blocks):
+    rows = [["Setup"] + [name_block(*block) for block in blocks[0]]]
+    for report, times in zip(reports, blocks):
+        rows.append([name_setup(report["setup"])]
+                    + [shown_cell(builds, seconds) for builds in times.values()])
+    return table(rows, numbers=len(blocks[0]))
+
+
+def all_payments(summary):
+    rows = [["Payment", "Threads", "Before", "After", "Change"]]
+    rows += [[f"{notes}x{notes} {operation}", str(threads)]
+             + full_cells(summary[notes, operation, threads], milliseconds)
+             for notes in SIZES for operation in OPERATIONS for threads in THREADS]
+    return table(rows, numbers=4)
+
+
+def all_blocks(times):
+    rows = [["Full block", "Payments", "Before", "After", "Change"]]
+    rows += [[name_block(*block), describe_payments(builds)] + full_cells(builds, seconds)
+             for block, builds in times.items()]
     return table(rows, numbers=4)
 
 
@@ -159,18 +197,19 @@ def message(reports, trigger, run_url, failed):
     blocks = [dict(type="header", text=dict(type="plain_text", text=f"{icon} {headline}")),
               section("\n".join(about))]
     if reports:
-        rows = [["Setup"] + [f"{notes}x{notes} {operation}"
-                             for notes in SIZES for operation in OPERATIONS]]
-        rows += [shown_row(report["setup"], summary)
-                 for report, summary in zip(reports, summaries)]
-        blocks += [section(f"*Payments on {SHOWN_THREADS} threads*"), table(rows, numbers=4)]
-        for report, summary, changes in zip(reports, summaries, results):
+        block_reports = [block_times(report["samples"], summary)
+                         for report, summary in zip(reports, summaries)]
+        blocks += [section(f"*Payments on {SHOWN_THREADS} threads*"),
+                   shown_payments(reports, summaries),
+                   section(f"*Verifying a full block on {max(THREADS)} threads (calculated)*"),
+                   shown_blocks(reports, block_reports)]
+        for report, summary, times, changes in zip(reports, summaries, block_reports, results):
             machine = report["machine"]
             cpu = f'{escape(machine["cpu"])}, {machine["cpus"]} vCPUs'
             blocks.append(closed_box(
                 f'{name_setup(report["setup"])}: {describe_changes(changes, len(summary))}',
                 dict(type="context", elements=[dict(type="mrkdwn", text=cpu)]),
-                full_table(summary)))
+                all_payments(summary), all_blocks(times)))
         blocks.append(closed_box("What do these mean?", section(EXPLANATION)))
     # Slack shows the text in notifications.
     return dict(text=f"{headline}. {trigger}", blocks=blocks)
