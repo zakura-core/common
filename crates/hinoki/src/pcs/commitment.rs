@@ -23,22 +23,10 @@ use crate::{
     target_feature = "neon",
     target_endian = "little"
 ))]
-mod batch {
+mod neon_batch {
     pub(super) use crate::transcript::blake2s_neon::{
         BATCH_SIZE_8 as BATCH_SIZE, hash_blocks_8 as hash_whole_blocks,
         hash_one_block_8 as hash_one_block, hash_salted_blocks_8 as hash_salted_blocks,
-    };
-
-    pub(super) fn enabled() -> bool {
-        true
-    }
-}
-
-#[cfg(all(target_arch = "x86_64", feature = "merkle-batches"))]
-mod batch {
-    // Fill all eight AVX2 lanes with independent messages.
-    pub(super) use crate::transcript::blake2s_avx2::{
-        BATCH_SIZE, batches as enabled, hash_blocks as hash_whole_blocks, hash_padded,
     };
 }
 
@@ -1269,31 +1257,37 @@ fn hash_leaves_with_mode(
     leaves: &mut [Hash],
     parallel: bool,
 ) {
-    #[cfg(any(
-        all(
-            target_arch = "aarch64",
-            target_feature = "neon",
-            target_endian = "little"
-        ),
-        all(target_arch = "x86_64", feature = "merkle-batches")
+    // On AArch64 NEON without Armv9 SVE2 (e.g., Apple Silicon, Graviton 2/3),
+    // the hand-tuned 2x4-way `blake2s_neon` kernel uses 2-op `SHL+SRI` rotates
+    // and outpaces generic NEON by ~12%; on Armv9 (SVE2 `XAR`) and all other
+    // `std` targets (including plain x86-64 builds with runtime AVX2 / AVX-512),
+    // dispatch the portable `zakura-simd` multi-way kernel automatically.
+    #[cfg(all(
+        target_arch = "aarch64",
+        target_feature = "neon",
+        target_endian = "little"
     ))]
-    if leaves.len() >= batch::BATCH_SIZE && batch::enabled() {
+    {
+        #[cfg(feature = "std")]
+        let use_portable = zakura_simd::native::NativeArmV9::new().is_some();
+        #[cfg(not(feature = "std"))]
+        let use_portable = false;
+
+        if !use_portable && leaves.len() >= neon_batch::BATCH_SIZE {
+            match lanes {
+                4 => return hash_leaves_neon::<4>(codeword, salts, leaves, parallel),
+                8 => return hash_leaves_neon::<8>(codeword, salts, leaves, parallel),
+                16 => return hash_leaves_neon::<16>(codeword, salts, leaves, parallel),
+                _ => (),
+            }
+        }
+    }
+    #[cfg(feature = "std")]
+    if leaves.len() >= 2 {
         match lanes {
-            4 => {
-                return hash_leaves_batched::<4, { padded_leaf_bytes(4) }>(
-                    codeword, salts, leaves, parallel,
-                );
-            }
-            8 => {
-                return hash_leaves_batched::<8, { padded_leaf_bytes(8) }>(
-                    codeword, salts, leaves, parallel,
-                );
-            }
-            16 => {
-                return hash_leaves_batched::<16, { padded_leaf_bytes(16) }>(
-                    codeword, salts, leaves, parallel,
-                );
-            }
+            4 => return hash_leaves_portable::<4>(codeword, salts, leaves, parallel),
+            8 => return hash_leaves_portable::<8>(codeword, salts, leaves, parallel),
+            16 => return hash_leaves_portable::<16>(codeword, salts, leaves, parallel),
             _ => (),
         }
     }
@@ -1312,29 +1306,52 @@ fn hash_leaves_with_mode(
     }
 }
 
-#[cfg(any(
-    all(
-        target_arch = "aarch64",
-        target_feature = "neon",
-        target_endian = "little"
-    ),
-    all(target_arch = "x86_64", feature = "merkle-batches")
-))]
-const fn padded_leaf_bytes(lanes: usize) -> usize {
-    (size_of::<Seed>() + lanes * size_of::<F>()).next_multiple_of(blake2s_simd::BLOCKBYTES)
+#[cfg(feature = "std")]
+fn hash_leaves_portable<const LANES: usize>(
+    codeword: &[F],
+    salts: Option<&[Seed]>,
+    leaves: &mut [Hash],
+    parallel: bool,
+) {
+    const { assert!((LANES * size_of::<F>()).is_multiple_of(blake2s_simd::BLOCKBYTES)) };
+    assert_eq!(codeword.len(), leaves.len() * LANES);
+    if let Some(salts) = salts {
+        assert_eq!(salts.len(), leaves.len());
+    }
+    let rows = codeword.as_chunks::<LANES>().0;
+    let personal = if salts.is_some() {
+        SALTED_LEAF_PERSONAL
+    } else {
+        LEAF_PERSONAL
+    };
+    const PAR_ROWS: usize = 256;
+    if parallel && leaves.len() >= 2 * PAR_ROWS && crate::multicore::current_num_threads() > 1 {
+        #[cfg(feature = "multicore")]
+        leaves
+            .par_chunks_mut(PAR_ROWS)
+            .zip(rows.par_chunks(PAR_ROWS))
+            .enumerate()
+            .for_each(|(chunk, (out_chunk, row_chunk))| {
+                let start = chunk * PAR_ROWS;
+                let salt_chunk = salts.map(|s| &s[start..start + out_chunk.len()]);
+                crate::transcript::blake2s_simd_portable::hash_leaves_batch(
+                    row_chunk, salt_chunk, personal, out_chunk,
+                );
+            });
+        #[cfg(not(feature = "multicore"))]
+        crate::transcript::blake2s_simd_portable::hash_leaves_batch(rows, salts, personal, leaves);
+    } else {
+        crate::transcript::blake2s_simd_portable::hash_leaves_batch(rows, salts, personal, leaves);
+    }
 }
 
-#[cfg(any(
-    all(
-        target_arch = "aarch64",
-        target_feature = "neon",
-        target_endian = "little"
-    ),
-    all(target_arch = "x86_64", feature = "merkle-batches")
+#[cfg(all(
+    target_arch = "aarch64",
+    target_feature = "neon",
+    target_endian = "little"
 ))]
-/// [`hash_leaves`] for rows that fill whole blocks. `PADDED` is the AVX2
-/// buffer size for a row plus its salt, rounded up to a whole block.
-fn hash_leaves_batched<const LANES: usize, const PADDED: usize>(
+/// [`hash_leaves`] for rows that fill whole blocks on AArch64 NEON.
+fn hash_leaves_neon<const LANES: usize>(
     codeword: &[F],
     salts: Option<&[Seed]>,
     leaves: &mut [Hash],
@@ -1348,45 +1365,28 @@ fn hash_leaves_batched<const LANES: usize, const PADDED: usize>(
     let (rows, row_tail) = codeword
         .as_chunks::<LANES>()
         .0
-        .as_chunks::<{ batch::BATCH_SIZE }>();
-    let (leaves, leaf_tail) = leaves.as_chunks_mut::<{ batch::BATCH_SIZE }>();
-    let tail_start = rows.len() * batch::BATCH_SIZE;
+        .as_chunks::<{ neon_batch::BATCH_SIZE }>();
+    let (leaves, leaf_tail) = leaves.as_chunks_mut::<{ neon_batch::BATCH_SIZE }>();
+    let tail_start = rows.len() * neon_batch::BATCH_SIZE;
     let hash_group = |(group, (out, rows)): (
         usize,
         (
-            &mut [Hash; batch::BATCH_SIZE],
-            &[[F; LANES]; batch::BATCH_SIZE],
+            &mut [Hash; neon_batch::BATCH_SIZE],
+            &[[F; LANES]; neon_batch::BATCH_SIZE],
         ),
     )| {
+        let input = rows.each_ref().map(|row| F::slice_bytes(row));
         let Some(salts) = salts else {
-            let input = rows.each_ref().map(|row| F::slice_bytes(row));
-            return batch::hash_whole_blocks(input, LEAF_PERSONAL, out);
+            return neon_batch::hash_whole_blocks(input, LEAF_PERSONAL, out);
         };
-
-        let start = group * batch::BATCH_SIZE;
-        let group_salts = &salts[start..start + batch::BATCH_SIZE];
-        #[cfg(target_arch = "aarch64")]
-        {
-            let input = rows.each_ref().map(|row| F::slice_bytes(row));
-            batch::hash_salted_blocks(
-                group_salts.try_into().unwrap(),
-                input,
-                SALTED_LEAF_PERSONAL,
-                out,
-            );
-        }
-        #[cfg(target_arch = "x86_64")]
-        {
-            let salt_bytes = size_of::<Seed>();
-            let len = salt_bytes + LANES * size_of::<F>();
-            let input: [[u8; PADDED]; batch::BATCH_SIZE] = core::array::from_fn(|i| {
-                let mut bytes = [0; PADDED];
-                bytes[..salt_bytes].copy_from_slice(&group_salts[i]);
-                bytes[salt_bytes..len].copy_from_slice(F::slice_bytes(&rows[i]));
-                bytes
-            });
-            batch::hash_padded(&input, len, SALTED_LEAF_PERSONAL, out);
-        }
+        let start = group * neon_batch::BATCH_SIZE;
+        let group_salts = &salts[start..start + neon_batch::BATCH_SIZE];
+        neon_batch::hash_salted_blocks(
+            group_salts.try_into().unwrap(),
+            input,
+            SALTED_LEAF_PERSONAL,
+            out,
+        );
     };
     const PAR_GROUPS: usize = 32;
     if parallel && leaves.len() >= 2 * PAR_GROUPS && crate::multicore::current_num_threads() > 1 {
@@ -1419,58 +1419,96 @@ fn hash_parents(children: &[Hash]) -> Vec<Hash> {
 
 fn hash_parents_into(children: &[Hash], parents: &mut [Hash], parallel: bool) {
     debug_assert_eq!(parents.len(), children.len() / 2);
-    #[cfg(any(
-        all(
-            target_arch = "aarch64",
-            target_feature = "neon",
-            target_endian = "little"
-        ),
-        all(target_arch = "x86_64", feature = "merkle-batches")
+    #[cfg(all(
+        target_arch = "aarch64",
+        target_feature = "neon",
+        target_endian = "little"
     ))]
-    if children.len() >= 2 * batch::BATCH_SIZE && batch::enabled() {
+    {
+        #[cfg(feature = "std")]
+        let use_portable = zakura_simd::native::NativeArmV9::new().is_some();
+        #[cfg(not(feature = "std"))]
+        let use_portable = false;
+
+        if !use_portable && children.len() >= 2 * neon_batch::BATCH_SIZE {
+            use blake2s_simd::BLOCKBYTES;
+
+            let (parents_batch, parents_tail) =
+                parents.as_chunks_mut::<{ neon_batch::BATCH_SIZE }>();
+            let (children_batch, children_tail) =
+                children.as_chunks::<{ 2 * neon_batch::BATCH_SIZE }>();
+            let hash_group = |(out, children): (
+                &mut [Hash; neon_batch::BATCH_SIZE],
+                &[Hash; 2 * neon_batch::BATCH_SIZE],
+            )| {
+                let blocks = children.as_flattened().as_chunks::<BLOCKBYTES>().0;
+                let input = blocks.try_into().unwrap();
+                neon_batch::hash_one_block(input, NODE_PERSONAL, out);
+            };
+            const PAR_GROUPS: usize = 32;
+            if parallel
+                && parents_batch.len() >= 2 * PAR_GROUPS
+                && crate::multicore::current_num_threads() > 1
+            {
+                #[cfg(feature = "multicore")]
+                parents_batch
+                    .par_chunks_mut(PAR_GROUPS)
+                    .zip(children_batch.par_chunks(PAR_GROUPS))
+                    .for_each(|(outs, kids)| {
+                        outs.iter_mut().zip(kids).for_each(hash_group);
+                    });
+                #[cfg(not(feature = "multicore"))]
+                parents_batch
+                    .iter_mut()
+                    .zip(children_batch)
+                    .for_each(hash_group);
+            } else {
+                parents_batch
+                    .iter_mut()
+                    .zip(children_batch)
+                    .for_each(hash_group);
+            }
+            for (parent, pair) in parents_tail
+                .iter_mut()
+                .zip(children_tail.as_chunks::<2>().0)
+            {
+                *parent = hash_node(&pair[0], &pair[1]);
+            }
+            return;
+        }
+    }
+    #[cfg(feature = "std")]
+    if parents.len() >= 2 {
         use blake2s_simd::BLOCKBYTES;
 
-        let (parents_batch, parents_tail) = parents.as_chunks_mut::<{ batch::BATCH_SIZE }>();
-        let (children_batch, children_tail) = children.as_chunks::<{ 2 * batch::BATCH_SIZE }>();
-        let hash_group = |(out, children): (
-            &mut [Hash; batch::BATCH_SIZE],
-            &[Hash; 2 * batch::BATCH_SIZE],
-        )| {
-            let blocks = children.as_flattened().as_chunks::<BLOCKBYTES>().0;
-            let input = blocks.try_into().unwrap();
-            #[cfg(target_arch = "aarch64")]
-            batch::hash_one_block(input, NODE_PERSONAL, out);
-            #[cfg(target_arch = "x86_64")]
-            batch::hash_padded(input, BLOCKBYTES, NODE_PERSONAL, out);
-        };
-        const PAR_GROUPS: usize = 32;
-        if parallel
-            && parents_batch.len() >= 2 * PAR_GROUPS
-            && crate::multicore::current_num_threads() > 1
+        let blocks = children.as_flattened().as_chunks::<BLOCKBYTES>().0;
+        debug_assert_eq!(blocks.len(), parents.len());
+        const PAR_NODES: usize = 256;
+        if parallel && parents.len() >= 2 * PAR_NODES && crate::multicore::current_num_threads() > 1
         {
             #[cfg(feature = "multicore")]
-            parents_batch
-                .par_chunks_mut(PAR_GROUPS)
-                .zip(children_batch.par_chunks(PAR_GROUPS))
-                .for_each(|(outs, kids)| {
-                    outs.iter_mut().zip(kids).for_each(hash_group);
+            parents
+                .par_chunks_mut(PAR_NODES)
+                .zip(blocks.par_chunks(PAR_NODES))
+                .for_each(|(out_chunk, block_chunk)| {
+                    crate::transcript::blake2s_simd_portable::hash_one_block_batch(
+                        block_chunk,
+                        NODE_PERSONAL,
+                        out_chunk,
+                    );
                 });
             #[cfg(not(feature = "multicore"))]
-            parents_batch
-                .iter_mut()
-                .zip(children_batch)
-                .for_each(hash_group);
+            crate::transcript::blake2s_simd_portable::hash_one_block_batch(
+                blocks,
+                NODE_PERSONAL,
+                parents,
+            );
         } else {
-            parents_batch
-                .iter_mut()
-                .zip(children_batch)
-                .for_each(hash_group);
-        }
-        for (parent, pair) in parents_tail
-            .iter_mut()
-            .zip(children_tail.as_chunks::<2>().0)
-        {
-            *parent = hash_node(&pair[0], &pair[1]);
+            crate::transcript::blake2s_simd_portable::hash_one_block_batch(
+                blocks,
+                NODE_PERSONAL,
+                parents,
+            );
         }
         return;
     }

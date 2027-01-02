@@ -8,6 +8,7 @@ use alloc::{vec, vec::Vec};
 use core::ops::Range;
 use ff::PrimeField;
 use pasta_curves::pallas::Base as Fp;
+use zakura_simd::{Neon, Operation, Simd, X86V4C};
 
 use super::super::proof_encoding::{read_rounds, take, write_rounds};
 
@@ -246,7 +247,7 @@ impl Layout {
         &self,
         runs: &[(Range<usize>, Range<usize>)],
         digits: &[[u32; LIMBS]],
-        mixes: &LimbMixes,
+        mixes: &[Fq2; COLUMNS],
     ) -> Vec<Fq2> {
         let mut weights = vec![Fq2::ZERO; self.chunks.intervals().len()];
         let mut rest = weights.as_mut_slice();
@@ -257,13 +258,12 @@ impl Layout {
             rest = tail;
         }
         parts.into_par_iter().for_each(|(slots, part)| {
-            let mut remaining = part;
-            for slot in slots {
-                let (out, rest) = remaining.split_at_mut(usize::from(self.limb_counts[slot]));
-                mixes.fill_slot(&digits[slot], out);
-                remaining = rest;
-            }
-            debug_assert!(remaining.is_empty());
+            zakura_simd::dispatch(FillRunWeights {
+                limb_counts: &self.limb_counts[slots.clone()],
+                digits: &digits[slots],
+                mixes,
+                out: part,
+            });
         });
         weights
     }
@@ -299,7 +299,7 @@ impl Layout {
         let mask = (1 << self.column_bits) - 1;
         let columns = core::array::from_fn(|i| clear[i] ^ (column_pads[i] & mask));
         let mixes = self.mixes(&columns, transcript)?;
-        let weights = self.limb_weights(&runs, &digit_table, &LimbMixes::new(&mixes));
+        let weights = self.limb_weights(&runs, &digit_table, &mixes);
         let target = combine_columns(&clear, &mixes);
         let (rounds, point, [weight, _]) = self
             .chunks
@@ -332,8 +332,6 @@ impl Layout {
         let low = eq_table(low);
         let high = eq_table(high);
         let low_len = low.len();
-        let low_mask = low_len - 1;
-        let low_log = low_len.ilog2();
         let mut suffix = vec![Fq2::ZERO; low_len + 1];
         for (i, &value) in low.iter().enumerate().rev() {
             suffix[i] = value + suffix[i + 1].double();
@@ -349,58 +347,19 @@ impl Layout {
             .windows(LAST_LIMB_BITS + 1)
             .map(|w| w[0] - w[LAST_LIMB_BITS].scale_pow2(LAST_LIMB_BITS as u32))
             .collect();
-        let table = LimbMixes::new(mixes);
-        let mut scratch = [Fq2::ZERO; LIMBS];
         let mut rows = vec![Fq2Products::default(); high.len()];
-        let mut words = self.chunks.intervals();
-        for (slot, &count) in self.limb_counts.iter().enumerate() {
-            let count = usize::from(count);
-            if weights[slot] == Fp::SC_ZERO {
-                for _ in 0..count {
-                    words.next().expect("one interval per limb");
-                }
-                continue;
-            }
-            let digits = digits(&weights[slot]);
-            let slot_weights = &mut scratch[..count];
-            table.fill_slot(&digits, slot_weights);
-            for &weight in slot_weights.iter() {
-                let word = words.next().expect("one interval per limb");
-                let mut bit = word.bit;
-                let mut remaining = usize::from(word.width);
-                if remaining == 1 {
-                    rows[bit >> low_log].add(weight, low[bit & low_mask]);
-                    continue;
-                }
-                if remaining == LIMB_BITS
-                    && let Some(&interval) = full.get(bit & low_mask)
-                {
-                    rows[bit >> low_log].add(weight, interval);
-                    continue;
-                }
-                if remaining == LAST_LIMB_BITS
-                    && let Some(&interval) = last_full.get(bit & low_mask)
-                {
-                    rows[bit >> low_log].add(weight, interval);
-                    continue;
-                }
-                let mut offset = 0usize;
-                while remaining != 0 {
-                    let start = bit & low_mask;
-                    let len = remaining.min(low_len - start);
-                    let interval = suffix[start] - suffix[start + len].scale_pow2(len as u32);
-                    let interval = if offset == 0 {
-                        interval
-                    } else {
-                        interval.scale_pow2(offset as u32)
-                    };
-                    rows[bit >> low_log].add(weight, interval);
-                    bit += len;
-                    remaining -= len;
-                    offset += len;
-                }
-            }
-        }
+        // Dispatch ONCE around the entire slot-evaluation loop so there is zero
+        // per-slot dispatch overhead and LLVM keeps SIMD vectors live in registers.
+        zakura_simd::dispatch(EvaluateWeightsOp {
+            layout: self,
+            weights,
+            mixes,
+            low: &low,
+            suffix: &suffix,
+            full: &full,
+            last_full: &last_full,
+            rows: &mut rows,
+        });
         // `Layout::new` checked that the limbs use every interval.
         let mut total = Fq2Products::default();
         for (h, row) in high.into_iter().zip(rows) {
@@ -410,273 +369,555 @@ impl Layout {
     }
 }
 
-// Each 20-bit digit multiplies the four 32-bit halves of a mix.
-// A lane sums at most 13 such products, so it stays below 2^56.
-#[cfg(all(
-    target_arch = "x86_64",
-    target_feature = "avx2",
-    feature = "experimental-field"
-))]
-mod avx2 {
-    use super::{COLUMNS, Fq2, LIMB_MASK, LIMBS};
-    use core::arch::x86_64::*;
+// Each 20-bit digit multiplies the four 32-bit halves of a mix coordinate.
+// Each product is strictly below 2^52 (so AVX-512 IFMA `VPMADD52LUQ` computes
+// it in one fused instruction with zero high-word carry), and summing at most
+// 13 such products into a 64-bit lane stays strictly below 2^56.
+const _: () = assert!((LIMB_MASK as u128) * (u32::MAX as u128) < (1u128 << 52));
+const _: () = assert!((LIMBS as u128) * (LIMB_MASK as u128) * (u32::MAX as u128) < (1u128 << 56));
+const _: () = assert!(LIMBS == 13 && COLUMNS == 2 * LIMBS - 1);
 
-    const _: () = assert!((LIMBS as u128) * (LIMB_MASK as u128) * (u32::MAX as u128) < 1 << 56);
-
-    pub(super) struct LimbMixes([__m256i; COLUMNS]);
-
-    impl LimbMixes {
-        #[allow(unsafe_code)]
-        pub(super) fn new(mixes: &[Fq2; COLUMNS]) -> Self {
-            Self(mixes.map(|mix| {
-                let [x, y] = mix.coordinates();
-                // SAFETY: This module is only compiled for AVX2 targets.
-                unsafe {
-                    _mm256_setr_epi64x(
-                        x as u32 as i64,
-                        (x >> 32) as i64,
-                        y as u32 as i64,
-                        (y >> 32) as i64,
-                    )
-                }
-            }))
-        }
-
-        #[inline]
-        #[allow(unsafe_code)]
-        fn weights<const N: usize>(&self, digits: &[u32; LIMBS], start: usize) -> [Fq2; N] {
-            let mixes = &self.0[start..start + LIMBS + N - 1];
-            // SAFETY: AVX2 is enabled at compile time. All loads use checked indexing.
-            unsafe {
-                let mut sums = [_mm256_setzero_si256(); N];
-                for (i, &digit) in digits.iter().enumerate() {
-                    let d = _mm256_set1_epi32(digit as i32);
-                    for (j, sum) in sums.iter_mut().enumerate() {
-                        *sum = _mm256_add_epi64(*sum, _mm256_mul_epu32(d, mixes[i + j]));
-                    }
-                }
-                sums.map(|sum| {
-                    // The low sum can exceed 32 bits, so add the shifted high sum.
-                    let combine =
-                        |lo: i64, hi: i64| u128::from(lo as u64) + (u128::from(hi as u64) << 32);
-                    Fq2::from_coordinates([
-                        combine(
-                            _mm256_extract_epi64::<0>(sum),
-                            _mm256_extract_epi64::<1>(sum),
-                        ),
-                        combine(
-                            _mm256_extract_epi64::<2>(sum),
-                            _mm256_extract_epi64::<3>(sum),
-                        ),
-                    ])
-                })
-            }
-        }
-
-        #[inline]
-        pub(super) fn fill_slot(&self, digits: &[u32; LIMBS], out: &mut [Fq2]) {
-            // Reuse each digit broadcast across more outputs when the
-            // slot has every limb of a Pallas field element.
-            const FULL_SLOT_BATCH: usize = 8;
-            if out.len() == LIMBS {
-                let (first, rest) = out.split_at_mut(FULL_SLOT_BATCH);
-                first.copy_from_slice(&self.weights::<FULL_SLOT_BATCH>(digits, 0));
-                rest.copy_from_slice(
-                    &self.weights::<{ LIMBS - FULL_SLOT_BATCH }>(digits, FULL_SLOT_BATCH),
-                );
-                return;
-            }
-            // Adjacent limbs use the same digits with the mixes shifted by one.
-            let (pairs, tail) = out.as_chunks_mut::<2>();
-            for (i, pair) in pairs.iter_mut().enumerate() {
-                *pair = self.weights::<2>(digits, 2 * i);
-            }
-            if let [last] = tail {
-                *last = self.weights::<1>(digits, 2 * pairs.len())[0];
-            }
-        }
+#[inline(always)]
+fn fq2_from_shifted_u64s(lo0: u64, hi0: u64, lo1: u64, hi1: u64) -> Fq2 {
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    {
+        Fq2::from_shifted_u64s(lo0, hi0, lo1, hi1)
+    }
+    #[cfg(not(all(target_arch = "aarch64", target_feature = "neon")))]
+    {
+        Fq2::from_coordinates([
+            u128::from(lo0) + (u128::from(hi0) << 32),
+            u128::from(lo1) + (u128::from(hi1) << 32),
+        ])
     }
 }
 
-#[cfg(all(
-    target_arch = "x86_64",
-    target_feature = "avx2",
-    feature = "experimental-field"
-))]
-use avx2::LimbMixes;
+/// Structure-of-arrays 64-bit mix table for portable (`u64_mul_lo32`) and
+/// AVX-512 IFMA (`u64_madd52lo`) backends, computing `S::U64_LANES` outputs
+/// simultaneously.
+// Maximum index read: `start + (LIMBS - 1) + U64_LANES <= 12 + 12 + 8 = 32`.
+const WIDE_MIX_LEN: usize = COLUMNS + 8;
 
-// Each 20-bit digit multiplies the four 32-bit halves of a mix using widening
-// 32x32->64 NEON `vmull_u32` / `vmlal_u32` / `vmlal_high_u32`. At most 13
-// products accumulate into each 64-bit lane (< 2^56).
-#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
-mod neon {
-    use super::{COLUMNS, Fq2, LIMB_MASK, LIMBS};
-    use core::arch::aarch64::*;
-
-    const MIX_TABLE_LEN: usize = COLUMNS + 3;
-    const _: () = assert!(LIMBS == 13 && COLUMNS == 2 * LIMBS - 1 && MIX_TABLE_LEN > COLUMNS);
-    const _: () = assert!((LIMBS as u128) * (LIMB_MASK as u128) * (u32::MAX as u128) < 1 << 56);
-
-    pub(super) struct LimbMixes {
-        lo0: [u32; MIX_TABLE_LEN],
-        hi0: [u32; MIX_TABLE_LEN],
-        lo1: [u32; MIX_TABLE_LEN],
-        hi1: [u32; MIX_TABLE_LEN],
-    }
-
-    impl LimbMixes {
-        pub(super) fn new(mixes: &[Fq2; COLUMNS]) -> Self {
-            let raw = mixes.map(Fq2::coordinates);
-            Self {
-                lo0: core::array::from_fn(|i| raw.get(i).map_or(0, |r| r[0] as u32)),
-                hi0: core::array::from_fn(|i| raw.get(i).map_or(0, |r| (r[0] >> 32) as u32)),
-                lo1: core::array::from_fn(|i| raw.get(i).map_or(0, |r| r[1] as u32)),
-                hi1: core::array::from_fn(|i| raw.get(i).map_or(0, |r| (r[1] >> 32) as u32)),
-            }
-        }
-
-        #[allow(unsafe_code)]
-        #[inline(always)]
-        unsafe fn dot_loaded(
-            &self,
-            d0: uint32x4_t,
-            d1: uint32x4_t,
-            d2: uint32x4_t,
-            d3_lo: uint32x2_t,
-            start: usize,
-        ) -> Fq2 {
-            // SAFETY: Caller guarantees `start + LIMBS <= COLUMNS`. Since
-            // `LIMBS == 13` and `MIX_TABLE_LEN == COLUMNS + 3 == 28`, the four
-            // loads read indices `start..start + 14 <= 26 < 28`.
-            unsafe {
-                let p_lo0 = self.lo0.as_ptr().add(start);
-                let p_hi0 = self.hi0.as_ptr().add(start);
-                let p_lo1 = self.lo1.as_ptr().add(start);
-                let p_hi1 = self.hi1.as_ptr().add(start);
-
-                let m_lo0 = vld1q_u32(p_lo0);
-                let m_hi0 = vld1q_u32(p_hi0);
-                let m_lo1 = vld1q_u32(p_lo1);
-                let m_hi1 = vld1q_u32(p_hi1);
-                let d0_lo = vget_low_u32(d0);
-                let mut acc_lo0 = vmull_u32(d0_lo, vget_low_u32(m_lo0));
-                let mut acc_hi0 = vmull_u32(d0_lo, vget_low_u32(m_hi0));
-                let mut acc_lo1 = vmull_u32(d0_lo, vget_low_u32(m_lo1));
-                let mut acc_hi1 = vmull_u32(d0_lo, vget_low_u32(m_hi1));
-                acc_lo0 = vmlal_high_u32(acc_lo0, d0, m_lo0);
-                acc_hi0 = vmlal_high_u32(acc_hi0, d0, m_hi0);
-                acc_lo1 = vmlal_high_u32(acc_lo1, d0, m_lo1);
-                acc_hi1 = vmlal_high_u32(acc_hi1, d0, m_hi1);
-
-                let m_lo0 = vld1q_u32(p_lo0.add(4));
-                let m_hi0 = vld1q_u32(p_hi0.add(4));
-                let m_lo1 = vld1q_u32(p_lo1.add(4));
-                let m_hi1 = vld1q_u32(p_hi1.add(4));
-                let d1_lo = vget_low_u32(d1);
-                acc_lo0 = vmlal_u32(acc_lo0, d1_lo, vget_low_u32(m_lo0));
-                acc_hi0 = vmlal_u32(acc_hi0, d1_lo, vget_low_u32(m_hi0));
-                acc_lo1 = vmlal_u32(acc_lo1, d1_lo, vget_low_u32(m_lo1));
-                acc_hi1 = vmlal_u32(acc_hi1, d1_lo, vget_low_u32(m_hi1));
-                acc_lo0 = vmlal_high_u32(acc_lo0, d1, m_lo0);
-                acc_hi0 = vmlal_high_u32(acc_hi0, d1, m_hi0);
-                acc_lo1 = vmlal_high_u32(acc_lo1, d1, m_lo1);
-                acc_hi1 = vmlal_high_u32(acc_hi1, d1, m_hi1);
-
-                let m_lo0 = vld1q_u32(p_lo0.add(8));
-                let m_hi0 = vld1q_u32(p_hi0.add(8));
-                let m_lo1 = vld1q_u32(p_lo1.add(8));
-                let m_hi1 = vld1q_u32(p_hi1.add(8));
-                let d2_lo = vget_low_u32(d2);
-                acc_lo0 = vmlal_u32(acc_lo0, d2_lo, vget_low_u32(m_lo0));
-                acc_hi0 = vmlal_u32(acc_hi0, d2_lo, vget_low_u32(m_hi0));
-                acc_lo1 = vmlal_u32(acc_lo1, d2_lo, vget_low_u32(m_lo1));
-                acc_hi1 = vmlal_u32(acc_hi1, d2_lo, vget_low_u32(m_hi1));
-                acc_lo0 = vmlal_high_u32(acc_lo0, d2, m_lo0);
-                acc_hi0 = vmlal_high_u32(acc_hi0, d2, m_hi0);
-                acc_lo1 = vmlal_high_u32(acc_lo1, d2, m_lo1);
-                acc_hi1 = vmlal_high_u32(acc_hi1, d2, m_hi1);
-
-                acc_lo0 = vmlal_u32(acc_lo0, d3_lo, vld1_u32(p_lo0.add(12)));
-                acc_hi0 = vmlal_u32(acc_hi0, d3_lo, vld1_u32(p_hi0.add(12)));
-                acc_lo1 = vmlal_u32(acc_lo1, d3_lo, vld1_u32(p_lo1.add(12)));
-                acc_hi1 = vmlal_u32(acc_hi1, d3_lo, vld1_u32(p_hi1.add(12)));
-
-                let pair0 = vpaddq_u64(acc_lo0, acc_hi0);
-                let pair1 = vpaddq_u64(acc_lo1, acc_hi1);
-                Fq2::from_shifted_u64s(
-                    vgetq_lane_u64::<0>(pair0),
-                    vgetq_lane_u64::<1>(pair0),
-                    vgetq_lane_u64::<0>(pair1),
-                    vgetq_lane_u64::<1>(pair1),
-                )
-            }
-        }
-
-        #[allow(unsafe_code)]
-        #[inline]
-        pub(super) fn fill_slot(&self, digits: &[u32; LIMBS], out: &mut [Fq2]) {
-            assert!(out.len() <= LIMBS);
-            // SAFETY: `digits` has `LIMBS == 13` elements; `d0..d2` read
-            // indices `0..12`, `digits[12]` is lane 0 of `d3_lo`, and every
-            // `start < out.len() <= LIMBS` satisfies `start + LIMBS <= COLUMNS`.
-            unsafe {
-                let d_ptr = digits.as_ptr();
-                let d0 = vld1q_u32(d_ptr);
-                let d1 = vld1q_u32(d_ptr.add(4));
-                let d2 = vld1q_u32(d_ptr.add(8));
-                let d3_lo = vset_lane_u32::<0>(digits[12], vdup_n_u32(0));
-                for (start, slot) in out.iter_mut().enumerate() {
-                    *slot = self.dot_loaded(d0, d1, d2, d3_lo, start);
-                }
-            }
-        }
-    }
+struct WideMixTable {
+    lo0: [u64; WIDE_MIX_LEN],
+    hi0: [u64; WIDE_MIX_LEN],
+    lo1: [u64; WIDE_MIX_LEN],
+    hi1: [u64; WIDE_MIX_LEN],
 }
 
-#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
-use neon::LimbMixes;
-
-#[cfg(not(any(
-    all(
-        target_arch = "x86_64",
-        target_feature = "avx2",
-        feature = "experimental-field"
-    ),
-    all(target_arch = "aarch64", target_feature = "neon")
-)))]
-struct LimbMixes([[u128; 2]; COLUMNS]);
-
-#[cfg(not(any(
-    all(
-        target_arch = "x86_64",
-        target_feature = "avx2",
-        feature = "experimental-field"
-    ),
-    all(target_arch = "aarch64", target_feature = "neon")
-)))]
-impl LimbMixes {
+impl WideMixTable {
+    #[inline(always)]
     fn new(mixes: &[Fq2; COLUMNS]) -> Self {
-        Self(mixes.map(Fq2::coordinates))
+        let raw = mixes.map(Fq2::coordinates);
+        Self {
+            lo0: core::array::from_fn(|i| raw.get(i).map_or(0, |r| u64::from(r[0] as u32))),
+            hi0: core::array::from_fn(|i| raw.get(i).map_or(0, |r| (r[0] >> 32) as u64)),
+            lo1: core::array::from_fn(|i| raw.get(i).map_or(0, |r| u64::from(r[1] as u32))),
+            hi1: core::array::from_fn(|i| raw.get(i).map_or(0, |r| (r[1] >> 32) as u64)),
+        }
     }
 
-    fn fill_slot(&self, digits: &[u32; LIMBS], out: &mut [Fq2]) {
-        for (start, weight) in out.iter_mut().enumerate() {
-            *weight = limb_weight(digits, &self.0, start);
+    #[inline(always)]
+    fn fill_slot_portable<S: Simd>(&self, simd: S, digits: &[u32; LIMBS], out: &mut [Fq2]) {
+        assert!(out.len() <= LIMBS);
+        let lanes = S::U64_LANES;
+        debug_assert!(lanes <= 8);
+        if lanes == 4 && out.len() > 4 {
+            // Fuse two 4-lane AVX2 halves (8 limbs per pass) so a full 13-limb
+            // Pallas slot needs only two passes over `digits` (8 + 5) instead
+            // of four, reusing each digit broadcast across 8 outputs.
+            let zero = simd.u64_splat(0);
+            let mut start = 0usize;
+            while start < out.len() {
+                let remaining = out.len() - start;
+                if remaining > 4 {
+                    let mut a_lo0 = zero;
+                    let mut a_hi0 = zero;
+                    let mut a_lo1 = zero;
+                    let mut a_hi1 = zero;
+                    let mut b_lo0 = zero;
+                    let mut b_hi0 = zero;
+                    let mut b_lo1 = zero;
+                    let mut b_hi1 = zero;
+                    for (i, &digit) in digits.iter().enumerate() {
+                        let d = simd.u64_splat(u64::from(digit));
+                        let idx0 = start + i;
+                        let idx1 = idx0 + 4;
+                        a_lo0 = simd.u64_add(
+                            a_lo0,
+                            simd.u64_mul_lo32(d, simd.u64_load(&self.lo0[idx0..])),
+                        );
+                        a_hi0 = simd.u64_add(
+                            a_hi0,
+                            simd.u64_mul_lo32(d, simd.u64_load(&self.hi0[idx0..])),
+                        );
+                        a_lo1 = simd.u64_add(
+                            a_lo1,
+                            simd.u64_mul_lo32(d, simd.u64_load(&self.lo1[idx0..])),
+                        );
+                        a_hi1 = simd.u64_add(
+                            a_hi1,
+                            simd.u64_mul_lo32(d, simd.u64_load(&self.hi1[idx0..])),
+                        );
+                        b_lo0 = simd.u64_add(
+                            b_lo0,
+                            simd.u64_mul_lo32(d, simd.u64_load(&self.lo0[idx1..])),
+                        );
+                        b_hi0 = simd.u64_add(
+                            b_hi0,
+                            simd.u64_mul_lo32(d, simd.u64_load(&self.hi0[idx1..])),
+                        );
+                        b_lo1 = simd.u64_add(
+                            b_lo1,
+                            simd.u64_mul_lo32(d, simd.u64_load(&self.lo1[idx1..])),
+                        );
+                        b_hi1 = simd.u64_add(
+                            b_hi1,
+                            simd.u64_mul_lo32(d, simd.u64_load(&self.hi1[idx1..])),
+                        );
+                    }
+                    let mut s_lo0 = [0u64; 4];
+                    let mut s_hi0 = [0u64; 4];
+                    let mut s_lo1 = [0u64; 4];
+                    let mut s_hi1 = [0u64; 4];
+                    simd.u64_store(a_lo0, &mut s_lo0);
+                    simd.u64_store(a_hi0, &mut s_hi0);
+                    simd.u64_store(a_lo1, &mut s_lo1);
+                    simd.u64_store(a_hi1, &mut s_hi1);
+                    for k in 0..4 {
+                        out[start + k] =
+                            fq2_from_shifted_u64s(s_lo0[k], s_hi0[k], s_lo1[k], s_hi1[k]);
+                    }
+                    simd.u64_store(b_lo0, &mut s_lo0);
+                    simd.u64_store(b_hi0, &mut s_hi0);
+                    simd.u64_store(b_lo1, &mut s_lo1);
+                    simd.u64_store(b_hi1, &mut s_hi1);
+                    let tail = (remaining - 4).min(4);
+                    for k in 0..tail {
+                        out[start + 4 + k] =
+                            fq2_from_shifted_u64s(s_lo0[k], s_hi0[k], s_lo1[k], s_hi1[k]);
+                    }
+                    start += 8;
+                } else {
+                    let mut acc_lo0 = zero;
+                    let mut acc_hi0 = zero;
+                    let mut acc_lo1 = zero;
+                    let mut acc_hi1 = zero;
+                    for (i, &digit) in digits.iter().enumerate() {
+                        let d = simd.u64_splat(u64::from(digit));
+                        let idx = start + i;
+                        acc_lo0 = simd.u64_add(
+                            acc_lo0,
+                            simd.u64_mul_lo32(d, simd.u64_load(&self.lo0[idx..])),
+                        );
+                        acc_hi0 = simd.u64_add(
+                            acc_hi0,
+                            simd.u64_mul_lo32(d, simd.u64_load(&self.hi0[idx..])),
+                        );
+                        acc_lo1 = simd.u64_add(
+                            acc_lo1,
+                            simd.u64_mul_lo32(d, simd.u64_load(&self.lo1[idx..])),
+                        );
+                        acc_hi1 = simd.u64_add(
+                            acc_hi1,
+                            simd.u64_mul_lo32(d, simd.u64_load(&self.hi1[idx..])),
+                        );
+                    }
+                    let mut b_lo0 = [0u64; 4];
+                    let mut b_hi0 = [0u64; 4];
+                    let mut b_lo1 = [0u64; 4];
+                    let mut b_hi1 = [0u64; 4];
+                    simd.u64_store(acc_lo0, &mut b_lo0);
+                    simd.u64_store(acc_hi0, &mut b_hi0);
+                    simd.u64_store(acc_lo1, &mut b_lo1);
+                    simd.u64_store(acc_hi1, &mut b_hi1);
+                    for k in 0..remaining {
+                        out[start + k] =
+                            fq2_from_shifted_u64s(b_lo0[k], b_hi0[k], b_lo1[k], b_hi1[k]);
+                    }
+                    break;
+                }
+            }
+            return;
+        }
+        let mut start = 0usize;
+        while start < out.len() {
+            let zero = simd.u64_splat(0);
+            let mut acc_lo0 = zero;
+            let mut acc_hi0 = zero;
+            let mut acc_lo1 = zero;
+            let mut acc_hi1 = zero;
+            for (i, &digit) in digits.iter().enumerate() {
+                let d = simd.u64_splat(u64::from(digit));
+                let idx = start + i;
+                acc_lo0 = simd.u64_add(
+                    acc_lo0,
+                    simd.u64_mul_lo32(d, simd.u64_load(&self.lo0[idx..])),
+                );
+                acc_hi0 = simd.u64_add(
+                    acc_hi0,
+                    simd.u64_mul_lo32(d, simd.u64_load(&self.hi0[idx..])),
+                );
+                acc_lo1 = simd.u64_add(
+                    acc_lo1,
+                    simd.u64_mul_lo32(d, simd.u64_load(&self.lo1[idx..])),
+                );
+                acc_hi1 = simd.u64_add(
+                    acc_hi1,
+                    simd.u64_mul_lo32(d, simd.u64_load(&self.hi1[idx..])),
+                );
+            }
+            let mut b_lo0 = [0u64; 8];
+            let mut b_hi0 = [0u64; 8];
+            let mut b_lo1 = [0u64; 8];
+            let mut b_hi1 = [0u64; 8];
+            simd.u64_store(acc_lo0, &mut b_lo0[..lanes]);
+            simd.u64_store(acc_hi0, &mut b_hi0[..lanes]);
+            simd.u64_store(acc_lo1, &mut b_lo1[..lanes]);
+            simd.u64_store(acc_hi1, &mut b_hi1[..lanes]);
+            let count = (out.len() - start).min(lanes);
+            for k in 0..count {
+                out[start + k] = fq2_from_shifted_u64s(b_lo0[k], b_hi0[k], b_lo1[k], b_hi1[k]);
+            }
+            start += lanes;
+        }
+    }
+
+    #[inline(always)]
+    fn fill_slot_x86_v4c<S: X86V4C>(&self, simd: S, digits: &[u32; LIMBS], out: &mut [Fq2]) {
+        assert!(out.len() <= LIMBS);
+        debug_assert_eq!(S::U64_LANES, 8);
+        if out.is_empty() {
+            return;
+        }
+        let zero = simd.u64_splat(0);
+        if out.len() <= 8 {
+            // Single 8-lane pass using fused `VPMADD52LUQ` (`u64_madd52lo`).
+            let mut acc_lo0 = zero;
+            let mut acc_hi0 = zero;
+            let mut acc_lo1 = zero;
+            let mut acc_hi1 = zero;
+            for (i, &digit) in digits.iter().enumerate() {
+                let d = simd.u64_splat(u64::from(digit));
+                acc_lo0 = simd.u64_madd52lo(acc_lo0, d, simd.u64_load(&self.lo0[i..]));
+                acc_hi0 = simd.u64_madd52lo(acc_hi0, d, simd.u64_load(&self.hi0[i..]));
+                acc_lo1 = simd.u64_madd52lo(acc_lo1, d, simd.u64_load(&self.lo1[i..]));
+                acc_hi1 = simd.u64_madd52lo(acc_hi1, d, simd.u64_load(&self.hi1[i..]));
+            }
+            let mut b_lo0 = [0u64; 8];
+            let mut b_hi0 = [0u64; 8];
+            let mut b_lo1 = [0u64; 8];
+            let mut b_hi1 = [0u64; 8];
+            simd.u64_store(acc_lo0, &mut b_lo0);
+            simd.u64_store(acc_hi0, &mut b_hi0);
+            simd.u64_store(acc_lo1, &mut b_lo1);
+            simd.u64_store(acc_hi1, &mut b_hi1);
+            for (k, slot) in out.iter_mut().enumerate() {
+                *slot = fq2_from_shifted_u64s(b_lo0[k], b_hi0[k], b_lo1[k], b_hi1[k]);
+            }
+            return;
+        }
+        // Full 9..=13-limb slot: fuse both 8-lane halves so each digit splat
+        // feeds 8 independent `VPMADD52LUQ` accumulators in parallel.
+        let mut a_lo0 = zero;
+        let mut a_hi0 = zero;
+        let mut a_lo1 = zero;
+        let mut a_hi1 = zero;
+        let mut b_lo0 = zero;
+        let mut b_hi0 = zero;
+        let mut b_lo1 = zero;
+        let mut b_hi1 = zero;
+        for (i, &digit) in digits.iter().enumerate() {
+            let d = simd.u64_splat(u64::from(digit));
+            a_lo0 = simd.u64_madd52lo(a_lo0, d, simd.u64_load(&self.lo0[i..]));
+            a_hi0 = simd.u64_madd52lo(a_hi0, d, simd.u64_load(&self.hi0[i..]));
+            a_lo1 = simd.u64_madd52lo(a_lo1, d, simd.u64_load(&self.lo1[i..]));
+            a_hi1 = simd.u64_madd52lo(a_hi1, d, simd.u64_load(&self.hi1[i..]));
+            b_lo0 = simd.u64_madd52lo(b_lo0, d, simd.u64_load(&self.lo0[8 + i..]));
+            b_hi0 = simd.u64_madd52lo(b_hi0, d, simd.u64_load(&self.hi0[8 + i..]));
+            b_lo1 = simd.u64_madd52lo(b_lo1, d, simd.u64_load(&self.lo1[8 + i..]));
+            b_hi1 = simd.u64_madd52lo(b_hi1, d, simd.u64_load(&self.hi1[8 + i..]));
+        }
+        let mut s_lo0 = [0u64; 8];
+        let mut s_hi0 = [0u64; 8];
+        let mut s_lo1 = [0u64; 8];
+        let mut s_hi1 = [0u64; 8];
+        simd.u64_store(a_lo0, &mut s_lo0);
+        simd.u64_store(a_hi0, &mut s_hi0);
+        simd.u64_store(a_lo1, &mut s_lo1);
+        simd.u64_store(a_hi1, &mut s_hi1);
+        for k in 0..8 {
+            out[k] = fq2_from_shifted_u64s(s_lo0[k], s_hi0[k], s_lo1[k], s_hi1[k]);
+        }
+        simd.u64_store(b_lo0, &mut s_lo0);
+        simd.u64_store(b_hi0, &mut s_hi0);
+        simd.u64_store(b_lo1, &mut s_lo1);
+        simd.u64_store(b_hi1, &mut s_hi1);
+        for (k, slot) in out[8..].iter_mut().enumerate() {
+            *slot = fq2_from_shifted_u64s(s_lo0[k], s_hi0[k], s_lo1[k], s_hi1[k]);
         }
     }
 }
 
-#[cfg(any(
-    test,
-    not(any(
-        all(
-            target_arch = "x86_64",
-            target_feature = "avx2",
-            feature = "experimental-field"
-        ),
-        all(target_arch = "aarch64", target_feature = "neon")
-    ))
-))]
+/// Structure-of-arrays 32-bit mix table for NEON/ArmV9 widening multiply-add
+/// (`Neon::u32_widen_madd_lo` / `Neon::u32_widen_madd_hi` -> `UMLAL` / `UMLAL2`).
+// `start <= LIMBS - 1 == 12`, and each dot loads `start..start + 16 <= 28 < 29`.
+const NEON_MIX_LEN: usize = COLUMNS + 4;
+
+struct NeonMixTable {
+    lo0: [u32; NEON_MIX_LEN],
+    hi0: [u32; NEON_MIX_LEN],
+    lo1: [u32; NEON_MIX_LEN],
+    hi1: [u32; NEON_MIX_LEN],
+}
+
+impl NeonMixTable {
+    #[inline(always)]
+    fn new(mixes: &[Fq2; COLUMNS]) -> Self {
+        let raw = mixes.map(Fq2::coordinates);
+        Self {
+            lo0: core::array::from_fn(|i| raw.get(i).map_or(0, |r| r[0] as u32)),
+            hi0: core::array::from_fn(|i| raw.get(i).map_or(0, |r| (r[0] >> 32) as u32)),
+            lo1: core::array::from_fn(|i| raw.get(i).map_or(0, |r| r[1] as u32)),
+            hi1: core::array::from_fn(|i| raw.get(i).map_or(0, |r| (r[1] >> 32) as u32)),
+        }
+    }
+
+    #[inline(always)]
+    fn dot_loaded<S: Neon>(
+        &self,
+        simd: S,
+        d0: S::U32,
+        d1: S::U32,
+        d2: S::U32,
+        d3: S::U32,
+        start: usize,
+    ) -> Fq2 {
+        let lo0 = &self.lo0[start..start + 16];
+        let hi0 = &self.hi0[start..start + 16];
+        let lo1 = &self.lo1[start..start + 16];
+        let hi1 = &self.hi1[start..start + 16];
+
+        let zero = simd.u64_splat(0);
+
+        let m_lo0 = simd.u32_load(&lo0[0..4]);
+        let m_hi0 = simd.u32_load(&hi0[0..4]);
+        let m_lo1 = simd.u32_load(&lo1[0..4]);
+        let m_hi1 = simd.u32_load(&hi1[0..4]);
+        let mut acc_lo0 = simd.u32_widen_madd_lo(zero, d0, m_lo0);
+        let mut acc_hi0 = simd.u32_widen_madd_lo(zero, d0, m_hi0);
+        let mut acc_lo1 = simd.u32_widen_madd_lo(zero, d0, m_lo1);
+        let mut acc_hi1 = simd.u32_widen_madd_lo(zero, d0, m_hi1);
+        acc_lo0 = simd.u32_widen_madd_hi(acc_lo0, d0, m_lo0);
+        acc_hi0 = simd.u32_widen_madd_hi(acc_hi0, d0, m_hi0);
+        acc_lo1 = simd.u32_widen_madd_hi(acc_lo1, d0, m_lo1);
+        acc_hi1 = simd.u32_widen_madd_hi(acc_hi1, d0, m_hi1);
+
+        let m_lo0 = simd.u32_load(&lo0[4..8]);
+        let m_hi0 = simd.u32_load(&hi0[4..8]);
+        let m_lo1 = simd.u32_load(&lo1[4..8]);
+        let m_hi1 = simd.u32_load(&hi1[4..8]);
+        acc_lo0 = simd.u32_widen_madd_lo(acc_lo0, d1, m_lo0);
+        acc_hi0 = simd.u32_widen_madd_lo(acc_hi0, d1, m_hi0);
+        acc_lo1 = simd.u32_widen_madd_lo(acc_lo1, d1, m_lo1);
+        acc_hi1 = simd.u32_widen_madd_lo(acc_hi1, d1, m_hi1);
+        acc_lo0 = simd.u32_widen_madd_hi(acc_lo0, d1, m_lo0);
+        acc_hi0 = simd.u32_widen_madd_hi(acc_hi0, d1, m_hi0);
+        acc_lo1 = simd.u32_widen_madd_hi(acc_lo1, d1, m_lo1);
+        acc_hi1 = simd.u32_widen_madd_hi(acc_hi1, d1, m_hi1);
+
+        let m_lo0 = simd.u32_load(&lo0[8..12]);
+        let m_hi0 = simd.u32_load(&hi0[8..12]);
+        let m_lo1 = simd.u32_load(&lo1[8..12]);
+        let m_hi1 = simd.u32_load(&hi1[8..12]);
+        acc_lo0 = simd.u32_widen_madd_lo(acc_lo0, d2, m_lo0);
+        acc_hi0 = simd.u32_widen_madd_lo(acc_hi0, d2, m_hi0);
+        acc_lo1 = simd.u32_widen_madd_lo(acc_lo1, d2, m_lo1);
+        acc_hi1 = simd.u32_widen_madd_lo(acc_hi1, d2, m_hi1);
+        acc_lo0 = simd.u32_widen_madd_hi(acc_lo0, d2, m_lo0);
+        acc_hi0 = simd.u32_widen_madd_hi(acc_hi0, d2, m_hi0);
+        acc_lo1 = simd.u32_widen_madd_hi(acc_lo1, d2, m_lo1);
+        acc_hi1 = simd.u32_widen_madd_hi(acc_hi1, d2, m_hi1);
+
+        // `d3` holds `[digits[12], 0, 0, 0]`, so lane 1 contributes 0.
+        let m_lo0 = simd.u32_load(&lo0[12..16]);
+        let m_hi0 = simd.u32_load(&hi0[12..16]);
+        let m_lo1 = simd.u32_load(&lo1[12..16]);
+        let m_hi1 = simd.u32_load(&hi1[12..16]);
+        acc_lo0 = simd.u32_widen_madd_lo(acc_lo0, d3, m_lo0);
+        acc_hi0 = simd.u32_widen_madd_lo(acc_hi0, d3, m_hi0);
+        acc_lo1 = simd.u32_widen_madd_lo(acc_lo1, d3, m_lo1);
+        acc_hi1 = simd.u32_widen_madd_lo(acc_hi1, d3, m_hi1);
+
+        fq2_from_shifted_u64s(
+            simd.u64_sum(acc_lo0),
+            simd.u64_sum(acc_hi0),
+            simd.u64_sum(acc_lo1),
+            simd.u64_sum(acc_hi1),
+        )
+    }
+
+    #[inline(always)]
+    fn fill_slot_neon<S: Neon>(&self, simd: S, digits: &[u32; LIMBS], out: &mut [Fq2]) {
+        assert!(out.len() <= LIMBS);
+        let d0 = simd.u32_load(&digits[0..4]);
+        let d1 = simd.u32_load(&digits[4..8]);
+        let d2 = simd.u32_load(&digits[8..12]);
+        let d3 = simd.u32_load(&[digits[12], 0, 0, 0]);
+        for (start, slot) in out.iter_mut().enumerate() {
+            *slot = self.dot_loaded(simd, d0, d1, d2, d3, start);
+        }
+    }
+}
+
+struct FillRunWeights<'a> {
+    limb_counts: &'a [u8],
+    digits: &'a [[u32; LIMBS]],
+    mixes: &'a [Fq2; COLUMNS],
+    out: &'a mut [Fq2],
+}
+
+impl FillRunWeights<'_> {
+    #[inline(always)]
+    fn run(self, mut fill_slot: impl FnMut(&[u32; LIMBS], &mut [Fq2])) {
+        let mut remaining = self.out;
+        for (slot_digits, &count) in self.digits.iter().zip(self.limb_counts) {
+            let (out, rest) = remaining.split_at_mut(usize::from(count));
+            fill_slot(slot_digits, out);
+            remaining = rest;
+        }
+        debug_assert!(remaining.is_empty());
+    }
+}
+
+impl<S: Simd> Operation<S> for FillRunWeights<'_> {
+    type Output = ();
+
+    #[inline(always)]
+    fn portable(self, simd: S) {
+        let table = WideMixTable::new(self.mixes);
+        self.run(|digits, out| table.fill_slot_portable(simd, digits, out));
+    }
+
+    #[inline(always)]
+    fn x86_v4c(self, simd: S)
+    where
+        S: X86V4C,
+    {
+        let table = WideMixTable::new(self.mixes);
+        self.run(|digits, out| table.fill_slot_x86_v4c(simd, digits, out));
+    }
+
+    #[inline(always)]
+    fn neon(self, simd: S)
+    where
+        S: Neon,
+    {
+        let table = NeonMixTable::new(self.mixes);
+        self.run(|digits, out| table.fill_slot_neon(simd, digits, out));
+    }
+}
+
+struct EvaluateWeightsOp<'a> {
+    layout: &'a Layout,
+    weights: &'a [Fp],
+    mixes: &'a [Fq2; COLUMNS],
+    low: &'a [Fq2],
+    suffix: &'a [Fq2],
+    full: &'a [Fq2],
+    last_full: &'a [Fq2],
+    rows: &'a mut [Fq2Products],
+}
+
+impl EvaluateWeightsOp<'_> {
+    #[inline(always)]
+    fn run(self, mut fill_slot: impl FnMut(&[u32; LIMBS], &mut [Fq2])) {
+        let low_len = self.low.len();
+        let low_mask = low_len - 1;
+        let low_log = low_len.ilog2();
+        let mut scratch = [Fq2::ZERO; LIMBS];
+        let mut words = self.layout.chunks.intervals();
+        for (slot, &count) in self.layout.limb_counts.iter().enumerate() {
+            let count = usize::from(count);
+            if self.weights[slot] == Fp::SC_ZERO {
+                for _ in 0..count {
+                    words.next().expect("one interval per limb");
+                }
+                continue;
+            }
+            let digits = digits(&self.weights[slot]);
+            let slot_weights = &mut scratch[..count];
+            fill_slot(&digits, slot_weights);
+            for &weight in slot_weights.iter() {
+                let word = words.next().expect("one interval per limb");
+                let mut bit = word.bit;
+                let mut remaining = usize::from(word.width);
+                if remaining == 1 {
+                    self.rows[bit >> low_log].add(weight, self.low[bit & low_mask]);
+                    continue;
+                }
+                if remaining == LIMB_BITS
+                    && let Some(&interval) = self.full.get(bit & low_mask)
+                {
+                    self.rows[bit >> low_log].add(weight, interval);
+                    continue;
+                }
+                if remaining == LAST_LIMB_BITS
+                    && let Some(&interval) = self.last_full.get(bit & low_mask)
+                {
+                    self.rows[bit >> low_log].add(weight, interval);
+                    continue;
+                }
+                let mut offset = 0usize;
+                while remaining != 0 {
+                    let start = bit & low_mask;
+                    let len = remaining.min(low_len - start);
+                    let interval =
+                        self.suffix[start] - self.suffix[start + len].scale_pow2(len as u32);
+                    let interval = if offset == 0 {
+                        interval
+                    } else {
+                        interval.scale_pow2(offset as u32)
+                    };
+                    self.rows[bit >> low_log].add(weight, interval);
+                    bit += len;
+                    remaining -= len;
+                    offset += len;
+                }
+            }
+        }
+    }
+}
+
+impl<S: Simd> Operation<S> for EvaluateWeightsOp<'_> {
+    type Output = ();
+
+    #[inline(always)]
+    fn portable(self, simd: S) {
+        let table = WideMixTable::new(self.mixes);
+        self.run(|digits, out| table.fill_slot_portable(simd, digits, out));
+    }
+
+    #[inline(always)]
+    fn x86_v4c(self, simd: S)
+    where
+        S: X86V4C,
+    {
+        let table = WideMixTable::new(self.mixes);
+        self.run(|digits, out| table.fill_slot_x86_v4c(simd, digits, out));
+    }
+
+    #[inline(always)]
+    fn neon(self, simd: S)
+    where
+        S: Neon,
+    {
+        let table = NeonMixTable::new(self.mixes);
+        self.run(|digits, out| table.fill_slot_neon(simd, digits, out));
+    }
+}
+
+#[cfg(test)]
 #[inline]
 fn limb_weight(digits: &[u32; LIMBS], mixes: &[[u128; 2]; COLUMNS], start: usize) -> Fq2 {
     let mut weighted = [0; 2];
@@ -767,27 +1008,66 @@ fn digits(value: &Fp) -> [u32; LIMBS] {
 }
 
 #[test]
-fn slot_weights_match_scalar_limb_weights() {
+fn slot_weights_match_scalar_limb_weights_across_all_simd_backends() {
     use crate::fp64_field::MODULUS;
+
+    #[derive(Clone, Copy)]
+    struct FillSlotTestOp<'a> {
+        mixes: &'a [Fq2; COLUMNS],
+        digits: &'a [u32; LIMBS],
+        count: usize,
+    }
+
+    impl<S: Simd> Operation<S> for FillSlotTestOp<'_> {
+        type Output = Vec<Fq2>;
+
+        fn portable(self, simd: S) -> Vec<Fq2> {
+            let mut out = vec![Fq2::ZERO; self.count];
+            WideMixTable::new(self.mixes).fill_slot_portable(simd, self.digits, &mut out);
+            out
+        }
+
+        fn x86_v4c(self, simd: S) -> Vec<Fq2>
+        where
+            S: X86V4C,
+        {
+            let mut out = vec![Fq2::ZERO; self.count];
+            WideMixTable::new(self.mixes).fill_slot_x86_v4c(simd, self.digits, &mut out);
+            out
+        }
+
+        fn neon(self, simd: S) -> Vec<Fq2>
+        where
+            S: Neon,
+        {
+            let mut out = vec![Fq2::ZERO; self.count];
+            NeonMixTable::new(self.mixes).fill_slot_neon(simd, self.digits, &mut out);
+            out
+        }
+    }
+
     let mixes = core::array::from_fn(|i| {
         Fq2::from_coordinates([
             u128::from(MODULUS - 1 - i as u64),
             u128::from(MODULUS - 1 - (i as u64).wrapping_mul(0x0123_4567_89ab_cdef)),
         ])
     });
-    let table = LimbMixes::new(&mixes);
     let coordinates = mixes.map(Fq2::coordinates);
     for digits in [
         [0; LIMBS],
         [LIMB_MASK as u32; LIMBS],
         core::array::from_fn(|i| 1 << i),
+        core::array::from_fn(|i| ((i as u32).wrapping_mul(0x5_4321) ^ 0xa_bcde) & LIMB_MASK as u32),
     ] {
         let expected: [Fq2; LIMBS] =
             core::array::from_fn(|i| limb_weight(&digits, &coordinates, i));
         for count in 0..=LIMBS {
-            let mut got = [Fq2::ZERO; LIMBS];
-            table.fill_slot(&digits, &mut got[..count]);
-            assert_eq!(got[..count], expected[..count]);
+            let got = zakura_simd::check_dispatch(FillSlotTestOp {
+                mixes: &mixes,
+                digits: &digits,
+                count,
+            });
+            assert_eq!(got.as_slice(), &expected[..count], "count={count}");
         }
     }
 }
@@ -909,6 +1189,108 @@ fn short_limb_weights_match_per_bit_evaluation_across_rows() {
     let chunks = BitChunks::from_intervals(words, witness_bits, log);
     let layout = Layout::new(limb_counts, chunks, 48).unwrap();
     assert_eq!(layout.evaluate_weights(&weights, &mixes, &point), expected);
+
+    // Also verify `EvaluateWeightsOp` directly across all 5 emulated SIMD backends.
+    let (low, high) = point.split_at(point.len().div_ceil(2));
+    let low = eq_table(low);
+    let high = eq_table(high);
+    let mut suffix = vec![Fq2::ZERO; low.len() + 1];
+    for (i, &value) in low.iter().enumerate().rev() {
+        suffix[i] = value + suffix[i + 1].double();
+    }
+    let full: Vec<_> = suffix
+        .windows(LIMB_BITS + 1)
+        .map(|w| w[0] - w[LIMB_BITS].scale_pow2(LIMB_BITS as u32))
+        .collect();
+    let last_full: Vec<_> = suffix
+        .windows(LAST_LIMB_BITS + 1)
+        .map(|w| w[0] - w[LAST_LIMB_BITS].scale_pow2(LAST_LIMB_BITS as u32))
+        .collect();
+    zakura_simd::check_consistent(|| {
+        struct EvalCheck<'a> {
+            layout: &'a Layout,
+            weights: &'a [Fp],
+            mixes: &'a [Fq2; COLUMNS],
+            low: &'a [Fq2],
+            high: &'a [Fq2],
+            suffix: &'a [Fq2],
+            full: &'a [Fq2],
+            last_full: &'a [Fq2],
+        }
+        impl EvalCheck<'_> {
+            fn finish(&self, rows: Vec<Fq2Products>) -> Fq2 {
+                let mut total = Fq2Products::default();
+                for (&h, row) in self.high.iter().zip(rows) {
+                    total.add(h, row.sum());
+                }
+                total.sum()
+            }
+        }
+        impl<S: Simd> Operation<S> for EvalCheck<'_> {
+            type Output = Fq2;
+            fn portable(self, simd: S) -> Fq2 {
+                let mut rows = vec![Fq2Products::default(); self.high.len()];
+                EvaluateWeightsOp {
+                    layout: self.layout,
+                    weights: self.weights,
+                    mixes: self.mixes,
+                    low: self.low,
+                    suffix: self.suffix,
+                    full: self.full,
+                    last_full: self.last_full,
+                    rows: &mut rows,
+                }
+                .portable(simd);
+                self.finish(rows)
+            }
+            fn x86_v4c(self, simd: S) -> Fq2
+            where
+                S: X86V4C,
+            {
+                let mut rows = vec![Fq2Products::default(); self.high.len()];
+                EvaluateWeightsOp {
+                    layout: self.layout,
+                    weights: self.weights,
+                    mixes: self.mixes,
+                    low: self.low,
+                    suffix: self.suffix,
+                    full: self.full,
+                    last_full: self.last_full,
+                    rows: &mut rows,
+                }
+                .x86_v4c(simd);
+                self.finish(rows)
+            }
+            fn neon(self, simd: S) -> Fq2
+            where
+                S: Neon,
+            {
+                let mut rows = vec![Fq2Products::default(); self.high.len()];
+                EvaluateWeightsOp {
+                    layout: self.layout,
+                    weights: self.weights,
+                    mixes: self.mixes,
+                    low: self.low,
+                    suffix: self.suffix,
+                    full: self.full,
+                    last_full: self.last_full,
+                    rows: &mut rows,
+                }
+                .neon(simd);
+                self.finish(rows)
+            }
+        }
+        EvalCheck {
+            layout: &layout,
+            weights: &weights,
+            mixes: &mixes,
+            low: &low,
+            high: &high,
+            suffix: &suffix,
+            full: &full,
+            last_full: &last_full,
+        }
+    });
 }
 
 #[test]
@@ -961,4 +1343,81 @@ fn deferred_round_kernels_match_reduced_arithmetic() {
         assert_eq!([a, b], folded, "{len}");
         assert_eq!(coefficients, reduced(&folded[0], &folded[1]), "{len}");
     }
+}
+
+#[cfg(feature = "std")]
+#[test]
+#[ignore = "manual release benchmark for fp64_bit_sumcheck LimbMixes and evaluate_weights"]
+fn bench_fp64_bit_sumcheck_weights() {
+    use std::{hint::black_box, time::Instant};
+
+    const SLOTS: usize = 32_768;
+    const ITERS: usize = 30;
+    let mixes: [Fq2; COLUMNS] = core::array::from_fn(|i| {
+        Fq2::from_coordinates([
+            u128::from(crate::fp64_field::MODULUS - 1 - (i as u64).wrapping_mul(97)),
+            u128::from(crate::fp64_field::MODULUS - 1 - (i as u64).wrapping_mul(0x0123_4567_89ab)),
+        ])
+    });
+    let mut weights = Vec::with_capacity(SLOTS);
+    let mut limb_counts = Vec::with_capacity(SLOTS);
+    let mut words = Vec::new();
+    let mut bit = 0usize;
+    let mut cur = Fp::from(7);
+    let step = Fp::from_raw([
+        0x9e37_79b9_7f4a_7c15,
+        0x6a09_e667_f3bc_c908,
+        0xbb67_ae85_84ca_a73b,
+        0x1234_5678_9abc_def0,
+    ]);
+    for s in 0..SLOTS {
+        cur += step;
+        // Mix ~80% full 255-bit slots, ~10% zero slots, ~10% 1-bit slots.
+        if s % 10 == 0 {
+            weights.push(Fp::SC_ZERO);
+            limb_counts.push(LIMBS as u8);
+            for offset in (0..255).step_by(LIMB_BITS) {
+                let width = (255 - offset).min(LIMB_BITS) as u8;
+                words.push(Interval::new(WordShape { bit, width }).unwrap());
+                bit += usize::from(width);
+            }
+        } else if s % 10 == 1 {
+            weights.push(cur);
+            limb_counts.push(1);
+            words.push(Interval::new(WordShape { bit, width: 1 }).unwrap());
+            bit += 1;
+        } else {
+            weights.push(cur);
+            limb_counts.push(LIMBS as u8);
+            for offset in (0..255).step_by(LIMB_BITS) {
+                let width = (255 - offset).min(LIMB_BITS) as u8;
+                words.push(Interval::new(WordShape { bit, width }).unwrap());
+                bit += usize::from(width);
+            }
+        }
+    }
+    let log = bit.next_power_of_two().ilog2() as usize;
+    let point: Vec<_> = (0..log)
+        .map(|i| Fq2::from_coordinates([17 + i as u128, 31 + 7 * i as u128]))
+        .collect();
+    let chunks = BitChunks::from_intervals(words, bit, log);
+    let layout = Layout::new(limb_counts, chunks, 48).unwrap();
+
+    // Warmup
+    let expected = layout.evaluate_weights(&weights, &mixes, &point);
+
+    let mut samples = Vec::with_capacity(ITERS);
+    for _ in 0..ITERS {
+        let t0 = Instant::now();
+        let got =
+            layout.evaluate_weights(black_box(&weights), black_box(&mixes), black_box(&point));
+        samples.push(t0.elapsed());
+        assert_eq!(got, expected);
+    }
+    samples.sort();
+    let median_ms = samples[ITERS / 2].as_secs_f64() * 1e3;
+    let min_ms = samples[0].as_secs_f64() * 1e3;
+    eprintln!(
+        "fp64 evaluate_weights ({SLOTS} slots, log={log}): median={median_ms:.3} ms  min={min_ms:.3} ms"
+    );
 }

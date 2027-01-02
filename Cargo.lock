@@ -3617,6 +3617,7 @@ dependencies = [
  "spin 0.9.9",
  "zakura-halo2-proofs",
  "zakura-pasta-curves",
+ "zakura-simd",
  "zstd",
 ]
 
@@ -3954,6 +3955,14 @@ dependencies = [
  "zakura-redjubjub",
  "zcash_spec",
  "zip32",
+]
+
+[[package]]
+name = "zakura-simd"
+version = "0.1.0"
+dependencies = [
+ "proptest",
+ "sha2 0.10.9",
 ]
 
 [[package]]
