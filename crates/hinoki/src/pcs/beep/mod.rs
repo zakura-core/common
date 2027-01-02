@@ -1124,14 +1124,14 @@ struct Transcript<'a> {
     grinding: Option<[Duration; 3]>,
 }
 
-#[cfg(any(test, feature = "test-proof-aborts"))]
+#[cfg(any(test, feature = "test-check"))]
 std::thread_local! {
     static FORCE_ZERO_COIN: core::cell::Cell<Option<usize>> =
         const { core::cell::Cell::new(None) };
 }
 
 /// Replace the opening coin at `index` with zero once on this thread.
-#[cfg(any(test, feature = "test-proof-aborts"))]
+#[cfg(any(test, feature = "test-check"))]
 fn with_zero_coin<T>(index: usize, run: impl FnOnce() -> T) -> T {
     struct Restore<'a> {
         cell: &'a core::cell::Cell<Option<usize>>,
@@ -1164,7 +1164,7 @@ fn with_zero_coin<T>(index: usize, run: impl FnOnce() -> T) -> T {
 /// # Panics
 ///
 /// Panics if `run` returns without checking the forced zero.
-#[cfg(feature = "test-proof-aborts")]
+#[cfg(feature = "test-check")]
 pub fn with_zero_opening_coin_once<T>(run: impl FnOnce() -> T) -> T {
     with_zero_coin(0, run)
 }
@@ -1245,7 +1245,7 @@ impl<'a> Transcript<'a> {
 
     /// Reject zero opening challenges without resampling.
     fn check_coins(&mut self, values: &mut [F]) -> Option<()> {
-        #[cfg(any(test, feature = "test-proof-aborts"))]
+        #[cfg(any(test, feature = "test-check"))]
         FORCE_ZERO_COIN.with(|remaining| {
             if let Some(index) = remaining.get() {
                 if let Some(value) = values.get_mut(index) {

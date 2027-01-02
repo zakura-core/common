@@ -31,7 +31,7 @@
 )]
 
 extern crate alloc;
-#[cfg(all(not(feature = "std"), any(test, feature = "test-proof-aborts")))]
+#[cfg(all(test, not(feature = "std")))]
 extern crate std;
 
 #[cfg(not(any(feature = "std", feature = "device-prover")))]
@@ -88,8 +88,6 @@ pub use instance::{InstanceShape, InstanceValue};
 pub use lowmem::DeviceKey;
 #[cfg(feature = "device-prover")]
 pub use lowmem::{Device, DeviceAdvice};
-#[cfg(feature = "test-proof-aborts")]
-pub use pcs::with_zero_opening_coin_once;
 pub use proof::{HinokiKey, HinokiProof, OpeningProfile};
 #[cfg(feature = "std")]
 pub use proof::{HinokiVerifier, KeygenOptions};

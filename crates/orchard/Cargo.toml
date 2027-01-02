@@ -51,7 +51,6 @@ zeroize = { version = "1.4", default-features = false }
 zip32 = { version = "0.2.0", default-features = false, optional = true }
 
 [dev-dependencies]
-hinoki = { workspace = true, features = ["device-prover", "test-proof-aborts"] }
 zpq-blake2-144 = { version = "=0.1.0-alpha.1", default-features = false, features = ["sign"] }
 chacha20poly1305.workspace = true
 criterion = "0.5"

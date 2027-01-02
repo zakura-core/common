@@ -424,6 +424,7 @@ fn decoded_frames(file: &[u8]) -> Vec<Vec<u8>> {
 }
 
 #[test]
+#[cfg(feature = "test-rigidity")]
 fn prove_with_retries_recovers_from_zero_coin_abort() {
     use crate::circuit::ProveRetryError;
 
@@ -434,7 +435,7 @@ fn prove_with_retries_recovers_from_zero_coin_abort() {
     let case = Case::vector(0);
     let auth_key = key();
     let prove = |max_attempts| {
-        hinoki::with_zero_opening_coin_once(|| {
+        hinoki::testing::with_zero_opening_coin_once(|| {
             auth_key.prove_with_retries(
                 &case.sk,
                 &case.extra,

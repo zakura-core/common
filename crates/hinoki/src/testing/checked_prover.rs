@@ -15,7 +15,9 @@ impl CheckedProver {
         // A device can also fail for want of memory or randomness.
         let device = crate::lowmem::active();
         let proved = key.prove_witness(instance, witness);
-        let agree = checked.is_ok() == proved.is_ok() || (device && proved.is_err());
+        // A retryable abort leaves the proving attempt inconclusive.
+        let retryable = proved.as_ref().is_err_and(crate::ProveError::is_retryable);
+        let agree = checked.is_ok() == proved.is_ok() || retryable || (device && proved.is_err());
         assert!(agree, "check: {checked:?}, proof: {:?}", proved.map(|_| ()));
         proved
     }

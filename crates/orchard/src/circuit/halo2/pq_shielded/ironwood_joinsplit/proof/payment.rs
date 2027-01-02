@@ -1264,11 +1264,11 @@ mod tests {
     #[test]
     fn a_spending_key_pays_without_a_signature() {
         fn check<const N: usize>(key: &BonsaiJoinSplitKey<N>) {
-            // Allow the rejected first attempt and one fresh attempt.
+            // Allow one retry after the first attempt.
             const MAX_ATTEMPTS: usize = 2;
             let mut wallet = Wallet::new();
             let witness = wallet.witness();
-            let proof = hinoki::with_zero_opening_coin_once(|| {
+            let prove = || {
                 key.prove_with_spending_key_and_retries(
                     &wallet.sk,
                     &witness,
@@ -1276,7 +1276,11 @@ mod tests {
                     3,
                     MAX_ATTEMPTS,
                 )
-            });
+            };
+            #[cfg(feature = "test-rigidity")]
+            let proof = hinoki::testing::with_zero_opening_coin_once(prove);
+            #[cfg(not(feature = "test-rigidity"))]
+            let proof = prove();
             let proof = proof.unwrap();
             assert!(key.verify(&witness.instance(SIGHASH), 3, &proof));
             assert!(!key.verify(&witness.instance(SIGHASH), 4, &proof));

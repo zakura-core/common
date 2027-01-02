@@ -2,7 +2,7 @@
 //! arithmetic and binary circuit claims share one BEEP opening.
 
 mod beep;
-#[cfg(feature = "test-proof-aborts")]
+#[cfg(feature = "test-check")]
 pub use beep::with_zero_opening_coin_once;
 #[cfg(all(test, feature = "device-key"))]
 pub(crate) use {beep::with_fixed_randomness, bitz::with_image_cache};
