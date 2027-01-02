@@ -2015,6 +2015,16 @@ impl SlotLayout<'_> {
         columns: &[Gf],
         sums: &mut [ProductSum],
     ) -> Gf {
+        #[cfg(feature = "benchmark-aligned-fp64")]
+        if crate::multicore::current_num_threads() == 1
+            && let Some(bindings) = &self.bindings
+            && let Some(fragments) = bindings
+                .placement
+                .terminal_fragments(rows.len(), slots.len())
+        {
+            slots.add_terminal_fragments(rows, fragments, sums);
+            return fold_columns(sums, columns);
+        }
         #[cfg(feature = "multicore")]
         if crate::multicore::current_num_threads() > 1 && slots.len() > rows.len() {
             // Fragments from one column may land on different workers.
