@@ -980,15 +980,21 @@ mod tests {
     }
 
     #[cfg(feature = "benchmark-slab-layout")]
-    fn compile_slab_key<const N: usize>() -> BonsaiJoinSplitKey<N> {
+    fn compile_slab_key<const N: usize>(committed: bool) -> BonsaiJoinSplitKey<N> {
         BonsaiJoinSplitKey::compile_with(
             || {
-                binary::paths::<N>(
-                    BinaryCircuitBuilder::new()
-                        .with_constant_folding()
-                        .with_benchmark_slab_layout(),
-                    true,
-                )
+                let circuit = BinaryCircuitBuilder::new()
+                    .with_constant_folding()
+                    .with_benchmark_slab_layout();
+                #[cfg(feature = "benchmark-committed-carries")]
+                let circuit = if committed {
+                    circuit.with_benchmark_committed_carries()
+                } else {
+                    circuit
+                };
+                #[cfg(not(feature = "benchmark-committed-carries"))]
+                assert!(!committed, "enable the committed-carry benchmark feature");
+                binary::paths::<N>(circuit, true)
             },
             || None,
             ADDITIONS,
@@ -1000,9 +1006,9 @@ mod tests {
     #[test]
     fn slab_layout_proofs_use_their_own_keys() {
         let _guard = keygen_test_guard();
-        fn check<const N: usize>() {
-            let main = BonsaiJoinSplitKey::<N>::new().unwrap();
-            let slabs = compile_slab_key::<N>();
+        fn check<const N: usize>(carry: bool, plain: BonsaiJoinSplitKey<N>) {
+            let main = plain;
+            let slabs = compile_slab_key::<N>(carry);
             assert_ne!(main.key.key_digest(), slabs.key.key_digest());
             let (mut wallet, authorization) = Wallet::with_bonsai_key();
             let witness = wallet.witness();
@@ -1017,8 +1023,13 @@ mod tests {
             assert!(!slabs.verify(&instance, 0, &main_proof));
         }
 
-        check::<2>();
-        check::<5>();
+        check(false, BonsaiJoinSplitKey::<2>::new().unwrap());
+        check(false, BonsaiJoinSplitKey::<5>::new().unwrap());
+        #[cfg(feature = "benchmark-committed-carries")]
+        {
+            check(true, compile_committed_carry_key::<2>());
+            check(true, compile_committed_carry_key::<5>());
+        }
     }
 
     #[cfg(feature = "benchmark-slab-layout")]
@@ -1030,13 +1041,22 @@ mod tests {
         fn measure<const N: usize>() {
             const PROVE_SAMPLES: usize = 6;
             const VERIFY_WARMUPS: usize = 5;
-            const VERIFY_SAMPLES: usize = 30;
+            const VERIFY_SAMPLES: usize = 60;
 
             let layout = env::var("SLAB_BENCH_LAYOUT").unwrap();
             let operation = env::var("SLAB_BENCH_OPERATION").unwrap();
+            let carry = match env::var("HINOKI_BENCH_CARRY_LAYOUT").as_deref() {
+                Ok("committed") => true,
+                Ok("temporary") | Err(_) => false,
+                Ok(other) => panic!("unsupported carry layout {other}"),
+            };
+            #[cfg(not(feature = "benchmark-committed-carries"))]
+            assert!(!carry, "enable the committed-carry benchmark feature");
             let key = match layout.as_str() {
+                #[cfg(feature = "benchmark-committed-carries")]
+                "main" if carry => compile_committed_carry_key::<N>(),
                 "main" => BonsaiJoinSplitKey::<N>::new().unwrap(),
-                "slab" => compile_slab_key::<N>(),
+                "slab" => compile_slab_key::<N>(carry),
                 _ => panic!("expected main or slab"),
             };
             let (mut wallet, authorization) = Wallet::with_bonsai_key();
@@ -1075,12 +1095,13 @@ mod tests {
                     }
                 }
                 "verify" => {
+                    let verifier = key.into_verifier();
                     for _ in 0..VERIFY_WARMUPS {
-                        assert!(key.verify(&instance, 0, &proof));
+                        assert!(verifier.verify(&instance, 0, &proof));
                     }
                     for sample in 0..VERIFY_SAMPLES {
                         let start = Instant::now();
-                        assert!(key.verify(&instance, 0, &proof));
+                        assert!(verifier.verify(&instance, 0, &proof));
                         let elapsed = start.elapsed().as_secs_f64() * 1.0e3;
                         std::eprintln!(
                             "slab_verify notes={N} layout={layout} sample={sample} ms={elapsed:.6}"
@@ -1095,6 +1116,105 @@ mod tests {
             "2" => measure::<2>(),
             "5" => measure::<5>(),
             _ => panic!("expected 2 or 5 payment notes"),
+        }
+    }
+
+    #[cfg(feature = "benchmark-committed-carries")]
+    fn compile_committed_carry_key<const N: usize>() -> BonsaiJoinSplitKey<N> {
+        BonsaiJoinSplitKey::compile_with(
+            || {
+                let circuit = BinaryCircuitBuilder::new()
+                    .with_constant_folding()
+                    .with_benchmark_committed_carries();
+                binary::paths::<N>(circuit, true)
+            },
+            || None,
+            ADDITIONS,
+        )
+        .unwrap()
+    }
+
+    #[cfg(feature = "benchmark-committed-carries")]
+    #[test]
+    fn committed_carry_payment_proofs_use_their_own_keys() {
+        let _guard = keygen_test_guard();
+        fn check<const N: usize>(stored: &[u8]) {
+            let case = stored::Case::read(stored).expect("stored proof");
+            let pinned = BonsaiJoinSplitKey::<N>::new().unwrap().into_verifier();
+            let key = compile_committed_carry_key::<N>();
+            assert_ne!(key.key.key_digest(), pinned_digest(N));
+            let (mut wallet, authorization) = Wallet::with_bonsai_key();
+            let witness = wallet.witness();
+            let instance = witness.instance(SIGHASH);
+            let proof = key.prove(&authorization, &witness, SIGHASH, 0).unwrap();
+            let committed = key.into_verifier();
+            let stored = Proof::new(case.proof);
+            assert!(pinned.verify(&instance, 0, &stored));
+            assert!(committed.verify(&instance, 0, &proof));
+            assert!(!pinned.verify(&instance, 0, &proof));
+            assert!(!committed.verify(&instance, 0, &stored));
+        }
+        check::<2>(TWO_NOTE_CASE);
+        check::<5>(FIVE_NOTE_CASE);
+    }
+
+    #[cfg(all(feature = "benchmark-committed-carries", feature = "multicore"))]
+    #[test]
+    #[ignore = "compares the two payment hash layouts on a single worker"]
+    fn benchmark_payment_committed_carries() {
+        use std::{hint::black_box, time::Instant};
+
+        fn measure<const N: usize>(committed: bool) {
+            const PROOFS: usize = 3;
+            const REPEATS: usize = 16;
+            assert_eq!(maybe_rayon::current_num_threads(), 1);
+            let key = if committed {
+                compile_committed_carry_key::<N>()
+            } else {
+                BonsaiJoinSplitKey::<N>::new().unwrap()
+            };
+            let capture = key.key.capture_key();
+            let [first_queries, second_queries] = key.key.beep_query_counts();
+            let (mut wallet, authorization) = Wallet::with_bonsai_key();
+            let witness = wallet.witness();
+            let instance = witness.instance(SIGHASH);
+            let proofs: Vec<_> = (0..PROOFS)
+                .map(|_| key.prove(&authorization, &witness, SIGHASH, 0).unwrap())
+                .collect();
+            for proof in &proofs {
+                std::println!(
+                    "carry_layout notes={N} committed={committed} packed={} domain={} \
+                     queries={first_queries}/{second_queries} bytes={}",
+                    capture.data_words,
+                    capture.packed_words,
+                    proof.as_ref().len(),
+                );
+            }
+            let verifier = key.into_verifier();
+            for proof in &proofs {
+                assert!(verifier.verify(&instance, 0, proof));
+            }
+            let mut timings = Vec::with_capacity(PROOFS * REPEATS);
+            for proof in (0..REPEATS).flat_map(|_| proofs.iter()) {
+                let start = Instant::now();
+                let valid = verifier.verify(black_box(&instance), 0, black_box(proof));
+                timings.push(start.elapsed().as_nanos());
+                assert!(valid);
+            }
+            for nanos in timings {
+                std::println!("carry_verify notes={N} committed={committed} ns={nanos}");
+            }
+        }
+
+        let committed = match std::env::var("HINOKI_BENCH_CARRY_LAYOUT").as_deref() {
+            Ok("committed") => true,
+            Ok("temporary") | Err(_) => false,
+            Ok(other) => panic!("unsupported carry layout {other}"),
+        };
+        match std::env::var("HINOKI_BENCH_NOTES").as_deref() {
+            Ok("2") => measure::<2>(committed),
+            Ok("5") | Err(_) => measure::<5>(committed),
+            Ok(other) => panic!("unsupported note count {other}"),
         }
     }
 

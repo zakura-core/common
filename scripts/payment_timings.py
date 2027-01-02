@@ -1,0 +1,163 @@
+#!/usr/bin/env python3
+"""Compare the proving and verification times of real payments between two builds.
+
+Takes the built `ironwood_payment_timings` test of two revisions
+(crates/orchard/tests/ironwood_payment_timings.rs), runs them in turns on this machine, and
+writes two files to the output directory:
+
+- samples.json: every sample, with the machine it ran on
+- report.md: the medians and their change, for a person to read
+
+Without `--before`, it reports the times of one build.
+"""
+import argparse
+import json
+import os
+import platform
+import statistics
+import subprocess
+from collections import defaultdict
+from pathlib import Path
+
+MARKER = "payment-timing "
+SIZES = (2, 5)
+OPERATIONS = ("prove", "verify")
+THREADS = (1, 4)
+# Two runs of the same program can differ by 5%, and the samples within a run by much less. So
+# the number of rounds sets the precision, and each run takes few samples.
+ROUNDS = 10
+# Student's t for a two-sided 99% interval with ROUNDS - 1 degrees of freedom.
+T_99 = 3.250
+
+
+def parse_samples(output):
+    """The samples that one run printed. Fails unless it measured every payment."""
+    # The test runner can print the name of the test on the line of the first sample.
+    samples = [json.loads(line.split(MARKER, 1)[1])
+               for line in output.splitlines() if MARKER in line]
+    measured = {(sample["notes"], sample["operation"]) for sample in samples}
+    expected = {(notes, operation) for notes in SIZES for operation in OPERATIONS}
+    if measured != expected:
+        raise ValueError(f"expected samples of {sorted(expected)}, got {sorted(measured)}")
+    return samples
+
+
+def run_build(executable, threads):
+    print(f"{threads} thread(s): {executable}", flush=True)
+    command = [executable, "--ignored", "--nocapture", "--exact", "ironwood_payment_timings"]
+    result = subprocess.run(command, env=dict(os.environ, RAYON_NUM_THREADS=str(threads)),
+                            stdout=subprocess.PIPE, text=True)
+    if result.returncode != 0:
+        print(result.stdout, flush=True)
+        raise SystemExit(f"{executable} failed with status {result.returncode}")
+    return parse_samples(result.stdout)
+
+
+def collect(builds, run=run_build):
+    """Run each build once per round and thread count. Reverse the order in every other
+    round, so that a machine that slows down over time doesn't favor one build."""
+    samples = []
+    for threads in THREADS:
+        for round_number in range(ROUNDS):
+            order = list(builds.items())
+            if round_number % 2:
+                order.reverse()
+            for name, executable in order:
+                samples.extend(dict(sample, build=name, threads=threads, round=round_number)
+                               for sample in run(executable, threads))
+    return samples
+
+
+def summarize(samples):
+    """For each measurement and build, the median of all samples and of each round."""
+    times = defaultdict(lambda: defaultdict(list))
+    for sample in samples:
+        measurement = (sample["notes"], sample["operation"], sample["threads"])
+        times[measurement, sample["build"]][sample["round"]].append(sample["ms"])
+    summary = defaultdict(dict)
+    for (measurement, build), rounds in times.items():
+        if len(rounds) != ROUNDS or len({len(round_) for round_ in rounds.values()}) != 1:
+            raise ValueError(f"uneven rounds for {measurement} of {build}")
+        summary[measurement][build] = dict(
+            ms=statistics.median(ms for round_ in rounds.values() for ms in round_),
+            rounds=[statistics.median(rounds[number]) for number in sorted(rounds)])
+    return dict(summary)
+
+
+def describe_change(before, after):
+    """The mean change over the rounds with its 99% margin. Each round compares two runs made
+    one after the other, so that a slow spell of the machine affects both."""
+    changes = [new / old - 1 for old, new in zip(before["rounds"], after["rounds"], strict=True)]
+    change = statistics.mean(changes)
+    margin = T_99 * statistics.stdev(changes) / len(changes) ** 0.5
+    return f"{change:+.1%} ± {margin:.1%}" + (" (noise)" if abs(change) <= margin else "")
+
+
+def proof_sizes(samples, build, notes):
+    sizes = [sample["bytes"] for sample in samples
+             if sample["build"] == build and sample["notes"] == notes]
+    return f"{min(sizes):,}–{max(sizes):,}"
+
+
+def render(samples, builds, title, machine):
+    summary = summarize(samples)
+    compared = "before" in builds
+    lines = [f"## {title}", "", f'{machine["cpu"]}, {machine["cpus"]} vCPUs', ""]
+    if compared:
+        lines += ["| Payment | Operation | Threads | Before | After | Change |",
+                  "| --- | --- | ---: | ---: | ---: | ---: |"]
+    else:
+        lines += ["| Payment | Operation | Threads | Time |", "| --- | --- | ---: | ---: |"]
+    for notes in SIZES:
+        for operation in OPERATIONS:
+            for threads in THREADS:
+                row = summary[notes, operation, threads]
+                cells = [f"{notes}×{notes}", operation, str(threads)]
+                cells += [f'{row[build]["ms"]:.2f} ms' for build in builds]
+                if compared:
+                    cells.append(describe_change(row["before"], row["after"]))
+                lines.append("| " + " | ".join(cells) + " |")
+    lines += ["", "| Payment | " + " | ".join(f"Proof bytes, {build}" for build in builds) + " |",
+              "| --- |" + " ---: |" * len(builds)]
+    for notes in SIZES:
+        sizes = " | ".join(proof_sizes(samples, build, notes) for build in builds)
+        lines.append(f"| {notes}×{notes} | {sizes} |")
+    lines += ["", f"Times are medians over {ROUNDS} runs. The change is the mean over pairs of "
+              "runs, with a 99% margin. A change within the margin is marked as noise. Compare "
+              "times of different tables only if they have the same CPU model."]
+    return "\n".join(lines) + "\n"
+
+
+def cpu_model():
+    cpuinfo = Path("/proc/cpuinfo")
+    if cpuinfo.exists():
+        for line in cpuinfo.read_text().splitlines():
+            if line.startswith("model name"):
+                return line.split(":", 1)[1].strip()
+    return platform.processor() or platform.machine()
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__,
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--before", help="timing test built from the older revision")
+    parser.add_argument("--after", required=True, help="timing test built from the newer revision")
+    parser.add_argument("--title", default="Payment timings")
+    parser.add_argument("--output", type=Path, required=True)
+    args = parser.parse_args(argv)
+
+    builds = {"after": args.after}
+    if args.before:
+        builds = {"before": args.before, "after": args.after}
+    machine = dict(cpu=cpu_model(), cpus=os.cpu_count(), os=platform.platform())
+    samples = collect(builds)
+    args.output.mkdir(parents=True, exist_ok=True)
+    (args.output / "samples.json").write_text(
+        json.dumps(dict(title=args.title, machine=machine, samples=samples), indent=1))
+    report = render(samples, builds, args.title, machine)
+    (args.output / "report.md").write_text(report)
+    print(report)
+
+
+if __name__ == "__main__":
+    main()
