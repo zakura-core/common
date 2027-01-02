@@ -29,6 +29,12 @@ use crate::{
 
 const LIMB_MASK: u64 = (1 << LIMB_BITS) - 1;
 const LAST_LIMB_BITS: usize = 255 % LIMB_BITS;
+#[cfg(all(
+    target_arch = "x86_64",
+    target_feature = "avx2",
+    feature = "experimental-field"
+))]
+const ONE_BIT_BATCH: usize = 4;
 
 impl SumcheckField for Fq2 {
     const SC_ZERO: Self = Self::ZERO;
@@ -352,20 +358,45 @@ impl Layout {
         let table = LimbMixes::new(mixes);
         let mut scratch = [Fq2::ZERO; LIMBS];
         let mut rows = vec![Fq2Products::default(); high.len()];
-        let mut words = self.chunks.intervals();
-        for (slot, &count) in self.limb_counts.iter().enumerate() {
+        let mut slot = 0;
+        let mut next = 0;
+        while let Some(&count) = self.limb_counts.get(slot) {
+            let current = slot;
+            slot += 1;
             let count = usize::from(count);
-            if weights[slot] == Fp::SC_ZERO {
-                for _ in 0..count {
-                    words.next().expect("one interval per limb");
-                }
+            let first = next;
+            next += count;
+            if weights[current] == Fp::SC_ZERO {
                 continue;
             }
-            let digits = digits(&weights[slot]);
+            #[cfg(all(
+                feature = "experimental-field",
+                target_arch = "x86_64",
+                target_feature = "avx2"
+            ))]
+            if self
+                .limb_counts
+                .get(current..current + ONE_BIT_BATCH)
+                .is_some_and(|counts| counts == [1; ONE_BIT_BATCH])
+            {
+                let addresses: [WordShape; ONE_BIT_BATCH] =
+                    core::array::from_fn(|i| self.chunks.interval(first + i));
+                if addresses.iter().all(|word| word.width == 1) {
+                    let digits = core::array::from_fn(|i| digits(&weights[current + i]));
+                    let values = table.single_limb_batch(&digits);
+                    for (word, value) in addresses.into_iter().zip(values) {
+                        rows[word.bit >> low_log].add(value, low[word.bit & low_mask]);
+                    }
+                    slot += ONE_BIT_BATCH - 1;
+                    next += ONE_BIT_BATCH - 1;
+                    continue;
+                }
+            }
+            let digits = digits(&weights[current]);
             let slot_weights = &mut scratch[..count];
             table.fill_slot(&digits, slot_weights);
-            for &weight in slot_weights.iter() {
-                let word = words.next().expect("one interval per limb");
+            for (limb, &weight) in slot_weights.iter().enumerate() {
+                let word = self.chunks.interval(first + limb);
                 let mut bit = word.bit;
                 let mut remaining = usize::from(word.width);
                 if remaining == 1 {
@@ -418,12 +449,31 @@ impl Layout {
     feature = "experimental-field"
 ))]
 mod avx2 {
-    use super::{COLUMNS, Fq2, LIMB_MASK, LIMBS};
+    use super::{COLUMNS, Fq2, LIMB_MASK, LIMBS, ONE_BIT_BATCH};
     use core::arch::x86_64::*;
 
     const _: () = assert!((LIMBS as u128) * (LIMB_MASK as u128) * (u32::MAX as u128) < 1 << 56);
 
     pub(super) struct LimbMixes([__m256i; COLUMNS]);
+
+    #[inline]
+    #[allow(unsafe_code)]
+    fn reduce(sum: __m256i) -> Fq2 {
+        // SAFETY: This module is only compiled for AVX2 targets.
+        unsafe {
+            let combine = |lo: i64, hi: i64| u128::from(lo as u64) + (u128::from(hi as u64) << 32);
+            Fq2::from_coordinates([
+                combine(
+                    _mm256_extract_epi64::<0>(sum),
+                    _mm256_extract_epi64::<1>(sum),
+                ),
+                combine(
+                    _mm256_extract_epi64::<2>(sum),
+                    _mm256_extract_epi64::<3>(sum),
+                ),
+            ])
+        }
+    }
 
     impl LimbMixes {
         #[allow(unsafe_code)]
@@ -455,21 +505,26 @@ mod avx2 {
                         *sum = _mm256_add_epi64(*sum, _mm256_mul_epu32(d, mixes[i + j]));
                     }
                 }
-                sums.map(|sum| {
-                    // The low sum can exceed 32 bits, so add the shifted high sum.
-                    let combine =
-                        |lo: i64, hi: i64| u128::from(lo as u64) + (u128::from(hi as u64) << 32);
-                    Fq2::from_coordinates([
-                        combine(
-                            _mm256_extract_epi64::<0>(sum),
-                            _mm256_extract_epi64::<1>(sum),
-                        ),
-                        combine(
-                            _mm256_extract_epi64::<2>(sum),
-                            _mm256_extract_epi64::<3>(sum),
-                        ),
-                    ])
-                })
+                sums.map(reduce)
+            }
+        }
+
+        /// Apply the first limb's mixes to several one-bit slots together.
+        #[allow(unsafe_code)]
+        pub(super) fn single_limb_batch(
+            &self,
+            digits: &[[u32; LIMBS]; ONE_BIT_BATCH],
+        ) -> [Fq2; ONE_BIT_BATCH] {
+            // SAFETY: This module is only compiled for AVX2 targets.
+            unsafe {
+                let mut sums = [_mm256_setzero_si256(); ONE_BIT_BATCH];
+                for (i, &mix) in self.0[..LIMBS].iter().enumerate() {
+                    for (sum, slot) in sums.iter_mut().zip(digits) {
+                        let digit = _mm256_set1_epi32(slot[i] as i32);
+                        *sum = _mm256_add_epi64(*sum, _mm256_mul_epu32(digit, mix));
+                    }
+                }
+                sums.map(reduce)
             }
         }
 
@@ -495,6 +550,20 @@ mod avx2 {
                 *last = self.weights::<1>(digits, 2 * pairs.len())[0];
             }
         }
+    }
+
+    #[test]
+    fn single_limb_batch_matches_individual_slots() {
+        let mixes = core::array::from_fn(|i| {
+            let top = u128::from(crate::fp64_field::MODULUS - 1);
+            Fq2::from_coordinates([top - 109 * i as u128, top - 131 * i as u128])
+        });
+        let table = LimbMixes::new(&mixes);
+        let digits = core::array::from_fn(|slot| {
+            core::array::from_fn(|digit| (LIMB_MASK as u32) >> ((slot + digit) % 8))
+        });
+        let expected = digits.map(|slot| table.weights::<1>(&slot, 0)[0]);
+        assert_eq!(table.single_limb_batch(&digits), expected);
     }
 }
 
