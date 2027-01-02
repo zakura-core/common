@@ -113,7 +113,7 @@ impl Slabs {
                         Block::scales_of_lane(
                             g.scale(p.gate),
                             l.scale(p.product),
-                            h.as_ref().map(|h| h.scale(p.hidden)),
+                            h.as_ref().map(|h| [h.scale(p.hidden); 2]),
                         )
                     })
                     .collect();
@@ -183,6 +183,55 @@ impl Slabs {
             })
             .collect()
     }
+    pub(super) fn ordinary_templates(
+        &self,
+        plan: &Plan,
+        gates: Table<'_>,
+        products: Table<'_>,
+    ) -> Vec<Template<3>> {
+        let mut work = Vec::new();
+        let mut gate_factors = BTreeMap::new();
+        let mut product_factors = BTreeMap::new();
+        self.families
+            .iter()
+            .zip(&self.strides)
+            .map(|(members, stride)| {
+                let block = &plan.blocks[members[0]];
+                let first = self.positions[members[0]];
+                let g = gate_factors
+                    .entry(stride[0])
+                    .or_insert_with(|| Factors::new(gates, stride[0]));
+                let l = product_factors
+                    .entry(stride[1])
+                    .or_insert_with(|| Factors::new(products, stride[1]));
+                let scales = members
+                    .iter()
+                    .map(|&i| {
+                        let p = self.positions[i];
+                        Block::scales_of_lane(g.scale(p.gate), l.scale(p.product), None)
+                    })
+                    .collect();
+                work.clear();
+                work.resize(block.work_len(), Components([F::ZERO; 3]));
+                block.evaluate_at(
+                    &mut work,
+                    &g.local(),
+                    &l.local(),
+                    first.gate % stride[0],
+                    first.product % stride[1],
+                );
+                block.propagate(&mut work);
+                let registers =
+                    (0..1 + block.slots.len()).chain(block.imports_start()..block.work_len());
+                Template {
+                    components: registers.map(|j| work[j]).collect(),
+                    scales,
+                    terms: 3,
+                }
+            })
+            .collect()
+    }
+
     /// Reuse slab components with the copy scales in witness-lane order.
     pub(super) fn witness_templates<const N: usize>(
         &self,

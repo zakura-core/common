@@ -1731,8 +1731,8 @@ impl BinaryCircuitBuilder {
 
     /// Benchmark placing repeated blocks in fixed-offset sumcheck slabs.
     ///
-    /// The circuit must use a block digest, temporary products and aligned
-    /// witness packing. This layout has its own key digest and proof format.
+    /// The circuit must use a block digest and aligned witness packing.
+    /// This layout has its own key digest and proof format.
     #[cfg(feature = "benchmark-slab-layout")]
     pub fn with_benchmark_slab_layout(mut self) -> Self {
         self.benchmark_slabs = true;

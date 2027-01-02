@@ -313,8 +313,8 @@ impl Plan {
         self.product_runs = Default::default();
         #[cfg(feature = "benchmark-slab-layout")]
         let slabs = if use_slabs {
-            if !self.block_digest || hidden_count == 0 {
-                return Err("slab layout requires a digest by blocks and temporary products");
+            if !self.block_digest {
+                return Err("slab layout requires a digest by blocks");
             }
             if self.blocks.iter().any(|b| !b.hidden_len.is_multiple_of(2)) {
                 return Err("slab layout requires even temporary-product block lengths");
@@ -598,11 +598,14 @@ impl Plan {
         let shared = order.is_some();
         #[cfg(feature = "benchmark-slab-layout")]
         if let Some(slabs) = &self.alignment.as_ref()?.slabs {
-            let (lo, hi, left, right) = hidden?;
             let tables = [Table(g.0, g.1), Table(l.0, l.1)];
-            let kept = weights.map(|w| w.templates.as_slice());
-            let templates = slabs.templates(self, tables, (Table(lo, hi), left, right), kept);
-            return self.project_with(g, l, shared, hidden, templates, Templates::Layered);
+            if let Some((lo, hi, left, right)) = hidden {
+                let kept = weights.map(|w| w.templates.as_slice());
+                let templates = slabs.templates(self, tables, (Table(lo, hi), left, right), kept);
+                return self.project_with(g, l, shared, hidden, templates, Templates::Layered);
+            }
+            let templates = slabs.ordinary_templates(self, tables[0], tables[1]);
+            return self.project_with(g, l, shared, None, templates, Templates::Ordinary);
         }
         // Choose the width once per proof. Ordinary circuits never allocate
         // or evaluate the four additional terms for temporary products.
