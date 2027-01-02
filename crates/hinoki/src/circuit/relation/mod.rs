@@ -58,6 +58,18 @@ fn offset(len: usize) -> u32 {
     u32::try_from(len).expect("a relation table holds fewer than 2^32 entries")
 }
 const WORD_BITS: usize = u64::BITS as usize;
+#[cfg(feature = "std")]
+const POWER_SIGN: u8 = 1 << (u8::BITS - 1);
+
+#[cfg(feature = "std")]
+fn small_power(value: Fp) -> Option<u8> {
+    let repr = value.to_repr();
+    let (low, high) = repr.split_at(size_of::<u64>());
+    let low = u64::from_le_bytes(low.try_into().expect("one word"));
+    (low > 1 && low.is_power_of_two() && high.iter().all(|&byte| byte == 0))
+        .then(|| low.trailing_zeros() as u8)
+}
+
 const XOR_TABLE_BITS: usize = 4;
 
 #[cfg(test)]
@@ -978,6 +990,11 @@ pub(crate) struct Relation {
     // Where each product's factors start and end in the term arena.
     factor_bounds: Vec<u32>,
     coefficients: Vec<Fp>,
+    // Exponent and sign for small powers of two in verifier-only keys.
+    // Zero uses the ordinary multiplication path.
+    #[cfg(feature = "std")]
+    #[cfg_attr(any(feature = "device-key", feature = "device-prover"), serde(skip))]
+    coefficient_powers: Vec<u8>,
     pub(crate) bit_products: Vec<BitProduct>,
     pub(crate) factored: bool,
     pub(crate) selections: Vec<SplitSelection>,
@@ -1348,6 +1365,8 @@ impl FieldSide {
                 product_groups: Vec::new(),
                 factor_bounds: Vec::new(),
                 coefficients: Vec::new(),
+                #[cfg(feature = "std")]
+                coefficient_powers: Vec::new(),
                 bit_products: Vec::new(),
                 factored,
                 selections: Vec::new(),
@@ -1623,8 +1642,24 @@ impl Relation {
             Coefficient::ZERO => Fp::ZERO,
             Coefficient::ONE => value,
             Coefficient::NEG_ONE => -value,
-            _ => value * self.coefficient(index),
+            _ => self.scale_general_coefficient(index, value),
         }
+    }
+
+    #[inline]
+    fn scale_general_coefficient(&self, index: Coefficient, value: Fp) -> Fp {
+        #[cfg(feature = "std")]
+        if let Some(&power) = self.coefficient_powers.get(index.index() as usize)
+            && power != 0
+        {
+            let scaled = value.scale_small_power_of_two(u32::from(power & !POWER_SIGN));
+            return if power & POWER_SIGN == 0 {
+                scaled
+            } else {
+                -scaled
+            };
+        }
+        value * self.coefficient(index)
     }
 
     /// Sum the weighted equation constants with one reduction for products.
@@ -1679,7 +1714,7 @@ impl Relation {
                 Coefficient::ZERO => (),
                 Coefficient::ONE => words.add(slot, || weight),
                 Coefficient::NEG_ONE => words.sub(slot, weight),
-                _ => words.add(slot, || weight * self.coefficient(coefficient)),
+                _ => words.add(slot, || self.scale_general_coefficient(coefficient, weight)),
             }
         }
     }
@@ -1692,6 +1727,15 @@ impl Relation {
 
     #[cfg(feature = "std")]
     pub(crate) fn discard_witness_program(&mut self) {
+        self.coefficient_powers = self
+            .coefficients
+            .iter()
+            .map(|&coefficient| {
+                small_power(coefficient)
+                    .or_else(|| small_power(-coefficient).map(|p| p | POWER_SIGN))
+                    .unwrap_or(0)
+            })
+            .collect();
         self.steps = Vec::new();
         self.witness_polys = Vec::new();
         self.witness_products = Vec::new();
