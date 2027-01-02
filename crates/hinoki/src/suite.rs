@@ -13,13 +13,6 @@ use crate::transcript::blake2s_neon::{
     blake2xs_four as output_batch_4,
 };
 
-#[cfg(all(
-    target_arch = "x86_64",
-    target_feature = "avx2",
-    feature = "xof-batches"
-))]
-const BATCH_SIZE: usize = 8;
-
 pub(super) const PERSONAL: &[u8; 8] = b"HinokiS1";
 
 /// Prefix each context by its length. Personalization versions these labeled
@@ -66,24 +59,6 @@ fn output_params(index: u32) -> Params {
     params
 }
 
-// Select SIMD at build time. A runtime check would need a deployment
-// that shares a single binary across CPUs with different capabilities.
-#[cfg(all(
-    target_arch = "x86_64",
-    target_feature = "avx2",
-    feature = "xof-batches"
-))]
-fn output_batch(root: &[u8; OUTBYTES], index: u32, out: &mut [[u8; OUTBYTES]; BATCH_SIZE]) {
-    use blake2s_simd::many::{HashManyJob, hash_many};
-
-    let mut jobs: [_; BATCH_SIZE] =
-        core::array::from_fn(|lane| HashManyJob::new(&output_params(index + lane as u32), root));
-    hash_many(&mut jobs);
-    for (block, job) in out.iter_mut().zip(jobs) {
-        *block = *job.to_hash().as_array();
-    }
-}
-
 pub(super) struct Reader {
     root: [u8; OUTBYTES],
     position: u64,
@@ -116,17 +91,48 @@ impl Reader {
         while !out.is_empty() {
             let index = (self.position / OUTBYTES as u64) as u32;
             let start = (self.position % OUTBYTES as u64) as usize;
-            #[cfg(any(
-                all(
+            // On Armv9 (SVE2 XAR) and all non-NEON `std` targets (including
+            // plain x86-64 builds with runtime AVX2 / AVX-512 dispatch), use
+            // the portable `zakura-simd` multi-way BLAKE2Xs kernel.
+            #[cfg(all(
+                feature = "std",
+                target_arch = "aarch64",
+                target_feature = "neon",
+                target_endian = "little"
+            ))]
+            if start == 0
+                && out.len() >= 4 * OUTBYTES
+                && zakura_simd::native::NativeArmV9::new().is_some()
+            {
+                let (blocks, tail) = out.as_chunks_mut::<OUTBYTES>();
+                crate::transcript::blake2s_simd_portable::blake2xs_blocks(
+                    &self.root, index, blocks,
+                );
+                self.position += (blocks.len() * OUTBYTES) as u64;
+                out = tail;
+                continue;
+            }
+            #[cfg(all(
+                feature = "std",
+                not(all(
                     target_arch = "aarch64",
                     target_feature = "neon",
                     target_endian = "little"
-                ),
-                all(
-                    target_arch = "x86_64",
-                    target_feature = "avx2",
-                    feature = "xof-batches"
-                )
+                ))
+            ))]
+            if start == 0 && out.len() >= 4 * OUTBYTES {
+                let (blocks, tail) = out.as_chunks_mut::<OUTBYTES>();
+                crate::transcript::blake2s_simd_portable::blake2xs_blocks(
+                    &self.root, index, blocks,
+                );
+                self.position += (blocks.len() * OUTBYTES) as u64;
+                out = tail;
+                continue;
+            }
+            #[cfg(all(
+                target_arch = "aarch64",
+                target_feature = "neon",
+                target_endian = "little"
             ))]
             if start == 0 && out.len() >= BATCH_SIZE * OUTBYTES {
                 const BATCH_BYTES: usize = BATCH_SIZE * OUTBYTES;

@@ -1,11 +1,14 @@
 //! Eight independent BLAKE2s hashes per batch for the fixed opening and
-//! sumcheck work messages, and for the leaves and nodes of a Merkle tree, on
-//! x86-64 CPUs that report AVX2 at runtime.
+//! sumcheck work messages on x86-64 CPUs that report AVX2 at runtime.
 //!
-//! This is the AVX2 counterpart to `blake2s_neon.rs`. It compresses the fixed
-//! first block once, then hashes eight consecutive nonces per compression.
-//! Every search returns the smallest valid nonce, as the scalar search does,
-//! including the search that splits the nonces across workers.
+//! This is the AVX2 counterpart to `blake2s_neon.rs` for proof-of-work
+//! grinding. It compresses the fixed first block once, then hashes eight
+//! consecutive nonces per compression. Every search returns the smallest valid
+//! nonce, as the scalar search does, including the search that splits the
+//! nonces across workers.
+//!
+//! Merkle tree and BLAKE2Xs XOF batching use `blake2s_simd_portable.rs`
+//! (runtime-dispatched via `zakura-simd`, 8-way on AVX2 and 16-way on AVX-512).
 
 #![allow(unsafe_code)]
 
@@ -415,162 +418,6 @@ unsafe fn search_sumcheck_avx2(state: &[u32; 8], block: &[u32; 16], bits: u32) -
     }
 }
 
-/// Messages that one call hashes, one in each lane of a vector.
-pub(crate) const BATCH_SIZE: usize = 8;
-
-/// Whether this CPU has the lanes that [`hash_padded`] and [`hash_blocks`]
-/// fill.
-pub(crate) fn batches() -> bool {
-    is_x86_feature_detected!("avx2")
-}
-
-/// Turn eight rows of eight words into the eight columns, and back.
-#[inline(always)]
-unsafe fn transpose(rows: [Word; 8]) -> [Word; 8] {
-    use core::arch::x86_64::{
-        _mm256_permute2x128_si256, _mm256_unpackhi_epi32, _mm256_unpackhi_epi64,
-        _mm256_unpacklo_epi32, _mm256_unpacklo_epi64,
-    };
-    unsafe {
-        let [a, b, c, d, e, f, g, h] = rows;
-        let (ab_lo, ab_hi) = (_mm256_unpacklo_epi32(a, b), _mm256_unpackhi_epi32(a, b));
-        let (cd_lo, cd_hi) = (_mm256_unpacklo_epi32(c, d), _mm256_unpackhi_epi32(c, d));
-        let (ef_lo, ef_hi) = (_mm256_unpacklo_epi32(e, f), _mm256_unpackhi_epi32(e, f));
-        let (gh_lo, gh_hi) = (_mm256_unpacklo_epi32(g, h), _mm256_unpackhi_epi32(g, h));
-        let low = [
-            _mm256_unpacklo_epi64(ab_lo, cd_lo),
-            _mm256_unpackhi_epi64(ab_lo, cd_lo),
-            _mm256_unpacklo_epi64(ab_hi, cd_hi),
-            _mm256_unpackhi_epi64(ab_hi, cd_hi),
-        ];
-        let high = [
-            _mm256_unpacklo_epi64(ef_lo, gh_lo),
-            _mm256_unpackhi_epi64(ef_lo, gh_lo),
-            _mm256_unpacklo_epi64(ef_hi, gh_hi),
-            _mm256_unpackhi_epi64(ef_hi, gh_hi),
-        ];
-        [
-            _mm256_permute2x128_si256::<0x20>(low[0], high[0]),
-            _mm256_permute2x128_si256::<0x20>(low[1], high[1]),
-            _mm256_permute2x128_si256::<0x20>(low[2], high[2]),
-            _mm256_permute2x128_si256::<0x20>(low[3], high[3]),
-            _mm256_permute2x128_si256::<0x31>(low[0], high[0]),
-            _mm256_permute2x128_si256::<0x31>(low[1], high[1]),
-            _mm256_permute2x128_si256::<0x31>(low[2], high[2]),
-            _mm256_permute2x128_si256::<0x31>(low[3], high[3]),
-        ]
-    }
-}
-
-/// One compression of eight states, each with its own block.
-#[inline(always)]
-unsafe fn compress(h: &[Word; 8], m: &[Word; 16], bytes: u32, last: bool) -> [Word; 8] {
-    unsafe {
-        let (r16, r8) = (shuf_rot16(), shuf_rot8());
-        let mut v = [
-            h[0],
-            h[1],
-            h[2],
-            h[3],
-            h[4],
-            h[5],
-            h[6],
-            h[7],
-            splat(IV[0]),
-            splat(IV[1]),
-            splat(IV[2]),
-            splat(IV[3]),
-            splat(IV[4] ^ bytes),
-            splat(IV[5]),
-            splat(if last { !IV[6] } else { IV[6] }),
-            splat(IV[7]),
-        ];
-        for sigma in SIGMA {
-            round(&mut v, m, sigma, r16, r8);
-        }
-        core::array::from_fn(|i| _mm256_xor_si256(h[i], _mm256_xor_si256(v[i], v[i + 8])))
-    }
-}
-
-/// The digests of eight messages of `len` bytes, each readable up to the
-/// next block boundary and zero from `len` to there.
-///
-/// # Safety
-///
-/// The CPU has AVX2, `len` is positive, and each of `input` points to
-/// `len` bytes rounded up to a whole number of blocks.
-#[target_feature(enable = "avx2")]
-unsafe fn hash_lanes(
-    input: [*const u8; BATCH_SIZE],
-    len: usize,
-    personal: &[u8; 8],
-    out: &mut [[u8; 32]; BATCH_SIZE],
-) {
-    use core::arch::x86_64::{_mm256_loadu_si256, _mm256_storeu_si256};
-    const BLOCK: usize = 64;
-    unsafe {
-        let mut h = IV;
-        h[0] ^= 0x0101_0020; // Unkeyed, sequential BLAKE2s-256.
-        h[6] ^= u32::from_le_bytes(personal[..4].try_into().unwrap());
-        h[7] ^= u32::from_le_bytes(personal[4..].try_into().unwrap());
-        let mut state = h.map(|word| splat(word));
-        for block in 0..len.div_ceil(BLOCK) {
-            let half =
-                |offset: usize| {
-                    transpose(input.map(|message| {
-                        _mm256_loadu_si256(message.add(block * BLOCK + offset).cast())
-                    }))
-                };
-            let (low, high) = (half(0), half(BLOCK / 2));
-            let message: [Word; 16] =
-                core::array::from_fn(|i| if i < 8 { low[i] } else { high[i - 8] });
-            let bytes = ((block + 1) * BLOCK).min(len);
-            state = compress(&state, &message, bytes as u32, bytes == len);
-        }
-        for (digest, words) in out.iter_mut().zip(transpose(state)) {
-            _mm256_storeu_si256(digest.as_mut_ptr().cast(), words);
-        }
-    }
-}
-
-/// Hash eight equal-length messages padded with zeros to a block boundary.
-/// The CPU must have the lanes that [`batches`] reports.
-pub(crate) fn hash_padded<const PADDED: usize>(
-    input: &[[u8; PADDED]; BATCH_SIZE],
-    len: usize,
-    personal: &[u8; 8],
-    out: &mut [[u8; 32]; BATCH_SIZE],
-) {
-    assert!(batches() && len > 0 && PADDED == len.next_multiple_of(64));
-    assert!(len <= u32::MAX as usize);
-    // SAFETY: the CPU has AVX2, and each message has `PADDED` bytes, which
-    // is `len` rounded up to whole blocks.
-    unsafe {
-        hash_lanes(
-            input.each_ref().map(|message| message.as_ptr()),
-            len,
-            personal,
-            out,
-        )
-    }
-}
-
-/// Hash eight messages of one length, a positive number of whole blocks,
-/// from where they lie. The CPU must have the lanes that [`batches`]
-/// reports.
-pub(crate) fn hash_blocks(
-    input: [&[u8]; BATCH_SIZE],
-    personal: &[u8; 8],
-    out: &mut [[u8; 32]; BATCH_SIZE],
-) {
-    let len = input[0].len();
-    assert!(batches() && len > 0 && len.is_multiple_of(64) && len <= u32::MAX as usize);
-    assert!(input.iter().all(|message| message.len() == len));
-    // SAFETY: the CPU has AVX2, and each message has `len` bytes, a whole
-    // number of blocks.
-    unsafe { hash_lanes(input.map(|message| message.as_ptr()), len, personal, out) }
-}
-
 #[cfg(test)]
 mod tests {
     use super::super::Blake2sTranscript;
@@ -615,67 +462,6 @@ mod tests {
                 core::arch::x86_64::_mm256_storeu_si256(lanes.as_mut_ptr() as *mut __m256i, vec);
                 lanes
             })
-        }
-    }
-
-    #[test]
-    fn lanes_of_messages_match_the_library_hash() {
-        if !batches() {
-            return;
-        }
-        let personal = b"HinokiL1";
-        let mut params = blake2s_simd::Params::new();
-        params.personal(personal);
-        let mut seed = 0x243f_6a88_85a3_08d3_u64;
-        let mut next = || {
-            seed = seed
-                .wrapping_mul(6364136223846793005)
-                .wrapping_add(1442695040888963407);
-            (seed >> 33) as u8
-        };
-        // Whole blocks from where they lie: a node, a row, and a long message.
-        for len in [64, 256, 1024] {
-            let messages: [Vec<u8>; BATCH_SIZE] =
-                core::array::from_fn(|_| (0..len).map(|_| next()).collect());
-            let mut out = [[0; 32]; BATCH_SIZE];
-            hash_blocks(
-                messages.each_ref().map(|message| &message[..]),
-                personal,
-                &mut out,
-            );
-            for (digest, message) in out.iter().zip(&messages) {
-                assert_eq!(digest, params.hash(message).as_array(), "{len} bytes");
-            }
-        }
-        // Lengths that end inside a block, and one that fills its last.
-        for len in [1, 63, 65, 288, 300, 320] {
-            let mut messages = [[0; 320]; BATCH_SIZE];
-            for message in &mut messages {
-                message[..len].fill_with(&mut next);
-            }
-            let mut out = [[0; 32]; BATCH_SIZE];
-            match len.next_multiple_of(64) {
-                64 => hash_padded::<64>(
-                    &messages.map(|m| m[..64].try_into().unwrap()),
-                    len,
-                    personal,
-                    &mut out,
-                ),
-                128 => hash_padded::<128>(
-                    &messages.map(|m| m[..128].try_into().unwrap()),
-                    len,
-                    personal,
-                    &mut out,
-                ),
-                _ => hash_padded::<320>(&messages, len, personal, &mut out),
-            }
-            for (digest, message) in out.iter().zip(&messages) {
-                assert_eq!(
-                    digest,
-                    params.hash(&message[..len]).as_array(),
-                    "{len} bytes"
-                );
-            }
         }
     }
 
