@@ -18,11 +18,23 @@ def printed(ms, *, sizes=SIZES):
     return "test ironwood_payment_timings ... " + "\n".join(lines) + "\nok\n"
 
 
+def contents(slot):
+    return slot.read_bytes().rstrip(b"\0").decode()
+
+
+def collect_with(run):
+    """Collect samples of two programs that contain only their name."""
+    with tempfile.TemporaryDirectory() as directory:
+        builds = {name: Path(directory) / name for name in ("before", "after")}
+        for name, program in builds.items():
+            program.write_text(name)
+        return collect(builds, run, directory)
+
+
 def timed(before, after):
     """Samples of two builds, whose times are given for each round."""
     times = {"before": iter(before * len(THREADS)), "after": iter(after * len(THREADS))}
-    return collect({"before": "before", "after": "after"},
-                   lambda name, _threads: parse_samples(printed(next(times[name]))))
+    return collect_with(lambda slot, _threads: parse_samples(printed(next(times[contents(slot)]))))
 
 
 class PaymentTimingsTest(unittest.TestCase):
@@ -46,12 +58,23 @@ class PaymentTimingsTest(unittest.TestCase):
     def test_builds_take_turns_to_go_first(self):
         order = []
 
-        def run(name, _threads):
-            order.append(name)
+        def run(slot, _threads):
+            order.append(contents(slot))
             return parse_samples(printed(1))
 
-        collect({"before": "before", "after": "after"}, run)
+        collect_with(run)
         self.assertEqual(order[:6], ["before", "after", "after", "before", "before", "after"])
+
+    def test_builds_of_a_round_run_from_the_same_file(self):
+        files = []
+
+        def run(slot, _threads):
+            files.append((slot, slot.stat().st_ino))
+            return parse_samples(printed(1))
+
+        collect_with(run)
+        self.assertEqual(files[::2], files[1::2])
+        self.assertEqual(len(set(files)), ROUNDS * len(THREADS))
 
     def test_takes_the_median_of_all_samples_and_of_each_round(self):
         before = [100, 110, 104, 104, 104, 104, 104, 104, 104, 90]

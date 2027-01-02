@@ -16,6 +16,7 @@ import os
 import platform
 import statistics
 import subprocess
+import tempfile
 from collections import defaultdict
 from functools import partial
 from pathlib import Path
@@ -48,7 +49,6 @@ def parse_samples(output):
 
 
 def run_build(executable, threads, proofs):
-    print(f"{threads} thread(s): {executable}", flush=True)
     command = [executable, "--ignored", "--nocapture", "--exact", "ironwood_payment_timings"]
     env = dict(os.environ, RAYON_NUM_THREADS=str(threads), PAYMENT_TIMING_PROOFS=str(proofs))
     result = subprocess.run(command, env=env, stdout=subprocess.PIPE, text=True)
@@ -58,18 +58,32 @@ def run_build(executable, threads, proofs):
     return parse_samples(result.stdout)
 
 
-def collect(builds, run):
+def place(executable, slot, size):
+    """Write the program over the file `slot`, which keeps its memory, as it isn't truncated."""
+    with open(os.open(slot, os.O_WRONLY | os.O_CREAT, 0o755), "wb") as file:
+        file.write(Path(executable).read_bytes().ljust(size, b"\0"))
+
+
+def collect(builds, run, directory):
     """Run each build once per round and thread count. Reverse the order in every other
-    round, so that a machine that slows down over time doesn't favor one build."""
+    round, so that a machine that slows down over time doesn't favor one build.
+
+    The speed of a program also depends on where its file is in memory: on a Zen 5, copies of
+    one program differed by 8%, each in all of its runs. So the builds of a round run from the
+    same file, one after the other, and each round has a new file."""
+    size = max(Path(executable).stat().st_size for executable in builds.values())
     samples = []
     for threads in THREADS:
         for round_number in range(ROUNDS):
             order = list(builds.items())
             if round_number % 2:
                 order.reverse()
+            slot = Path(directory) / f"{threads}-{round_number}"
             for name, executable in order:
+                place(executable, slot, size)
+                print(f"{threads} thread(s), round {round_number + 1}: {name}", flush=True)
                 samples.extend(dict(sample, build=name, threads=threads, round=round_number)
-                               for sample in run(executable, threads))
+                               for sample in run(slot, threads))
     return samples
 
 
@@ -159,7 +173,9 @@ def main(argv=None):
     if args.before:
         builds = {"before": args.before, "after": args.after}
     machine = dict(cpu=cpu_model(), cpus=os.cpu_count(), os=platform.platform())
-    samples = collect(builds, partial(run_build, proofs=args.proofs))
+    # On the disk rather than in /tmp, which some systems keep in another kind of memory.
+    with tempfile.TemporaryDirectory(dir=".") as directory:
+        samples = collect(builds, partial(run_build, proofs=args.proofs), directory)
     args.output.mkdir(parents=True, exist_ok=True)
     (args.output / "samples.json").write_text(
         json.dumps(dict(title=args.title, machine=machine, samples=samples), indent=1))
