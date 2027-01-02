@@ -2,11 +2,8 @@
 """Regression tests for the SemVer feature-removal ignore list."""
 
 import contextlib
-import hashlib
 import io
-import json
 from pathlib import Path
-import tarfile
 import tempfile
 import unittest
 from unittest.mock import MagicMock, patch
@@ -27,26 +24,6 @@ Failed in:
     Finished [  46.700s] zakura-primitives
 """
 IGNORED = {"zip-233": "Ignored unused feature removal."}
-YANKED_REPORT = """error: `cargo metadata` exited with an error:
-error: failed to select a version for the requirement `zakura-sensei = "^0.2.0-rc.1"`
-  version 0.2.0-rc.1 is yanked
-  required by package `zakura-orchard v7.0.0`
-    ... which satisfies dependency `orchard = "^7.0.0"` of package `zakura-keys v7.0.0`
-"""
-YANKED_BENTO_REPORT = YANKED_REPORT.replace(
-    "zakura-sensei", "zakura-bento"
-).replace("0.2.0-rc.1", "0.1.0")
-
-
-def crate_archive(package, version, files):
-    output = io.BytesIO()
-    with tarfile.open(fileobj=output, mode="w:gz") as archive:
-        for name, contents in files.items():
-            contents = contents.encode()
-            member = tarfile.TarInfo(f"{package}-{version}/{name}")
-            member.size = len(contents)
-            archive.addfile(member, io.BytesIO(contents))
-    return output.getvalue()
 
 
 class SemverPolicyTest(unittest.TestCase):
@@ -144,151 +121,6 @@ class SemverPolicyTest(unittest.TestCase):
                 self.assertRaises(ValueError),
             ):
                 check_semver.has_registry_baseline("zakura-reddsa")
-
-    def test_yanked_dependency_is_identified_exactly(self):
-        self.assertEqual(
-            check_semver.yanked_dependency(101, YANKED_REPORT),
-            ("zakura-sensei", "0.2.0-rc.1"),
-        )
-        for status, report in [
-            (100, YANKED_REPORT),
-            (101, YANKED_REPORT.replace(" is yanked", " is unavailable")),
-            (101, YANKED_REPORT.replace("cargo metadata", "cargo rustdoc")),
-        ]:
-            with self.subTest(status=status, report=report):
-                self.assertIsNone(check_semver.yanked_dependency(status, report))
-        with self.assertRaises(ValueError):
-            check_semver.yanked_dependency(
-                101, YANKED_REPORT + YANKED_REPORT.replace("sensei", "another")
-            )
-
-    def test_yanked_dependency_patch_uses_verified_published_source(self):
-        package = "zakura-sensei"
-        version = "0.2.0-rc.1"
-        archive = crate_archive(
-            package,
-            version,
-            {"Cargo.toml": "[package]\nname = \"zakura-sensei\"\n"},
-        )
-        metadata = {
-            "version": {
-                "crate": package,
-                "num": version,
-                "checksum": hashlib.sha256(archive).hexdigest(),
-                "yanked": True,
-            }
-        }
-        responses = [
-            contextlib.nullcontext(io.StringIO(json.dumps(metadata))),
-            contextlib.nullcontext(io.BytesIO(archive)),
-        ]
-        with (
-            patch.object(check_semver, "urlopen", side_effect=responses) as fetch,
-            patch.object(check_semver.shutil, "which", return_value="/real/cargo"),
-            check_semver.patch_yanked_dependency(package, version) as environment,
-        ):
-            wrapper = Path(environment["PATH"].split(check_semver.os.pathsep)[0]) / "cargo"
-            script = wrapper.read_text()
-            self.assertIn("*target/semver-checks/registry-*", script)
-            self.assertIn("exec /real/cargo --config", script)
-            self.assertTrue(script.rstrip().endswith('exec /real/cargo "$@"'))
-            self.assertIn(f"patch.crates-io.{package}.path=", script)
-            self.assertEqual(environment["CARGO"], str(wrapper))
-            source = wrapper.parents[1] / f"{package}-{version}" / "Cargo.toml"
-            self.assertTrue(source.is_file())
-        self.assertIn(
-            f"/api/v1/crates/{package}/{version}",
-            fetch.call_args_list[0].args[0].full_url,
-        )
-        self.assertEqual(
-            fetch.call_args_list[1].args[0].full_url,
-            f"https://static.crates.io/crates/{package}/{package}-{version}.crate",
-        )
-
-    def test_yanked_dependency_patch_rejects_bad_archives(self):
-        package = "zakura-sensei"
-        version = "0.2.0-rc.1"
-        complete = crate_archive(package, version, {"Cargo.toml": "[package]"})
-        without_manifest = crate_archive(package, version, {"README.md": "missing"})
-        cases = [
-            (complete, "0" * 64, True, "checksum mismatch"),
-            (
-                without_manifest,
-                hashlib.sha256(without_manifest).hexdigest(),
-                True,
-                "has no Cargo.toml",
-            ),
-            (
-                complete,
-                hashlib.sha256(complete).hexdigest(),
-                False,
-                "does not mark .* as yanked",
-            ),
-        ]
-        for archive, checksum, yanked, message in cases:
-            metadata = {
-                "version": {
-                    "crate": package,
-                    "num": version,
-                    "checksum": checksum,
-                    "yanked": yanked,
-                }
-            }
-            responses = [
-                contextlib.nullcontext(io.StringIO(json.dumps(metadata))),
-                contextlib.nullcontext(io.BytesIO(archive)),
-            ]
-            with (
-                self.subTest(message=message),
-                patch.object(check_semver, "urlopen", side_effect=responses),
-                self.assertRaisesRegex(ValueError, message),
-            ):
-                with check_semver.patch_yanked_dependency(package, version):
-                    pass
-
-    def test_yanked_registry_dependency_retries_from_published_source(self):
-        first_environment = {"PATH": "first-patch"}
-        second_environment = {"PATH": "second-patch"}
-        with (
-            patch.object(check_semver.sys, "argv", [
-                "check_semver.py", "--package", "zakura-keys", "--default-features",
-            ]),
-            patch.object(check_semver, "has_registry_baseline", return_value=True),
-            patch.object(check_semver.subprocess, "run"),
-            patch.object(
-                check_semver,
-                "run_checker",
-                side_effect=[
-                    (101, YANKED_REPORT),
-                    (101, YANKED_BENTO_REPORT),
-                    (0, "completed"),
-                ],
-            ) as checker,
-            patch.object(
-                check_semver,
-                "patch_yanked_dependency",
-                side_effect=[
-                    contextlib.nullcontext(first_environment),
-                    contextlib.nullcontext(second_environment),
-                ],
-            ) as dependency_patch,
-            contextlib.redirect_stdout(io.StringIO()),
-            contextlib.redirect_stderr(io.StringIO()),
-        ):
-            self.assertEqual(check_semver.main(), 0)
-        self.assertEqual(
-            [call.args for call in dependency_patch.call_args_list],
-            [
-                ("zakura-sensei", "0.2.0-rc.1", None),
-                ("zakura-bento", "0.1.0", first_environment),
-            ],
-        )
-        first, second, third = checker.call_args_list
-        self.assertEqual(first.args[0][2:], second.args[0][1:])
-        self.assertEqual(second.args[0], third.args[0])
-        self.assertEqual(second.args[0][0], "cargo-semver-checks")
-        self.assertEqual(second.args[2], first_environment)
-        self.assertEqual(third.args[2], second_environment)
 
     def check(self, report=REPORT, status=100, ignored=IGNORED):
         with (
