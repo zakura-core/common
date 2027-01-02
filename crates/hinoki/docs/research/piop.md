@@ -254,6 +254,25 @@ $2^{20}$. The prover XORs the sums with committed pads. The verifier batches
 them in $\mathbb{F}_{q^2}$ and replays the masked fp64 bit sumcheck. The
 opening checks the resulting evaluation and the Pallas recomposition.
 
+### Projection in a verification-only key
+
+After key generation, `HinokiKey::into_verifier` can replace two flat
+tables with smaller templates. A full key retains the original tables
+for proving. Both representations use the same transcript and proof bytes.
+
+- [Pallas products](../../src/circuit/relation/projection.rs) of the same
+  degree share an instruction sequence when their coefficients and early
+  factor wiring agree after renumbering slots in order of first use.
+  For each early slot the verifier sums the weighted coefficients across
+  factors once per template or worker piece. Each copy supplies its actual
+  slots and product equality weight. Only the last factor also receives
+  the equation weight and product coefficient.
+- [fp64 slots](../../src/proof/reductions/fp64_bit_sumcheck/projection.rs)
+  with the same width and low address share the low equality weights of
+  their limb intervals. A limb spanning two rows contributes to both with
+  the appropriate power of two. Each copy keeps its own high row and
+  canonical Pallas digits, including when the scalar is zero.
+
 ### Pallas and fp64 messages
 
 After the header nonce, the circuit transcript supplies the coordinates

@@ -147,6 +147,22 @@ a `BTreeMap` to identify advice columns because column indices are intentionally
 not public API; compare revisions with the same harness instead of treating its
 absolute timings as complete-prover phase measurements.
 
+## Hinoki verification-only keys
+
+Use the stored 2×2 and 5×5 payments to measure full key construction,
+conversion to a verifier and individual proof decoding plus verification.
+Each key size uses the same public columns and proof bytes across revisions.
+
+```console
+RAYON_NUM_THREADS=1 cargo test --locked --release \
+    -p zakura-orchard --features pq-shielded-proofs,test-dependencies --lib \
+    benchmark_bonsai_verifier_key -- --ignored --nocapture
+```
+
+For a comparison with an earlier revision, copy just the ignored test into
+the same module there. Use identical build flags. Exclude sample zero and
+trial zero for each key before comparing medians in milliseconds.
+
 ## Batch verifier fixture corpus (Halo2)
 
 The batch-verifier harness is an ignored library test because it needs access

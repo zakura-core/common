@@ -296,7 +296,7 @@ impl HinokiKey {
             .collect();
         let equations = product_weights(&point, relation.equations.len());
         let coordinate_mix = point.first().copied().unwrap_or(Fp::ZERO);
-        let mut words = vec![Fp::ZERO; relation.slots.len()];
+        let mut words = vec![Fp::ZERO; self.bits.slot_count()];
         let mut constant = relation.batch_constant(&equations);
         if current_num_threads() > 1 {
             scatter(&mut words, |piece| {

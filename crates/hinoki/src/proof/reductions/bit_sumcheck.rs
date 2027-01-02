@@ -148,6 +148,11 @@ impl BitChunks {
         self.offsets = Vec::new();
     }
 
+    #[cfg(feature = "std")]
+    pub(super) fn discard_intervals(&mut self) {
+        self.words = Vec::new();
+    }
+
     fn first_round<S: PackedField>(&self, coefficients: &[S], witness: &[u64]) -> [S; 2] {
         const EVEN: u64 = 0x5555_5555_5555_5555;
         // For the quadratic term, each weight at i is multiplied by

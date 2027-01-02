@@ -4,6 +4,9 @@
 //! batches the resulting bounded integer column identities in Fq² after
 //! receiving the XOR-masked column sums.
 
+#[cfg(feature = "std")]
+mod projection;
+
 use alloc::{vec, vec::Vec};
 use core::ops::Range;
 use ff::PrimeField;
@@ -111,6 +114,9 @@ pub(in crate::proof) struct Layout {
     // Digits are consecutive within each slot, so only the counts are needed.
     limb_counts: Vec<u8>,
     chunks: BitChunks,
+    #[cfg(feature = "std")]
+    #[cfg_attr(any(feature = "device-key", feature = "device-prover"), serde(skip))]
+    projection: Option<projection::Plan>,
     column_bits: usize,
 }
 
@@ -142,6 +148,8 @@ impl Layout {
         Ok(Self {
             limb_counts,
             chunks,
+            #[cfg(feature = "std")]
+            projection: None,
             column_bits,
         })
     }
@@ -191,8 +199,31 @@ impl Layout {
     }
 
     #[cfg(feature = "std")]
-    pub(in crate::proof) fn discard_chunk_index(&mut self) {
+    pub(in crate::proof) fn prepare_verifier(
+        &mut self,
+        slots: &[crate::circuit::relation::Slot],
+        log_bits: usize,
+    ) {
         self.chunks.discard_chunk_index();
+        let plan = projection::Plan::new(slots, log_bits);
+        let flat = size_of_val(slots)
+            + self.limb_counts.len()
+            + self.chunks.intervals().len() * size_of::<Interval>();
+        // Short slots with unique low addresses can cost more as templates.
+        if plan.bytes() >= flat {
+            return;
+        }
+        self.projection = Some(plan);
+        self.chunks.discard_intervals();
+        self.limb_counts = Vec::new();
+    }
+
+    pub(in crate::proof) fn slot_count(&self) -> usize {
+        #[cfg(feature = "std")]
+        if let Some(plan) = &self.projection {
+            return plan.len();
+        }
+        self.limb_counts.len()
     }
 
     /// Consecutive slots with their limbs, in runs that a worker takes whole.
@@ -338,6 +369,12 @@ impl Layout {
         for (i, &value) in low.iter().enumerate().rev() {
             suffix[i] = value + suffix[i + 1].double();
         }
+        let mut rows = vec![Fq2Products::default(); high.len()];
+        #[cfg(feature = "std")]
+        if let Some(plan) = &self.projection {
+            plan.add(weights, mixes, &suffix, &mut rows);
+            return sum_rows(high, rows);
+        }
         // A full limb wholly inside one row has the same low-address
         // evaluation in every row. Precompute both full 20-bit limbs and
         // 15-bit terminal limbs of 255-bit slots.
@@ -351,7 +388,6 @@ impl Layout {
             .collect();
         let table = LimbMixes::new(mixes);
         let mut scratch = [Fq2::ZERO; LIMBS];
-        let mut rows = vec![Fq2Products::default(); high.len()];
         let mut words = self.chunks.intervals();
         for (slot, &count) in self.limb_counts.iter().enumerate() {
             let count = usize::from(count);
@@ -402,12 +438,16 @@ impl Layout {
             }
         }
         // `Layout::new` checked that the limbs use every interval.
-        let mut total = Fq2Products::default();
-        for (h, row) in high.into_iter().zip(rows) {
-            total.add(h, row.sum());
-        }
-        total.sum()
+        sum_rows(high, rows)
     }
+}
+
+fn sum_rows(high: Vec<Fq2>, rows: Vec<Fq2Products>) -> Fq2 {
+    let mut total = Fq2Products::default();
+    for (h, row) in high.into_iter().zip(rows) {
+        total.add(h, row.sum());
+    }
+    total.sum()
 }
 
 // Each 20-bit digit multiplies the four 32-bit halves of a mix.
@@ -826,6 +866,8 @@ fn streamed_limb_weights_match_individual_bits_across_row_boundaries() {
         let layout = Layout {
             limb_counts: vec![2, 1, 1],
             chunks: BitChunks::from_intervals(words, 61, log),
+            #[cfg(feature = "std")]
+            projection: None,
             column_bits: 40,
         };
         assert_eq!(layout.evaluate_weights(&weights, &mixes, &point), expected);
@@ -853,6 +895,8 @@ fn short_limb_weights_match_per_bit_evaluation_across_rows() {
         (65, Fp::NUM_BITS as usize, -Fp::from(3)),
         (326, Fp::NUM_BITS as usize, -Fp::from(7)),
         (608, Fp::NUM_BITS as usize, Fp::from_raw([11, 0, 0, 1])),
+        // Reuse the 65-bit offset's low address with a new row and scalar.
+        (737, Fp::NUM_BITS as usize, Fp::from(17)),
     ];
     let witness_bits = slots
         .iter()
@@ -898,6 +942,20 @@ fn short_limb_weights_match_per_bit_evaluation_across_rows() {
     let chunks = BitChunks::from_intervals(words, witness_bits, log);
     let layout = Layout::new(limb_counts, chunks, 48).unwrap();
     assert_eq!(layout.evaluate_weights(&weights, &mixes, &point), expected);
+    #[cfg(feature = "std")]
+    {
+        let mut verifier = layout;
+        verifier.prepare_verifier(
+            &slots.map(|(bit, width, _)| crate::circuit::relation::Slot::new(bit, width)),
+            log,
+        );
+        assert_eq!(verifier.slot_count(), weights.len());
+        assert!(verifier.projection.is_some());
+        assert_eq!(
+            verifier.evaluate_weights(&weights, &mixes, &point),
+            expected
+        );
+    }
 }
 
 #[test]
@@ -912,6 +970,58 @@ fn layout_refuses_intervals_the_limbs_leave_over() {
         Layout::new(vec![2], chunks(), 40).err(),
         Some("fp64 limbs and bit intervals differ in number")
     );
+}
+
+#[cfg(feature = "std")]
+#[test]
+fn aligned_slot_projection_matches_the_flat_layout_and_keeps_sparse_slots_flat() {
+    use crate::circuit::relation::Slot;
+
+    let log = 13;
+    let stride = 128;
+    let mixes = core::array::from_fn(|i| Fq2::from_coordinates([17, i as u128 + 9]));
+    let point: Vec<_> = (0..log)
+        .map(|i| Fq2::from_coordinates([i as u128, 47]))
+        .collect();
+    for repeated in [false, true] {
+        let slots: Vec<_> = (0..if repeated { 307 } else { 8 })
+            .map(|i| {
+                if repeated {
+                    let width = [0, 1, 19, 20, 21, 40, 254, 255][i % 8];
+                    Slot::new(stride * (i % 57) + (127 - i % 5), width)
+                } else {
+                    Slot::new(i, 1)
+                }
+            })
+            .collect();
+        let mut counts = Vec::new();
+        let mut limbs = Vec::new();
+        let mut weights = Vec::new();
+        for (i, slot) in slots.iter().enumerate() {
+            counts.push(slot.width().div_ceil(LIMB_BITS) as u8);
+            for offset in (0..slot.width()).step_by(LIMB_BITS) {
+                limbs.push(
+                    Interval::new(WordShape {
+                        bit: slot.bit() + offset,
+                        width: (slot.width() - offset).min(LIMB_BITS) as u8,
+                    })
+                    .unwrap(),
+                );
+            }
+            weights.push(if i % 7 == 0 {
+                Fp::SC_ZERO
+            } else {
+                -Fp::from(i as u64)
+            });
+        }
+        let chunks = BitChunks::from_intervals(limbs, 1 << log, log);
+        let mut layout = Layout::new(counts, chunks, 48).unwrap();
+        let flat = layout.evaluate_weights(&weights, &mixes, &point);
+        layout.prepare_verifier(&slots, log);
+        assert_eq!(layout.projection.is_some(), repeated);
+        assert_eq!(layout.slot_count(), slots.len());
+        assert_eq!(layout.evaluate_weights(&weights, &mixes, &point), flat);
+    }
 }
 
 /// The round kernels of the small field keep their products unreduced. They

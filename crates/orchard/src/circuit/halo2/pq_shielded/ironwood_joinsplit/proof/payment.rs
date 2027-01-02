@@ -1015,6 +1015,43 @@ mod tests {
         measure::<5>();
     }
 
+    /// Time key construction, conversion and verification separately on the stored proofs.
+    #[test]
+    #[ignore = "collects verifier-only timings"]
+    fn benchmark_bonsai_verifier_key() {
+        use std::time::Instant;
+        fn measure<const N: usize>(file: &[u8]) {
+            // Discard sample zero and each first verification as warmups.
+            // Four measured keys with five checks each yield twenty timings per size.
+            const KEYS: usize = 4;
+            const CHECKS_PER_KEY: usize = 5;
+            let case = stored::Case::read(file).expect("stored payment case required");
+            let instances = instance_refs(&case.columns);
+            for sample in 0..=KEYS {
+                let start = Instant::now();
+                let key = BonsaiJoinSplitKey::<N>::new().unwrap();
+                let key_ms = start.elapsed().as_secs_f64() * 1e3;
+                let start = Instant::now();
+                let verifier = key.into_verifier();
+                let convert_ms = start.elapsed().as_secs_f64() * 1e3;
+                std::eprintln!(
+                    "setup n={N} sample={sample} key_ms={key_ms:.3} convert_ms={convert_ms:.3}"
+                );
+                for trial in 0..=CHECKS_PER_KEY {
+                    let start = Instant::now();
+                    let proof = verifier.0.decode_proof(&case.proof).unwrap();
+                    assert!(verifier.0.verify(&instances, &proof));
+                    let verify_ms = start.elapsed().as_secs_f64() * 1e3;
+                    std::eprintln!(
+                        "check n={N} sample={sample} trial={trial} verify_ms={verify_ms:.3}"
+                    );
+                }
+            }
+        }
+        measure::<2>(TWO_NOTE_CASE);
+        measure::<5>(FIVE_NOTE_CASE);
+    }
+
     /// The parts of an honest payment of 2 notes, for tests that change one of them.
     struct Honest {
         witness: JoinSplitWitness<2>,
