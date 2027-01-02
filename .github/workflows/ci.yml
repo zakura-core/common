@@ -150,6 +150,7 @@ jobs:
             crates/reddsa-frost
             crates/redjubjub
             crates/sapling-crypto
+            crates/simd
             crates/sinsemilla
             crates/zcash_address
             crates/zcash_keys
@@ -185,7 +186,7 @@ jobs:
                 ;;
               crates/hinoki/docs/*)
                 ;;
-              crates/hinoki/*)
+              crates/hinoki/*|crates/simd/*)
                 hinoki=true
                 ;;
               crates/orchard/*|crates/orchard-legacy/*|.github/fixtures/recovery-verifier.sha256)

@@ -90,11 +90,23 @@ mod rt_x86 {
 
     #[inline(always)]
     pub(super) fn has_pclmul() -> bool {
+        if cfg!(target_feature = "pclmulqdq") {
+            return true;
+        }
         tag() >= TAG_PCLMUL
     }
 
     #[inline(always)]
     pub(super) fn has_wide_simd() -> bool {
+        if cfg!(all(
+            target_feature = "avx2",
+            target_feature = "ssse3",
+            target_feature = "sse4.2",
+            target_feature = "bmi2",
+            target_feature = "pclmulqdq"
+        )) {
+            return true;
+        }
         tag() >= TAG_WIDE
     }
 
@@ -104,7 +116,7 @@ mod rt_x86 {
         O: Operation<NativeX86V3C, Output = R> + Operation<NativeX86V3, Output = R>,
     {
         match backend() {
-            Backend::V3C(t) => Some(t.execute(op)),
+            Backend::V3C(t) => Some(t.execute_portable(op)),
             Backend::V3(t) => Some(t.execute(op)),
             Backend::Pclmul128 | Backend::Scalar => None,
         }

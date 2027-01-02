@@ -18,6 +18,7 @@ on:
       - crates/halo2_gadgets/**
       - crates/halo2_proofs/**
       - crates/hinoki/**
+      - crates/simd/**
       - crates/orchard/**
       - crates/pasta_curves/**
       - scripts/payment_timings*.py
@@ -30,6 +31,7 @@ on:
       - crates/halo2_gadgets/**
       - crates/halo2_proofs/**
       - crates/hinoki/**
+      - crates/simd/**
       - crates/orchard/**
       - crates/pasta_curves/**
   workflow_dispatch:

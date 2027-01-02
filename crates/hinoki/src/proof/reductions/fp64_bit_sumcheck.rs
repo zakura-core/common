@@ -422,6 +422,124 @@ impl WideMixTable {
         assert!(out.len() <= LIMBS);
         let lanes = S::U64_LANES;
         debug_assert!(lanes <= 8);
+        if lanes == 4 && out.len() > 4 {
+            // Fuse two 4-lane AVX2 halves (8 limbs per pass) so a full 13-limb
+            // Pallas slot needs only two passes over `digits` (8 + 5) instead
+            // of four, reusing each digit broadcast across 8 outputs.
+            let zero = simd.u64_splat(0);
+            let mut start = 0usize;
+            while start < out.len() {
+                let remaining = out.len() - start;
+                if remaining > 4 {
+                    let mut a_lo0 = zero;
+                    let mut a_hi0 = zero;
+                    let mut a_lo1 = zero;
+                    let mut a_hi1 = zero;
+                    let mut b_lo0 = zero;
+                    let mut b_hi0 = zero;
+                    let mut b_lo1 = zero;
+                    let mut b_hi1 = zero;
+                    for (i, &digit) in digits.iter().enumerate() {
+                        let d = simd.u64_splat(u64::from(digit));
+                        let idx0 = start + i;
+                        let idx1 = idx0 + 4;
+                        a_lo0 = simd.u64_add(
+                            a_lo0,
+                            simd.u64_mul_lo32(d, simd.u64_load(&self.lo0[idx0..])),
+                        );
+                        a_hi0 = simd.u64_add(
+                            a_hi0,
+                            simd.u64_mul_lo32(d, simd.u64_load(&self.hi0[idx0..])),
+                        );
+                        a_lo1 = simd.u64_add(
+                            a_lo1,
+                            simd.u64_mul_lo32(d, simd.u64_load(&self.lo1[idx0..])),
+                        );
+                        a_hi1 = simd.u64_add(
+                            a_hi1,
+                            simd.u64_mul_lo32(d, simd.u64_load(&self.hi1[idx0..])),
+                        );
+                        b_lo0 = simd.u64_add(
+                            b_lo0,
+                            simd.u64_mul_lo32(d, simd.u64_load(&self.lo0[idx1..])),
+                        );
+                        b_hi0 = simd.u64_add(
+                            b_hi0,
+                            simd.u64_mul_lo32(d, simd.u64_load(&self.hi0[idx1..])),
+                        );
+                        b_lo1 = simd.u64_add(
+                            b_lo1,
+                            simd.u64_mul_lo32(d, simd.u64_load(&self.lo1[idx1..])),
+                        );
+                        b_hi1 = simd.u64_add(
+                            b_hi1,
+                            simd.u64_mul_lo32(d, simd.u64_load(&self.hi1[idx1..])),
+                        );
+                    }
+                    let mut s_lo0 = [0u64; 4];
+                    let mut s_hi0 = [0u64; 4];
+                    let mut s_lo1 = [0u64; 4];
+                    let mut s_hi1 = [0u64; 4];
+                    simd.u64_store(a_lo0, &mut s_lo0);
+                    simd.u64_store(a_hi0, &mut s_hi0);
+                    simd.u64_store(a_lo1, &mut s_lo1);
+                    simd.u64_store(a_hi1, &mut s_hi1);
+                    for k in 0..4 {
+                        out[start + k] =
+                            fq2_from_shifted_u64s(s_lo0[k], s_hi0[k], s_lo1[k], s_hi1[k]);
+                    }
+                    simd.u64_store(b_lo0, &mut s_lo0);
+                    simd.u64_store(b_hi0, &mut s_hi0);
+                    simd.u64_store(b_lo1, &mut s_lo1);
+                    simd.u64_store(b_hi1, &mut s_hi1);
+                    let tail = (remaining - 4).min(4);
+                    for k in 0..tail {
+                        out[start + 4 + k] =
+                            fq2_from_shifted_u64s(s_lo0[k], s_hi0[k], s_lo1[k], s_hi1[k]);
+                    }
+                    start += 8;
+                } else {
+                    let mut acc_lo0 = zero;
+                    let mut acc_hi0 = zero;
+                    let mut acc_lo1 = zero;
+                    let mut acc_hi1 = zero;
+                    for (i, &digit) in digits.iter().enumerate() {
+                        let d = simd.u64_splat(u64::from(digit));
+                        let idx = start + i;
+                        acc_lo0 = simd.u64_add(
+                            acc_lo0,
+                            simd.u64_mul_lo32(d, simd.u64_load(&self.lo0[idx..])),
+                        );
+                        acc_hi0 = simd.u64_add(
+                            acc_hi0,
+                            simd.u64_mul_lo32(d, simd.u64_load(&self.hi0[idx..])),
+                        );
+                        acc_lo1 = simd.u64_add(
+                            acc_lo1,
+                            simd.u64_mul_lo32(d, simd.u64_load(&self.lo1[idx..])),
+                        );
+                        acc_hi1 = simd.u64_add(
+                            acc_hi1,
+                            simd.u64_mul_lo32(d, simd.u64_load(&self.hi1[idx..])),
+                        );
+                    }
+                    let mut b_lo0 = [0u64; 4];
+                    let mut b_hi0 = [0u64; 4];
+                    let mut b_lo1 = [0u64; 4];
+                    let mut b_hi1 = [0u64; 4];
+                    simd.u64_store(acc_lo0, &mut b_lo0);
+                    simd.u64_store(acc_hi0, &mut b_hi0);
+                    simd.u64_store(acc_lo1, &mut b_lo1);
+                    simd.u64_store(acc_hi1, &mut b_hi1);
+                    for k in 0..remaining {
+                        out[start + k] =
+                            fq2_from_shifted_u64s(b_lo0[k], b_hi0[k], b_lo1[k], b_hi1[k]);
+                    }
+                    break;
+                }
+            }
+            return;
+        }
         let mut start = 0usize;
         while start < out.len() {
             let zero = simd.u64_splat(0);

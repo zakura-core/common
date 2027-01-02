@@ -133,6 +133,25 @@ impl NativeX86V3C {
     unsafe fn execute_v3c<O: Operation<Self>>(self, operation: O) -> O::Output {
         operation.x86_v3c(self)
     }
+
+    #[inline]
+    #[target_feature(enable = "avx2,ssse3,sse4.2,bmi2,pclmulqdq,vpclmulqdq")]
+    unsafe fn execute_v3_vpclmul<O: Operation<Self>>(self, operation: O) -> O::Output {
+        operation.portable(self)
+    }
+
+    /// Executes `operation`'s [`Operation::portable`] path under the 256-bit
+    /// AVX2 + VPCLMULQDQ target-feature set without enabling `gfni`.
+    ///
+    /// This lets builds compiled with `-C target-feature=+avx2,+pclmulqdq,+vpclmulqdq`
+    /// (and without `+gfni`) inline portable `GF(2^128)` kernels directly into
+    /// callers without crossing a `gfni` target-feature boundary.
+    #[inline(always)]
+    pub fn execute_portable<O: Operation<Self>>(self, operation: O) -> O::Output {
+        // SAFETY: Holding `self` proves AVX2, SSSE3, SSE4.2, BMI2, PCLMULQDQ,
+        // and VPCLMULQDQ are supported by the current CPU.
+        unsafe { self.execute_v3_vpclmul(operation) }
+    }
 }
 
 impl NativeX86V4C {
