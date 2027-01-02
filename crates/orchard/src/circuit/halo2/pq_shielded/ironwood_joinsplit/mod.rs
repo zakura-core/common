@@ -159,7 +159,7 @@ pub(super) mod tree;
 mod witness;
 
 #[cfg(feature = "hinoki-trace")]
-pub use trace::{TracePaymentAuthorization, trace_js, trace_payment};
+pub use trace::{trace_js, trace_payment};
 
 pub use proof::{BonsaiAuthorization, BonsaiJoinSplitKey, BonsaiJoinSplitVerifier};
 #[cfg(feature = "recovery-circuit")]

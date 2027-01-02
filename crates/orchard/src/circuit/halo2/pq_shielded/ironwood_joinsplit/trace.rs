@@ -1,9 +1,9 @@
 //! Synthetic inputs for the Payment and reference Recovery provers.
 
 use alloc::{string::String, vec::Vec};
+use core::ops::Range;
 
 use rand::{CryptoRng, RngExt, SeedableRng};
-use zpq_blake2_144::{KeyMode, SigningKey};
 
 use super::{
     BonsaiAuthorization, BonsaiJoinSplitKey, FullViewingKey, IronwoodJoinSplit, JoinSplitWitness,
@@ -12,7 +12,7 @@ use super::{
 };
 use crate::{
     NoteVersion,
-    hardware_wallet::{CONTEXT, DeviceSecrets, bonsai_viewing_key, payment_message},
+    hardware_wallet::{bonsai_viewing_key, payment_message},
     keys::Diversifier,
 };
 
@@ -27,14 +27,9 @@ const CREATED: [u64; 5] = [53, 19, 21, 16, 11];
 /// The synthetic transaction has one JoinSplit, at the start of its inputs.
 const FIRST_INPUT: u16 = 0;
 
-/// How the synthetic Payment authorizes its inputs.
-#[derive(Debug)]
-pub enum TracePaymentAuthorization {
-    /// Prove with the wallet's spending key.
-    SpendingKey,
-    /// Prove with a Bonsai signature over the transaction digest and input range.
-    Bonsai,
-}
+/// Sign the encoded Payment message for this synthetic key and input range.
+type BonsaiSigner =
+    fn(&SpendingKey, &[u8], Range<u16>) -> Result<BonsaiAuthorization, &'static str>;
 
 pub(in super::super) fn seeded_rng<R: SeedableRng<Seed = [u8; 32]>>(
     recipe: &[u8],
@@ -127,10 +122,11 @@ pub fn trace_js<R: CryptoRng + SeedableRng<Seed = [u8; 32]>>(
 
 /// Compile the wallet's pinned Payment key for two or five notes. If requested,
 /// prove a synthetic payment and check it with the transaction verifier's key.
+/// Without a Bonsai signer the spending key authorizes the payment.
 pub fn trace_payment<R: CryptoRng + SeedableRng<Seed = [u8; 32]>, const N: usize>(
     case: usize,
     prove: bool,
-    authorization: TracePaymentAuthorization,
+    bonsai_signer: Option<BonsaiSigner>,
 ) -> Result<Vec<u8>, String> {
     let key = BonsaiJoinSplitKey::<N>::new()?;
     if !prove {
@@ -142,35 +138,19 @@ pub fn trace_payment<R: CryptoRng + SeedableRng<Seed = [u8; 32]>, const N: usize
     let sighash = rng.random();
     let spent = core::array::from_fn(|slot| SPENT[slot]);
     let created = core::array::from_fn(|slot| CREATED[slot]);
-    let (witness, proof) = match authorization {
-        TracePaymentAuthorization::SpendingKey => {
-            let witness = synthetic_witness(fvk, spent, created, &mut rng)?;
-            let proof = key.prove_with_spending_key(&sk, &witness, sighash, FIRST_INPUT)?;
-            (witness, proof)
-        }
-        TracePaymentAuthorization::Bonsai => {
-            let mut secrets = DeviceSecrets::derive(&sk);
-            let signing_key = SigningKey::from_seed(
-                KeyMode::Regular,
-                &mut secrets.bonsai_secret,
-                secrets.bonsai_public_seed,
-            );
-            let inputs = FIRST_INPUT..FIRST_INPUT + N as u16;
-            let public_key = signing_key.public_key();
-            let signature = signing_key
-                .sign(&payment_message(&sighash, &inputs), CONTEXT)
-                .map_err(|_| "synthetic Bonsai signing failed")?;
-            let authorization = BonsaiAuthorization {
-                public_key,
-                signature,
-                inputs,
-            };
-            let fvk = bonsai_viewing_key(&fvk, &public_key)
-                .ok_or("invalid synthetic Bonsai viewing key")?;
-            let witness = synthetic_witness(fvk, spent, created, &mut rng)?;
-            let proof = key.prove(&authorization, &witness, sighash, FIRST_INPUT)?;
-            (witness, proof)
-        }
+    let (witness, proof) = if let Some(sign) = bonsai_signer {
+        let inputs = FIRST_INPUT..FIRST_INPUT + N as u16;
+        let message = payment_message(&sighash, &inputs);
+        let authorization = sign(&sk, &message, inputs)?;
+        let fvk = bonsai_viewing_key(&fvk, &authorization.public_key)
+            .ok_or("invalid synthetic Bonsai viewing key")?;
+        let witness = synthetic_witness(fvk, spent, created, &mut rng)?;
+        let proof = key.prove(&authorization, &witness, sighash, FIRST_INPUT)?;
+        (witness, proof)
+    } else {
+        let witness = synthetic_witness(fvk, spent, created, &mut rng)?;
+        let proof = key.prove_with_spending_key(&sk, &witness, sighash, FIRST_INPUT)?;
+        (witness, proof)
     };
     if !key
         .into_verifier()

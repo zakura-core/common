@@ -1,8 +1,13 @@
 //! Generate synthetic, private serial host captures. Never publish the output directory.
-use orchard::TracePaymentAuthorization::{Bonsai, SpendingKey};
+use orchard::{
+    circuit::ironwood_joinsplit::BonsaiAuthorization,
+    hardware_wallet::{BONSAI_V2, DeviceSecrets},
+    keys::SpendingKey,
+};
 use rand_chacha::ChaCha12Rng;
 use serde_json::json;
-use std::{env, fs, path::PathBuf};
+use std::{env, fs, ops::Range, path::PathBuf};
+use zpq_blake2_144::{KeyMode, SigningKey};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     if cfg!(feature = "multicore") || hinoki::trace::MULTICORE {
@@ -40,10 +45,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let circuit = circuit.ok_or("missing --circuit")?;
     let recipe: fn(usize, bool) -> Result<Vec<u8>, String> = match circuit.as_str() {
-        "payment2-sk" => |case, prove| orchard::trace_payment::<ChaCha12Rng, 2>(case, prove, SpendingKey),
-        "payment2-bonsai" => |case, prove| orchard::trace_payment::<ChaCha12Rng, 2>(case, prove, Bonsai),
-        "payment5-sk" => |case, prove| orchard::trace_payment::<ChaCha12Rng, 5>(case, prove, SpendingKey),
-        "payment5-bonsai" => |case, prove| orchard::trace_payment::<ChaCha12Rng, 5>(case, prove, Bonsai),
+        "payment2-sk" => |case, prove| orchard::trace_payment::<ChaCha12Rng, 2>(case, prove, None),
+        "payment2-bonsai" => |case, prove| orchard::trace_payment::<ChaCha12Rng, 2>(case, prove, Some(sign_bonsai_payment)),
+        "payment5-sk" => |case, prove| orchard::trace_payment::<ChaCha12Rng, 5>(case, prove, None),
+        "payment5-bonsai" => |case, prove| orchard::trace_payment::<ChaCha12Rng, 5>(case, prove, Some(sign_bonsai_payment)),
         "ks-auth" => |case, prove| orchard::trace_ks(case, prove).map_err(str::to_owned),
         "ks-validity" => orchard::trace_ks_validity::<ChaCha12Rng>,
         "ks-orchard" => orchard::trace_ks_orchard::<ChaCha12Rng>,
@@ -102,4 +107,25 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         manifest["policy"], manifest["frame"]
     );
     Ok(())
+}
+
+/// Produce a Bonsai authorization for a synthetic Payment using the example's signer.
+fn sign_bonsai_payment(
+    sk: &SpendingKey,
+    message: &[u8],
+    inputs: Range<u16>,
+) -> Result<BonsaiAuthorization, &'static str> {
+    let mut secrets = DeviceSecrets::derive(sk);
+    let signing_key = SigningKey::from_seed(
+        KeyMode::Regular,
+        &mut secrets.bonsai_secret,
+        secrets.bonsai_public_seed,
+    );
+    Ok(BonsaiAuthorization {
+        public_key: signing_key.public_key(),
+        signature: signing_key
+            .sign(message, BONSAI_V2.context)
+            .map_err(|_| "synthetic Bonsai signing failed")?,
+        inputs,
+    })
 }

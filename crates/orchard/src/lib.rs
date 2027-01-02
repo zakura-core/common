@@ -270,7 +270,6 @@ mod composition_tests;
 
 #[cfg(feature = "hinoki-trace")]
 pub use pq_shielded::{
-    TracePaymentAuthorization,
     key_switch::{trace_ks, trace_ks_orchard, trace_ks_validity},
     trace_js, trace_payment,
 };

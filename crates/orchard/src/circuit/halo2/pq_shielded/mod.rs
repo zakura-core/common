@@ -59,4 +59,4 @@ pub use sapling_withdrawal::wallet::SaplingRecoveryKey;
 pub use sapling_withdrawal::wallet::SaplingRecoveryWitness;
 
 #[cfg(feature = "hinoki-trace")]
-pub use ironwood_joinsplit::{TracePaymentAuthorization, trace_js, trace_payment};
+pub use ironwood_joinsplit::{trace_js, trace_payment};
