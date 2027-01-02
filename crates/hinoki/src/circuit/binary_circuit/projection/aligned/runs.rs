@@ -321,6 +321,53 @@ mod tests {
         }
     }
 
+    // A sum of x, y and z followed by the carry over the same inputs.
+    fn pair(x: u32, y: u32, z: u32) -> Vec<u32> {
+        vec![3, x, y, z, PRODUCT | 1, x, 2, x, y, 2, x, z]
+    }
+
+    #[test]
+    fn repeated_pairs_pass_weights_down_a_carry_chain() {
+        // The forms define registers 16 down to 5. As in a ripple-carry
+        // addition, the third input of each pair is the carry of the next
+        // one, so every pair adds to the weight that the next one reads.
+        let code = [
+            // Adds to the carry below it and to the sum of the next pair.
+            &[3, 1, 12, 14][..],
+            &pair(2, 3, 11),
+            // Adds to the carries of the next two pairs.
+            &[3, 4, 11, 9],
+            &pair(1, 4, 9),
+            &pair(1, 2, 7),
+            &pair(3, 4, 5),
+            &pair(2, 3, 4),
+        ]
+        .concat();
+        let b = program(code, 12, 5);
+        let runs = Runs::new(&b);
+        assert_eq!(runs.0, [(Form::LinearSumCarry, 2), (Form::SumCarry, 3)]);
+        compare(
+            &b,
+            &runs,
+            &mut TestRng::from_seed(RngAlgorithm::ChaCha, &[23; 32]),
+        );
+    }
+
+    #[test]
+    fn a_sum_that_adds_to_its_carry_stays_separate() {
+        // No compiled block has a carry that reads its own register. If
+        // one did, the sum before it would add to the weight that the
+        // carry sends on, so the two must run one after the other.
+        let b = program(pair(1, 2, 5), 2, 1);
+        let runs = Runs::new(&b);
+        assert_eq!(runs.0, [(Form::Linear3, 1), (Form::Carry, 1)]);
+        compare(
+            &b,
+            &runs,
+            &mut TestRng::from_seed(RngAlgorithm::ChaCha, &[29; 32]),
+        );
+    }
+
     #[test]
     fn long_runs_split_without_losing_a_register() {
         let limit = usize::from(u16::MAX);
