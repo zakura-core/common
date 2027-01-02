@@ -3,6 +3,7 @@
 
 #[cfg(feature = "parallel-projection")]
 pub(super) mod parallel;
+mod runs;
 pub(super) mod slots;
 use super::{
     Plan, ProjectedSlots,
@@ -13,6 +14,7 @@ use crate::{
     multicore::prelude::*,
     transcript::BufferedHasher,
 };
+use runs::Runs;
 use std::collections::HashMap;
 
 /// Where a block's gates and products are in their sumchecks. Those of the
@@ -35,6 +37,7 @@ pub(super) struct Layout {
     coalesced_imports: Vec<Option<CoalescedImports>>,
     // Whether each derived register can carry temporary-product weights.
     template_layer_activity: Vec<Vec<bool>>,
+    runs: Vec<Option<std::sync::Arc<Runs>>>,
     // A block can contribute to a temporary product of its own or through
     // an import of a derived register in an earlier block.
     temporary_dependencies: Vec<bool>,
@@ -306,6 +309,7 @@ impl Plan {
         // The runs of products are those of the positions before this.
         self.product_runs = Default::default();
         self.alignment = Some(Layout {
+            runs: Runs::prepare(&self.blocks, &positions),
             positions,
             groups,
             incoming_counts,
@@ -990,6 +994,15 @@ impl Plan {
                 imports.send(layout, template, &mut pending);
             }
         }
+        // The high factor of each row is common to every temporary
+        // product in it. Apply the two layer scales just once per row.
+        let scaled = hidden.map(|(lo, hi, left, right)| {
+            let mut l = hi.to_vec();
+            let mut r = hi.to_vec();
+            crate::binary_field::mul_scalar_in_place(&mut l, left);
+            crate::binary_field::mul_scalar_in_place(&mut r, right);
+            (lo, l, r)
+        });
         let mut constant = F::ZERO;
         for (i, b) in self.blocks.iter().enumerate().rev() {
             let p = layout.positions[i];
@@ -1010,11 +1023,31 @@ impl Plan {
                         for (reg, w) in std::mem::take(&mut pending[i]) {
                             work[reg] += w;
                         }
-                        let (lo, hi, left, right) = hidden?;
-                        b.layer_propagate(work, |k, w| {
-                            let q = Table(lo, hi).at(p.hidden + k);
-                            [q * left, q * right * w]
+                        // Check the optimized projection on real payment circuits when
+                        // Orchard runs its rigidity tests. Use the original, unscaled
+                        // table here to check row scaling as well as the schedule.
+                        #[cfg(any(test, feature = "test-check"))]
+                        let expected = {
+                            let (lo, hi, left, right) = hidden?;
+                            let mut reference = work.to_vec();
+                            b.layer_propagate(&mut reference, |k, w| {
+                                let q = Table(lo, hi).at(p.hidden + k);
+                                [q * left, q * right * w]
+                            });
+                            reference
+                        };
+                        let (lo, left, right) = scaled.as_ref()?;
+                        layout.runs[i].as_ref()?.apply(b, work, |k, w| {
+                            [
+                                Table(lo, left).at(p.hidden + k),
+                                Table(lo, right).at(p.hidden + k) * w,
+                            ]
                         });
+                        #[cfg(any(test, feature = "test-check"))]
+                        assert!(
+                            work == expected,
+                            "projection mismatch in ungrouped block {i}"
+                        );
                         for (&(owner, r), &w) in b.imports.iter().zip(&work[b.imports_start()..]) {
                             layout
                                 .pending_for(&mut pending, owner as usize)
@@ -1264,13 +1297,6 @@ impl super::Block {
     }
 
     fn walk_layer(&self, mut step: impl FnMut(usize, &[u32], Option<(usize, [&[u32]; 2])>)) {
-        fn take_form<'a>(code: &mut &'a [u32]) -> &'a [u32] {
-            let n = (code[0] & !super::PRODUCT) as usize;
-            let (form, rest) = code[1..].split_at(n);
-            *code = rest;
-            form
-        }
-
         let mut code = &*self.layered;
         let mut cursor = self.hidden_len;
         for j in (1 + self.slots.len()..self.imports_start()).rev() {
@@ -1284,6 +1310,13 @@ impl super::Block {
         }
         assert!(code.is_empty() && cursor == 0);
     }
+}
+
+fn take_form<'a>(code: &mut &'a [u32]) -> &'a [u32] {
+    let n = (code[0] & !super::PRODUCT) as usize;
+    let (form, rest) = code[1..].split_at(n);
+    *code = rest;
+    form
 }
 
 #[cfg(test)]
@@ -1357,7 +1390,7 @@ mod tests {
     // before it, so all of them qualify for groups. Adding a fresh word
     // to a sum computed in the same block compiles into one merged carry
     // run per addition.
-    fn mixing_blocks(blocks: usize) -> BinaryCircuit {
+    pub(super) fn mixing_blocks(blocks: usize) -> BinaryCircuit {
         let mut b = BinaryCircuitBuilder::new().require_aligned_projection();
         let mut state: Vec<Vec<BinaryWire>> = (0..5)
             .map(|_| (0..64).map(|_| b.input().unwrap()).collect())
