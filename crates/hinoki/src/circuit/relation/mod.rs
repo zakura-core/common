@@ -59,15 +59,34 @@ fn offset(len: usize) -> u32 {
 }
 const WORD_BITS: usize = u64::BITS as usize;
 #[cfg(feature = "std")]
-const POWER_SIGN: u8 = 1 << (u8::BITS - 1);
-
-#[cfg(feature = "std")]
-fn small_power(value: Fp) -> Option<u8> {
+fn small_magnitude(value: Fp) -> Option<u64> {
     let repr = value.to_repr();
     let (low, high) = repr.split_at(size_of::<u64>());
     let low = u64::from_le_bytes(low.try_into().expect("one word"));
-    (low > 1 && low.is_power_of_two() && high.iter().all(|&byte| byte == 0))
-        .then(|| low.trailing_zeros() as u8)
+    (low > 1 && high.iter().all(|&byte| byte == 0)).then_some(low)
+}
+
+#[cfg(feature = "std")]
+enum PreparedScale {
+    Field,
+    Power(u8, bool),
+    Integer(u64, bool),
+}
+
+#[cfg(feature = "std")]
+impl PreparedScale {
+    fn new(coefficient: Fp) -> Self {
+        let magnitude = small_magnitude(coefficient)
+            .map(|value| (value, false))
+            .or_else(|| small_magnitude(-coefficient).map(|value| (value, true)));
+        match magnitude {
+            Some((value, negative)) if value.is_power_of_two() => {
+                Self::Power(value.trailing_zeros() as u8, negative)
+            }
+            Some((value, negative)) => Self::Integer(value, negative),
+            None => Self::Field,
+        }
+    }
 }
 
 const XOR_TABLE_BITS: usize = 4;
@@ -990,11 +1009,10 @@ pub(crate) struct Relation {
     // Where each product's factors start and end in the term arena.
     factor_bounds: Vec<u32>,
     coefficients: Vec<Fp>,
-    // Exponent and sign for small powers of two in verifier-only keys.
-    // Zero uses the ordinary multiplication path.
+    // Multiplication methods prepared for verifier-only keys.
     #[cfg(feature = "std")]
     #[cfg_attr(any(feature = "device-key", feature = "device-prover"), serde(skip))]
-    coefficient_powers: Vec<u8>,
+    coefficient_scales: Vec<PreparedScale>,
     pub(crate) bit_products: Vec<BitProduct>,
     pub(crate) factored: bool,
     pub(crate) selections: Vec<SplitSelection>,
@@ -1366,7 +1384,7 @@ impl FieldSide {
                 factor_bounds: Vec::new(),
                 coefficients: Vec::new(),
                 #[cfg(feature = "std")]
-                coefficient_powers: Vec::new(),
+                coefficient_scales: Vec::new(),
                 bit_products: Vec::new(),
                 factored,
                 selections: Vec::new(),
@@ -1649,15 +1667,16 @@ impl Relation {
     #[inline]
     fn scale_general_coefficient(&self, index: Coefficient, value: Fp) -> Fp {
         #[cfg(feature = "std")]
-        if let Some(&power) = self.coefficient_powers.get(index.index() as usize)
-            && power != 0
-        {
-            let scaled = value.scale_small_power_of_two(u32::from(power & !POWER_SIGN));
-            return if power & POWER_SIGN == 0 {
-                scaled
-            } else {
-                -scaled
-            };
+        match self.coefficient_scales.get(index.index() as usize) {
+            Some(&PreparedScale::Power(exponent, negative)) => {
+                let scaled = value.scale_small_power_of_two(u32::from(exponent));
+                return if negative { -scaled } else { scaled };
+            }
+            Some(&PreparedScale::Integer(magnitude, negative)) => {
+                let scaled = value.scale_small_integer(magnitude);
+                return if negative { -scaled } else { scaled };
+            }
+            _ => (),
         }
         value * self.coefficient(index)
     }
@@ -1727,14 +1746,11 @@ impl Relation {
 
     #[cfg(feature = "std")]
     pub(crate) fn discard_witness_program(&mut self) {
-        self.coefficient_powers = self
+        self.coefficient_scales = self
             .coefficients
             .iter()
-            .map(|&coefficient| {
-                small_power(coefficient)
-                    .or_else(|| small_power(-coefficient).map(|p| p | POWER_SIGN))
-                    .unwrap_or(0)
-            })
+            .copied()
+            .map(PreparedScale::new)
             .collect();
         self.steps = Vec::new();
         self.witness_polys = Vec::new();

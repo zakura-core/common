@@ -498,19 +498,38 @@ impl Fp {
         let carry_shift = u64::BITS - exponent;
         let top = (d << exponent) | (c >> carry_shift);
         let high = (top >> TOP_SHIFT) | ((d >> carry_shift) << 2);
-        let low = Fp([
+        let low = [
             a << exponent,
             (b << exponent) | (a >> carry_shift),
             (c << exponent) | (b >> carry_shift),
             top & ((1 << TOP_SHIFT) - 1),
-        ]);
-        // The shifted high part is a u64. Multiplying it by the low half
-        // of the modulus produces at most three limbs, so both operands
-        // of the subtraction are canonical.
+        ];
+        Self::fold_short_product(low, high)
+    }
+
+    /// Scale by the unsigned integer `by`.
+    #[doc(hidden)]
+    #[inline]
+    pub fn scale_small_integer(&self, by: u64) -> Self {
+        const TOP_SHIFT: u32 = u64::BITS - 2;
+        let [a, b, c, d] = self.0;
+        let (a, carry) = mac(0, a, by, 0);
+        let (b, carry) = mac(0, b, by, carry);
+        let (c, carry) = mac(0, c, by, carry);
+        let (d, carry) = mac(0, d, by, carry);
+        // The part above bit 254 is at most `by`, since the deviation
+        // of the modulus from 2^254 is less than 2^128.
+        let high = (d >> TOP_SHIFT) | (carry << (u64::BITS - TOP_SHIFT));
+        Self::fold_short_product([a, b, c, d & ((1 << TOP_SHIFT) - 1)], high)
+    }
+
+    #[inline(always)]
+    fn fold_short_product(low: [u64; 4], high: u64) -> Self {
+        // The low part is below 2^254. Multiplying the high part by
+        // the low half of the modulus produces at most three limbs.
         let (lo, carry) = mac(0, high, MODULUS.0[0], 0);
         let (hi, carry) = mac(0, high, MODULUS.0[1], carry);
-        let adjustment = Fp([lo, hi, carry, 0]);
-        Self::sub(&low, &adjustment)
+        Self::sub(&Fp(low), &Fp([lo, hi, carry, 0]))
     }
 
     /// Constructs a canonical Pallas field element whose Montgomery representation
@@ -2011,6 +2030,28 @@ fn scaling_by_a_small_power_of_two_matches_multiplication() {
     };
     for _ in 0..512 {
         check(Fp::from_raw(core::array::from_fn(|_| next())));
+    }
+}
+
+#[test]
+fn scaling_by_a_small_integer_matches_multiplication() {
+    let mut state = 0x5ca0_61dc_2cc1_8d37u64;
+    let mut next = || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state
+    };
+    for value in [Fp::ZERO, Fp::ONE, -Fp::ONE]
+        .into_iter()
+        .chain((0..256).map(|_| Fp::from_raw(core::array::from_fn(|_| next()))))
+    {
+        for by in [0, 1, 3, 5, 57, 65537, u64::MAX, u64::MAX - 1] {
+            assert_eq!(
+                value.scale_small_integer(by),
+                Fp::mul(&value, &Fp::from(by))
+            );
+        }
     }
 }
 
