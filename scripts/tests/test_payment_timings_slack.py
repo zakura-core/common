@@ -31,19 +31,19 @@ class PaymentTimingsSlackTest(unittest.TestCase):
         self.assertEqual(describe_trigger(dict(ref="refs/heads/x"), URL),
                          "started by hand on refs/heads/x")
 
-    def test_has_every_measurement_of_both_builds(self):
-        text = message([report(before=100, after=80)] * 2, "PR", "run", failed=False)
-        self.assertEqual(text.count("100.0 ms  80.0 ms  -20.0%"), 16)
-        self.assertNotIn("builds were timed", text)
+    def test_has_every_measurement_of_every_table(self):
+        text = message([report(before=100, after=80)] * 4, "PR", "run", failed=False)
+        self.assertEqual(text.count("100.0 ms  80.0 ms  -20.0%"), 32)
+        self.assertNotIn("tables are here", text)
 
     def test_reports_a_revision_with_nothing_to_compare(self):
-        text = message([report(after=80)] * 2, "PR", "run", failed=False)
-        self.assertEqual(text.count("80.0 ms  -"), 16)
+        text = message([report(after=80)] * 4, "PR", "run", failed=False)
+        self.assertEqual(text.count("80.0 ms  -"), 32)
 
-    def test_says_that_a_run_failed_or_left_out_a_build(self):
+    def test_says_that_a_run_failed_or_left_out_a_table(self):
         text = message([report(before=1, after=1)], "PR", "run", failed=True)
         self.assertIn("timings failed", text)
-        self.assertIn("1 of 2 builds were timed", text)
+        self.assertIn("1 of 4 tables are here", text)
 
 
 if __name__ == "__main__":
