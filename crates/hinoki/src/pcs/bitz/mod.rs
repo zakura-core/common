@@ -7,6 +7,12 @@
 
 mod integer_folds;
 mod prime_fingerprints;
+#[cfg(all(
+    target_arch = "x86_64",
+    target_feature = "avx2",
+    feature = "experimental-field"
+))]
+mod residue_avx2;
 
 #[cfg(all(test, feature = "device-key"))]
 pub(crate) use integer_folds::with_image_cache;
@@ -1014,6 +1020,13 @@ fn reduce_verifier(
         if !chains.is_empty() {
             const BATCH: usize = 8;
             const LANES: usize = BATCH * prime_fingerprints::COUNT;
+            #[cfg(all(
+                target_arch = "x86_64",
+                target_feature = "avx2",
+                feature = "experimental-field"
+            ))]
+            let avx2_steps: [_; prime_fingerprints::COUNT] =
+                core::array::from_fn(|i| residue_avx2::Step::new(q64[i], q_minus_p64[i]));
             let chain_base_pos = 1 + column_terms.len();
             let mut r = [0u64; LANES];
             let mut img = [F::ZERO; LANES];
@@ -1032,6 +1045,16 @@ fn reduce_verifier(
                 powers.word_images_batch(&r[..active], &mut img[..active]);
                 let all_below = batch_pos + b * 256 <= shape_rows;
                 let all_above = batch_pos >= shape_rows;
+                #[cfg(all(
+                    target_arch = "x86_64",
+                    target_feature = "avx2",
+                    feature = "experimental-field"
+                ))]
+                let flags = (b == BATCH).then(|| {
+                    core::array::from_fn::<_, 4, _>(|limb| {
+                        core::array::from_fn::<_, BATCH, _>(|k| batch[k].subtracted_p[limb])
+                    })
+                });
                 for j in 0..256 {
                     let limb = j >> 6;
                     let bit = j & 63;
@@ -1085,6 +1108,25 @@ fn reduce_verifier(
                             let qp = q_minus_p64[p_idx];
                             let consts = &step_consts[p_idx];
                             let base_lane = p_idx * b;
+                            #[cfg(all(
+                                target_arch = "x86_64",
+                                target_feature = "avx2",
+                                feature = "experimental-field"
+                            ))]
+                            if let Some(flags) = flags.as_ref() {
+                                const WIDTH: usize = residue_avx2::WIDTH;
+                                let (r, _) = r[base_lane..base_lane + b].as_chunks_mut::<WIDTH>();
+                                let (mult, _) =
+                                    mult[base_lane..base_lane + b].as_chunks_mut::<WIDTH>();
+                                let (flags, _) = flags[limb].as_chunks::<WIDTH>();
+                                for ((r, mult), flags) in r.iter_mut().zip(mult).zip(flags) {
+                                    let indices = avx2_steps[p_idx].advance(r, flags, bit);
+                                    for (out, index) in mult.iter_mut().zip(indices) {
+                                        *out = consts[index as usize];
+                                    }
+                                }
+                                continue;
+                            }
                             for (k, chain) in batch.iter().enumerate() {
                                 let idx = base_lane + k;
                                 let sub_p = ((chain.subtracted_p[limb] >> bit) & 1) as usize;
