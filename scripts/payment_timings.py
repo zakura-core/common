@@ -103,14 +103,19 @@ def summarize(samples):
     return dict(summary)
 
 
-def describe_change(before, after):
-    """The mean change over the rounds with its 99% margin. Each round compares two runs made
-    one after the other, so that a slow spell of the machine affects both."""
+def measure_change(before, after):
+    """The mean change over the rounds, its 99% margin, and whether it is more than noise. Each
+    round compares two runs made one after the other, so that a slow spell of the machine
+    affects both."""
     changes = [new / old - 1 for old, new in zip(before["rounds"], after["rounds"], strict=True)]
     change = statistics.mean(changes)
     margin = T_99 * statistics.stdev(changes) / len(changes) ** 0.5
-    return f"{change:+.1%} ± {margin:.1%}" + (
-        " (noise)" if abs(change) <= max(margin, BUILD_NOISE) else "")
+    return change, margin, abs(change) > max(margin, BUILD_NOISE)
+
+
+def describe_change(before, after):
+    change, margin, real = measure_change(before, after)
+    return f"{change:+.1%} ± {margin:.1%}" + ("" if real else " (noise)")
 
 
 def proof_sizes(samples, build, notes):
@@ -149,6 +154,11 @@ def render(samples, builds, title, machine):
     return "\n".join(lines) + "\n"
 
 
+def describe_setup(setup):
+    title = f'Payments, {setup["build"]} build on {setup["machine"]}, {setup["after"]}'
+    return title + (f' against {setup["before"]}' if setup["before"] else "")
+
+
 def cpu_model():
     cpuinfo = Path("/proc/cpuinfo")
     if cpuinfo.exists():
@@ -165,21 +175,26 @@ def main(argv=None):
     parser.add_argument("--after", required=True, help="timing test built from the newer revision")
     parser.add_argument("--proofs", type=int, default=4,
                         help="timed proofs of each payment in each run (default 4)")
-    parser.add_argument("--title", default="Payment timings")
+    parser.add_argument("--machine", required=True, help="name of this machine, for the reports")
+    parser.add_argument("--build", required=True, help="name of the build type, for the reports")
+    parser.add_argument("--after-commit", required=True, help="the newer revision")
+    parser.add_argument("--before-commit", help="the older revision")
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args(argv)
 
     builds = {"after": args.after}
     if args.before:
         builds = {"before": args.before, "after": args.after}
+    setup = dict(machine=args.machine, build=args.build,
+                 before=args.before_commit, after=args.after_commit)
     machine = dict(cpu=cpu_model(), cpus=os.cpu_count(), os=platform.platform())
     # On the disk rather than in /tmp, which some systems keep in another kind of memory.
     with tempfile.TemporaryDirectory(dir=".") as directory:
         samples = collect(builds, partial(run_build, proofs=args.proofs), directory)
     args.output.mkdir(parents=True, exist_ok=True)
     (args.output / "samples.json").write_text(
-        json.dumps(dict(title=args.title, machine=machine, samples=samples), indent=1))
-    report = render(samples, builds, args.title, machine)
+        json.dumps(dict(setup=setup, machine=machine, samples=samples), indent=1))
+    report = render(samples, builds, describe_setup(setup), machine)
     (args.output / "report.md").write_text(report)
     print(report)
 

@@ -134,19 +134,18 @@ jobs:
           cp scripts/payment_timings.py "$bundle"
           cp "$AFTER" "$bundle/after"
           args=(--after ./after --output timings)
+          args+=(--machine "$MACHINE" --build "$BUILD" --after-commit "${AFTER_COMMIT:0:9}")
           # The plain build's proofs are 6 to 7 times slower, and its times vary less.
           if [[ "$BUILD" == shipped ]]; then args+=(--proofs 1); fi
-          title="Payments, $BUILD build on $MACHINE, ${AFTER_COMMIT:0:9}"
           if [[ -n "$BEFORE" ]]; then
             cp "$BEFORE" "$bundle/before"
-            args+=(--before ./before)
-            title+=" against $BEFORE_COMMIT"
+            args+=(--before ./before --before-commit "$BEFORE_COMMIT")
           fi
           # Its output is an archive of the timings, and its progress goes to the log.
           {
             echo '#!/usr/bin/env bash'
             echo 'set -euo pipefail'
-            echo "python3 payment_timings.py ${args[*]} --title ${title@Q} >&2"
+            echo "python3 payment_timings.py ${args[*]} >&2"
             echo 'tar -cz -C timings .'
           } > "$bundle/run"
           chmod +x "$bundle/run"
