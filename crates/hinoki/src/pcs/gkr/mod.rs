@@ -1011,8 +1011,11 @@ fn reduce_forest(
             lanes.push(branch);
             auxiliary::Layer::new(trees, depth, depth + 1 == shape.rows_log, &lanes)
         });
+        let mut rounds = point.len();
+        let row_invs = batch_inverse_nonzero(&point[column_and_fold..rounds]);
         let mut row_round = |point: &mut [F], i: usize, coefficients: Option<[F; 2]>| {
             let y = point[i];
+            let y_inv = row_invs[i - column_and_fold];
             let coefficients = coefficients.map(|coefficients| {
                 let correction = auxiliary
                     .as_ref()
@@ -1024,14 +1027,13 @@ fn reduce_forest(
                     coefficients[1] * weight + correction[1],
                 ]
             });
-            let at = reduce_round(exchange, masks, &mut claim, y, coefficients)?;
+            let at = reduce_round_with_inv(exchange, masks, &mut claim, y, y_inv, coefficients)?;
             if let Some(auxiliary) = &mut auxiliary {
                 auxiliary.bind(i - column_and_fold, at);
             }
             point[i] = at;
             Some(at)
         };
-        let mut rounds = point.len();
         let packed = if depth + 1 == shape.rows_log && reuse_products {
             let tail = rounds - 3;
             let cross = forest
@@ -1300,10 +1302,12 @@ impl<'a> FoldedLayer<'a> {
         claim: &mut Affine,
         point: &mut [F],
     ) -> Option<()> {
+        let invs = batch_inverse_nonzero(point);
         for i in (0..point.len()).rev() {
             let y = point[i];
             let coefficients = self.coefficients(&point[..i], y == F::ZERO, None);
-            let challenge = reduce_round(exchange, masks, claim, y, coefficients)?;
+            let challenge =
+                reduce_round_with_inv(exchange, masks, claim, y, invs[i], coefficients)?;
             self.pending = Some(challenge);
             point[i] = challenge;
         }
@@ -1372,14 +1376,40 @@ impl<'a> FoldedLayer<'a> {
     }
 }
 
+/// Batch-invert every nonzero entry of `values`, leaving zero entries as zero.
+fn batch_inverse_nonzero(values: &[F]) -> Vec<F> {
+    if values.is_empty() {
+        return Vec::new();
+    }
+    let mut product = F::ONE;
+    let mut inverses = Vec::with_capacity(values.len());
+    for &value in values {
+        inverses.push(product);
+        if value != F::ZERO {
+            product *= value;
+        }
+    }
+    let mut inverse = product.inverse();
+    for (prefix, &value) in inverses.iter_mut().zip(values).rev() {
+        if value == F::ZERO {
+            *prefix = F::ZERO;
+        } else {
+            *prefix *= inverse;
+            inverse *= value;
+        }
+    }
+    inverses
+}
+
 /// For q = sum eq(y_tail, x_tail) L R, the incoming claim is
 /// (1+y) q(0) + y q(1). Send q's leading coefficient and the endpoint
 /// whose complement has nonzero weight.
-fn reduce_round(
+fn reduce_round_with_inv(
     exchange: &mut Exchange<'_>,
     masks: &mut MaskState<'_>,
     claim: &mut Affine,
     y: F,
+    y_inv: F,
     coefficients: Option<[F; 2]>,
 ) -> Option<F> {
     let endpoint = masks.round_field(exchange, || coefficients.unwrap()[0])?;
@@ -1388,7 +1418,7 @@ fn reduce_round(
     let (prior_weight, endpoint_weight) = if y == F::ZERO {
         (F::ONE + x, x)
     } else {
-        let prior_weight = x * y.inverse();
+        let prior_weight = x * y_inv;
         (prior_weight, F::ONE + x + (F::ONE + y) * prior_weight)
     };
     claim.scale(prior_weight);
