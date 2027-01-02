@@ -10,7 +10,15 @@ fn main() {
     println!("cargo:rerun-if-changed=src/asm/pasta_mul-armv8.S");
 
     let x86_64_asm = use_x86_64_asm();
-    if x86_64_asm {
+    println!("cargo:rustc-check-cfg=cfg(pasta_curves_x86_64_runtime)");
+    let runtime = cfg!(feature = "x86_64-runtime")
+        && !cfg!(feature = "portable")
+        && is_x86_64()
+        && !x86_64_asm;
+    if runtime {
+        println!("cargo:rustc-cfg=pasta_curves_x86_64_runtime");
+    }
+    if x86_64_asm || runtime {
         println!("cargo:rustc-cfg={X86_64_ASM_CFG}");
     }
     // The AVX2 batch square root runs when the target enables AVX2, or when

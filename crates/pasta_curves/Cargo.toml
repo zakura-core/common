@@ -58,6 +58,10 @@ portable = []
 # Intel and AMD CPU with BMI2 and ADX does. Automatic selection uses AVX2 only
 # when the target enables it.
 x86_64-asm = []
+# Include both field backends on generic x86-64 and select once on first use.
+# portable disables assembly. Forced or compiler-selected assembly stays static.
+# This feature does not enable AVX2.
+x86_64-runtime = []
 alloc = ["group/alloc", "blake2b_simd"]
 bits = ["ff/bits"]
 default = ["sqrt-table"]

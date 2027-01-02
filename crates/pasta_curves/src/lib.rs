@@ -33,6 +33,8 @@ mod curves;
 mod fields;
 #[cfg(feature = "sqrt-table")]
 mod once;
+#[cfg(pasta_curves_x86_64_runtime)]
+mod x86_64_runtime;
 
 pub mod arithmetic;
 #[cfg(feature = "deferred")]
@@ -55,6 +57,25 @@ pub use curves::*;
 pub use fields::*;
 
 pub extern crate group;
+
+/// Reports whether Pasta field operations use x86-64 assembly.
+///
+/// With `x86_64-runtime` a generic build caches the CPU check on first use.
+/// Calling this at startup is optional. Forced assembly (`x86_64-asm`) and
+/// compiler-selected BMI2+ADX bypass detection and require a compatible CPU.
+/// `portable` overrides both for field assembly. This does not report AVX2.
+#[cfg(feature = "x86_64-runtime")]
+#[inline]
+pub fn x86_64_asm_enabled() -> bool {
+    #[cfg(pasta_curves_x86_64_runtime)]
+    {
+        x86_64_runtime::available()
+    }
+    #[cfg(not(pasta_curves_x86_64_runtime))]
+    {
+        cfg!(pasta_curves_x86_64_asm)
+    }
+}
 
 #[cfg(feature = "alloc")]
 #[test]
