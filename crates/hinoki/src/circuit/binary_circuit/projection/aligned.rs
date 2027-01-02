@@ -32,11 +32,103 @@ pub(super) struct Layout {
     positions: Vec<Position>,
     groups: Vec<usize>,
     incoming_counts: Vec<usize>,
+    coalesced_imports: Vec<Option<CoalescedImports>>,
     // A block can contribute to a temporary product of its own or through
     // an import of a derived register in an earlier block.
     temporary_dependencies: Vec<bool>,
     #[cfg(feature = "parallel-projection")]
     parallel: Option<parallel::Schedule>,
+}
+
+/// Routes that share a template component and destination may evaluate
+/// it once against the sum of their lane scales.
+#[derive(Debug)]
+struct CoalescedImports {
+    lane_sets: Vec<Vec<usize>>,
+    routes: Vec<ImportRoute>,
+}
+
+#[derive(Debug)]
+struct ImportRoute {
+    owner: u32,
+    register: u32,
+    component: usize,
+    scale: usize,
+}
+
+impl CoalescedImports {
+    fn new(blocks: &[super::Block], ids: &[usize]) -> Option<Self> {
+        let block = &blocks[ids[0]];
+        let first = 1 + block.slots.len();
+        let mut routes = Vec::new();
+        let mut lane_sets = HashMap::new();
+        let mut destinations = Vec::with_capacity(ids.len());
+        for component in 0..block.imports.len() {
+            destinations.clear();
+            destinations.extend(
+                ids.iter()
+                    .enumerate()
+                    .map(|(lane, &id)| (blocks[id].imports[component], lane)),
+            );
+            destinations.sort_unstable();
+            for run in destinations.chunk_by(|a, b| a.0 == b.0) {
+                let ((owner, register), first_lane) = run[0];
+                let scale = if run.len() == 1 {
+                    first_lane
+                } else {
+                    let lanes: Vec<_> = run.iter().map(|&(_, lane)| lane).collect();
+                    let next = lane_sets.len();
+                    ids.len() + *lane_sets.entry(lanes).or_insert(next)
+                };
+                routes.push(ImportRoute {
+                    owner,
+                    register,
+                    component: first + component,
+                    scale,
+                });
+            }
+        }
+        if lane_sets.is_empty() {
+            return None;
+        }
+        let mut ordered = vec![Vec::new(); lane_sets.len()];
+        for (lanes, id) in lane_sets {
+            ordered[id] = lanes;
+        }
+        routes.sort_unstable_by_key(|r| r.owner);
+        Some(Self {
+            lane_sets: ordered,
+            routes,
+        })
+    }
+
+    fn send<const N: usize>(
+        &self,
+        layout: &Layout,
+        template: &Template<N>,
+        pending: &mut [Vec<(usize, F)>],
+    ) {
+        let mut scales = Vec::with_capacity(template.scales.len() + self.lane_sets.len());
+        scales.extend_from_slice(&template.scales);
+        for lanes in &self.lane_sets {
+            let mut sum = [F::ZERO; N];
+            for &lane in lanes {
+                for (out, &scale) in sum.iter_mut().zip(&template.scales[lane]) {
+                    *out += scale;
+                }
+            }
+            scales.push(sum);
+        }
+        for routes in self.routes.chunk_by(|a, b| a.owner == b.owner) {
+            layout
+                .pending_for(pending, routes[0].owner as usize)
+                .extend(routes.iter().map(|r| {
+                    let weight = template.components[r.component]
+                        .scaled_terms(&scales[r.scale], template.terms);
+                    (r.register as usize, weight)
+                }));
+        }
+    }
 }
 
 impl Layout {
@@ -188,9 +280,13 @@ impl Plan {
             gate += width * (end.map_or(gates, |b| b.gate) - b.gate);
             product += width * (end.map_or(products, |b| b.product) - b.product);
         };
+        let mut coalesced_imports = Vec::new();
         for ids in runs {
             place(ids, groups.len(), &mut positions);
             groups.push(ids[0]);
+            if hidden_count != 0 {
+                coalesced_imports.push(CoalescedImports::new(&self.blocks, ids));
+            }
         }
         for i in 0..positions.len() {
             if positions[i].width == 0 {
@@ -204,6 +300,7 @@ impl Plan {
             positions,
             groups,
             incoming_counts,
+            coalesced_imports,
             temporary_dependencies,
             #[cfg(feature = "parallel-projection")]
             parallel: None,
@@ -437,15 +534,31 @@ impl Plan {
         match (hidden, weights) {
             (None, _) => {
                 let templates = self.group_templates(g, l, None)?;
-                self.project_with(g, l, shared, None, templates, Templates::Ordinary)
+                self.project_with(g, l, shared, None, &[], templates, Templates::Ordinary)
             }
             (Some(hidden), None) => {
                 let templates = self.group_templates(g, l, Some(hidden))?;
-                self.project_with(g, l, shared, Some(hidden), templates, Templates::Layered)
+                self.project_with(
+                    g,
+                    l,
+                    shared,
+                    Some(hidden),
+                    &self.alignment.as_ref()?.coalesced_imports,
+                    templates,
+                    Templates::Layered,
+                )
             }
             (Some(hidden), Some(weights)) => {
                 let templates = self.layer_templates(g, l, hidden, weights)?;
-                self.project_with(g, l, shared, Some(hidden), templates, Templates::Layered)
+                self.project_with(
+                    g,
+                    l,
+                    shared,
+                    Some(hidden),
+                    &[],
+                    templates,
+                    Templates::Layered,
+                )
             }
         }
     }
@@ -765,12 +878,14 @@ impl Plan {
             .collect()
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn project_with<const N: usize>(
         &self,
         g: (&[F], &[F]),
         l: (&[F], &[F]),
         shared: bool,
         hidden: Option<(&[F], &[F], F, F)>,
+        coalesced_imports: &[Option<CoalescedImports>],
         templates: Vec<Template<N>>,
         store: fn(Vec<Template<N>>) -> Templates,
     ) -> Option<(ProjectedSlots<'_>, F)> {
@@ -802,6 +917,13 @@ impl Plan {
         let mut offsets = vec![0; self.blocks.len()];
         let mut updates = Vec::new();
         let mut pending = vec![vec![]; self.blocks.len()];
+        // Grouped blocks receive updates only to committed slots. Their
+        // imports can be sent together before the reverse walk.
+        for (imports, template) in coalesced_imports.iter().zip(&templates) {
+            if let Some(imports) = imports {
+                imports.send(layout, template, &mut pending);
+            }
+        }
         let mut constant = F::ZERO;
         for (i, b) in self.blocks.iter().enumerate().rev() {
             let p = layout.positions[i];
@@ -885,6 +1007,9 @@ impl Plan {
                 for (register, weight) in std::mem::take(&mut pending[i]) {
                     output[register - 1] += weight;
                 }
+            }
+            if coalesced_imports.get(p.group).is_some_and(Option::is_some) {
+                continue;
             }
             // Consecutive imports often all come from the preceding block.
             // Extend by the whole run so its buffer can grow in one allocation.
