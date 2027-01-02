@@ -10,6 +10,8 @@ mod separated_binary;
 #[cfg(feature = "std")]
 mod shaped;
 mod split_lookup;
+#[cfg(feature = "std")]
+mod weight_plan;
 
 pub(crate) use separated_binary::{BoundBits, SeparatedBinary};
 #[cfg(feature = "std")]
@@ -836,6 +838,8 @@ pub(crate) struct ProductRun<'a> {
     pub(crate) degree: usize,
     products: &'a [Product],
     bounds: &'a [u32],
+    #[cfg(feature = "std")]
+    weight_plan: Option<&'a weight_plan::ProductWeights>,
 }
 
 impl<'a> ProductRun<'a> {
@@ -851,7 +855,26 @@ impl<'a> ProductRun<'a> {
             degree: self.degree,
             products,
             bounds,
+            weight_plan: None,
         })
+    }
+
+    /// Add the product weights using a verifier's grouped forms, if available.
+    #[cfg(feature = "std")]
+    pub(crate) fn add_grouped_weights(
+        self,
+        relation: &Relation,
+        words: &mut [Fp],
+        eq: &[Fp],
+        equations: &[Fp],
+        scales: &[Fp],
+        last_scales: &[Fp],
+    ) -> bool {
+        let Some(plan) = self.weight_plan else {
+            return false;
+        };
+        plan.add(relation, words, eq, equations, scales, last_scales);
+        true
     }
 
     /// Each product with its factors, as ranges of the term arena.
@@ -1016,6 +1039,10 @@ pub(crate) struct Relation {
     // Each selected table once, however many queries select from it, so a
     // serialized key holds one copy too.
     witness_tables: Vec<Vec<Vec<Fp>>>,
+    #[cfg(feature = "std")]
+    #[cfg_attr(any(feature = "device-key", feature = "device-prover"), serde(skip))]
+    // Compiled from the relation for verification-only keys.
+    product_weights: Vec<weight_plan::ProductWeights>,
 }
 
 #[cfg(feature = "std")]
@@ -1371,6 +1398,7 @@ impl FieldSide {
                 witness_bit_operands: Vec::new(),
                 witness_selections: Vec::new(),
                 witness_tables: Vec::new(),
+                product_weights: Vec::new(),
             },
         };
         // What a gate becomes depends on the gate, on the widths and on
@@ -1608,6 +1636,8 @@ impl Relation {
     }
 
     pub(crate) fn product_run(&self, group: usize) -> ProductRun<'_> {
+        #[cfg(feature = "std")]
+        let weight_plan = self.product_weights.get(group);
         let group = &self.product_groups[group];
         let degree = group.degree as usize;
         let products = &self.products[span(&group.products)];
@@ -1615,6 +1645,8 @@ impl Relation {
             degree,
             products,
             bounds: &self.factor_bounds[group.bounds as usize..][..products.len() * (degree + 1)],
+            #[cfg(feature = "std")]
+            weight_plan,
         }
     }
 
@@ -1700,6 +1732,10 @@ impl Relation {
         self.witness_tables = Vec::new();
         self.binary.discard_witness_tables();
         self.binary.forget_evaluation();
+        self.product_weights = self
+            .product_runs()
+            .map(|run| weight_plan::ProductWeights::new(self, run))
+            .collect();
     }
 
     /// Physical cells read by witness instructions, excluding copy diagnostics.
@@ -3523,6 +3559,69 @@ mod tests {
             let mut words = coefficients.map(|_| initial);
             relation.add_scaled_terms(&mut words, &terms, weight);
             assert_eq!(words, coefficients.map(|c| initial + weight * c));
+        }
+    }
+
+    #[test]
+    fn grouped_product_forms_match_scattering_each_weight() {
+        let relation =
+            Relation::compile(&binary_data(false), InstanceShape::unbounded([])).unwrap();
+        let mut compiler = test_compiler(relation, Fp::NUM_BITS as u8);
+        let product = |extra: bool, coefficient| FactoredProduct {
+            left: vec![(0, Fp::ONE), (1, -Fp::ONE)],
+            right: vec![(0, Fp::from(2)), (2, Fp::ONE)],
+            extra: if extra {
+                vec![vec![(0, Fp::ONE), (1, -Fp::ONE)]]
+            } else {
+                vec![]
+            },
+            coefficient,
+        };
+        // Each run repeats forms across equations, and its last position
+        // contains the same form with both equal and different coefficients.
+        for coefficient in [Fp::ONE, -Fp::ONE, Fp::ONE, Fp::from(3), Fp::from(3)] {
+            compiler
+                .emit(Poly {
+                    products: vec![product(false, coefficient), product(true, coefficient)],
+                    ..Poly::default()
+                })
+                .unwrap();
+        }
+        compiler.relation.factored = true;
+        compiler.order_products();
+        let mut relation = compiler.relation;
+        relation.discard_witness_program();
+        let equations: Vec<_> = (0..relation.equations.len())
+            .map(|i| Fp::from((i + 2) as u64))
+            .collect();
+        assert_eq!(relation.product_runs().len(), 2);
+        let mut expected = [Fp::from(11); 3];
+        let mut grouped = expected;
+        for run in relation.product_runs() {
+            assert_eq!(run.len(), equations.len());
+            let scales = [Fp::ONE, Fp::from(7), Fp::from(13)];
+            let last = scales[run.degree - 1];
+            let last_scales: Vec<_> = relation.coefficients().iter().map(|c| last * c).collect();
+            let eq: Vec<_> = (0..run.len()).map(|i| Fp::from((i + 17) as u64)).collect();
+            for ((product, forms), &weight) in run.iter().zip(&eq) {
+                for (i, form) in forms.enumerate() {
+                    let mut weight = scales[i] * weight;
+                    if i + 1 == run.degree {
+                        weight *= equations[product.equation as usize]
+                            * relation.coefficient(product.coefficient);
+                    }
+                    relation.add_scaled_terms(&mut expected, &form, weight);
+                }
+            }
+            assert!(run.add_grouped_weights(
+                &relation,
+                &mut grouped,
+                &eq,
+                &equations,
+                &scales,
+                &last_scales,
+            ));
+            assert_eq!(grouped, expected);
         }
     }
 
