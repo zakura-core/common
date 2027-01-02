@@ -485,6 +485,34 @@ impl Fp {
         ))
     }
 
+    /// Scale by `2^exponent`, where the exponent is below one word.
+    #[doc(hidden)]
+    #[inline]
+    pub fn scale_small_power_of_two(&self, exponent: u32) -> Self {
+        assert!(exponent < u64::BITS);
+        if exponent == 0 {
+            return *self;
+        }
+        const TOP_SHIFT: u32 = u64::BITS - 2;
+        let [a, b, c, d] = self.0;
+        let carry_shift = u64::BITS - exponent;
+        let top = (d << exponent) | (c >> carry_shift);
+        let high = (top >> TOP_SHIFT) | ((d >> carry_shift) << 2);
+        let low = Fp([
+            a << exponent,
+            (b << exponent) | (a >> carry_shift),
+            (c << exponent) | (b >> carry_shift),
+            top & ((1 << TOP_SHIFT) - 1),
+        ]);
+        // The shifted high part is a u64. Multiplying it by the low half
+        // of the modulus produces at most three limbs, so both operands
+        // of the subtraction are canonical.
+        let (lo, carry) = mac(0, high, MODULUS.0[0], 0);
+        let (hi, carry) = mac(0, high, MODULUS.0[1], carry);
+        let adjustment = Fp([lo, hi, carry, 0]);
+        Self::sub(&low, &adjustment)
+    }
+
     /// Constructs a canonical Pallas field element whose Montgomery representation
     /// has zero lower two limbs: `[0, 0, lo, hi & ((1 << 62) - 1)]`.
     ///
@@ -1959,6 +1987,31 @@ fn test_inv_root_of_unity() {
 #[test]
 fn test_inv_2() {
     assert_eq!(Fp::TWO_INV, Fp::from(2).invert().unwrap());
+}
+
+#[test]
+fn scaling_by_a_small_power_of_two_matches_multiplication() {
+    let check = |value: Fp| {
+        for exponent in 0..u64::BITS {
+            assert_eq!(
+                value.scale_small_power_of_two(exponent),
+                Fp::mul(&value, &Fp::from(1u64 << exponent)),
+            );
+        }
+    };
+    for value in [Fp::ZERO, Fp::ONE, -Fp::ONE, Fp([0, 0, 0, 1 << 62])] {
+        check(value);
+    }
+    let mut state = 0xb761_a53f_1907_3d97u64;
+    let mut next = || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state
+    };
+    for _ in 0..512 {
+        check(Fp::from_raw(core::array::from_fn(|_| next())));
+    }
 }
 
 #[test]
