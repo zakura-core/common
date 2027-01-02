@@ -589,27 +589,37 @@ impl Layout {
                     jobs.push(Job::Bits(right, left, bit_weights));
                 }
             }
-            for selection in &selections {
-                const ROWS_PER_JOB: usize = 1 << 8;
-                let rows = selection.rows();
-                jobs.extend(
+            // The rows of the selections are jobs after those of the groups.
+            const ROWS_PER_JOB: usize = 1 << 8;
+            let rows: Vec<_> = (selections.iter())
+                .flat_map(|selection| {
+                    let rows = selection.rows();
                     (0..rows)
                         .step_by(ROWS_PER_JOB)
-                        .map(|start| Job::Rows(selection, start..rows.min(start + ROWS_PER_JOB))),
-                );
-            }
-            scatter_jobs(&mut batch.words, jobs.len(), |job, words| {
-                jobs[job].add(relation, equations, words)
-            });
+                        .map(move |start| (selection, start..rows.min(start + ROWS_PER_JOB)))
+                })
+                .collect();
+            scatter_jobs(
+                &mut batch.words,
+                jobs.len() + rows.len(),
+                |job, words| match job.checked_sub(jobs.len()) {
+                    None => jobs[job].add::<true>(relation, equations, words),
+                    Some(piece) => {
+                        let (selection, rows) = &rows[piece];
+                        selection.add(rows.clone(), equations, words)
+                    }
+                },
+            );
             return;
         }
         let mut words = batch.words.as_mut_slice();
         for (run, bits) in &groups {
             if let Some((run, weights)) = run {
-                Job::Products(*run, weights.eq, weights).add(relation, equations, &mut words);
+                Job::Products(*run, weights.eq, weights)
+                    .add::<true>(relation, equations, &mut words);
             }
             if let Some((right, left, bit_weights)) = *bits {
-                Job::Bits(right, left, bit_weights).add(relation, equations, &mut words);
+                Job::Bits(right, left, bit_weights).add::<true>(relation, equations, &mut words);
             }
         }
         for selection in &selections {
@@ -670,9 +680,15 @@ impl<'a> RunWeights<'a> {
     /// last factor also the weight of the product's equation and the
     /// product's coefficient.
     #[inline]
-    fn fill(&self, term: &Product, w: Fp, equations: &[Fp], factors: &mut [Fp]) {
+    fn fill<const SERIAL: bool>(
+        &self,
+        term: &Product,
+        w: Fp,
+        equations: &[Fp],
+        factors: &mut [Fp],
+    ) {
         let (last, earlier) = factors.split_last_mut().expect("a product has a factor");
-        if self.first_is_one {
+        if SERIAL && self.first_is_one {
             if let Some((first, rest)) = earlier.split_first_mut() {
                 *first = w;
                 for (factor, &weight) in rest.iter_mut().zip(&self.factors[1..]) {
@@ -696,27 +712,27 @@ enum Job<'a> {
     /// The bit products of a group: the weights of their right and left
     /// factors, and of each group of them.
     Bits(Fp, Fp, &'a [Fp]),
-    /// Some rows of a selection.
-    Rows(
-        &'a lookup_selection::Projection<'a>,
-        core::ops::Range<usize>,
-    ),
 }
 
 impl Job<'_> {
-    fn add(&self, relation: &Relation, equations: &[Fp], words: &mut impl Words) {
+    fn add<const SERIAL: bool>(
+        &self,
+        relation: &Relation,
+        equations: &[Fp],
+        words: &mut impl Words,
+    ) {
         match *self {
             Job::Products(run, eq, weights) => {
                 let mut factors = vec![Fp::ZERO; run.degree];
                 for ((term, forms), &w) in run.iter().zip(eq) {
-                    weights.fill(term, w, equations, &mut factors);
+                    weights.fill::<SERIAL>(term, w, equations, &mut factors);
                     for (form, &weight) in forms.zip(&factors) {
                         relation.add_scaled_terms_in(words, &form, weight);
                     }
                 }
             }
             Job::Bits(right, left, eq) => {
-                let right_is_one = right == Fp::ONE;
+                let right_is_one = SERIAL && right == Fp::ONE;
                 for (bits, &w) in bit_product_groups(&relation.bit_products).zip(eq) {
                     words.add(bits[0].right, || if right_is_one { w } else { right * w });
                     let left = left * w;
@@ -725,7 +741,6 @@ impl Job<'_> {
                     }
                 }
             }
-            Job::Rows(selection, ref rows) => selection.add(rows.clone(), equations, words),
         }
     }
 }
