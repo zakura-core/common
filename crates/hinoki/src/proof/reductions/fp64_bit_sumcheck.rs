@@ -361,6 +361,17 @@ impl Layout {
                 }
                 continue;
             }
+            #[cfg(all(
+                target_arch = "aarch64",
+                target_feature = "neon",
+                target_endian = "little"
+            ))]
+            let digits = neon::unpack(&weights[slot].to_repr());
+            #[cfg(not(all(
+                target_arch = "aarch64",
+                target_feature = "neon",
+                target_endian = "little"
+            )))]
             let digits = digits(&weights[slot]);
             let slot_weights = &mut scratch[..count];
             table.fill_slot(&digits, slot_weights);
@@ -501,6 +512,35 @@ use avx2::LimbMixes;
 mod neon {
     use super::{COLUMNS, Fq2, LIMB_MASK, LIMBS};
     use core::arch::aarch64::*;
+
+    // Four consecutive 20-bit digits occupy ten bytes. Select three bytes
+    // for each digit and shift the odd lanes past the preceding nibble.
+    #[cfg(target_endian = "little")]
+    #[allow(unsafe_code)]
+    #[inline]
+    pub(super) fn unpack(bytes: &[u8; 32]) -> [u32; LIMBS] {
+        let mut out = [0; LIMBS];
+        let indices = [0u8, 1, 2, 255, 2, 3, 4, 255, 5, 6, 7, 255, 7, 8, 9, 255];
+        let shifts = [0i32, -4, 0, -4];
+        // SAFETY: Both inputs have 16 readable bytes at offsets 0 and
+        // 16. Each store writes four disjoint digits within the first 12.
+        unsafe {
+            let index = vld1q_u8(indices.as_ptr());
+            let shift = vld1q_s32(shifts.as_ptr());
+            let a = vld1q_u8(bytes.as_ptr());
+            let b = vld1q_u8(bytes.as_ptr().add(16));
+            for (i, chunk) in [a, vextq_u8::<10>(a, b), vextq_u8::<4>(b, b)]
+                .into_iter()
+                .enumerate()
+            {
+                let words = vreinterpretq_u32_u8(vqtbl1q_u8(chunk, index));
+                let digits = vandq_u32(vshlq_u32(words, shift), vdupq_n_u32(LIMB_MASK as u32));
+                vst1q_u32(out.as_mut_ptr().add(4 * i), digits);
+            }
+        }
+        out[12] = u32::from(u16::from_le_bytes([bytes[30], bytes[31]]));
+        out
+    }
 
     const MIX_TABLE_LEN: usize = COLUMNS + 3;
     const _: () = assert!(LIMBS == 13 && COLUMNS == 2 * LIMBS - 1 && MIX_TABLE_LEN > COLUMNS);
@@ -788,6 +828,12 @@ fn digits_cover_every_pallas_bit() {
         let mut expected = [0; LIMBS];
         expected[bit / LIMB_BITS] = 1 << (bit % LIMB_BITS);
         assert_eq!(digits(&value), expected);
+        #[cfg(all(
+            target_arch = "aarch64",
+            target_feature = "neon",
+            target_endian = "little"
+        ))]
+        assert_eq!(neon::unpack(&value.to_repr()), expected);
         value = value.double();
     }
 }
