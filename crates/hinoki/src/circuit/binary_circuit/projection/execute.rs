@@ -321,6 +321,25 @@ fn scatter<C: Coefficient>(code: &mut &[u32], work: &mut [C], weight: C) -> bool
     header & PRODUCT != 0
 }
 
+#[inline]
+fn product_weights_four(
+    gate: &impl Weights,
+    product: &impl Weights,
+    i: usize,
+    p: usize,
+) -> ([F; 4], [F; 4], [F; 4]) {
+    if crate::binary_field::opt_f_enabled()
+        && let (Some((glo, ghi)), Some((llo, lhi))) =
+            (gate.four_factored(i), product.four_factored(p))
+    {
+        crate::binary_field::triple_products_4(glo, ghi, llo, lhi)
+    } else {
+        let g = gate.four(i);
+        let l = product.four(p);
+        (g, l, independent_products(g, l))
+    }
+}
+
 // Keep the updates in gate order. The two products are independent even
 // when their inputs or outputs contribute to the same register.
 #[inline(always)]
@@ -467,18 +486,7 @@ impl Block {
                     let mut previous = C::gate(F::ZERO);
                     let paired = count / 4 * 4;
                     for base in (0..paired).step_by(4) {
-                        let (gs, ls, rs) = if crate::binary_field::opt_f_enabled()
-                            && let (Some((glo, ghi)), Some((llo, lhi))) = (
-                                gate.four_factored(i + base),
-                                product.four_factored(p + base),
-                            ) {
-                            crate::binary_field::triple_products_4(glo, ghi, llo, lhi)
-                        } else {
-                            let gs = gate.four(i + base);
-                            let ls = product.four(p + base);
-                            let rs = independent_products(gs, ls);
-                            (gs, ls, rs)
-                        };
+                        let (gs, ls, rs) = product_weights_four(gate, product, i + base, p + base);
                         for n in 0..4 {
                             let k = base + n;
                             let [carry, x, s] = run_weights::<C>(kind, gs[n], ls[n], rs[n]);
@@ -504,8 +512,23 @@ impl Block {
                     code = &code[6..];
                     continue;
                 }
-                // Only pair single compact instructions. A run or a
-                // generic instruction can also start at the next word.
+                // Runs and generic instructions have different widths.
+                // Inspect each header before using the compact stride.
+                if code.len() >= 16
+                    && code[0] > PRODUCT
+                    && code[4] > PRODUCT
+                    && code[8] > PRODUCT
+                    && code[12] > PRODUCT
+                {
+                    let (g, l, r) = product_weights_four(gate, product, i, p);
+                    for (n, short) in code[..16].chunks_exact(4).enumerate() {
+                        add_compact(work, short, g[n], l[n], r[n]);
+                    }
+                    i += 4;
+                    p += 4;
+                    code = &code[16..];
+                    continue;
+                }
                 if code.len() >= 8 && code[0] > PRODUCT && code[4] > PRODUCT {
                     let g = [gate.at(i), gate.at(i + 1)];
                     let l = [product.at(p), product.at(p + 1)];
@@ -974,12 +997,20 @@ mod tests {
     }
 
     #[test]
-    fn paired_gates_match_scalar_updates_across_pages_and_tails() {
+    fn batched_gates_match_scalar_updates_across_pages_rows_and_tails() {
+        use super::super::aligned::Table;
         use crate::BinaryWire;
 
-        let gate = |i: usize| F::from_bits((1 << (i % 128)) ^ (17 * i as u128 + 3));
-        let product = |i: usize| F::from_bits(u128::MAX - 37 * i as u128);
-        for count in [1, 2, 3, 63, 64, 65, 127, 128, 129] {
+        let entries = |seed| {
+            (0..32)
+                .map(|i| F::from_bits((seed as u128 * (i + 1)).rotate_left(17 * i as u32)))
+                .collect::<Vec<_>>()
+        };
+        let (glo, ghi, llo, lhi) = (entries(3), entries(5), entries(7), entries(11));
+        let gate = Table(&glo[..8], &ghi);
+        let product = Table(&llo[..16], &lhi);
+        let (gate_start, product_start) = (1, 3);
+        for count in [1, 2, 3, 4, 5, 6, 7, 63, 64, 65, 127, 128, 129] {
             for mixed in [false, true] {
                 let mut builder = BinaryCircuit::builder();
                 let a = builder.input().unwrap();
@@ -990,14 +1021,14 @@ mod tests {
                 let mut previous = 2;
                 let mut p = 0;
                 for i in 0..count {
-                    let g = gate(i);
+                    let g = gate.at(gate_start + i);
                     expected[i + 4] += g;
                     if mixed && i % 11 == 3 {
                         // A linear gate advances only the gate index.
                         expected[0] += g;
                         tail = builder.assign(BinaryWire::constant(true), None).unwrap();
                     } else {
-                        let l = product(p);
+                        let l = product.at(product_start + p);
                         let r = l * g;
                         p += 1;
                         expected[previous] += l;
@@ -1019,7 +1050,7 @@ mod tests {
                 let block = &circuit.projection.as_ref().unwrap().blocks[0];
                 assert_ne!(block.gates[0][0] & PRODUCT, 0);
                 let mut actual = vec![F::ZERO; block.work_len()];
-                block.evaluate(&mut actual, &gate, &product);
+                block.evaluate_at(&mut actual, &gate, &product, gate_start, product_start);
                 assert_eq!(actual, expected, "gates {count}, mixed {mixed}");
             }
         }
