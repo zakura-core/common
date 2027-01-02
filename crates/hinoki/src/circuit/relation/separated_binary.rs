@@ -239,7 +239,7 @@ impl ClassRuns {
 
     /// The address of `bit`, where the bits of each class are numbered in
     /// order from `starts`.
-    #[cfg(feature = "benchmark-aligned-fp64")]
+    #[cfg(any(test, feature = "benchmark-aligned-fp64"))]
     fn address(&self, bit: usize, starts: [usize; REGIONS]) -> usize {
         self.address_in(self.run(bit), bit, starts)
     }
