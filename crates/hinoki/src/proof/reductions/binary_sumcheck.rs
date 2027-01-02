@@ -1201,8 +1201,8 @@ impl LayerSource<'_> {
                         let count = (width - word * WORD).min(WORD);
                         let product = operands.start + row * width + word * WORD;
                         let [left, right] = operands.operands.sides(product, count);
-                        let tables = tables[word * WORD / 4 * 16..].chunks_exact(16);
-                        for (four, table) in tables.take(count / 4).enumerate() {
+                        let (tables, _) = tables[word * WORD / 4 * 16..].as_chunks::<16>();
+                        for (four, table) in tables.iter().take(count / 4).enumerate() {
                             let left = (left >> (4 * four)) as usize & 0xf;
                             let right = (right >> (4 * four)) as usize & 0xf;
                             // The left bits of the first pair, and those of
