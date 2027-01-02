@@ -63,5 +63,8 @@ verifier-fingerprint = ["std", "dep:blake3"]
 # Check a witness against the compiled relation without a proof, for the tests of circuits.
 test-check = ["std"]
 
+# Compare an experimental slab layout with the pinned layout.
+benchmark-slab-layout = ["std"]
+
 # Schedule independent aligned blocks across workers.
 parallel-projection = ["multicore"]
