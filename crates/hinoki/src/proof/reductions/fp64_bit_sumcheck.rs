@@ -475,6 +475,17 @@ mod avx2 {
 
         #[inline]
         pub(super) fn fill_slot(&self, digits: &[u32; LIMBS], out: &mut [Fq2]) {
+            // Reuse each digit broadcast across more outputs when the
+            // slot has every limb of a Pallas field element.
+            const FULL_SLOT_BATCH: usize = 8;
+            if out.len() == LIMBS {
+                let (first, rest) = out.split_at_mut(FULL_SLOT_BATCH);
+                first.copy_from_slice(&self.weights::<FULL_SLOT_BATCH>(digits, 0));
+                rest.copy_from_slice(
+                    &self.weights::<{ LIMBS - FULL_SLOT_BATCH }>(digits, FULL_SLOT_BATCH),
+                );
+                return;
+            }
             // Adjacent limbs use the same digits with the mixes shifted by one.
             let (pairs, tail) = out.as_chunks_mut::<2>();
             for (i, pair) in pairs.iter_mut().enumerate() {
