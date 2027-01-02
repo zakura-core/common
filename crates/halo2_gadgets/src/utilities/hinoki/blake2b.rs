@@ -85,6 +85,37 @@ const ROUNDS: usize = 12;
 const BLAKE2B_ROTATIONS: [usize; 4] = [32, 24, 16, 63];
 const BLOCK_WORDS: usize = 16;
 const BLOCK_BYTES: usize = BLOCK_WORDS * WORD_BYTES;
+
+/// A suffix of one final BLAKE2b block, present when a bit of its
+/// always-present prefix is set.
+#[cfg(feature = "unstable-hinoki")]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct FinalBlockSuffix {
+    prefix_bytes: usize,
+    selector_bit: usize,
+}
+
+#[cfg(feature = "unstable-hinoki")]
+impl FinalBlockSuffix {
+    /// Specify the prefix length and a bit index within it. Bits are
+    /// numbered least-significant first within each byte.
+    pub const fn new(prefix_bytes: usize, selector_bit: usize) -> Self {
+        Self {
+            prefix_bytes,
+            selector_bit,
+        }
+    }
+
+    fn validate(self, message_bytes: usize) -> Result<(), &'static str> {
+        if self.prefix_bytes >= message_bytes
+            || message_bytes > BLOCK_BYTES
+            || self.selector_bit >= self.prefix_bytes * u8::BITS as usize
+        {
+            return Err("invalid BLAKE2b final-block suffix");
+        }
+        Ok(())
+    }
+}
 /// The number of 64-bit words in a BLAKE2b-512 digest.
 pub const DIGEST_WORDS: usize = IV.len();
 // Fanout 1, depth 1, no key. The low byte selects the digest length.
@@ -662,25 +693,37 @@ impl<'r, 'a> Blake2bHasher<'r, 'a> {
 
     /// Witness the digest of `preimage` and lay the call out for the binary circuit.
     #[cfg(feature = "unstable-hinoki")]
-    fn capture_hash(
+    fn capture_hash<N>(
         &mut self,
         capture: BinaryCapture,
-        preimage: &[CheckedNibble],
+        preimage: &[N],
+        cell: impl Fn(&N) -> &Cell,
+        suffix: Option<FinalBlockSuffix>,
     ) -> Result<[CheckedWord; DIGEST_WORDS], Error> {
         let bytes = preimage
             .as_chunks::<NIBBLES_PER_BYTE>()
             .0
             .iter()
             .map(|[low, high]| {
-                digit(low.cell())
-                    .zip(digit(high.cell()))
+                digit(cell(low))
+                    .zip(digit(cell(high)))
                     .map(|(low, high)| (low | (high << NIBBLE_BITS)) as u8)
             })
             .collect::<Value<Vec<_>>>();
         let digest = bytes.map(|bytes| {
+            let bytes = match suffix {
+                Some(suffix)
+                    if bytes[suffix.selector_bit / u8::BITS as usize]
+                        & (1 << (suffix.selector_bit % u8::BITS as usize))
+                        == 0 =>
+                {
+                    &bytes[..suffix.prefix_bytes]
+                }
+                _ => &bytes,
+            };
             let hash = blake2b_simd::Params::new()
                 .personal(&capture.personalization)
-                .hash(&bytes);
+                .hash(bytes);
             core::array::from_fn::<_, DIGEST_WORDS, _>(|word| {
                 u64::from_le_bytes(
                     hash.as_bytes()[word * WORD_BYTES..][..WORD_BYTES]
@@ -689,7 +732,7 @@ impl<'r, 'a> Blake2bHasher<'r, 'a> {
                 )
             })
         });
-        self.assign_capture(capture, preimage, digest)
+        self.assign_capture(capture, preimage.iter().map(cell), digest)
     }
 
     /// Lay out one captured call, which claims that `digest` is the hash of `preimage`.
@@ -700,24 +743,25 @@ impl<'r, 'a> Blake2bHasher<'r, 'a> {
     /// calls in a region never touch. [`binary::CapturedHashes`] reads this layout
     /// back.
     #[cfg(feature = "unstable-hinoki")]
-    fn assign_capture(
+    fn assign_capture<'input>(
         &mut self,
         BinaryCapture {
             inputs, outputs, ..
         }: BinaryCapture,
-        preimage: &[CheckedNibble],
+        preimage: impl ExactSizeIterator<Item = &'input Cell>,
         digest: Value<[u64; DIGEST_WORDS]>,
     ) -> Result<[CheckedWord; DIGEST_WORDS], Error> {
         let start = self.row;
-        for (index, nibble) in preimage.iter().enumerate() {
-            nibble.cell().copy_advice(
+        let rows = preimage.len().max(DIGEST_WORDS) + 1;
+        for (index, nibble) in preimage.enumerate() {
+            nibble.copy_advice(
                 || "binary BLAKE2b input nibble",
                 self.region,
                 inputs,
                 start + index,
             )?;
         }
-        self.row += preimage.len().max(DIGEST_WORDS) + 1;
+        self.row += rows;
         let words = (0..DIGEST_WORDS)
             .map(|word| {
                 self.region
@@ -753,7 +797,7 @@ impl<'r, 'a> Blake2bHasher<'r, 'a> {
             if *personalization != capture.personalization {
                 return Err(Error::Synthesis);
             }
-            return self.capture_hash(capture, preimage);
+            return self.capture_hash(capture, preimage, CheckedNibble::cell, None);
         }
 
         let bytes = preimage.len() / NIBBLES_PER_BYTE;
@@ -779,6 +823,33 @@ impl<'r, 'a> Blake2bHasher<'r, 'a> {
             .map(|word| self.pack_word(word).map(CheckedWord))
             .collect::<Result<Vec<_>, _>>()?;
         Ok(words.try_into().unwrap())
+    }
+
+    /// Capture one final block whose suffix is present when the designated
+    /// prefix bit is set. The binary circuit constrains each preimage cell
+    /// to four bits, low nibble first within each byte. The witness occupies
+    /// the full preimage layout in either case. Set the suffix with
+    /// [`binary::CapturedHash::set_suffix`] before binding the call.
+    ///
+    /// Returns [`Error::Synthesis`] outside capture mode or when the
+    /// personalization, byte alignment or suffix specification is invalid.
+    #[cfg(feature = "unstable-hinoki")]
+    pub fn hash_with_suffix(
+        &mut self,
+        personalization: &[u8; PERSONALIZATION_BYTES],
+        preimage: &[Cell],
+        suffix: FinalBlockSuffix,
+    ) -> Result<[CheckedWord; DIGEST_WORDS], Error> {
+        let capture = self.config.binary_capture.ok_or(Error::Synthesis)?;
+        if *personalization != capture.personalization
+            || !preimage.len().is_multiple_of(NIBBLES_PER_BYTE)
+        {
+            return Err(Error::Synthesis);
+        }
+        suffix
+            .validate(preimage.len() / NIBBLES_PER_BYTE)
+            .map_err(|_| Error::Synthesis)?;
+        self.capture_hash(capture, preimage, |cell| cell, Some(suffix))
     }
 }
 
