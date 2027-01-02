@@ -56,12 +56,11 @@
 //! also enables the AVX2 batch square root (`arithmetic::avx2_sqrt`), so the
 //! CPU must implement AVX2 as well; every Intel and AMD CPU with BMI2 and ADX
 //! does. When the backend is selected from the target's features instead,
-//! the AVX2 path requires the target to enable AVX2. Builds select this backend when Rust's resolved target
-//! features include both extensions, or when `x86_64-asm` is enabled. The
-//! `portable` Cargo feature disables this backend in either case, but does not
-//! undo CPU instructions enabled by Rust's target flags. There is no runtime
-//! dispatch, so running an assembly-enabled binary on an unsupported CPU can
-//! cause an illegal-instruction fault.
+//! the AVX2 path requires the target to enable AVX2.
+//!
+//! Generic `x86_64-runtime` builds check BMI2 and ADX before entering these
+//! routines. Forced and compiler-selected builds require both on every host.
+//! The `portable` feature excludes this module regardless of other features.
 
 use core::arch::asm;
 
