@@ -21,10 +21,10 @@ on:
       - crates/orchard/**
       - crates/pasta_curves/**
       - scripts/payment_timings*.py
+  # A change to the timings alone was tried on its pull request, and has no effect on payments.
   push:
     branches: [main]
     paths:
-      - .github/workflows/payment-timings.yml
       - Cargo.lock
       - Cargo.toml
       - crates/halo2_gadgets/**
@@ -32,7 +32,6 @@ on:
       - crates/hinoki/**
       - crates/orchard/**
       - crates/pasta_curves/**
-      - scripts/payment_timings*.py
   workflow_dispatch:
     inputs:
       base:
@@ -42,6 +41,7 @@ on:
 permissions:
   contents: read
 
+# payment-timings-stop.yml uses the same group to stop the run of a closed pull request.
 concurrency:
   group: payment-timings-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -135,8 +135,9 @@ jobs:
           cp "$AFTER" "$bundle/after"
           args=(--after ./after --output timings)
           args+=(--machine "$MACHINE" --build "$BUILD" --after-commit "${AFTER_COMMIT:0:9}")
+          # The times vary mostly between runs of a program, so more proofs in each add little.
           # The plain build's proofs are 6 to 7 times slower, and its times vary less.
-          if [[ "$BUILD" == shipped ]]; then args+=(--proofs 1); fi
+          if [[ "$BUILD" == shipped ]]; then args+=(--proofs 1); else args+=(--proofs 2); fi
           if [[ -n "$BEFORE" ]]; then
             cp "$BEFORE" "$bundle/before"
             args+=(--before ./before --before-commit "$BEFORE_COMMIT")
