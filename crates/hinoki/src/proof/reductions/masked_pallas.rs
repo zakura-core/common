@@ -499,6 +499,17 @@ impl<'a> Exchange<'a> {
     }
 }
 
+pub(in crate::proof) struct VerifierReplay {
+    layout: Layout,
+    gates: pallas_gate_sumcheck::Layout,
+    linear: Affine,
+    point: Vec<Fp>,
+    factors: Vec<Affine>,
+    eta: Fp,
+    finish_eta: Fp,
+    checks: Vec<Affine>,
+}
+
 fn reduce(
     relation: &Relation,
     values: Option<&[Fp]>,
@@ -516,6 +527,69 @@ fn reduce(
         claim.add_scaled(&factors[i], weight)
     });
     exchange.finish(claim)
+}
+
+pub(in crate::proof) fn replay_verify(
+    layout: Layout,
+    relation: &Relation,
+    batch_constant: Fp,
+    bytes: &[u8],
+    transcript: &mut Blake2sTranscript,
+) -> Option<VerifierReplay> {
+    let mut exchange = Exchange::new(transcript, layout, Wire::Verify(bytes), None);
+    let linear = exchange.private(None)?;
+    let mut initial = Affine::public(-batch_constant);
+    initial.add_scaled(&linear, -Fp::ONE);
+    let gates = pallas_gate_sumcheck::Layout::new(relation);
+    let (point, factors) = gates.reduce_masked_verifier(initial, &mut exchange)?;
+    let eta = exchange.grind()?;
+    if exchange.messages != exchange.layout.messages
+        || exchange.products != exchange.layout.products
+    {
+        return None;
+    }
+    if exchange.layout.batch_products() {
+        exchange.check_batched_products()?;
+    }
+    let finish_eta = exchange.grind()?;
+    matches!(exchange.wire, Wire::Verify([])).then_some(VerifierReplay {
+        layout,
+        gates,
+        linear,
+        point,
+        factors,
+        eta,
+        finish_eta,
+        checks: exchange.checks,
+    })
+}
+
+pub(in crate::proof) fn finish_verify(
+    replay: VerifierReplay,
+    relation: &Relation,
+    batch: &mut Batch,
+) -> Claim {
+    let mut claim = replay.linear;
+    replay.gates.project_factors(
+        relation,
+        &replay.point,
+        replay.eta,
+        batch,
+        |i, weight| claim.add_scaled(&replay.factors[i], weight),
+    );
+    let mut power = replay.finish_eta;
+    for check in &replay.checks {
+        claim.add_scaled(check, power);
+        power *= replay.finish_eta;
+    }
+    let mut weights = vec![Fp::ZERO; replay.layout.words()];
+    for (i, coefficient) in claim.terms {
+        weights[i] += coefficient;
+    }
+    Claim {
+        announced: claim.announced,
+        weights,
+    }
 }
 
 /// The sum of the values, each times its weight. The products of a piece
@@ -567,9 +641,8 @@ pub(in crate::proof) fn verify(
     bytes: &[u8],
     transcript: &mut Blake2sTranscript,
 ) -> Option<Claim> {
-    let mut exchange = Exchange::new(transcript, layout, Wire::Verify(bytes), None);
-    let claim = reduce(relation, None, batch, &mut exchange)?;
-    matches!(exchange.wire, Wire::Verify([])).then_some(claim)
+    let replay = replay_verify(layout, relation, batch.constant, bytes, transcript)?;
+    Some(finish_verify(replay, relation, batch))
 }
 
 #[cfg(test)]
