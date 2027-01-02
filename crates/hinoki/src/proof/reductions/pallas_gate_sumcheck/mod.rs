@@ -671,7 +671,9 @@ impl Layout {
             &mut batch.words,
             jobs.len() + rows.len(),
             |job, words| match job.checked_sub(jobs.len()) {
-                None => jobs[job].add::<true>(relation, equations, words),
+                // Not the instance of the one worker, which the compiler then
+                // keeps inlining where that worker's loop is.
+                None => jobs[job].add::<false>(relation, equations, words),
                 Some(piece) => {
                     let (selection, rows) = &rows[piece];
                     selection.add(rows.clone(), equations, words)
