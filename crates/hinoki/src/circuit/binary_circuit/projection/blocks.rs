@@ -2830,7 +2830,7 @@ impl Pairs {
 
     /// The pairs with the last of them among the words.
     fn end(mut self) -> Self {
-        if !self.len.is_multiple_of(Self::WORD) {
+        if self.sides.len() < self.len.div_ceil(Self::WORD) {
             let last = core::mem::take(&mut self.last);
             self.push_words(last, 0);
         }
@@ -3672,6 +3672,20 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "multicore")]
+    #[test]
+    fn placement_handles_an_already_stored_partial_word() {
+        let piece = 64;
+        let len = (piece - 1) * Pairs::WORD + 1;
+        let mut pairs = Pairs::new(0, 0, 1);
+        let mut expected = Operands::zeros(len);
+        for offset in (0..len).step_by(Pairs::WORD) {
+            pairs.push_words([1, 0], (len - offset).min(Pairs::WORD));
+            expected.set(offset, [true, false]);
+        }
+        assert_eq!(Pairs::place_by(&[pairs.end()], len, piece), expected);
+    }
+
     /// Independent single-block chains share one wave and contiguous lanes,
     /// exercising `JobPairs::Packed` across `lanes <= 32`, `lanes > 32`, and
     /// multi-batch `first_lane = 64`.
@@ -3699,8 +3713,11 @@ mod tests {
             }
             let circuit = builder.build().unwrap();
             let plan = circuit.projection.as_ref().unwrap();
-            let words = plan.words(&circuit.additions);
-            let jobs = plan.witness_jobs(&circuit.additions, words).unwrap();
+            // Compile no word programs so these blocks take the packed path.
+            let words = vec![None; plan.blocks.len()];
+            let jobs = plan
+                .schedule_witness_jobs(&circuit.additions, &words)
+                .unwrap();
             let mut state = 0x55aa_1234_9876_fedcu64 ^ chains as u64;
             for _ in 0..3 {
                 let inputs: Vec<_> = (0..circuit.input_count())
@@ -3714,7 +3731,7 @@ mod tests {
                 let mut expected = circuit.input_bits(&inputs).unwrap();
                 let expected_operands = plan.evaluate_blocks(&circuit, &mut expected, &[]);
                 let input = circuit.input_bits(&inputs).unwrap();
-                let (pending_bits, pending_ops) = plan.evaluate_jobs_deferred(input, words, jobs);
+                let (pending_bits, pending_ops) = plan.evaluate_jobs_deferred(input, &words, &jobs);
                 assert!(
                     pending_ops
                         .pairs

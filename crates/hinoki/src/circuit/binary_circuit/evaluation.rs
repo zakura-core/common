@@ -56,7 +56,7 @@ pub(super) const FLAG: u32 = 1 << (u32::BITS - 1);
 
 /// The low half of `bits` with a zero after every bit.
 #[inline]
-pub(crate) fn spread2(bits: u64) -> u64 {
+pub(super) fn spread2(bits: u64) -> u64 {
     let mut x = bits & 0xffff_ffff;
     x = (x | (x << 16)) & 0x0000_ffff_0000_ffff;
     x = (x | (x << 8)) & 0x00ff_00ff_00ff_00ff;
