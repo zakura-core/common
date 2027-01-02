@@ -3,8 +3,8 @@
 
 Reads the samples.json that `payment_timings.py` wrote for each build and machine, and the
 GitHub event that started the run. Posts one message to the incoming webhook in SLACK_WEBHOOK,
-which decides the channel. The message shows the result and the times of one payment. The full
-table of each setup, a build on a machine, is in a box that the reader can open.
+which decides the channel. The message shows the result and the times on 4 threads. The full table
+of each setup, a build on a machine, is in a box that the reader can open.
 """
 import argparse
 import json
@@ -13,14 +13,15 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-from payment_timings import BUILD_NOISE, ROUNDS, measure_change, summarize
+from payment_timings import (BUILD_NOISE, OPERATIONS, ROUNDS, SIZES, measure_change,
+                             summarize)
 
 # What readers call the machines and builds of the workflow.
 MACHINES = {"skylake": "Skylake", "zen5": "Zen 5"}
 BUILDS = {"shipped": "default build", "tuned": "all speedups"}
 SETUPS = len(MACHINES) * len(BUILDS)
-# The payment whose times are always visible: notes and threads.
-SHOWN = (5, 4)
+# The times on this many threads are always visible.
+SHOWN_THREADS = 4
 
 EXPLANATION = f"""\
 • *Skylake* is an older, slower server (Intel, 2017). *Zen 5* is a newer, faster one (AMD, \
@@ -108,13 +109,14 @@ def table(rows, numbers):
 
 def shown_row(setup, summary):
     row = [name_setup(setup)]
-    for operation in ("prove", "verify"):
-        builds = summary[SHOWN[0], operation, SHOWN[1]]
-        cell = milliseconds(builds["after"]["ms"])
-        if "before" in builds:
-            change, _margin, real = measure_change(builds["before"], builds["after"])
-            cell += f", {change:+.1%}" if real else ", same"
-        row.append(cell)
+    for notes in SIZES:
+        for operation in OPERATIONS:
+            builds = summary[notes, operation, SHOWN_THREADS]
+            cell = milliseconds(builds["after"]["ms"])
+            if "before" in builds:
+                change, _margin, real = measure_change(builds["before"], builds["after"])
+                cell += f", {change:+.1%}" if real else ", same"
+            row.append(cell)
     return row
 
 
@@ -157,11 +159,11 @@ def message(reports, trigger, run_url, failed):
     blocks = [dict(type="header", text=dict(type="plain_text", text=f"{icon} {headline}")),
               section("\n".join(about))]
     if reports:
-        rows = [("Setup", "Prove", "Verify")]
+        rows = [["Setup"] + [f"{notes}x{notes} {operation}"
+                             for notes in SIZES for operation in OPERATIONS]]
         rows += [shown_row(report["setup"], summary)
                  for report, summary in zip(reports, summaries)]
-        blocks += [section(f"*{SHOWN[0]}x{SHOWN[0]} payment, {SHOWN[1]} threads*"),
-                   table(rows, numbers=2)]
+        blocks += [section(f"*Payments on {SHOWN_THREADS} threads*"), table(rows, numbers=4)]
         for report, summary, changes in zip(reports, summaries, results):
             machine = report["machine"]
             cpu = f'{escape(machine["cpu"])}, {machine["cpus"]} vCPUs'

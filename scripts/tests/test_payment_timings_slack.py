@@ -64,18 +64,19 @@ class PaymentTimingsSlackTest(unittest.TestCase):
         self.assertEqual(describe_trigger(dict(ref="refs/heads/x"), URL),
                          "started by hand on refs/heads/x")
 
-    def test_shows_the_result_and_one_payment_of_every_setup(self):
-        blocks = send(four(change=-0.2))
+    def test_shows_the_result_and_the_times_on_4_threads_of_every_setup(self):
+        blocks = send(four(change=-0.2, changes={(2, "verify", 4): -0.3, (5, "prove", 4): 0}))
         self.assertEqual(headline(blocks), ":stopwatch: Payment timings: faster on 1 of 4 setups")
         self.assertEqual(blocks[1]["text"]["text"],
                          "PR\n`bbb` compared with `aaa` · <https://run|Open run>")
-        self.assertEqual(blocks[2]["text"]["text"], "*5x5 payment, 4 threads*")
+        self.assertEqual(blocks[2]["text"]["text"], "*Payments on 4 threads*")
         self.assertEqual(cells(blocks[3]), [
-            ["Setup", "Prove", "Verify"],
-            ["Skylake · default build", "1,000 ms, same", "1,000 ms, same"],
-            ["Skylake · all speedups", "1,000 ms, same", "1,000 ms, same"],
-            ["Zen 5 · default build", "1,000 ms, same", "1,000 ms, same"],
-            ["Zen 5 · all speedups", "800 ms, -20.0%", "800 ms, -20.0%"]])
+            ["Setup", "2x2 prove", "2x2 verify", "5x5 prove", "5x5 verify"],
+            ["Skylake · default build"] + ["1,000 ms, same"] * 4,
+            ["Skylake · all speedups"] + ["1,000 ms, same"] * 4,
+            ["Zen 5 · default build"] + ["1,000 ms, same"] * 4,
+            ["Zen 5 · all speedups", "800 ms, -20.0%", "700 ms, -30.0%", "1,000 ms, same",
+             "800 ms, -20.0%"]])
 
     def test_every_table_is_in_a_closed_box_with_its_result(self):
         blocks = send(four(change=-0.2))
@@ -111,7 +112,7 @@ class PaymentTimingsSlackTest(unittest.TestCase):
         blocks = send([report(*setup, compared=False) for setup in SETUPS])
         self.assertIn("nothing to compare with", headline(blocks))
         self.assertEqual(blocks[1]["text"]["text"], "PR\n<https://run|Open run>")
-        self.assertEqual(cells(blocks[3])[1][1:], ["1,000 ms", "1,000 ms"])
+        self.assertEqual(cells(blocks[3])[1][1:], ["1,000 ms"] * 4)
         self.assertEqual(cells(boxes(blocks)[0]["child_blocks"][1])[1][2:], ["-", "1,000 ms", "-"])
 
     def test_says_that_a_run_failed_or_left_out_a_setup(self):
