@@ -1,6 +1,9 @@
 //! Experimental contiguous copies at fixed offsets in dyadic slabs.
 
-use super::{F, Layout, Position, RegionWeights, Table, Template, TemporaryWeights, Weights};
+use super::{
+    CoalescedImports, F, Layout, Position, RegionWeights, Table, Template, TemporaryWeights,
+    Weights,
+};
 use crate::circuit::binary_circuit::projection::{Block, Plan, execute::Components};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -15,6 +18,8 @@ pub(super) struct Slabs {
     pub(super) owners: Vec<Option<(usize, usize)>>,
     families: Vec<Vec<usize>>,
     strides: Vec<Axis>,
+    /// Import routes in family order, using each family's copy order.
+    pub(super) coalesced_imports: Vec<Option<CoalescedImports>>,
 }
 
 impl Slabs {
@@ -66,12 +71,17 @@ impl Slabs {
             }
             end
         });
+        let coalesced_imports = families
+            .iter()
+            .map(|members| CoalescedImports::new(&plan.blocks, members))
+            .collect();
         (
             Self {
                 positions,
                 owners,
                 families,
                 strides,
+                coalesced_imports,
             },
             sizes,
         )
