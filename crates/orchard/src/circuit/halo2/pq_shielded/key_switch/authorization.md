@@ -87,28 +87,25 @@ ZIP 2005 does, also makes `C` collapse-binding, which is what ZIP 2005 asks of
 public input through the transcript. The JoinSplit relies on the same property
 for `SigHash`. Changing either `C` or `M` fails verification.
 
-**Opening profile.** The device proves with `PROFILE`, at 2^14 rows. Hinoki gives
-each of the two query stages half of a 2^-128 error budget, so it derives each
-stage's query count from a 129-bit target less the grinding bits
-(`Policy::security` in the `hinoki` crate's BEEP opening). The JoinSplit's profile
-uses the same rule. Both parameter sets fix Johnson slacks and stay inside
-the Johnson radius. Each lane's code dimension is its occupied prefix, which
-gives the effective rates below. The table compares the key switch validity
-proof, which uses the JoinSplit's profile with a second fold of four variables,
-with the device's authorization proof, at each key's size.
+**Opening profile.** The device proves with `PROFILE`, at 2^14 rows.
+With explicit Johnson slacks, Hinoki splits the BEEP query budget equally
+between the two stages. Each uses a target of 134 bits less the query
+grinding bits. Both keys below spend 18 bits on query work per stage.
+The authorization key previously used 13. The extra work keeps the
+query counts unchanged for that key.
 
-| Statement | Packed words | Effective rates | Query grinding | Queries (bits) per stage | With grinding |
-|-----------|--------------|-----------------|----------------|--------------------------|---------------|
-| Key switch validity | 2^17 | 7360/524288, 460/131072 | 18 | 37 (113.8), 28 (113.6) | 131.8, 131.6 |
-| Key switch authorization | 2^13 | 424/8192, 53/8192 | 13 | 54 (116.1), 32 (116.8) | 129.1, 129.8 |
+| Statement | Occupied data words | Opening domain (words) | Second fold | Queries per stage |
+|-----------|---------------------|------------------------|-------------|-------------------|
+| Key switch validity | 115,348 | 2^17 | 4 | 38, 29 |
+| Key switch authorization | 3,665 | 2^13 | 3 | 54, 32 |
 
-These are the opening's parameter targets, not a proof of the composed system's
-soundness. The `hinoki` crate still lists a complete soundness analysis as open,
-for both profiles alike.
+The [BEEP work model](https://github.com/zakura-core/common/blob/main/crates/hinoki/docs/research/piop.md#error-budget)
+describes the classical target and its limits. A complete composed
+soundness analysis remains open for both profiles.
 
 **Security level.** `C` keeps the full 64-byte output, so it clears a 144-bit
-collision margin, and it binds all of `extra`. The 128-bit parts are Hinoki's
-round-by-round target and `M`.
+collision margin, and it binds all of `extra`. Hinoki targets 128 bits of classical security.
+`M` has a 128-bit collision target.
 
 # What a circuit that opens `C` must do
 

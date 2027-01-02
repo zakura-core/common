@@ -166,7 +166,7 @@ impl HinokiKey {
                     self.prove_through_reduction(instance, witness, values)
                 })?;
                 let operands = placed.expect("deferred operands placement completed");
-                self.finish_proof(pre, &operands)
+                self.finish_proof(pre, operands)
             }
             #[cfg(feature = "test-check")]
             DeferredOperands::Pending(pending) => {
@@ -208,7 +208,7 @@ impl HinokiKey {
         (witness, values, operands): Witness,
     ) -> Result<HinokiProof, String> {
         let pre = self.prove_through_reduction(instance, witness, values)?;
-        self.finish_proof(pre, &operands)
+        self.finish_proof(pre, operands)
     }
 
     fn prove_through_reduction(
@@ -334,9 +334,16 @@ impl HinokiKey {
         })
     }
 
-    fn finish_proof(&self, pre: PreOpening, operands: &Operands) -> Result<HinokiProof, String> {
+    fn finish_proof(&self, pre: PreOpening, mut operands: Operands) -> Result<HinokiProof, String> {
+        operands.insert(
+            self.relation.binary.product_count(),
+            self.relation
+                .lookup_products()
+                .iter()
+                .map(|&[left, right, _]| [left, right].map(|bit| pre.witness.bit(bit as usize))),
+        );
         let opening = self
-            .opening(pre.root, &pre.binding, pre.context, Some(operands))
+            .opening(pre.root, &pre.binding, pre.context, Some(&operands))
             .prove_opening(pre.reduced, &pre.witness, pre.commitment)?;
         stage("fp64 opening");
         Ok(HinokiProof {

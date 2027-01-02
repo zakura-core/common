@@ -691,8 +691,8 @@ mod tests {
             assert_eq!(digest, pinned_digest(N));
             assert_eq!(key.packed_words(), packed_words);
         }
-        check::<2>("ironwood_payment", 1 << 16, [37, 28], [14, 11]);
-        check::<5>("ironwood_payment_5", 1 << 17, [35, 27], [14, 11]);
+        check::<2>("ironwood_payment", 1 << 16, [38, 29], [20, 17]);
+        check::<5>("ironwood_payment_5", 1 << 17, [36, 28], [19, 17]);
     }
 
     /// The signature check is built on a thread of its own, and the worker

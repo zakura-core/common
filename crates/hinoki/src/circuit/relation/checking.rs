@@ -59,6 +59,11 @@ impl Relation {
         self.check_equations(witness, instance)?;
         let (packed, _, _) = witness;
         if let Some(placement) = &self.separated_binary {
+            for &[a, b, c] in &placement.lookup_products {
+                if packed.bit(c as usize) != (packed.bit(a as usize) & packed.bit(b as usize)) {
+                    return Err("binary lookup product does not hold".into());
+                }
+            }
             for (index, binding) in placement.bindings.iter().enumerate() {
                 let holds = (0..binding.width).all(|i| {
                     packed.bit(placement.address(binding.start + i))

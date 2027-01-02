@@ -23,7 +23,10 @@ mod fixed_mask;
 mod model;
 
 const FIELD_BITS: usize = 128;
-const TARGET: usize = 128;
+// A five-bit union budget for up to 32 BEEP error terms in the
+// classical work model. This does not enlarge the challenge field.
+const TARGET: usize = 133;
+const WORK_MARGIN: usize = TARGET - FIELD_BITS;
 // Without explicit slacks the agreement fraction is sqrt(rate) + 2^-8.
 const JOHNSON_SLACK_LOG: u32 = 8;
 const MIN_SLACK_LOG: u8 = 8;
@@ -505,6 +508,10 @@ impl Policy {
     /// The frame and the occupied words fix the pad placement.
     fn bind_policy(&self, challenger: &mut Blake2sTranscript, root: Hash) {
         challenger.absorb_slice(&root);
+        self.absorb_parameters(challenger);
+    }
+
+    pub(crate) fn absorb_parameters(&self, challenger: &mut Blake2sTranscript) {
         challenger.absorb_slice(&self.frame());
         challenger.absorb_slice(&(self.data_words as u64).to_le_bytes());
         if self.fold_raise != 0 {
@@ -643,7 +650,7 @@ impl Policy {
             // Corollary 6.6 (ePrint 2026/2056):
             //   Pr_z[|A_z| >= t + 2 L] <= ((B_cf + 1) * L)^3 * eps_evader / (t (t - 1) (t - N))
             // with `N = max(2, 1 + ceil((n - A) / (d + 1)))` and `t >= N + 1`.
-            // Fold challenge grinding `fw` satisfies `t - 1 + 2 L <= 2^fw`.
+            // Before adding WORK_MARGIN, `fw` satisfies `t - 1 + 2 L <= 2^fw`.
             let n_line = (1 + bad_positions.div_ceil(best_d + 1)).max(2);
             let prod = dkt26_johnson_mca_exceptional_count(positions, dim, agreement)?
                 .checked_mul(list as u128)?;
@@ -672,11 +679,11 @@ impl Policy {
                 final_agreement,
                 list,
                 queries,
-                fold_work: best_fw,
+                fold_work: best_fw + WORK_MARGIN,
                 // OOD claims are folded into the single running claim via gamma
                 // rather than checked separately at the end, so batching still
                 // union-bounds over the list of size `list`.
-                batch_work: ceil_log2(list),
+                batch_work: ceil_log2(list) + WORK_MARGIN,
                 fold_sample_bits: best_bits,
             });
         }
@@ -693,8 +700,8 @@ impl Policy {
             final_agreement: positions - default_bad_positions,
             list: default_list,
             queries,
-            fold_work: ceil_log2(default_bad_positions + 1 + 2 * default_list),
-            batch_work: ceil_log2(default_list),
+            fold_work: ceil_log2(default_bad_positions + 1 + 2 * default_list) + WORK_MARGIN,
+            batch_work: ceil_log2(default_list) + WORK_MARGIN,
             fold_sample_bits: default_sample_bits,
         })
     }
@@ -2368,7 +2375,7 @@ mod tests {
 
     fn policies() -> [Policy; 3] {
         [
-            Policy::new(13, [4, 7], 13, 3, 3_700, Some([12, 10])).unwrap(),
+            Policy::new(13, [4, 7], 18, 3, 3_700, Some([12, 10])).unwrap(),
             Policy::new(15, [6, 8], 18, 3, 29_076, Some([14, 10])).unwrap(),
             Policy::new(16, [6, 7], 18, 4, 33_427, None).unwrap(),
         ]
@@ -2476,9 +2483,9 @@ mod tests {
         let second = policy.params(1, 12);
         assert_eq!(first.message_log, 16);
         assert_eq!(policy.final_log(), 8);
-        assert_eq!(policy.security(&first, 0).queries, 39);
-        assert_eq!(policy.security(&second, 1).queries, 34);
-        assert_eq!(policy.view_count(), 1383);
+        assert_eq!(policy.security(&first, 0).queries, 40);
+        assert_eq!(policy.security(&second, 1).queries, 35);
+        assert_eq!(policy.view_count(), 1416);
     }
 
     #[test]
@@ -2489,18 +2496,18 @@ mod tests {
         assert_eq!(smaller.frame(), [0xef, 18, 4, 0x76, 3, 0x38]);
         assert_eq!(smaller.packed_words(), default.packed_words());
         assert_eq!(smaller.final_log(), default.final_log());
-        assert_eq!(default.view_count(), 1177);
-        assert_eq!(smaller.view_count(), 1096);
+        assert_eq!(default.view_count(), 1202);
+        assert_eq!(smaller.view_count(), 1146);
 
         let first = smaller.security(&smaller.initial_params(), 0);
         let second = smaller.security(&smaller.params(1, 11), 1);
-        assert_eq!((first.queries, second.queries), (37, 28));
-        // The opening carries 1,094 fields, 18 nonces, one new root and the
-        // second tree's 28 salts. The two trees need 15..=434 and 12..=312
+        assert_eq!((first.queries, second.queries), (39, 30));
+        // The opening carries 1,144 fields, 18 nonces, one new root and the
+        // second tree's 30 salts. The two trees need 14..=454 and 12..=332
         // siblings.
-        let fixed = 1_094 * 16 + 18 * 8 + size_of::<Hash>() + 28 * 32;
-        let min = fixed + (15 + 12) * size_of::<Hash>();
-        let max = fixed + (434 + 312) * size_of::<Hash>();
+        let fixed = 1_144 * 16 + 18 * 8 + size_of::<Hash>() + 30 * 32;
+        let min = fixed + (14 + 12) * size_of::<Hash>();
+        let max = fixed + (454 + 332) * size_of::<Hash>();
         assert!(smaller.accepts_proof_len(min));
         assert!(smaller.accepts_proof_len(max));
         for bad_len in [
@@ -2512,13 +2519,13 @@ mod tests {
             assert!(!smaller.accepts_proof_len(bad_len));
         }
         assert_eq!((first.list, second.list), (4581, 430));
-        assert!(first.fold_work <= 14 && second.fold_work <= 13);
-        assert_eq!((first.batch_work, second.batch_work), (13, 9));
+        assert!(first.fold_work <= 19 && second.fold_work <= 18);
+        assert_eq!((first.batch_work, second.batch_work), (18, 14));
         assert_eq!(
             [14, 13, 12, 11].map(|log| first.fold_samples(log)),
             [3, 3, 3, 3]
         );
-        assert_eq!([10, 9, 8].map(|log| second.fold_samples(log)), [3, 2, 2]);
+        assert_eq!([10, 9, 8].map(|log| second.fold_samples(log)), [3, 3, 3]);
         assert!(Policy::new(15, [6, 8], 18, 3, 28_976, Some([15, 10])).is_none());
     }
 
@@ -2560,20 +2567,22 @@ mod tests {
         // and the joint budget agree or differ, and the packed-domain
         // transition.
         let geometries = [
-            (16, 57_088, 16, [37, 28], 36),
-            (16, 57_089, 16, [37, 28], 37),
-            (16, 60_599, 16, [37, 28], 37),
-            (16, 62_208, 16, [37, 28], 37),
-            (16, 62_209, 16, [38, 28], 37),
-            (16, 62_464, 16, [38, 28], 37),
-            (16, 62_465, 17, [32, 25], 32),
-            (17, 90_880, 17, [35, 27], 34),
-            (17, 90_881, 17, [35, 27], 35),
-            (17, 98_975, 17, [35, 27], 35),
-            (17, 100_096, 17, [35, 27], 35),
-            (17, 100_097, 17, [36, 27], 35),
-            (17, 101_888, 17, [36, 27], 35),
-            (17, 101_889, 17, [36, 27], 36),
+            (16, 57_168, 16, [38, 29], 38),
+            (16, 57_600, 16, [38, 29], 38),
+            (16, 57_601, 16, [39, 29], 38),
+            (16, 58_624, 16, [39, 29], 38),
+            (16, 58_625, 16, [39, 29], 39),
+            (16, 60_672, 16, [39, 29], 39),
+            (16, 60_673, 16, [39, 30], 39),
+            (16, 62_464, 16, [39, 30], 39),
+            (16, 62_465, 17, [34, 26], 34),
+            (17, 89_349, 17, [36, 28], 36),
+            (17, 93_184, 17, [36, 28], 36),
+            (17, 93_185, 17, [37, 28], 36),
+            (17, 95_488, 17, [37, 28], 36),
+            (17, 95_489, 17, [37, 28], 37),
+            (17, 101_120, 17, [37, 28], 37),
+            (17, 101_121, 17, [37, 29], 37),
         ];
         for (min_log, words, packed_log, queries, joint_first) in geometries {
             let policy = payment(min_log, words);
@@ -2600,8 +2609,8 @@ mod tests {
             );
         }
         for (min_log, words, views, min, max) in [
-            (16, 60_599, 1325, 23_152, 47_312),
-            (17, 98_975, 1432, 24_928, 49_952),
+            (16, 60_599, 1374, 23_968, 49_152),
+            (17, 98_975, 1479, 25_680, 51_856),
         ] {
             let policy = payment(min_log, words);
             assert_eq!(policy.view_count(), views);
@@ -2641,27 +2650,27 @@ mod tests {
         // less than a row.
         let headroom = |policy: Policy| policy.mask_layout().pads() - policy.view_count();
         let schedule = |data_words| Policy::new(13, [4, 5], 0, 3, data_words, None);
-        let accepted = schedule(3_072).unwrap();
+        let accepted = schedule(4_224).unwrap();
         assert_eq!(accepted.closed_row_reserve(), 16);
-        assert_eq!(headroom(accepted), 21);
+        assert_eq!(headroom(accepted), 22);
         let disclosing = Policy {
-            data_words: 2_944,
+            data_words: 4_096,
             ..accepted
         };
-        assert_eq!(headroom(disclosing), 14);
-        assert!(schedule(2_944).is_none());
+        assert_eq!(headroom(disclosing), 15);
+        assert!(schedule(4_096).is_none());
 
         // The pinned keys are far from the bound. The Recovery profile is
         // tightest on a full domain of 2^17 words. The key switch's Orchard
         // key occupies 125,201 of them, and no other key discloses more.
         let recovery = |data_words| Policy::new(17, [6, 8], 18, 3, data_words, Some([14, 10]));
-        assert_eq!(headroom(recovery(128_000).unwrap()), 952);
-        assert_eq!(headroom(recovery(125_201).unwrap()), 968);
-        let authorization = Policy::new(13, [4, 7], 13, 3, 3_700, Some([12, 10])).unwrap();
+        assert_eq!(headroom(recovery(128_000).unwrap()), 922);
+        assert_eq!(headroom(recovery(125_201).unwrap()), 922);
+        let authorization = Policy::new(13, [4, 7], 18, 3, 3_700, Some([12, 10])).unwrap();
         assert_eq!(headroom(authorization), 429);
         let payment = |log, words| Policy::new(log, [6, 8], 18, 4, words, Some([14, 10])).unwrap();
-        assert_eq!(headroom(payment(16, 61_776)), 1448);
-        assert_eq!(headroom(payment(17, 100_352)), 1471);
+        assert_eq!(headroom(payment(16, 61_776)), 1378);
+        assert_eq!(headroom(payment(17, 100_352)), 1440);
     }
 
     #[test]
@@ -2679,10 +2688,10 @@ mod tests {
 
     #[test]
     fn authorization_degree_bound_uses_complete_final_fold_blocks() {
-        let policy = Policy::new(13, [4, 7], 13, 3, 3_700, Some([12, 10])).unwrap();
+        let policy = Policy::new(13, [4, 7], 18, 3, 3_700, Some([12, 10])).unwrap();
         assert_eq!(policy.final_message_words(), 53);
         for (level, (log, dimension, queries, max_fold_work)) in
-            [(13, 424, 54, 13), (9, 53, 32, 12)].into_iter().enumerate()
+            [(13, 424, 54, 18), (9, 53, 32, 17)].into_iter().enumerate()
         {
             let params = policy.params(level, log);
             assert_eq!(policy.code_dimension(&params), dimension);
@@ -2693,25 +2702,21 @@ mod tests {
                 "level {level}: fold_work={} > {max_fold_work}",
                 security.fold_work
             );
-            assert_eq!(security.batch_work, ceil_log2(security.list));
+            assert_eq!(security.batch_work, ceil_log2(security.list) + WORK_MARGIN);
             assert_eq!(params.positions(), 8_192);
         }
     }
 
-    /// A raise of 64 rows a fold takes the first level's fold work of a
-    /// five-note payment from 19 bits to 15 and keeps its 35 queries. The
-    /// second level and a policy without a raise are as they were.
+    /// A raise within the automatic lossless budget leaves the schedule intact.
     #[test]
-    fn a_fold_raise_lowers_the_first_level_fold_work_and_keeps_the_queries() {
+    fn a_lossless_fold_raise_keeps_the_work_and_queries() {
         let payment = |words| Policy::new(17, [6, 8], 18, 4, words, Some([14, 10])).unwrap();
-        // The size the bound was worked out for, the payment's size, and
-        // sizes on both sides of the step from 35 queries to 36.
         for (words, queries, expected_work) in [
-            (90_881, [35, 27], [14, 11]),
-            (97_792, [35, 27], [14, 12]),
-            (98_975, [35, 27], [15, 12]),
-            (100_097, [36, 27], [14, 12]),
-            (101_888, [36, 27], [14, 14]),
+            (89_349, [36, 28], [19, 17]),
+            (92_160, [36, 28], [20, 17]),
+            (93_185, [37, 28], [19, 17]),
+            (98_975, [37, 28], [19, 18]),
+            (101_888, [37, 29], [19, 16]),
         ] {
             let plain = payment(words);
             assert_eq!(plain.fold_work(), expected_work, "{words} words");
@@ -2724,21 +2729,21 @@ mod tests {
             assert_eq!(raised.view_count(), plain.view_count());
         }
 
-        // At 98,975 occupied words, the maximum lossless raise is 80 rows per
-        // fold (>= 64), giving final_agreement = 57,886 + 4 * 80 = 58,206.
+        // At 98,975 occupied words, the maximum lossless raise is 451 rows per
+        // fold (>= 64), giving final_agreement = 57,886 + 4 * 451 = 59,690.
         let raised = payment(98_975).with_fold_raise(64).unwrap();
         let security = raised.security(&raised.initial_params(), 0);
         assert_eq!(security.agreement, 57_886);
-        assert_eq!(security.final_agreement, 57_886 + 4 * 80);
+        assert_eq!(security.final_agreement, 57_886 + 4 * 451);
         assert_eq!(security.list, 6_340);
-        let n_line = 1 + (security.positions - security.agreement).div_ceil(81);
-        assert!(n_line + 2 * security.list <= 1 << security.fold_work);
+        let n_line = 1 + (security.positions - security.agreement).div_ceil(452);
+        assert!(n_line + 2 * security.list <= 1 << (security.fold_work - WORK_MARGIN));
         // The queries meet the last fold's agreement, and one more raise step
         // would add a query.
         let bits = TARGET + 1 - raised.query_work;
         let (positions, last) = (security.positions, security.final_agreement);
-        assert_eq!(distinct_queries(positions, last, bits), 35);
-        assert_eq!(distinct_queries(positions, last + 4, bits), 36);
+        assert_eq!(distinct_queries(positions, last, bits), 37);
+        assert_eq!(distinct_queries(positions, last + 4, bits), 38);
     }
 
     /// A raise that would cost a query is refused, and so is one with no
@@ -2747,7 +2752,7 @@ mod tests {
     fn a_fold_raise_that_costs_a_query_is_refused() {
         let payment = |words| Policy::new(17, [6, 8], 18, 4, words, Some([14, 10])).unwrap();
         // These sizes are within 256 rows of agreement of the next query.
-        for words in [99_500, 100_096] {
+        for words in [92_416, 93_184] {
             assert_eq!(
                 payment(words).with_fold_raise(64).err(),
                 Some("BEEP fold raise costs this key a query"),
@@ -2755,8 +2760,8 @@ mod tests {
             );
         }
         // A smaller raise still fits the first of them.
-        let small = payment(99_500).with_fold_raise(22).unwrap();
-        assert_eq!((small.fold_raise(), small.fold_work()), (22, [15, 12]));
+        let small = payment(92_416).with_fold_raise(22).unwrap();
+        assert_eq!((small.fold_raise(), small.fold_work()), (22, [20, 17]));
 
         assert!(payment(98_975).with_fold_raise(MAX_FOLD_RAISE + 1).is_err());
         let unslacked = Policy::new(16, [6, 7], 18, 4, 33_427, None).unwrap();
@@ -2828,7 +2833,7 @@ mod tests {
         assert!(dkt26_johnson_mca_exceptional_count(64, 16, 31).is_none());
 
         let test_policies = [
-            Policy::new(13, [4, 7], 13, 3, 3_700, Some([12, 10])).unwrap(),
+            Policy::new(13, [4, 7], 18, 3, 3_700, Some([12, 10])).unwrap(),
             Policy::new(15, [6, 8], 18, 3, 29_076, Some([14, 10])).unwrap(),
             Policy::new(16, [6, 8], 18, 4, 60_599, Some([14, 10])).unwrap(),
             Policy::new(17, [6, 8], 18, 4, 98_975, Some([14, 10])).unwrap(),
@@ -2842,7 +2847,7 @@ mod tests {
                 let bad = sec.positions - sec.agreement;
                 let d = (sec.final_agreement - sec.agreement) / params.lanes_log;
                 assert!(sec.agreement >= dim);
-                assert_eq!(sec.batch_work, ceil_log2(sec.list));
+                assert_eq!(sec.batch_work, ceil_log2(sec.list) + WORK_MARGIN);
                 assert_eq!(sec.final_agreement, sec.agreement + params.lanes_log * d);
                 // Raised agreement preserves the exact distinct-query count.
                 let required = TARGET + 1 - policy.query_work;
@@ -2854,10 +2859,10 @@ mod tests {
                 let mca = dkt26_johnson_mca_exceptional_count(sec.positions, dim, sec.agreement)
                     .expect("DKT26 applies to all deployed policies");
                 let n_line = (1 + bad.div_ceil(d + 1)).max(2);
-                let t = (1usize << sec.fold_work) - 2 * sec.list + 1;
+                let t = (1usize << (sec.fold_work - WORK_MARGIN)) - 2 * sec.list + 1;
                 assert!(t > n_line);
-                // Fold round soundness: t - 1 + 2*list <= 2^fold_work.
-                assert!(t - 1 + 2 * sec.list <= (1usize << sec.fold_work));
+                // Fold round soundness: t - 1 + 2*list <= 2^(fold_work - WORK_MARGIN).
+                assert!(t - 1 + 2 * sec.list <= (1usize << (sec.fold_work - WORK_MARGIN)));
                 // OOD sampling round soundness:
                 // 2^TARGET * (mca * list)^3 / (t*(t-1)*(t-n_line)) <= 2^(u * (128 - half_log)).
                 let prod = mca * sec.list as u128;
@@ -2970,8 +2975,8 @@ mod tests {
         // most N = max(2, 1 + (n - A - j s) / (s + 1)) of the challenges, and
         // for t >= N + 1 more than t - 1 + 2 L challenges are bad for at most
         // (count L)^3 eps / (t (t - 1) (t - N)) of the samples.
-        let t = (1u128 << sec.fold_work) - 2 * list + 1;
-        assert!(t - 1 + 2 * list <= 1 << sec.fold_work);
+        let t = (1u128 << (sec.fold_work - WORK_MARGIN)) - 2 * list + 1;
+        assert!(t - 1 + 2 * list <= 1 << (sec.fold_work - WORK_MARGIN));
         for fold in 1..=folds {
             let half_log = log - fold;
             let samples = sec.fold_samples(half_log);
@@ -3040,7 +3045,7 @@ mod tests {
         // The key switch authorization, the payments of 2 and of 5 notes and
         // the Recovery keys at the sizes of the tests above.
         for (packed_log, rates, work, second_fold, words, slacks) in [
-            (13, [4, 7], 13, 3, 3_700, [12, 10]),
+            (13, [4, 7], 18, 3, 3_700, [12, 10]),
             (15, [6, 8], 18, 3, 29_076, [14, 10]),
             (16, [6, 8], 18, 4, 60_599, [14, 10]),
             (17, [6, 8], 18, 4, 97_792, [14, 10]),
@@ -3428,7 +3433,7 @@ mod tests {
     #[test]
     fn zero_tail_attack_level0_and_level1_nonzero_tails_are_rejected() {
         let mut stream = Stream(0x1082);
-        let policy = Policy::new(13, [4, 7], 13, 3, 3_700, Some([12, 10])).unwrap();
+        let policy = Policy::new(13, [4, 7], 18, 3, 3_700, Some([12, 10])).unwrap();
         let layout = policy.mask_layout();
         let end = layout.message_end();
         assert!(end < policy.packed_words());
@@ -3554,7 +3559,7 @@ mod tests {
         let mut exercised = alloc::collections::BTreeSet::new();
         let mut exercised_caps = alloc::collections::BTreeSet::new();
         let inverse_rate_logs = [4, 7];
-        let query_work = 13;
+        let query_work = 18;
         for second_fold_log in [3, 4] {
             let final_lanes = 1 << (FIRST_FOLD_LOG + second_fold_log);
             for packed_log in [12, 13, 15] {
@@ -3639,8 +3644,8 @@ mod tests {
     #[test]
     fn zero_tail_cross_data_words_proof_is_rejected() {
         let mut stream = Stream(0x3700);
-        let p_a = Policy::new(13, [4, 7], 13, 3, 3_700, Some([12, 10])).unwrap();
-        let p_b = Policy::new(13, [4, 7], 13, 3, 3_713, Some([12, 10])).unwrap();
+        let p_a = Policy::new(13, [4, 7], 18, 3, 3_700, Some([12, 10])).unwrap();
+        let p_b = Policy::new(13, [4, 7], 18, 3, 3_713, Some([12, 10])).unwrap();
         assert_eq!(p_a.frame(), p_b.frame());
         assert_ne!(p_a.final_message_words(), p_b.final_message_words());
 
@@ -3668,7 +3673,7 @@ mod tests {
     fn zero_tail_novel_basis_enforces_exact_non_power_of_two_degree() {
         // Test the exact non-power-of-two authorization dimension: 53 words
         // inside a 64-word (2^6) domain, over 8192 evaluation points.
-        let policy = Policy::new(13, [4, 7], 13, 3, 3_700, Some([12, 10])).unwrap();
+        let policy = Policy::new(13, [4, 7], 18, 3, 3_700, Some([12, 10])).unwrap();
         let k = policy.final_message_words();
         assert_eq!(k, 53);
         let log = policy.final_log();
@@ -3731,7 +3736,7 @@ mod tests {
     #[test]
     fn nonzero_suffix_fallback_matches_dense_binding_and_is_rejected_by_prove() {
         let mut stream = Stream(99);
-        let policy = Policy::new(13, [4, 7], 13, 3, 3_700, Some([12, 10])).unwrap();
+        let policy = Policy::new(13, [4, 7], 18, 3, 3_700, Some([12, 10])).unwrap();
         let words: Vec<_> = (0..policy.data_words).map(|_| stream.random()).collect();
         let weights = PackedWeights::for_test(policy.data_words, || stream.random());
         let mut message = policy.prepare_message(&words).unwrap();

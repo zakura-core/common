@@ -6,6 +6,7 @@ use alloc::vec::Vec;
 #[cfg(feature = "verifier-fingerprint")]
 use crate::fingerprint::capture;
 
+#[derive(Clone)]
 pub(super) struct Blake2sTranscript(
     blake2s_simd::State,
     #[cfg(feature = "std")] Option<std::time::Duration>,

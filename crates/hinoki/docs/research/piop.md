@@ -127,7 +127,9 @@ The [relation digest](../../src/proof/keygen.rs), `circuit_digest()`, uses
    and `[2, n]` for signed values.
 3. When there are binary bits, `binary circuit placement v2`, the 8-byte start
    bit, the chunked binary circuit and a one-byte placement flag. A flag of
-   one adds a chunked description of the separated layout.
+   one adds a chunked description of the separated layout. When present, the layout includes
+   `binary lookup products v1`, the count and the packed addresses of each
+   product's left input, right input and output.
 4. When present, `batched Pallas bit products v1` and its entries, then
    `shared Pallas point selection v2` and its entries. Each list has an
    8-byte count and is omitted with its tag if empty.
@@ -146,8 +148,9 @@ base-two logarithms of the row count and total witness grid
 size in bits (one byte each), then the six-byte opening frame and
 `data_words` (8 bytes). Append the target and field width (8 bytes each),
 the default Johnson slack log (4 bytes), binding sample count (8 bytes),
-both effective slack logs (one byte each) and the sumcheck work threshold
-(4 bytes). Concatenate the fields directly in little-endian order.
+and both effective slack logs (one byte each). Append the optional fold
+and slack domains described below, then the sumcheck work threshold
+(4 bytes) and the compact-work flag (one byte). Concatenate the fields directly in little-endian order.
 
 All BLAKE2Xs streams use unknown output length (`0xffff`), even for a
 short read. To expand a BLAKE2s digest,
@@ -192,13 +195,19 @@ messages in order.
 1. the key's application domain,
 2. the 32-byte relation digest,
 3. the base-two logarithm of the witness grid's row count, as 8 bytes,
-4. for each instance column, its length as 8 bytes and then each cell as a
+4. the 32-byte full key digest,
+5. the six-byte opening frame and `data_words` as 8 bytes,
+6. for a nonzero raise, `Halo2 BEEP fold agreement raise v1` and the raise
+   as 8 bytes, then for explicit slacks, `beep-dkt26-v1` (independent of the raise),
+7. for each instance column, its length as 8 bytes and then each cell as a
    canonical 32-byte Pallas element, one message per cell,
-5. the Merkle root,
-6. the six-byte opening frame,
-7. the tag `masked binary reduction v1`,
-8. the two binding evaluations as one message,
-9. the tag `Halo2 BitZ masked BEEP bridge v2`.
+8. the Merkle root,
+9. the tag `masked binary reduction v1`,
+10. the two binding evaluations as one message,
+11. the tag `Halo2 BitZ masked BEEP bridge v3`.
+
+Key generation and device key loading cache the state after step 6.
+Tracing and fingerprint builds replay this prefix for each transcript.
 
 The proof's nonce must then pass the 10-bit work check of the next section,
 before the first circuit challenge.
@@ -214,6 +223,7 @@ The two binding points come from a separate transcript with the domain
 `Halo2 BEEP witness binding v2`. It absorbs the root, the opening frame
 and `data_words` as 8 bytes. If the fold agreement raise is nonzero, it also
 absorbs `Halo2 BEEP fold agreement raise v1` and the raise as 8 bytes.
+For explicit slacks it also absorbs `beep-dkt26-v1`.
 It then samples two elements of
 $\mathbb{F}_{2^{128}}$.
 
@@ -340,8 +350,7 @@ The reduction stream has its own transcript, with the domain
 `Halo2 BitZ reduction v2`. It absorbs the 32-byte context, the Merkle
 root, the binding evaluations, the two-byte grid frame, and
 the six-byte opening frame. The grid frame holds the base-two logarithms of
-the row and column counts. If the relation has shared point selections
-from indexed lookups, absorb `compact opening work v1`. Always absorb
+the row and column counts. If the key enables compact work, absorb `compact opening work v1`. Always absorb
 `masked binary reduction v1` and `masked GKR products v2`, in that order.
 The ring switch transcript absorbs those same two tags.
 
@@ -363,9 +372,11 @@ The ring switch transcript absorbs those same two tags.
   first eight digest bytes, read as a little-endian integer, must have at
   least that many leading zero bits. The transcript then absorbs the
   nonce as 8 bytes.
-- BitZ and ring switch nonces occupy 2 bytes on the wire for keys with
-  shared point selections and 8 bytes otherwise. Both forms enter the
-  transcript as 8 bytes. The circuit and BEEP always use 8-byte nonces.
+- For compact keys, BitZ and ring switch nonces occupy 2 little-endian
+  bytes through 9 bits of work and 3 bytes for 10–17 bits. The key uses
+  8 bytes throughout if any stage exceeds 17 bits. Each compact range
+  allows at least 128 expected successes before exhaustion. All widths
+  enter the transcript as 8 bytes. The circuit and BEEP always use 8-byte nonces.
 
 The prover sends the masked folds for the first coordinate across all
 arithmetic columns, then those for the second. The transcript absorbs the
@@ -399,6 +410,9 @@ encodings. Binary-only columns share the commitment but skip the arithmetic
 column folds.
 
 The ordinary product layer reduces the gates to a claim on their operands.
+In separated layouts it also checks the subset products for indexed
+point selections. These gates reuse the packed bit slots for both inputs
+and the output. The point selection equations remain in Pallas.
 A circuit can also use intermediate products
 without allocating committed bits for their outputs. The sumcheck then
 reduces one more layer per dependency depth, deepest first.
@@ -560,8 +574,8 @@ Proofs must be generated and verified with the same statement encoding.
 The first fold evaluates the interleaved lanes. Later folds use the ordinary
 additive FFT basis. All BEEP work checks use the BitZ rule with 8-byte
 nonces. At a level with $b$ positions outside the agreement threshold and
-list bound $L$, fold work is $\lceil\log_2(b+1+2L)\rceil$ bits and batch
-work is $\lceil\log_2 L\rceil$ bits. The batch after the first queries uses
+list bound $L$, fold work is $5+\lceil\log_2(b+1+2L)\rceil$ bits and batch
+work is $5+\lceil\log_2 L\rceil$ bits. The batch after the first queries uses
 the second level's list bound. Both query nonces use `query_grinding`.
 
 For each query, take the low bits of a sampled binary-field element. Repeat
@@ -649,18 +663,26 @@ multiproofs, remains part of the
 
 ### Error budget
 
-The implementation sets a 128-bit per-round target. Its work model counts
-a $w$-bit nonce check as a cost of about $2^w$ hashes per new attempt. This
-cost leaves the statistical error of a single attempt unchanged. The model
-does not give an end-to-end bound for all rounds together.
+BEEP targets 133 bits per term in a classical work model. A $w$-bit
+nonce check costs about $2^w$ hashes per fresh attempt. It leaves the
+statistical error of an individual attempt unchanged. If at most 32 terms
+each contribute at most $2^{-133}$ in this model, their union contributes
+at most $2^{-128}$. Applying this bound to the entire protocol still
+requires accounting for all reductions and adaptive attempts.
+
+The design goals are 128-bit classical security and post-quantum security
+at [NIST category 1](https://csrc.nist.gov/projects/post-quantum-cryptography/post-quantum-cryptography-standardization/evaluation-criteria/security-%28evaluation-criteria%29)
+under MAXDEPTH limits on quantum circuits. Neither the classical work
+calculation nor the depth-bounded goal establishes 128 bits of quantum
+query security in the quantum random oracle model (QROM).
 
 The [BEEP policy](../../src/pcs/beep/mod.rs) derives the number of queries at
 each level with integer arithmetic. Let $w$ be `query_grinding`.
 
 | Opening profile | Dimension used for the threshold | Query count |
 | --- | --- | --- |
-| Explicit `~a-b` | Occupied prefix per lane, with slacks $2^{-a}$ and $2^{-b}$ | `distinct_queries` with budget $128 + 1 - w$ at each level |
-| No suffix | Full lane, with slack $2^{-8}$ | `independent_queries` with budget $128 - w$, plus one query |
+| Explicit `~a-b` | Occupied prefix per lane, with slacks $2^{-a}$ and $2^{-b}$ | `distinct_queries` with budget $133 + 1 - w$ at each level |
+| No suffix | Full lane, with slack $2^{-8}$ | `independent_queries` with budget $133 - w$, plus one query |
 
 Both paths sample distinct rows. For explicit slacks the occupied prefix
 includes the pad words and every complete masked block. It shrinks by the

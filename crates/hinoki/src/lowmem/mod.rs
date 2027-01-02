@@ -389,7 +389,7 @@ impl LiveMap {
 /// the stored relation digest keeps this version, and stored keys must be
 /// regenerated. After that, each such change takes a new version.
 #[cfg(any(feature = "device-key", feature = "device-prover"))]
-const DEVICE_KEY_VERSION: u8 = 1;
+const DEVICE_KEY_VERSION: u8 = 2;
 
 /// Length of the digest that ends a key's bytes.
 #[cfg(any(feature = "device-key", feature = "device-prover"))]
@@ -635,6 +635,10 @@ impl DeviceKey {
             return None;
         }
         key.domain = domain;
+        if key.compact_work && !key.binary_masks.fits_compact_work() {
+            return None;
+        }
+        key.prepare_prefix();
         // Proving from a circuit needs the selection, which the bytes leave out.
         #[cfg(feature = "std")]
         {

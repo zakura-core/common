@@ -1,5 +1,9 @@
 # Joint BEEP query budget for Bonsai payments
 
+> This study uses the earlier 128-bit BEEP target. The [133-bit policy](piop.md#error-budget)
+> selects 38 + 29 and 36 + 28 queries respectively. The thresholds and
+> estimates below apply only to the earlier policy.
+
 At 18 bits of query work per level, the current rule selects 37 + 28
 queries for a 2×2 Bonsai payment and 35 + 27 for a 5×5 payment. A joint
 sampling budget selects the same counts at these circuit sizes, and one

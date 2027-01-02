@@ -37,7 +37,9 @@ pub(crate) fn masked_circuit<'a>(
     exchange
         .transcript
         .absorb_slice(b"masked binary gate sumcheck v1");
-    let (gates, products) = (relation.gate_count(), relation.product_count());
+    let extra = circuit.separated.map_or(0, |p| p.lookup_products.len());
+    let gates = relation.gate_count() + extra;
+    let products = relation.product_count() + extra;
     let dimension = arity(gates);
     let point = if dimension == 0 {
         Vec::new()
@@ -46,9 +48,7 @@ pub(crate) fn masked_circuit<'a>(
     };
     let weights = GateWeights::factored(&point);
     let mut masks = MaskState::new(layout, prover.map(|(_, masks)| masks));
-    if prover.is_some_and(|(operands, _)| {
-        operands.len() != relation.product_count() + relation.temporary_count()
-    }) {
+    if prover.is_some_and(|(operands, _)| operands.len() != products + relation.temporary_count()) {
         return None;
     }
     // Only these rounds need the gate of each product. A plan has them as
@@ -69,6 +69,8 @@ pub(crate) fn masked_circuit<'a>(
         low: &weights.lo[..],
         high: &weights.hi[..],
         index: GateIndex {
+            first_lookup: relation.product_count(),
+            first_gate: relation.gate_count(),
             #[cfg(feature = "std")]
             runs,
             gates,
@@ -167,7 +169,12 @@ fn project_layers<'a>(
         *weight *= eta;
     }
     let columns = projection_columns(circuit.start, relation.bits, shape, circuit.separated)?;
-    let products = relation.product_count();
+    let products =
+        relation.product_count() + circuit.separated.map_or(0, |p| p.lookup_products.len());
+    let lookup = circuit
+        .separated
+        .map(|p| lookup_weights(p, relation, &weights, &product_weights, eta))
+        .unwrap_or_default();
     #[cfg(feature = "std")]
     if let Some(plan) = &relation.projection {
         // The projection needs the right factors' weights to be products of
@@ -203,7 +210,7 @@ fn project_layers<'a>(
         let (target, mask_weights) = masks.finish(exchange, linear)?;
         let bindings = circuit
             .separated
-            .map(|p| BindingWeights::new(p, &mut exchange.transcript));
+            .map(|p| BindingWeights::new(p, &mut exchange.transcript, lookup));
         let (binary, target) = grouped_claim(
             circuit,
             (&gates, &product_weights, scale),
@@ -277,7 +284,7 @@ fn project_layers<'a>(
     let (announced, mask_weights) = masks.finish(exchange, linear)?;
     let bindings = circuit
         .separated
-        .map(|p| BindingWeights::new(p, &mut exchange.transcript));
+        .map(|p| BindingWeights::new(p, &mut exchange.transcript, lookup));
     let mut claim = dense_claim(
         circuit.start,
         shape,
@@ -475,6 +482,8 @@ impl<T: Fn(usize) -> (usize, usize) + Sync> ProductIndex for T {
 /// The weights of the gate sumcheck's products: the gate of each product,
 /// split into the entry and the row of its weight.
 struct GateIndex<'a> {
+    first_lookup: usize,
+    first_gate: usize,
     #[cfg(feature = "std")]
     runs: Option<&'a crate::circuit::binary_circuit::projection::ProductRuns>,
     gates: &'a [u32],
@@ -490,6 +499,10 @@ impl ProductIndex for GateIndex<'_> {
 
     #[inline]
     fn at(&self, cursor: &mut Self::Cursor, i: usize) -> (usize, usize) {
+        if i >= self.first_lookup {
+            let gate = self.first_gate + (i - self.first_lookup);
+            return (gate & self.mask, gate >> self.split);
+        }
         #[cfg(feature = "std")]
         if let Some(runs) = self.runs {
             let gate = runs.gate(cursor, i);
@@ -509,6 +522,9 @@ impl ProductIndex for GateIndex<'_> {
     ) -> Option<(usize, usize)> {
         #[cfg(feature = "std")]
         {
+            if i + count > self.first_lookup {
+                return None;
+            }
             let gate = self.runs?.consecutive(cursor, i, count)?;
             let entry = gate & self.mask;
             // The gates of a row are its entries in order.
@@ -2580,20 +2596,48 @@ impl<'a> BinaryEvaluation<'a> {
     }
 }
 
+/// Project the additional gates exactly like `gate_coefficients`, directly
+/// onto their three arithmetic slots. Product weights already include eta.
+/// Do this before the aligned projection rescales its tables.
+fn lookup_weights(
+    placement: &SeparatedBinary,
+    relation: &BinaryCircuit,
+    gates: &GateWeights,
+    products: &GateWeights,
+    eta: Gf,
+) -> Vec<[Gf; 3]> {
+    (0..placement.lookup_products.len())
+        .map(|i| {
+            let w = gates.at(relation.gate_count() + i);
+            let q = products.at(relation.product_count() + i);
+            [q, q * eta * w, w]
+        })
+        .collect()
+}
+
 struct BindingWeights<'a> {
+    lookup: Vec<[Gf; 3]>,
     placement: &'a SeparatedBinary,
     seed: [u8; 32],
 }
 
 impl<'a> BindingWeights<'a> {
-    fn new(placement: &'a SeparatedBinary, transcript: &mut Blake2sTranscript) -> Self {
+    fn new(
+        placement: &'a SeparatedBinary,
+        transcript: &mut Blake2sTranscript,
+        lookup: Vec<[Gf; 3]>,
+    ) -> Self {
         // Draw independent coefficients after the witness commitment.
         transcript.absorb_slice(b"Halo2 BitZ binary cell bindings v1");
         let mut seed = [0; 32];
         transcript.fill_sampling_bytes(&mut seed);
         #[cfg(feature = "verifier-fingerprint")]
         crate::fingerprint::capture::binding_seed(&seed);
-        Self { placement, seed }
+        Self {
+            placement,
+            seed,
+            lookup,
+        }
     }
 
     /// Only constant bindings contribute to the public target. A later pass
@@ -2622,6 +2666,16 @@ impl<'a> BindingWeights<'a> {
     /// Add the witness terms of the bitwise equalities and return their public
     /// constant contribution to the target.
     fn apply(&self, mut add_bit: impl FnMut(usize, Gf)) -> Gf {
+        assert_eq!(self.lookup.len(), self.placement.lookup_products.len());
+        for (&bit, &weight) in self
+            .placement
+            .lookup_products
+            .as_flattened()
+            .iter()
+            .zip(self.lookup.as_flattened())
+        {
+            add_bit(bit as usize, weight);
+        }
         let mut constant = Gf::ZERO;
         let mut weights = crate::suite::weights(&self.seed);
         // Sixteen weights fill eight BLAKE2Xs blocks. Keep the batch across
@@ -3047,8 +3101,10 @@ fn project<'a>(
     for weight in &mut product_weights.hi {
         *weight *= eta;
     }
-    let bindings =
-        separated.map(|(placement, transcript)| BindingWeights::new(placement, transcript));
+    let bindings = separated.map(|(placement, transcript)| {
+        let lookup = lookup_weights(placement, relation, weights, &product_weights, eta);
+        BindingWeights::new(placement, transcript, lookup)
+    });
     #[cfg(feature = "std")]
     let planned = relation.projection.is_some();
     #[cfg(not(feature = "std"))]
@@ -3142,6 +3198,7 @@ mod tests {
                 panic!("expected a cell")
             };
             let weights = BindingWeights {
+                lookup: Vec::new(),
                 placement,
                 seed: [7; 32],
             };
@@ -4708,6 +4765,7 @@ mod tests {
             .unwrap();
             let placement = relation.separated_binary.as_ref().unwrap();
             let weights = BindingWeights {
+                lookup: Vec::new(),
                 placement,
                 seed: [7; 32],
             };

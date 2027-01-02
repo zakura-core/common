@@ -640,6 +640,28 @@ impl Operands {
         }
     }
 
+    /// Insert the lookup gates after the ordinary gates and before any
+    /// temporary layers. Copy the suffix a packed word at a time.
+    pub(crate) fn insert(&mut self, start: usize, pairs: impl ExactSizeIterator<Item = [bool; 2]>) {
+        if pairs.len() == 0 {
+            return;
+        }
+        let mut next = Self::zeros(self.len + pairs.len());
+        let words = start / Self::PAIRS;
+        next.words[..words].copy_from_slice(&self.words[..words]);
+        for i in words * Self::PAIRS..start {
+            next.set(i, self.get(i));
+        }
+        let suffix = start + pairs.len();
+        for (i, pair) in pairs.enumerate() {
+            next.set(start + i, pair);
+        }
+        for i in (start..self.len).step_by(Self::PAIRS) {
+            next.or_pairs(suffix + i - start, self.word_at(i));
+        }
+        *self = next;
+    }
+
     /// Append the operands of one more product.
     fn push(&mut self, pair: [bool; 2]) {
         if self.len.is_multiple_of(Self::PAIRS) {
@@ -3217,6 +3239,24 @@ pub(crate) mod stored {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn inserting_lookup_operands_preserves_temporary_layers() {
+        let pairs: Vec<_> = (0..2 * Operands::PAIRS + 7)
+            .map(|i| [i.count_ones().is_multiple_of(3), i.is_multiple_of(3)])
+            .collect();
+        for start in 0..=pairs.len() {
+            for len in [0, 1, 19, Operands::PAIRS, Operands::PAIRS + 1] {
+                let mut packed: Operands = pairs.iter().copied().collect();
+                packed.insert(start, pairs[..len].iter().copied());
+                let expected = pairs[..start]
+                    .iter()
+                    .chain(&pairs[..len])
+                    .chain(&pairs[start..]);
+                assert_eq!(packed, expected.copied().collect());
+            }
+        }
+    }
 
     /// A sum that is written where it is kept is the sum that is returned:
     /// of constants, of forms that share wires, and of forms too long to be

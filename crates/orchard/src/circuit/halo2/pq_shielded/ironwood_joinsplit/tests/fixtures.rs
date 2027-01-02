@@ -17,8 +17,8 @@ use super::super::{
 use super::{NOTES, five_note_recovery_key, join_split_fixture};
 use crate::pq_shielded::stored;
 
-// The standard profile fits both paths and masking in 2^23 bits.
-const RECOVERY_PACKED_WORDS: usize = (1 << 23) / u128::BITS as usize;
+// The standard profile fits both paths and masking in 2^22 bits.
+const RECOVERY_PACKED_WORDS: usize = (1 << 22) / u128::BITS as usize;
 const DESCRIPTION_PATH: &str = "src/circuit_data/circuit_description_ironwood_recovery";
 const FIVE_NOTE_DESCRIPTION_PATH: &str = "src/circuit_data/circuit_description_ironwood_recovery_5";
 const PROOF_PATH: &str = "src/circuit_data/circuit_proof_test_case_ironwood_recovery.bin";
