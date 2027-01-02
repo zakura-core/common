@@ -42,13 +42,39 @@ struct PackedPoint {
 }
 
 impl PackedPoint {
-    fn new(coordinates: &[F], occupied: usize) -> Self {
+    fn new(coordinates: &[F], occupied: usize, prover: bool) -> Self {
+        let equality = if prover {
+            equality_table(coordinates)
+        } else {
+            equality_prefix(coordinates, occupied)
+        };
         Self {
             coordinates: coordinates.to_vec(),
-            equality: equality_table(coordinates),
+            equality,
             occupied,
         }
     }
+}
+
+/// Build the equality weights for the first `len` packed words.
+fn equality_prefix(point: &[F], len: usize) -> Vec<F> {
+    if len == 0 {
+        return Vec::new();
+    }
+    let log = len.next_power_of_two().ilog2() as usize;
+    let (varying, fixed_zero) = point.split_at(log);
+    let mut weights = vec![F::ZERO; len];
+    // All coordinates beyond the prefix's highest index are zero.
+    weights[0] = fixed_zero.iter().fold(F::ONE, |w, &x| w * (F::ONE + x));
+    for (level, &x) in varying.iter().enumerate() {
+        let half = 1 << level;
+        let paired = half.min(len - half);
+        let (lo, hi) = weights[..half + paired].split_at_mut(half);
+        let (lo, unpaired) = lo.split_at_mut(paired);
+        binary_field::mul_and_xor_scalar(lo, hi, x);
+        binary_field::mul_scalar_in_place(unpaired, F::ONE + x);
+    }
+    weights
 }
 
 impl PackedWeights {
@@ -81,7 +107,7 @@ impl PackedWeights {
             .collect();
         let map = (0..LANES).map(|_| sample()).collect();
         let masks = (occupied..words).map(|_| sample()).collect();
-        Self::new(PackedPoint::new(&point, occupied), map, masks)
+        Self::new(PackedPoint::new(&point, occupied, false), map, masks)
     }
 
     pub(super) fn absorb(&self, transcript: &mut Blake2sTranscript) {
@@ -110,7 +136,7 @@ impl PackedWeights {
         (map.len() == LANES
             && point.len() <= super::MAX_WITNESS_LOG
             && occupied <= 1 << point.len())
-        .then(|| Self::new(PackedPoint::new(point, occupied), map, masks))
+        .then(|| Self::new(PackedPoint::new(point, occupied, false), map, masks))
     }
 
     pub(super) fn into_dense(self) -> Vec<F> {
@@ -156,7 +182,7 @@ fn reduce_terminal(
         crate::trace::fields("run/ring-masks", &mask_weights);
     }
     let (lane_point, packed_point) = terminal.point.split_at(PACKING_LOG);
-    let point = PackedPoint::new(packed_point, layout.witness_words);
+    let point = PackedPoint::new(packed_point, layout.witness_words, prover.is_some());
     let lane_weights: [F; LANES] = equality_table(lane_point)
         .try_into()
         .unwrap_or_else(|_| unreachable!("one weight per bit of a packed word"));
@@ -1386,7 +1412,11 @@ mod tests {
             .collect();
         let occupied = 3;
         let weights = |point: &[F], occupied, map: Vec<F>, masks: &[F]| {
-            PackedWeights::new(PackedPoint::new(point, occupied), map, masks.to_vec())
+            PackedWeights::new(
+                PackedPoint::new(point, occupied, false),
+                map,
+                masks.to_vec(),
+            )
         };
         let challenge = |weights: &PackedWeights| {
             let mut transcript = Blake2sTranscript::new();
@@ -1663,6 +1693,17 @@ mod tests {
                 .collect();
             assert_eq!(folded_rows(shape, &point, &witness), expected);
             assert_eq!(folded_rows_factored(shape, &point, &witness), expected);
+        }
+    }
+
+    #[test]
+    fn equality_prefix_matches_the_padded_table() {
+        let coordinates = [2, 1, 3, 5, 0, 7].map(F::from_bits);
+        for point in (0..=coordinates.len()).map(|len| &coordinates[..len]) {
+            let full = equality_table(point);
+            for len in 0..=full.len() {
+                assert_eq!(equality_prefix(point, len), full[..len]);
+            }
         }
     }
 

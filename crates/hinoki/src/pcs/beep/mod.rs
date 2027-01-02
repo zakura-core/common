@@ -882,11 +882,15 @@ fn fill_random_fields(out: &mut [F]) -> Option<()> {
 /// at `point` with the given `weight`.
 fn basis_prefix_into(basis: &NovelBasis, log: usize, point: F, weight: F, out: &mut [F]) {
     debug_assert!(out.len() <= 1 << log);
+    tensor_prefix_into(basis.factors(log, point), weight, out);
+}
+
+fn tensor_prefix_into(factors: impl Iterator<Item = F>, weight: F, out: &mut [F]) {
     if out.is_empty() {
         return;
     }
     out[0] = weight;
-    for (i, factor) in basis.factors(log, point).enumerate() {
+    for (i, factor) in factors.enumerate() {
         let half = 1 << i;
         if half >= out.len() {
             break;
@@ -1259,7 +1263,9 @@ struct DeferredRow {
 /// The verifier reads its weights once, in the terminal check. Batching
 /// and folding are both linear, and folding the low bit of a row of tensor
 /// factors takes one factor r out of it as the scalar (1 - x) + x r. So
-/// only the statement's weights have to be folded as a vector.
+/// only the occupied prefix of the statement's weights has to be folded as
+/// a vector. It starts on a final-fold boundary, so each pair outside that
+/// prefix remains zero.
 ///
 /// Let w be the weights that batching every row densely would give after
 /// the folds x_0, ..., x_(d-1), and write F_x for the fold at x. Then
@@ -1295,7 +1301,7 @@ impl DeferredWeights {
     /// Replace the weights w with gamma[0] * w + sum_i gamma[i + 1] * B_i,
     /// where B_i is the row with `1 << log` entries at `points[i]`.
     fn batch(&mut self, gamma: &[F], points: &[F], log: usize, lanes_log: usize) {
-        assert_eq!(self.base.len(), 1 << log);
+        debug_assert!(self.base.len() <= 1 << log);
         assert!(lanes_log <= log);
         let (&scale, coefficients) = gamma.split_first().unwrap();
         assert_eq!(coefficients.len(), points.len());
@@ -1319,18 +1325,19 @@ impl DeferredWeights {
     }
 
     fn fold(&mut self, x: F) {
+        debug_assert!(self.base.len().is_multiple_of(2));
         bind_low(&mut self.base, x);
         self.folds.push(x);
     }
 
-    /// The weights that dense batching would hold at this point.
+    /// The prefix of the dense weights that multiplies the terminal message.
     fn weights(&self, basis: &NovelBasis) -> Vec<F> {
         let mut weights = vec![F::ZERO; self.base.len()];
         binary_field::mul_scalar_into(&self.base, &mut weights, self.scale);
         let mut row_weights = vec![F::ZERO; weights.len()];
         for row in &self.rows {
             let folds = &self.folds[row.depth..];
-            assert_eq!(weights.len(), 1 << (row.log - folds.len()));
+            debug_assert!(weights.len() <= 1 << (row.log - folds.len()));
             let lane_point = (0..row.lanes_log).fold(row.point, |z, _| z.square());
             let mut factors = core::iter::successors(Some(row.point), |z| Some(z.square()))
                 .take(row.lanes_log)
@@ -1340,11 +1347,7 @@ impl DeferredWeights {
             for (&x, factor) in folds.iter().zip(&mut factors) {
                 coefficient *= interpolate(F::ONE, factor, x);
             }
-            row_weights[0] = coefficient;
-            for (i, factor) in factors.enumerate() {
-                let (lo, hi) = row_weights[..2 << i].split_at_mut(1 << i);
-                binary_field::mul_scalar_into(lo, hi, factor);
-            }
+            tensor_prefix_into(factors, coefficient, &mut row_weights);
             for (weight, &value) in weights.iter_mut().zip(&row_weights) {
                 *weight += value;
             }
@@ -1423,11 +1426,19 @@ fn prove_or_verify(
     transcript.challenger.absorb_slice(&binding.values);
     transcript.challenger.absorb_slice(&context);
     weights.absorb(&mut transcript.challenger);
-    let weights = policy.mask_layout().extend_weights(&weights.into_dense())?;
-    if weights.len() != 1 << policy.packed_log
-        || witness
-            .as_ref()
-            .is_some_and(|state| state.message.len() != 1 << policy.packed_log)
+    let mask_layout = policy.mask_layout();
+    let message_end = mask_layout.message_end();
+    let padded = witness.is_some() || dense_reference();
+    #[cfg(feature = "hinoki-trace")]
+    let padded = padded || crate::trace::enabled();
+    let mut weights = if padded {
+        mask_layout.extend_weights(&weights.into_dense())?
+    } else {
+        mask_layout.extend_weights_prefix(&weights.into_dense())?
+    };
+    if witness
+        .as_ref()
+        .is_some_and(|state| state.message.len() != mask_layout.words)
     {
         return None;
     }
@@ -1442,6 +1453,7 @@ fn prove_or_verify(
         (Some(weights), None)
     } else {
         let reference = dense_reference().then(|| weights.clone());
+        weights.truncate(message_end);
         (reference, Some(DeferredWeights::new(weights)))
     };
     // What a test of the model reads of the statement before its batch.
@@ -1451,7 +1463,6 @@ fn prove_or_verify(
     let tracing = false;
     #[cfg(test)]
     let statement = tracing.then(|| dense.clone().unwrap());
-    let message_end = policy.mask_layout().message_end();
     // Trailing zeros past `message_end` stay zero across every fold because
     // `message_end` is a multiple of `final_lanes`. When the message carries
     // that zero suffix, the prover only reads and updates the active prefix.
@@ -1739,6 +1750,7 @@ fn prove_or_verify(
                 (Some(state), Some(weights)) => model::tamper(&mut state.message, weights),
                 _ => None,
             };
+            #[allow(unused_mut)] // The test model may restore its held message.
             let mut message = transcript.fields(used_words, || {
                 witness.as_ref().unwrap().message[..used_words].to_vec()
             })?;
@@ -1747,14 +1759,17 @@ fn prove_or_verify(
                 message[..held.len()].copy_from_slice(&held);
                 state.message[..held.len()].copy_from_slice(&held);
             }
-            // The authenticated terminal polynomial is in the smaller RS
-            // code by construction. Both sides supply the omitted zeros.
-            message.resize(1 << log, F::ZERO);
+            // The terminal check and queried evaluations use only the words
+            // on the wire. The dense test model supplies its own zero suffix.
             let weights = match &deferred {
                 Some(deferred) => {
                     let terminal = deferred.weights(&basis);
                     if let Some(reference) = &dense {
-                        assert_eq!(&terminal, reference, "deferred rows differ from dense");
+                        assert_eq!(
+                            terminal,
+                            reference[..used_words],
+                            "deferred rows differ from dense"
+                        );
                     }
                     terminal
                 }
@@ -1765,7 +1780,7 @@ fn prove_or_verify(
                 model::fail("claim");
                 return None;
             }
-            (None, Some((message, used_words)))
+            (None, Some(message))
         } else {
             let new_params = policy.params(level + 1, log);
             let new_security = policy.security(&new_params, level + 1);
@@ -1826,15 +1841,20 @@ fn prove_or_verify(
         let width = params.lanes();
         let fold_basis = equality_table(&fold_point);
         let query_values = || witness.as_ref().unwrap().oracle().rows(&indices);
-        let opened = if let Some((message, used_words)) = &final_message {
+        let opened = if let Some(message) = &final_message {
             let expected: Vec<F> = if witness.is_none() {
-                let used = &message[..*used_words];
-                let mut scratch = vec![F::ZERO; 1 << log];
+                let mut scratch = vec![F::ZERO; message.len()];
                 indices
                     .iter()
                     .map(|&idx| {
-                        basis.scaled_at_into(log, F::from_bits(idx as u128), F::ONE, &mut scratch);
-                        dot(used, &scratch[..*used_words])
+                        basis_prefix_into(
+                            &basis,
+                            log,
+                            F::from_bits(idx as u128),
+                            F::ONE,
+                            &mut scratch,
+                        );
+                        dot(message, &scratch)
                     })
                     .collect()
             } else {
@@ -1910,11 +1930,15 @@ fn prove_or_verify(
             return None;
         }
         #[cfg(test)]
-        if let Some((message, _)) = &final_message {
-            model::step(|| model::Step::Last {
-                message: message.clone(),
-                opened: opened.clone(),
-                table: fold_basis.clone(),
+        if let Some(message) = &final_message {
+            model::step(|| {
+                let mut message = message.clone();
+                message.resize(1 << log, F::ZERO);
+                model::Step::Last {
+                    message,
+                    opened: opened.clone(),
+                    table: fold_basis.clone(),
+                }
             });
         }
         if final_message.is_some() && witness.is_none() {
@@ -1936,14 +1960,14 @@ fn prove_or_verify(
                 message: witness.as_ref().unwrap().message.clone(),
             }));
         }
-        if let Some((message, used_words)) = final_message {
-            let mut scratch = vec![F::ZERO; 1 << log];
+        if let Some(message) = final_message {
+            let mut scratch = vec![F::ZERO; message.len()];
             return indices
                 .iter()
                 .zip(folded_queries)
                 .all(|(&i, expected)| {
-                    basis.scaled_at_into(log, F::from_bits(i as u128), F::ONE, &mut scratch);
-                    dot(&message[..used_words], &scratch[..used_words]) == expected
+                    basis_prefix_into(&basis, log, F::from_bits(i as u128), F::ONE, &mut scratch);
+                    dot(&message, &scratch) == expected
                 })
                 .then_some(());
         }
@@ -2210,13 +2234,13 @@ mod tests {
             .collect();
         batch_weights(dense, &gamma, &rows);
         deferred.batch(&gamma, &points, log, lanes_log);
-        assert_eq!(&deferred.weights(basis), dense);
+        assert_eq!(deferred.weights(basis), dense[..deferred.base.len()]);
     }
 
     fn fold_both((dense, deferred): (&mut Vec<F>, &mut DeferredWeights), basis: &NovelBasis, x: F) {
         bind_low(dense, x);
         deferred.fold(x);
-        assert_eq!(&deferred.weights(basis), dense);
+        assert_eq!(deferred.weights(basis), dense[..deferred.base.len()]);
     }
 
     #[test]
@@ -2256,6 +2280,25 @@ mod tests {
                     assert_eq!(dense.len(), 1);
                 }
             }
+        }
+    }
+
+    #[test]
+    fn deferred_rows_fold_only_the_occupied_prefix() {
+        let log = 8;
+        let folds = 4;
+        let occupied = 11 << folds;
+        let basis = NovelBasis::new(log);
+        let mut stream = Stream(71);
+        let base: Vec<_> = (0..occupied).map(|_| stream.field()).collect();
+        let mut dense = base.clone();
+        dense.resize(1 << log, F::ZERO);
+        let mut deferred = DeferredWeights::new(base);
+        batch_both((&mut dense, &mut deferred), &basis, &mut stream, 2, folds);
+        for depth in 1..=folds {
+            fold_both((&mut dense, &mut deferred), &basis, stream.field());
+            assert_eq!(deferred.base.len(), occupied >> depth);
+            batch_both((&mut dense, &mut deferred), &basis, &mut stream, 2, 0);
         }
     }
 

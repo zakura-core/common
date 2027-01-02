@@ -221,22 +221,29 @@ impl Layout {
     }
 
     pub(super) fn extend_weights(&self, weights: &[F]) -> Option<Vec<F>> {
+        let mut physical = self.extend_weights_prefix(weights)?;
+        physical.resize(self.words, F::ZERO);
+        #[cfg(feature = "hinoki-trace")]
+        {
+            crate::trace::fields("run/weights", &weights[..self.active]);
+            crate::trace::fields("run/physical", &physical);
+        }
+        Some(physical)
+    }
+
+    /// Place the data and mask coefficients in the occupied prefix.
+    pub(super) fn extend_weights_prefix(&self, weights: &[F]) -> Option<Vec<F>> {
         let (weights, unused) = weights.split_at_checked(self.active)?;
         if !self.fits() || unused.iter().any(|&weight| weight != F::ZERO) {
             return None;
         }
         let end = self.message_end();
-        let mut physical = vec![F::ZERO; self.words];
+        let mut physical = vec![F::ZERO; end];
         physical[end - self.active..end].copy_from_slice(weights);
         for (home, group) in self.groups() {
             physical[home] = physical[group]
                 .iter()
                 .fold(F::ZERO, |sum, &weight| sum + weight);
-        }
-        #[cfg(feature = "hinoki-trace")]
-        {
-            crate::trace::fields("run/weights", weights);
-            crate::trace::fields("run/physical", &physical);
         }
         Some(physical)
     }
