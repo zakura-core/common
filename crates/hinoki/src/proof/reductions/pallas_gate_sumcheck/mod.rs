@@ -496,36 +496,7 @@ impl Layout {
         // weights. The first factor can then use its weight directly.
         let scale = if shared { Fp::ONE } else { eta };
         let eq = product_weights_scaled(point, product_terms(&self.groups), scale);
-        let mut next = 0;
-        let mut power = Fp::ONE;
-        // What weights the factors of each run of products, and a group's
-        // bit products.
-        let groups: Vec<_> = (self.groups.iter())
-            .map(|group| {
-                let mut weights = Vec::with_capacity(group.degree);
-                for _ in 0..group.degree {
-                    let previous = power;
-                    power *= eta;
-                    weights.push(if shared { power } else { previous });
-                    project(next, power);
-                    next += 1;
-                }
-                // `zip` drops the terms a short table cannot weight. Slicing
-                // makes that case panic.
-                let (run_weights, bit_weights) =
-                    eq[..group.terms + group.bit_groups].split_at(group.terms);
-                let bits = (group.bit_groups != 0).then_some((weights[0], weights[1], bit_weights));
-                let run = group.run.map(|index| {
-                    #[cfg(feature = "std")]
-                    if let Some(templates) = &relation.templates {
-                        return Projection::Templates(&templates[index], run_weights, weights);
-                    }
-                    let run = relation.product_run(index);
-                    Projection::Flat(run, RunWeights::new(run, relation, run_weights, weights))
-                });
-                (run, bits)
-            })
-            .collect();
+        let groups = self.prepare_groups(relation, point, eta, batch, &eq, shared, &mut project);
         // The weights are worked out as they are added to the slots, a job
         // at a time. Several workers take the jobs, so a long run is cut
         // into pieces.
@@ -559,6 +530,49 @@ impl Layout {
                 }
             }
         }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn prepare_groups<'a>(
+        &self,
+        relation: &'a Relation,
+        point: &[Fp],
+        eta: Fp,
+        batch: &mut Batch,
+        eq: &'a [Fp],
+        shared: bool,
+        mut project: impl FnMut(usize, Fp),
+    ) -> Vec<GroupWeights<'a>> {
+        let mut next = 0;
+        let mut power = Fp::ONE;
+        // What weights the factors of each run of products, and a group's
+        // bit products.
+        let groups: Vec<_> = (self.groups.iter())
+            .map(|group| {
+                let mut weights = Vec::with_capacity(group.degree);
+                for _ in 0..group.degree {
+                    let previous = power;
+                    power *= eta;
+                    weights.push(if shared { power } else { previous });
+                    project(next, power);
+                    next += 1;
+                }
+                // `zip` drops the terms a short table cannot weight. Slicing
+                // makes that case panic.
+                let (run_weights, bit_weights) =
+                    eq[..group.terms + group.bit_groups].split_at(group.terms);
+                let bits = (group.bit_groups != 0).then_some((weights[0], weights[1], bit_weights));
+                let run = group.run.map(|index| {
+                    #[cfg(feature = "std")]
+                    if let Some(templates) = &relation.templates {
+                        return Projection::Templates(&templates[index], run_weights, weights);
+                    }
+                    let run = relation.product_run(index);
+                    Projection::Flat(run, RunWeights::new(run, relation, run_weights, weights))
+                });
+                (run, bits)
+            })
+            .collect();
         for selected in &relation.selections {
             let weights = core::array::from_fn(|_| {
                 power *= eta;
@@ -571,6 +585,102 @@ impl Layout {
         // Fewer projected terminals would leave some prover factors out of
         // the verifier's claim. Checked once per call.
         assert_eq!(next, self.terminals, "projected terminal count mismatch");
+        groups
+    }
+
+    /// Run the serial projection for several transcripts in lockstep. The
+    /// equation and product coefficients stay independent in each lane.
+    #[cfg(feature = "std")]
+    pub(super) fn project_many<const N: usize>(
+        &self,
+        relation: &Relation,
+        batches: &mut [Batch; N],
+        points: [(&[Fp], Fp); N],
+        mut project: impl FnMut(usize, usize, Fp),
+    ) {
+        let terms = product_terms(&self.groups);
+        let eq = points.map(|(point, eta)| product_weights_scaled(point, terms, eta));
+        let groups: [_; N] = core::array::from_fn(|lane| {
+            let (point, eta) = points[lane];
+            self.prepare_groups(
+                relation,
+                point,
+                eta,
+                &mut batches[lane],
+                &eq[lane],
+                false,
+                |i, weight| project(lane, i, weight),
+            )
+        });
+        for (index, group) in self.groups.iter().enumerate() {
+            if group.run.is_some() {
+                let projections = groups.each_ref().map(|g| g[index].0.as_ref().unwrap());
+                // Every lane was prepared from the same relation.
+                match projections[0] {
+                    Projection::Templates(templates, _, _) => {
+                        let inputs = projections.map(|projection| match projection {
+                            Projection::Templates(_, eq, factors) => (*eq, factors.as_slice()),
+                            Projection::Flat(..) => unreachable!(),
+                        });
+                        let mut outputs = batches
+                            .each_mut()
+                            .map(|b| (b.equations.as_slice(), b.words.as_mut_slice()));
+                        let mut lanes = outputs.each_mut().map(|(e, w)| (*e, w));
+                        Template::add(
+                            templates,
+                            relation,
+                            inputs.map(|x| x.0),
+                            inputs.map(|x| x.1),
+                            &mut lanes,
+                        );
+                    }
+                    Projection::Flat(run, _) => {
+                        let weights = projections.map(|projection| match projection {
+                            Projection::Flat(_, weights) => weights,
+                            Projection::Templates(..) => unreachable!(),
+                        });
+                        let mut factors: [_; N] =
+                            core::array::from_fn(|_| vec![Fp::ZERO; run.degree]);
+                        for (i, (term, forms)) in run.iter().enumerate() {
+                            for lane in 0..N {
+                                let w = weights[lane];
+                                w.fill::<true>(
+                                    term,
+                                    w.eq[i],
+                                    &batches[lane].equations,
+                                    &mut factors[lane],
+                                );
+                            }
+                            for (j, form) in forms.enumerate() {
+                                relation.add_scaled_many(
+                                    batches.each_mut().map(|b| b.words.as_mut_slice()),
+                                    &form,
+                                    factors.each_ref().map(|f| f[j]),
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+            if group.bit_groups != 0 {
+                let weights = groups.each_ref().map(|g| g[index].1.unwrap());
+                for (i, bits) in bit_product_groups(&relation.bit_products).enumerate() {
+                    let left: [_; N] = core::array::from_fn(|lane| {
+                        let (right, left, eq) = weights[lane];
+                        let w = eq[i];
+                        batches[lane].words[bits[0].right as usize] +=
+                            if right == Fp::ONE { w } else { right * w };
+                        left * w
+                    });
+                    for product in bits {
+                        for (batch, &weight) in batches.iter_mut().zip(&left) {
+                            batch.words[product.left as usize] +=
+                                weight * batch.equations[product.equation as usize];
+                        }
+                    }
+                }
+            }
+        }
     }
 
     fn degrees(&self) -> impl Iterator<Item = usize> + '_ {
@@ -580,6 +690,8 @@ impl Layout {
             .chain(core::iter::repeat_n(3, self.selections))
     }
 }
+
+type GroupWeights<'a> = (Option<Projection<'a>>, Option<(Fp, Fp, &'a [Fp])>);
 
 /// What weights the factors of the products of a run in the terminal claim.
 struct RunWeights<'a> {
@@ -705,7 +817,13 @@ impl Job<'_> {
             }
             #[cfg(feature = "std")]
             Job::Templates(templates, eq, factors) => {
-                Template::add(templates, relation, eq, factors, equations, words);
+                Template::add(
+                    templates,
+                    relation,
+                    [eq],
+                    [factors],
+                    &mut [(equations, words)],
+                );
             }
             Job::Bits(right, left, eq) => {
                 let right_is_one = SERIAL && right == Fp::ONE;

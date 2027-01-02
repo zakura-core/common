@@ -352,10 +352,14 @@ impl Opening<'_> {
             layout.circuit?,
             prover,
         )?;
-        let mut coefficients = vec![F::ZERO; layout.gkr_words()];
+        self.pad_binary_claim(&mut claim);
+        Some(Some(claim))
+    }
+
+    fn pad_binary_claim(&self, claim: &mut SumClaimGf<'_>) {
+        let mut coefficients = vec![F::ZERO; self.binary_masks.gkr_words()];
         coefficients.append(&mut claim.mask_weights);
         claim.mask_weights = coefficients;
-        Some(Some(claim))
     }
 
     fn exchange<'a>(&self, domain: &str, wire: Wire<'a>) -> Exchange<'a> {
@@ -481,6 +485,57 @@ impl Opening<'_> {
         let mut opening = self.exchange(RING_SWITCH_DOMAIN, Wire::Verify(&proof.opening));
         opening.transcript.absorb_slice(&reduction_digest);
         let binary = self.masked_binary_claim(&mut opening, None)?;
+        self.finish_opening(opening, arithmetic, binary)
+    }
+
+    #[cfg(feature = "std")]
+    pub(super) fn verify_many<const N: usize>(
+        openings: &[Self; N],
+        reductions: [(SumClaimGf<'static>, [u8; 32]); N],
+        proofs: [&PairedProof; N],
+    ) -> Option<[bool; N]> {
+        let first = &openings[0];
+        let Some(circuit) = first.binary_circuit.as_ref().filter(|c| {
+            c.relation
+                .projection
+                .as_ref()
+                .is_some_and(|plan| plan.is_aligned())
+        }) else {
+            let mut reductions = reductions.into_iter();
+            return Some(core::array::from_fn(|i| {
+                openings[i]
+                    .verify_opening(reductions.next().unwrap(), proofs[i])
+                    .is_some()
+            }));
+        };
+        let mut exchanges: [_; N] = core::array::from_fn(|i| {
+            let mut exchange =
+                openings[i].exchange(RING_SWITCH_DOMAIN, Wire::Verify(&proofs[i].opening));
+            exchange.transcript.absorb_slice(&reductions[i].1);
+            exchange
+        });
+        let binary = crate::proof::reductions::binary_sumcheck::verify_aligned(
+            &mut exchanges,
+            circuit,
+            &first.shape,
+            first.binary_masks.circuit?,
+        )?;
+        let mut lanes = exchanges.into_iter().zip(reductions).zip(binary);
+        Some(core::array::from_fn(|i| {
+            let ((exchange, (arithmetic, _)), mut claim) = lanes.next().unwrap();
+            openings[i].pad_binary_claim(&mut claim);
+            openings[i]
+                .finish_opening(exchange, arithmetic, Some(claim))
+                .is_some()
+        }))
+    }
+
+    fn finish_opening<'a>(
+        &self,
+        mut opening: Exchange<'_>,
+        arithmetic: SumClaimGf<'a>,
+        binary: Option<SumClaimGf<'a>>,
+    ) -> Option<()> {
         #[cfg(feature = "verifier-fingerprint")]
         capture::claim(|claims| {
             claims.binary = binary.as_ref().map(|binary| binary.capture(self.shape))

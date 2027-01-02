@@ -1700,6 +1700,39 @@ impl Relation {
         }
     }
 
+    /// Scatter one form for several independent verifier transcripts, reading
+    /// every destination and decoding its coefficient just once.
+    #[cfg(feature = "std")]
+    pub(crate) fn add_scaled_many<const N: usize>(
+        &self,
+        mut words: [&mut [Fp]; N],
+        range: &Span,
+        weights: [Fp; N],
+    ) {
+        for &(slot, coefficient) in &self.terms[span(range)] {
+            let slot = slot as usize;
+            match coefficient {
+                Coefficient::ZERO => (),
+                Coefficient::ONE => {
+                    for (lane, weight) in words.iter_mut().zip(&weights) {
+                        lane[slot] += weight;
+                    }
+                }
+                Coefficient::NEG_ONE => {
+                    for (lane, weight) in words.iter_mut().zip(&weights) {
+                        lane[slot] -= weight;
+                    }
+                }
+                _ => {
+                    let c = self.coefficient(coefficient);
+                    for (lane, weight) in words.iter_mut().zip(&weights) {
+                        lane[slot] += c * weight;
+                    }
+                }
+            }
+        }
+    }
+
     fn terms(&self, range: &Span) -> impl ExactSizeIterator<Item = (Var, Fp)> + '_ {
         self.terms[span(range)]
             .iter()
@@ -3401,13 +3434,31 @@ mod tests {
                 Template::add(
                     piece,
                     &relation,
-                    &eq,
-                    &factors,
-                    &equations,
-                    &mut actual.as_mut_slice(),
+                    [&eq],
+                    [&factors],
+                    &mut [(&equations, &mut actual.as_mut_slice())],
                 );
             }
             assert_eq!(actual, expected);
+        }
+
+        // Changing the equality weight scales every contribution. Exercise
+        // different lanes, including a zero lane, against the flat projection.
+        let scales = [Fp::ONE, -Fp::ONE, Fp::ZERO, Fp::from(5)];
+        let tables = scales.map(|scale| eq.iter().map(|w| *w * scale).collect::<Vec<_>>());
+        let mut outputs = [[Fp::ZERO; 19]; 4];
+        let mut slices = outputs.each_mut().map(|lane| lane.as_mut_slice());
+        Template::add(
+            templates,
+            &relation,
+            tables.each_ref().map(Vec::as_slice),
+            [factors.as_slice(); 4],
+            &mut slices.each_mut().map(|words| (equations.as_slice(), words)),
+        );
+        for (output, scale) in outputs.iter().zip(scales) {
+            for (&got, &flat) in output.iter().zip(&expected) {
+                assert_eq!(got, flat * scale);
+            }
         }
     }
 

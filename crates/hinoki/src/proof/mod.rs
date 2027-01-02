@@ -26,6 +26,13 @@ mod verifier;
 #[cfg(feature = "std")]
 pub use verifier::HinokiVerifier;
 
+#[cfg(feature = "std")]
+pub(crate) fn try_lanes<T, const N: usize>(
+    lanes: impl Iterator<Item = Option<T>>,
+) -> Option<[T; N]> {
+    lanes.collect::<Option<Vec<_>>>()?.try_into().ok()
+}
+
 use alloc::{vec, vec::Vec};
 use core::fmt;
 
@@ -287,7 +294,7 @@ impl HinokiKey {
         transcript
     }
 
-    fn batch(&self, instance: &[&[Fp]], transcript: &mut Blake2sTranscript) -> Batch {
+    fn batch_inputs(&self, instance: &[&[Fp]], transcript: &mut Blake2sTranscript) -> Batch {
         let relation = &self.relation;
         // The weight of each equation: the leading entries of the table that
         // the sampled point gives.
@@ -296,15 +303,8 @@ impl HinokiKey {
             .collect();
         let equations = product_weights(&point, relation.equations.len());
         let coordinate_mix = point.first().copied().unwrap_or(Fp::ZERO);
-        let mut words = vec![Fp::ZERO; self.bits.slot_count()];
+        let words = vec![Fp::ZERO; self.bits.slot_count()];
         let mut constant = relation.batch_constant(&equations);
-        if current_num_threads() > 1 {
-            scatter(&mut words, |piece| {
-                add_batch_words(relation, &equations, piece)
-            });
-        } else {
-            add_batch_words(relation, &equations, &mut words.as_mut_slice());
-        }
         for &(equation, cell) in &relation.public {
             constant -= equations[equation] * relation.public_cell(instance, cell);
         }
@@ -314,6 +314,22 @@ impl HinokiKey {
             words,
             constant,
         }
+    }
+
+    fn batch(&self, instance: &[&[Fp]], transcript: &mut Blake2sTranscript) -> Batch {
+        let mut batch = self.batch_inputs(instance, transcript);
+        if current_num_threads() > 1 {
+            scatter(&mut batch.words, |piece| {
+                add_batch_words(&self.relation, &batch.equations, piece)
+            });
+        } else {
+            add_batch_words(
+                &self.relation,
+                &batch.equations,
+                &mut batch.words.as_mut_slice(),
+            );
+        }
+        batch
     }
 
     fn masked_circuit<'a>(&'a self, operands: Option<&'a Operands>) -> Option<MaskedCircuit<'a>> {

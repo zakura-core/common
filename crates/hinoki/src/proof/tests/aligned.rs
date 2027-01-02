@@ -432,3 +432,52 @@ fn aligned_key_digests_and_proof_are_fixed() {
 fn aligned_keys_have_no_device_form() {
     separated_key(aligned(true).circuit).into_device();
 }
+
+#[test]
+fn verify_batch_preserves_order_and_rejects_only_bad_lanes() {
+    let layout = aligned(true);
+    let key = separated_key(aligned(true).circuit);
+    assert_grouped(&key);
+    let witnesses = [1, 2, 3, 4].map(|seed| inputs(0x1234_5678, 0x9abc_def0, seed));
+    let cases = witnesses.map(|inputs| prove(&key, &layout, &inputs));
+    let verifier = key.into_verifier();
+    let proofs = cases
+        .each_ref()
+        .map(|(bytes, _)| verifier.decode_proof(bytes).unwrap());
+    let columns = cases.each_ref().map(|(_, public)| [*public]);
+    let instances = columns.each_ref().map(|column| [column.as_slice()]);
+    let group = core::array::from_fn::<_, 4, _>(|i| (instances[i].as_slice(), &proofs[i]));
+    // Exercise the fast path directly so a fallback cannot hide a broken projection.
+    assert_eq!(verifier.verify_group(&group), Some([true; 4]));
+    assert!(verifier.verify_batch(&[]).is_empty());
+    for len in 1..=3 {
+        assert_eq!(verifier.verify_batch(&group[..len]), vec![true; len]);
+    }
+
+    let mut corrupted = verifier.decode_proof(&cases[1].0).unwrap();
+    *corrupted.opening.opening.last_mut().unwrap() ^= 1;
+    let mut mixed = group;
+    mixed[1].1 = &corrupted;
+    assert_eq!(
+        verifier.verify_group(&mixed),
+        Some([true, false, true, true])
+    );
+    let mut block = mixed.to_vec();
+    block.extend(group);
+    block[4].0 = &[];
+    let wrong = [Fp::from(999)];
+    let wrong_instance = [wrong.as_slice()];
+    block[6].0 = &wrong_instance;
+    block.extend(&group[..3]);
+    let expected = block
+        .iter()
+        .map(|&(instance, proof)| verifier.verify(instance, proof))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        expected,
+        [
+            true, false, true, true, false, true, false, true, true, true, true
+        ]
+    );
+    assert_eq!(verifier.verify_batch(&block), expected);
+}

@@ -1521,6 +1521,10 @@ fn layered_products_round_trip_with_full_and_stripped_keys() {
         assert_eq!(verifier.key_digest(), digest);
         let decoded = verifier.decode_proof(&bytes).unwrap();
         assert!(verifier.verify(&[&public], &decoded));
+        assert_eq!(
+            verifier.verify_group(&[(&[public.as_slice()], &decoded); 4]),
+            Some([true; 4])
+        );
         assert!(!verifier.verify(&[&[Fp::from(u64::from(!out))]], &decoded));
         assert!(verifier.decode_proof(&bytes[..bytes.len() - 1]).is_none());
     }
@@ -1624,6 +1628,10 @@ fn temporaries_round_trip_beside_derived_wires() {
         let verifier = key.into_verifier();
         let decoded = verifier.decode_proof(&proof.to_bytes()).unwrap();
         assert!(verifier.verify(&[&public], &decoded));
+        assert_eq!(
+            verifier.verify_group(&[(&[public.as_slice()], &decoded); 4]),
+            Some([true; 4])
+        );
         assert!(!verifier.verify(&[&[Fp::from(u64::from(!out))]], &decoded));
     }
 }

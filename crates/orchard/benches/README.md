@@ -163,6 +163,28 @@ For a comparison with an earlier revision, copy just the ignored test into
 the same module there. Use identical build flags. Exclude sample zero and
 trial zero for each key before comparing medians in milliseconds.
 
+## Hinoki payment verification
+
+Compare four individual verifications with one call to `verify_batch` on the
+same four payments. Run with one Rayon worker to measure single-core throughput.
+
+```console
+RAYON_NUM_THREADS=1 cargo +1.97.1 test --locked --release \
+    -p zakura-orchard --features pq-shielded-proofs,test-dependencies --lib \
+    benchmark_bonsai_payment_verification_batch -- --ignored --nocapture
+```
+
+The harness generates four proofs per key before timing. It reports milliseconds
+per proof for 2×2 and 5×5 payments, including input checks and decoding. The ten
+samples after warmup alternate which verifier runs first. Compare the medians
+for each key separately.
+
+On an x86-64 machine with AVX2, PCLMULQDQ and VPCLMULQDQ, set
+`RUSTFLAGS="-C target-cpu=native"` and add
+`hinoki/experimental-field,hinoki/merkle-batches,hinoki/xof-batches` to
+`--features` to measure the SIMD kernels. The binary projection uses four
+proof lanes. BEEP hashes independent Merkle nodes in batches within each proof.
+
 ## Batch verifier fixture corpus (Halo2)
 
 The batch-verifier harness is an ignored library test because it needs access

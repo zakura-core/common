@@ -273,6 +273,19 @@ for proving. Both representations use the same transcript and proof bytes.
   the appropriate power of two. Each copy keeps its own high row and
   canonical Pallas digits, including when the scalar is zero.
 
+### Verifying several proofs under one key
+
+[`HinokiVerifier::verify_batch`](../../src/proof/verifier.rs) replays each
+proof with its own transcript and public inputs. In a group of four, the
+verifier walks the relation and available templates once, with separate
+weights and accumulators per proof. The aligned binary evaluator places
+corresponding field elements from the proofs in SIMD lanes on supported
+targets. Each opening still checks its own Merkle paths and root.
+
+The verifier returns one result per input. It verifies partial groups
+individually. If a proof fails before the shared projection finishes, it
+replays the group individually to identify the failures.
+
 ### Pallas and fp64 messages
 
 After the header nonce, the circuit transcript supplies the coordinates

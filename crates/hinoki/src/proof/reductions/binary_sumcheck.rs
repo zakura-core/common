@@ -33,6 +33,39 @@ pub(crate) fn masked_circuit<'a>(
     layout: CircuitMasks,
     prover: Option<(&Operands, &[Gf])>,
 ) -> Option<SumClaimGf<'a>> {
+    let (weights, point, reduction) = replay_gates(exchange, circuit, layout, prover)?;
+    let relation = circuit.relation;
+    if relation.temporary_count() != 0 {
+        return project_layers(exchange, circuit, shape, weights, &point, reduction);
+    }
+    let LayerReduction {
+        masks, linear, eta, ..
+    } = reduction;
+    let (target, mask_weights) = masks.finish(exchange, linear)?;
+    let mut claim = project(
+        relation,
+        circuit.start,
+        shape,
+        &weights,
+        &point,
+        eta,
+        target,
+        prover.is_none(),
+        circuit
+            .separated
+            .map(|placement| (placement, &mut exchange.transcript)),
+    )?;
+    claim.mask_weights = mask_weights;
+    Some(claim)
+}
+
+/// Replay exactly the same gate messages before choosing a projection.
+fn replay_gates<'a>(
+    exchange: &mut Exchange<'_>,
+    circuit: &MaskedCircuit<'_>,
+    layout: CircuitMasks,
+    prover: Option<(&'a Operands, &'a [Gf])>,
+) -> Option<(GateWeights, Vec<Gf>, LayerReduction<'a>)> {
     let relation = circuit.relation;
     exchange
         .transcript
@@ -107,32 +140,91 @@ pub(crate) fn masked_circuit<'a>(
     let eta = exchange.scalar()?;
     linear.add_scaled(&left, eta);
     linear.add_scaled(&right, eta * eta);
-    if relation.temporary_count() != 0 {
-        let reduction = LayerReduction {
+    Some((
+        weights,
+        point,
+        LayerReduction {
             masks,
             linear,
             operands: prover.map(|(operands, _)| operands),
             eta,
             spare,
+        },
+    ))
+}
+
+#[cfg(feature = "std")]
+pub(crate) fn verify_aligned<'a, const N: usize>(
+    exchanges: &mut [Exchange<'_>; N],
+    circuit: &MaskedCircuit<'a>,
+    shape: &Shape,
+    layout: CircuitMasks,
+) -> Option<[SumClaimGf<'a>; N]> {
+    use crate::{circuit::binary_circuit::projection::ProjectionInput, proof::try_lanes};
+    let relation = circuit.relation;
+    let plan = relation.projection.as_ref()?;
+    projection_columns(circuit.start, relation.bits, shape, circuit.separated)?;
+    let count = relation.temporary_count();
+    let pending: [_; N] = try_lanes(exchanges.iter_mut().map(|exchange| {
+        let (mut gates, point, reduction) = replay_gates(exchange, circuit, layout, None)?;
+        let LayerReduction {
+            mut masks,
+            mut linear,
+            eta,
+            ..
+        } = reduction;
+        let mut products = GateWeights::factored(&point);
+        for weight in &mut products.hi {
+            *weight *= eta;
+        }
+        let scale = scale_projection(&mut gates, &mut products, eta);
+        let hidden = if count == 0 {
+            None
+        } else {
+            let LayerChallenge { coords, rho } = reduce_layer(
+                exchange,
+                &mut masks,
+                &mut linear,
+                1,
+                count,
+                None::<LayerSource<'_>>,
+            )?;
+            Some((GateWeights::factored(&coords), scale * rho, rho * rho))
         };
-        return project_layers(exchange, circuit, shape, weights, &point, reduction);
-    }
-    let (target, mask_weights) = masks.finish(exchange, linear)?;
-    let mut claim = project(
-        relation,
-        circuit.start,
-        shape,
-        &weights,
-        &point,
-        eta,
-        target,
-        prover.is_none(),
-        circuit
+        let (target, masks) = masks.finish(exchange, linear)?;
+        let bindings = circuit
             .separated
-            .map(|placement| (placement, &mut exchange.transcript)),
-    )?;
-    claim.mask_weights = mask_weights;
-    Some(claim)
+            .map(|p| BindingWeights::new(p, &mut exchange.transcript));
+        Some((gates, products, hidden, scale, bindings, target, masks))
+    }))?;
+    let inputs = pending
+        .each_ref()
+        .map(|(g, p, hidden, ..)| ProjectionInput {
+            gates: (&g.lo, &g.hi),
+            products: (&p.lo, &p.hi),
+            hidden: hidden
+                .as_ref()
+                .map(|(q, left, right)| (q.lo.as_slice(), q.hi.as_slice(), *left, *right)),
+        });
+    let shared = circuit.separated.is_some_and(|p| p.order.is_some());
+    let projected = plan.project_many(inputs, shared)?;
+    let mut projected = projected.into_iter();
+    Some(pending.map(|(_, _, _, scale, bindings, target, masks)| {
+        let (slots, constant) = projected.next().unwrap();
+        let (binary, target) = projected_claim(circuit, slots, constant, scale, bindings, target);
+        let mut claim = SumClaimGf::deferred(binary, target);
+        claim.mask_weights = masks;
+        claim
+    }))
+}
+
+#[cfg(feature = "std")]
+fn scale_projection(gates: &mut GateWeights, products: &mut GateWeights, eta: Gf) -> Gf {
+    let scale = if eta == Gf::ZERO { Gf::ONE } else { eta };
+    for value in gates.hi.iter_mut().chain(&mut products.hi) {
+        *value *= scale;
+    }
+    scale
 }
 
 /// State passed from the ordinary gates to the temporary product layers.
@@ -172,11 +264,8 @@ fn project_layers<'a>(
     if let Some(plan) = &relation.projection {
         // The projection needs the right factors' weights to be products of
         // the other two, so scale all three alike and divide at the end.
-        let scale = if eta == Gf::ZERO { Gf::ONE } else { eta };
         let mut gates = weights;
-        for v in gates.hi.iter_mut().chain(&mut product_weights.hi) {
-            *v *= scale;
-        }
+        let scale = scale_projection(&mut gates, &mut product_weights, eta);
         let inverse = scale.inverse();
         // The gate sumcheck's table is of no use to this layer, whose
         // weights stay the rows that they are products of.
@@ -345,7 +434,7 @@ fn grouped_claim<'a>(
     (gates, product_weights, scale): (&GateWeights, &GateWeights, Gf),
     (layer, weights): (LayerChallenge, Option<&TemporaryWeights>),
     bindings: Option<BindingWeights<'a>>,
-    mut target: Gf,
+    target: Gf,
 ) -> Option<(BinaryWeights<'a>, Gf)> {
     let q = GateWeights::factored(&layer.coords);
     let rho = layer.rho;
@@ -356,6 +445,20 @@ fn grouped_claim<'a>(
         Some((&q.lo, &q.hi, scale * rho, rho * rho)),
         weights,
     )?;
+    Some(projected_claim(
+        circuit, slots, constant, scale, bindings, target,
+    ))
+}
+
+#[cfg(feature = "std")]
+fn projected_claim<'a>(
+    circuit: &MaskedCircuit<'a>,
+    slots: ProjectedSlots<'a>,
+    constant: Gf,
+    scale: Gf,
+    bindings: Option<BindingWeights<'a>>,
+    mut target: Gf,
+) -> (BinaryWeights<'a>, Gf) {
     let inverse = scale.inverse();
     target += constant * inverse;
     if let Some(b) = &bindings {
@@ -369,7 +472,7 @@ fn grouped_claim<'a>(
         },
         scale: Gf::ONE,
     };
-    Some((binary, target))
+    (binary, target)
 }
 
 /// Split an equality table into its low and high address coordinates.
@@ -2244,16 +2347,9 @@ impl<'a> BinaryEvaluation<'a> {
         // and on the slot contribution at the terminal evaluation.
         // With zero eta both product coefficients already vanish, so
         // leave the gate weights unscaled and use the same index layout.
-        let scale = if self.eta == Gf::ZERO {
-            Gf::ONE
-        } else {
-            self.eta
-        };
         let mut gates = self.gate_weights;
         let mut products = self.product_weights;
-        for high in gates.hi.iter_mut().chain(&mut products.hi) {
-            *high *= scale;
-        }
+        let scale = scale_projection(&mut gates, &mut products, self.eta);
         let (slots, constant) = plan
             .aligned_project((&gates.lo, &gates.hi), (&products.lo, &products.hi), order)
             .unwrap_or_else(|| {

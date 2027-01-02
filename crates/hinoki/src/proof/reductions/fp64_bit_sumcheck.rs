@@ -351,30 +351,70 @@ impl Layout {
         proof: &Proof,
         transcript: &mut Blake2sTranscript,
     ) -> Option<Terminal> {
-        let mixes = self.mixes(&proof.columns, transcript)?;
-        let initial = combine_columns(&proof.columns, &mixes);
-        let (value, point) = replay(&proof.rounds, log_bits, initial, transcript)?;
+        let (value, point, mixes) = self.replay_bits(log_bits, proof, transcript)?;
         let weight = self.evaluate_weights(pallas_weights, &mixes, &point);
         Some(terminal(value, point, weight, mixes))
     }
 
+    fn replay_bits(
+        &self,
+        log_bits: usize,
+        proof: &Proof,
+        transcript: &mut Blake2sTranscript,
+    ) -> Option<(Fq2, Vec<Fq2>, [Fq2; COLUMNS])> {
+        let mixes = self.mixes(&proof.columns, transcript)?;
+        let initial = combine_columns(&proof.columns, &mixes);
+        let (value, point) = replay(&proof.rounds, log_bits, initial, transcript)?;
+        Some((value, point, mixes))
+    }
+
+    #[cfg(feature = "std")]
+    pub(in crate::proof) fn verify_many<const N: usize>(
+        &self,
+        pallas_weights: [&[Fp]; N],
+        log_bits: usize,
+        proofs: [&Proof; N],
+        transcripts: [&mut Blake2sTranscript; N],
+    ) -> Option<[Terminal; N]> {
+        let replayed: [_; N] = crate::proof::try_lanes(
+            proofs
+                .into_iter()
+                .zip(transcripts)
+                .map(|(proof, transcript)| self.replay_bits(log_bits, proof, transcript)),
+        )?;
+        let weights = if let Some(plan) = &self.projection {
+            plan.evaluate(
+                pallas_weights,
+                replayed
+                    .each_ref()
+                    .map(|(_, point, mixes)| (mixes, point.as_slice())),
+            )
+        } else {
+            core::array::from_fn(|i| {
+                self.evaluate_weights(pallas_weights[i], &replayed[i].2, &replayed[i].1)
+            })
+        };
+        let mut weights = weights.into_iter();
+        Some(
+            replayed.map(|(value, point, mixes)| {
+                terminal(value, point, weights.next().unwrap(), mixes)
+            }),
+        )
+    }
+
     fn evaluate_weights(&self, weights: &[Fp], mixes: &[Fq2; COLUMNS], point: &[Fq2]) -> Fq2 {
+        #[cfg(feature = "std")]
+        if let Some(plan) = &self.projection {
+            return plan.evaluate([weights], [(mixes, point)])[0];
+        }
         let (low, high) = point.split_at(point.len().div_ceil(2));
         let low = eq_table(low);
         let high = eq_table(high);
         let low_len = low.len();
         let low_mask = low_len - 1;
         let low_log = low_len.ilog2();
-        let mut suffix = vec![Fq2::ZERO; low_len + 1];
-        for (i, &value) in low.iter().enumerate().rev() {
-            suffix[i] = value + suffix[i + 1].double();
-        }
+        let suffix = low_suffix(&low);
         let mut rows = vec![Fq2Products::default(); high.len()];
-        #[cfg(feature = "std")]
-        if let Some(plan) = &self.projection {
-            plan.add(weights, mixes, &suffix, &mut rows);
-            return sum_rows(high, rows);
-        }
         // A full limb wholly inside one row has the same low-address
         // evaluation in every row. Precompute both full 20-bit limbs and
         // 15-bit terminal limbs of 255-bit slots.
@@ -440,6 +480,14 @@ impl Layout {
         // `Layout::new` checked that the limbs use every interval.
         sum_rows(high, rows)
     }
+}
+
+fn low_suffix(low: &[Fq2]) -> Vec<Fq2> {
+    let mut suffix = vec![Fq2::ZERO; low.len() + 1];
+    for (i, &value) in low.iter().enumerate().rev() {
+        suffix[i] = value + suffix[i + 1].double();
+    }
+    suffix
 }
 
 fn sum_rows(high: Vec<Fq2>, rows: Vec<Fq2Products>) -> Fq2 {
@@ -955,6 +1003,30 @@ fn short_limb_weights_match_per_bit_evaluation_across_rows() {
             verifier.evaluate_weights(&weights, &mixes, &point),
             expected
         );
+        // Keep a different slot zero in each lane. In particular no previous
+        // slot's scratch value may survive into a zero slot.
+        let weights = [0, 1, 2, 3].map(|lane| {
+            let mut values = weights.clone();
+            values.rotate_left(lane);
+            values
+        });
+        let points = [0, 1, 2, 3].map(|lane| {
+            let mut p = point.clone();
+            p.rotate_left(lane);
+            let mut m = mixes;
+            m.rotate_right(lane);
+            (m, p)
+        });
+        let actual = verifier.projection.as_ref().unwrap().evaluate(
+            weights.each_ref().map(Vec::as_slice),
+            points.each_ref().map(|(m, p)| (m, p.as_slice())),
+        );
+        for (lane, (m, p)) in points.iter().enumerate() {
+            assert_eq!(
+                actual[lane],
+                verifier.evaluate_weights(&weights[lane], m, p)
+            );
+        }
     }
 }
 
