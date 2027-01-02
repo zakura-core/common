@@ -10,6 +10,14 @@ internal implementation details are not tracked here.
 
 ## [Unreleased]
 
+## [8.0.0-alpha.11] - 2026-12-31
+
+### Added
+
+- `Script::read_from_slice` and `TxOut::read_from_slice` read scripts from
+  buffered input without reserving spare bytes
+  ([#1344](https://github.com/zakura-core/common/pull/1344)).
+
 ## [8.0.0-alpha.9] - 2026-12-27
 
 ### Changed

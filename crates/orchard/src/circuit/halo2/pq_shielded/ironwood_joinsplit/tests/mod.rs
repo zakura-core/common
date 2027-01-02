@@ -30,6 +30,8 @@ use super::{
 
 #[cfg(feature = "test-rigidity")]
 pub(in super::super) mod claims;
+#[cfg(feature = "recovery-fingerprint")]
+mod fingerprint;
 mod fixtures;
 #[cfg(feature = "test-rigidity")]
 pub(in super::super) mod mutations;

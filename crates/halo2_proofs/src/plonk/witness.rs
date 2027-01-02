@@ -252,6 +252,34 @@ impl<'a, F: Field, Storage: AdviceStorage<F>> Assignment<F> for WitnessCollectio
         Ok(())
     }
 
+    fn assign_advice_bits<A, AR>(
+        &mut self,
+        _: A,
+        columns: &[Column<Advice>],
+        row: usize,
+        bits: Value<u64>,
+    ) -> Result<(), Error>
+    where
+        A: Fn(usize) -> AR,
+        AR: Into<String>,
+    {
+        if columns.is_empty() {
+            return Ok(());
+        }
+        if !self.usable_rows.contains(&row) {
+            return Err(Error::not_enough_rows_available(self.k));
+        }
+
+        let bits = bits.assign()?;
+        for (index, column) in columns.iter().enumerate() {
+            if let Some(slot) = self.advice.slot(column.index(), row)? {
+                *slot = Assigned::from(super::assigned::bit::<F>(bits, index));
+            }
+        }
+
+        Ok(())
+    }
+
     fn assign_fixed<V, VR, A, AR>(
         &mut self,
         _: A,
@@ -444,5 +472,88 @@ mod tests {
         for regions in [2, 4] {
             assert!(matches!(advice(regions), Err(Error::Synthesis)));
         }
+    }
+
+    /// One row of bits in three columns, asked for whole or cell by cell.
+    struct BitRow {
+        whole: bool,
+        bits: Value<u64>,
+        offset: usize,
+    }
+
+    impl Circuit<Fp> for BitRow {
+        type Config = [Column<Advice>; 3];
+        type FloorPlanner = crate::circuit::SimpleFloorPlanner;
+
+        fn without_witnesses(&self) -> Self {
+            Self {
+                bits: Value::unknown(),
+                ..*self
+            }
+        }
+
+        fn configure(meta: &mut ConstraintSystem<Fp>) -> Self::Config {
+            core::array::from_fn(|_| meta.advice_column())
+        }
+
+        fn synthesize(
+            &self,
+            columns: Self::Config,
+            mut layouter: impl crate::circuit::Layouter<Fp>,
+        ) -> Result<(), Error> {
+            layouter.assign_region(
+                || "bits",
+                |mut region| {
+                    if self.whole {
+                        region.assign_advice_bits(|_| "", &columns, self.offset, self.bits)?;
+                        return Ok(());
+                    }
+                    for (index, column) in columns.into_iter().enumerate() {
+                        let bit = self.bits.map(|bits| Fp::from((bits >> index) & 1));
+                        region.assign_advice(|| "", column, self.offset, || bit)?;
+                    }
+                    Ok(())
+                },
+            )
+        }
+    }
+
+    #[test]
+    fn a_row_of_bits_is_collected_as_its_cells_are_one_by_one() {
+        // Row 1 of the first and the last column is read, and of the middle
+        // one is not.
+        let selection = AdviceSelection::new(8, 24, [1, 17].into_iter());
+        let collect = |whole, bits, offset| {
+            let circuit = BitRow {
+                whole,
+                bits,
+                offset,
+            };
+            synthesize_selected_advice(&circuit, &[], 6, &selection)
+        };
+        for bits in [0b000, 0b001, 0b010, 0b100, 0b101, u64::MAX] {
+            let whole = collect(true, Value::known(bits), 1).unwrap();
+            assert_eq!(whole, collect(false, Value::known(bits), 1).unwrap());
+            assert_eq!(whole, [bits & 1, (bits >> 2) & 1].map(Fp::from));
+        }
+        for whole in [true, false] {
+            assert!(matches!(
+                collect(whole, Value::unknown(), 1),
+                Err(Error::Synthesis)
+            ));
+            assert!(matches!(
+                collect(whole, Value::known(1), 6),
+                Err(Error::NotEnoughRowsAvailable { .. })
+            ));
+        }
+    }
+
+    #[test]
+    fn a_bit_past_the_sixty_fourth_is_zero() {
+        use super::super::assigned::bit;
+
+        assert_eq!(bit::<Fp>(1 << 63, 63), Fp::ONE);
+        assert_eq!(bit::<Fp>(!(1 << 63), 63), Fp::ZERO);
+        assert_eq!(bit::<Fp>(u64::MAX, 64), Fp::ZERO);
     }
 }

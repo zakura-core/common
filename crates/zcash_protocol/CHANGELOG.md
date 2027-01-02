@@ -10,6 +10,20 @@ internal implementation details are not tracked here.
 
 ## [Unreleased]
 
+## [8.0.0-alpha.11] - 2026-12-31
+
+### Added
+
+- `Vector::read_bytes_from_slice` checks that a length-prefixed byte vector
+  fits in the input before allocating it
+  ([#1344](https://github.com/zakura-core/common/pull/1344)).
+
+### Fixed
+
+- A truncated length-prefixed byte vector now produces the same end-of-input
+  error message in the slice and stream readers
+  ([#1345](https://github.com/zakura-core/common/pull/1345)).
+
 ## [8.0.0-alpha.2] - 2026-12-19
 
 ### Added

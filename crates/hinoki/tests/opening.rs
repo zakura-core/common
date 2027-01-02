@@ -58,6 +58,7 @@ fn the_verifier_accepts_an_opening_and_rejects_changed_ones() {
             recursive_k,
             query_grinding: 0,
             final_log: 0,
+            fold_raise: 0,
         };
         let key = HinokiKey::from_circuit_with_separated_binary(
             4,

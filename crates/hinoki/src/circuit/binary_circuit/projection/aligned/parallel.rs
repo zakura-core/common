@@ -264,7 +264,7 @@ impl Plan {
             || self.blocks.iter().any(|b| {
                 b.imports
                     .iter()
-                    .any(|&(owner, r)| r > self.blocks[owner].slots.len())
+                    .any(|&(owner, r)| r as usize > self.blocks[owner as usize].slots.len())
             })
         {
             return;
@@ -342,8 +342,7 @@ impl Schedule {
             .map(|(piece, b, p, out)| {
                 if p.width > 1 {
                     let template = &templates[p.group];
-                    let combine =
-                        |j: usize| template.components[j].scaled(&template.scales[p.lane]);
+                    let combine = |j: usize| template.weight(j, p.lane);
                     for (j, x) in out.iter_mut().enumerate() {
                         *x = combine(1 + j);
                     }
@@ -373,6 +372,7 @@ impl Schedule {
         for (block, value, imports) in results.into_iter().rev() {
             constant += value;
             for (&(owner, r), weight) in block.imports.iter().zip(imports) {
+                let (owner, r) = (owner as usize, r as usize);
                 if shared && plan.grouped(owner) {
                     pending[owner].push((r, weight));
                 } else {

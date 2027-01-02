@@ -46,10 +46,11 @@ impl OrchardRecoveryNotes {
         fvk: &FullViewingKey,
         notes: [Note; KEY_SWITCH_ORCHARD_INPUTS],
     ) -> Result<Self, &'static str> {
-        let inputs = owned_notes(fvk, notes, NoteVersion::V2).map_err(|error| match error {
-            InputError::WrongVersion(_) => "an input note is not an Orchard note",
-            InputError::NotOwned(_) => "an input note is not for this viewing key",
-        })?;
+        let inputs =
+            owned_notes(fvk, None, notes, NoteVersion::V2).map_err(|error| match error {
+                InputError::WrongVersion(_) => "an input note is not an Orchard note",
+                InputError::NotOwned(_) => "an input note is not for this viewing key",
+            })?;
         let nullifiers = notes.map(|note| revealed_nullifier(&note, fvk));
         if (1..nullifiers.len()).any(|i| nullifiers[..i].contains(&nullifiers[i])) {
             return Err("a note is in two inputs");

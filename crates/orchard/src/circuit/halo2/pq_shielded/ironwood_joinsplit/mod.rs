@@ -17,6 +17,10 @@
 //! - exposes the signed sum of input note values minus output note values, over
 //!   the integers.
 //!
+//! Each input is at an external or internal address of one account, chosen privately. A
+//! private bit can put one one-time key of the account, such as that of a swap's refund
+//! address, in the place of its internal key ([`viewing_keys`]).
+//!
 //! The original relation, which takes only a spending key, remains an internal reference
 //! for circuit tests and benchmarks. Wallets and validators use the payment and key switch
 //! APIs.
@@ -132,7 +136,7 @@ use crate::{
 };
 
 use self::{
-    keys::{legacy_key_limbs, rivk_limbs, spend_validating_key_x},
+    keys::{legacy_key_limbs, rivk_digest, spend_validating_key_x},
     note::{
         POINT_BITS, PSI_WORD, RHO_WORD, VALUE_WORD, base_bits, bind_point_encoding, note_commit,
         note_hash_limbs, qr_preimage, qr_preimage_from_parts,
@@ -149,8 +153,13 @@ mod payment;
 pub(super) mod proof;
 #[cfg(any(test, feature = "recovery-circuit"))]
 mod testing;
+#[cfg(feature = "hinoki-trace")]
+mod trace;
 pub(super) mod tree;
 mod witness;
+
+#[cfg(feature = "hinoki-trace")]
+pub use trace::trace_js;
 
 pub use proof::{BonsaiAuthorization, BonsaiJoinSplitKey, BonsaiJoinSplitVerifier};
 #[cfg(feature = "recovery-circuit")]
@@ -178,7 +187,9 @@ pub(super) const WORD_BYTES: usize = size_of::<u64>();
 pub(super) const FIELD_WORDS: usize = FIELD_BYTES / WORD_BYTES;
 pub(super) const WORD_BITS: usize = u64::BITS as usize;
 
-use crate::hardware_wallet::{KEY_BYTES, KEY_SWITCH_INPUTS, KEY_SWITCH_OUTPUTS};
+use crate::hardware_wallet::{
+    KEY_BYTES, KEY_SWITCH_INPUTS, KEY_SWITCH_OUTPUTS, ONE_TIME_RIVK_DOMAIN, OneTimeKeyId,
+};
 
 /// Circuit domain size for the BLAKE2b layout with one lane per note, for a JoinSplit
 /// of `inputs` and `outputs`. Using another size fails to compile. Only the smallest
@@ -502,7 +513,8 @@ pub(crate) struct InputNote {
     g_d: Value<pallas::Affine>,
     /// The path from the leaf of the note to the anchor of the rehashed tree.
     path: Option<RecoveryPath>,
-    /// The scope of the incoming viewing key that the address of the note is under.
+    /// The scope of the incoming viewing key that the address of the note is under, of the
+    /// two that [`viewing_keys`] derives.
     scope: Value<Scope>,
 }
 
@@ -605,27 +617,67 @@ pub(super) fn derive_keys<const N: usize>(
 }
 
 /// Derive `nk` as a field element, and the incoming viewing key of each scope.
+///
+/// A statement with `one_time` has a private bit that puts a one-time key of the account in
+/// the place of its internal key. It allows any [`OneTimeKeyId`], since every one-time
+/// `rivk` is a hash of `rivk_ext`, `ak` and `nk`.
 pub(super) fn viewing_keys<const N: usize, const M: usize>(
     config: &Config<N, M>,
     mut layouter: impl Layouter<Fp>,
     keys: &KeyWords,
+    one_time: Option<Value<Option<OneTimeKeyId>>>,
 ) -> Result<(Cell, [Cell; 2]), Error> {
     let Config {
         reduction, curve, ..
     } = config;
-    let randomness_hash = &config.input_hashes[1];
     let nk = reduction.base_from_words(layouter.namespace(|| "nk"), &keys.nk)?;
-    let internal_rivk = rivk_limbs(
-        randomness_hash,
-        reduction,
+    let mut digest = rivk_digest(
+        &config.input_hashes[1],
         layouter.namespace(|| "internal rivk"),
         INTERNAL_RIVK_DOMAIN,
         &keys.rivk,
         &keys.ak,
         &keys.nk,
+        &[],
     )?;
+    if let Some(one_time) = one_time {
+        // With more than two inputs, no other key hash uses this lane.
+        let one_time_digest = rivk_digest(
+            &config.input_hashes[N - 1],
+            layouter.namespace(|| "one-time rivk"),
+            ONE_TIME_RIVK_DOMAIN,
+            &keys.rivk,
+            &keys.ak,
+            &keys.nk,
+            &one_time
+                .map(|id| id.map_or([0; _], |id| id.0))
+                .transpose_array(),
+        )?;
+        let choice = layouter.assign_region(
+            || "one-time key choice",
+            |mut region| {
+                region.witness(
+                    || "one-time key choice",
+                    config.advices[0],
+                    0,
+                    || one_time.map(|key| Fp::from(u64::from(key.is_some()))),
+                )
+            },
+        )?;
+        // This checks that the choice is a bit. A payment of 5 notes has no rows for a
+        // second reduction, so it comes before the reduction.
+        digest = CheckedWord::select(
+            &config.payment.mux_chip(),
+            layouter.namespace(|| "select the second rivk"),
+            &choice,
+            &digest,
+            &one_time_digest,
+        )?;
+    }
+    let internal_rivk =
+        reduction.reduce::<Scalar>(layouter.namespace(|| "second rivk mod Fq"), &digest)?;
 
-    // `ivk = Commit^ivk_rivk(ak, nk)` for each scope, and neither may be zero. The two
+    // `ivk = Commit^ivk_rivk(ak, nk)` for each key, and neither may be zero. The two
     // commitments share the Sinsemilla hash of `ak` and `nk`.
     let ak_bits = reduction.limb_bits(layouter.namespace(|| "ak bits"), &keys.ak)?;
     let nk_bits = reduction.limb_bits(layouter.namespace(|| "nk bits"), &keys.nk)?;
@@ -872,7 +924,7 @@ impl<const N: usize, const BINARY_BLAKE2B: bool> Circuit<Fp>
         config.curve.load(&mut layouter)?;
         let sk = self.sk.as_ref().map(|sk| *sk.to_bytes());
         let keys = derive_keys(&config, layouter.namespace(|| "shared keys"), sk)?;
-        let (nk, ivks) = viewing_keys(&config, layouter.namespace(|| "viewing keys"), &keys)?;
+        let (nk, ivks) = viewing_keys(&config, layouter.namespace(|| "viewing keys"), &keys, None)?;
         join_split(&config, layouter, &nk, &ivks, &self.inputs, &self.outputs)
     }
 }

@@ -1,4 +1,7 @@
 /target
+# Build directories of a second tree, as an A/B comparison makes them.
+/target-*/
+/artifacts/
 .DS_Store
 .vscode/
 *~

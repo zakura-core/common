@@ -1,15 +1,16 @@
 //! Domain-separated BLAKE2s transcripts for the circuit and its opening.
 
 use super::binary_field::F128;
-use alloc::{vec, vec::Vec};
+use alloc::vec::Vec;
+
+#[cfg(feature = "verifier-fingerprint")]
+use crate::fingerprint::capture;
 
 pub(super) struct Blake2sTranscript(
     blake2s_simd::State,
     #[cfg(feature = "std")] Option<std::time::Duration>,
+    #[cfg(feature = "verifier-fingerprint")] Option<usize>,
 );
-
-// Keep the staging buffer at 12.5 KiB for long field messages.
-const FIELDS_PER_BATCH: usize = 512;
 
 #[cfg(all(
     target_arch = "aarch64",
@@ -31,7 +32,6 @@ pub(crate) const SUMCHECK_WORK_DOMAIN: &str = "zcash/halo2-blake2s-bitz/work/v1"
 const HEADER_LEN: usize = 1 + size_of::<u64>();
 
 // Each absorbed value starts with the absorb marker and its byte length.
-// The batched path can reuse the same header for every field.
 fn absorb_header(len: usize) -> [u8; HEADER_LEN] {
     let mut header = [0; HEADER_LEN];
     header[1..].copy_from_slice(&(len as u64).to_le_bytes());
@@ -44,47 +44,86 @@ impl Blake2sTranscript {
     }
 
     pub(super) fn with_domain(domain: &str) -> Self {
+        #[cfg(feature = "hinoki-trace")]
+        crate::trace::record("run/events", &[2]);
+        #[cfg(feature = "hinoki-trace")]
+        {
+            crate::trace::numbers("run/events", &[domain.len()]);
+            crate::trace::record("run/events", domain.as_bytes());
+        }
         Self(
             crate::suite::domain(domain),
             #[cfg(feature = "std")]
             None,
+            #[cfg(feature = "verifier-fingerprint")]
+            capture::transcript(domain),
         )
     }
 
-    pub(super) fn absorb_slice(&mut self, message: &[u8]) {
-        self.0.update(&absorb_header(message.len())).update(message);
+    fn feed(&mut self, bytes: &[u8]) {
+        #[cfg(feature = "verifier-fingerprint")]
+        capture::feed(self.2, bytes);
+        self.0.update(bytes);
     }
 
-    /// Equivalent to a separate `absorb_slice` for each field, in order.
-    pub(super) fn absorb_fields(&mut self, fields: &[F128]) {
-        if fields.len() < FIELDS_PER_BATCH {
-            for field in fields {
-                self.absorb_slice(&field.to_bytes());
-            }
-            return;
+    pub(super) fn absorb_slice(&mut self, message: &[u8]) {
+        #[cfg(feature = "verifier-fingerprint")]
+        capture::absorb(self.2, message.len());
+        let header = absorb_header(message.len());
+        #[cfg(feature = "hinoki-trace")]
+        {
+            crate::trace::record("run/events", &header);
+            crate::trace::record("run/events", message);
         }
+        self.feed(&header);
+        self.feed(message);
+    }
 
-        // Reuse each field's absorb marker and length across batches. Only the
-        // payload changes. Hash just the populated frames of the final batch.
-        const FIELD_LEN: usize = size_of::<F128>();
-        let mut frame = [0; HEADER_LEN + FIELD_LEN];
-        frame[..HEADER_LEN].copy_from_slice(&absorb_header(FIELD_LEN));
-        let mut frames = vec![frame; FIELDS_PER_BATCH];
-        for chunk in fields.chunks(FIELDS_PER_BATCH) {
-            let used = &mut frames[..chunk.len()];
-            for (frame, field) in used.iter_mut().zip(chunk) {
-                frame[HEADER_LEN..].copy_from_slice(&field.to_bytes());
+    #[cfg(feature = "verifier-fingerprint")]
+    pub(super) fn capture_handle(&self) -> Option<usize> {
+        self.2
+    }
+
+    /// The digest of the absorbed messages and sampling steps so far.
+    pub(super) fn digest(&self) -> [u8; 32] {
+        *self.0.finalize().as_array()
+    }
+
+    /// Absorb the canonical field encodings in a single byte-length frame.
+    pub(super) fn absorb_field_vector(&mut self, fields: &[F128]) {
+        const FIELDS_PER_CHUNK: usize = 32;
+        let len = core::mem::size_of_val(fields);
+        #[cfg(feature = "verifier-fingerprint")]
+        capture::absorb(self.2, len);
+        let header = absorb_header(len);
+        #[cfg(feature = "hinoki-trace")]
+        crate::trace::record("run/events", &header);
+        self.feed(&header);
+        let mut encoded = [[0; size_of::<F128>()]; FIELDS_PER_CHUNK];
+        for chunk in fields.chunks(FIELDS_PER_CHUNK) {
+            let used = &mut encoded[..chunk.len()];
+            for (bytes, field) in used.iter_mut().zip(chunk) {
+                *bytes = field.to_bytes();
             }
-            self.0.update(used.as_flattened());
+            #[cfg(feature = "hinoki-trace")]
+            crate::trace::record("run/events", used.as_flattened());
+            self.feed(used.as_flattened());
         }
     }
 
     pub(super) fn fill_sampling_bytes(&mut self, bytes: &mut [u8]) {
-        self.0
-            .update(&[1])
-            .update(&(bytes.len() as u64).to_le_bytes());
+        #[cfg(feature = "verifier-fingerprint")]
+        capture::sample(self.2, bytes.len());
+        self.feed(&[1]);
+        self.feed(&(bytes.len() as u64).to_le_bytes());
         super::suite::expand(&self.0).fill(bytes);
-        self.0.update(bytes);
+        #[cfg(feature = "hinoki-trace")]
+        {
+            crate::trace::record("run/events", &[1]);
+            crate::trace::numbers("run/events", &[bytes.len()]);
+            crate::trace::record("run/events", bytes);
+        }
+        self.feed(bytes);
     }
 
     pub(super) fn field(&mut self) -> F128 {
@@ -114,7 +153,7 @@ impl Blake2sTranscript {
             target_feature = "neon",
             target_endian = "little"
         ))]
-        if (12..=32).contains(&bits) {
+        if (4..=32).contains(&bits) {
             return blake2s_neon::first_nonce(digest, bits);
         }
         // The AVX2 search declines when the CPU lacks AVX2.
@@ -168,8 +207,25 @@ impl Blake2sTranscript {
     }
 
     pub(super) fn check_work(&mut self, nonce: u64, bits: u32) -> Option<()> {
-        let seed = Self::work_seed(self.0.finalize().as_array(), bits);
-        Self::valid_work(&seed, nonce, bits).then(|| {
+        let digest = self.0.finalize();
+        let seed = Self::work_seed(digest.as_array(), bits);
+        let accepted = Self::valid_work(&seed, nonce, bits);
+        #[cfg(feature = "verifier-fingerprint")]
+        let _event = capture::work(
+            self.2,
+            bits,
+            nonce,
+            digest.as_array(),
+            || {
+                *seed
+                    .clone()
+                    .update(&nonce.to_le_bytes())
+                    .finalize()
+                    .as_array()
+            },
+            accepted,
+        );
+        accepted.then(|| {
             self.absorb_slice(&nonce.to_le_bytes());
         })
     }
@@ -252,12 +308,6 @@ impl<'a> BufferedHasher<'a> {
         self
     }
 
-    /// The hasher, with every byte written so far.
-    pub(crate) fn hasher(&mut self) -> &mut blake2s_simd::State {
-        self.flush();
-        self.hash.as_mut().expect("a recording has no hasher")
-    }
-
     fn flush(&mut self) {
         if let Some(hash) = &mut self.hash {
             hash.update(&self.pending);
@@ -287,6 +337,8 @@ impl Drop for BufferedHasher<'_> {
 /// [`ChunkedSection::PERSONAL`]. Whole chunks have one length, so a worker
 /// hashes several at a time, one in each lane of a vector.
 pub(crate) struct ChunkedSection<'a, 'b> {
+    #[cfg(feature = "hinoki-trace")]
+    pub(crate) capture: Option<&'static str>,
     hash: &'a mut BufferedHasher<'b>,
     // Bytes after the last whole chunk, fewer than a chunk.
     rest: Vec<u8>,
@@ -306,7 +358,7 @@ impl<'a, 'b> ChunkedSection<'a, 'b> {
         target_feature = "neon",
         target_endian = "little"
     ))]
-    const LANES: usize = blake2s_neon::BATCH_SIZE;
+    const LANES: usize = blake2s_neon::BATCH_SIZE_8;
     #[cfg(target_arch = "x86_64")]
     const LANES: usize = blake2s_simd::many::MAX_DEGREE;
     #[cfg(not(any(
@@ -321,6 +373,8 @@ impl<'a, 'b> ChunkedSection<'a, 'b> {
 
     pub(crate) fn new(hash: &'a mut BufferedHasher<'b>) -> Self {
         Self {
+            #[cfg(feature = "hinoki-trace")]
+            capture: None,
             hash,
             rest: Vec::new(),
             len: 0,
@@ -341,12 +395,28 @@ impl<'a, 'b> ChunkedSection<'a, 'b> {
             target_feature = "neon",
             target_endian = "little"
         ))]
-        if let Ok(chunks) = <[&[u8]; blake2s_neon::BATCH_SIZE]>::try_from(chunks)
-            && chunks.iter().all(|chunk| chunk.len() == Self::CHUNK)
-        {
-            let mut out = [[0; 32]; blake2s_neon::BATCH_SIZE];
-            blake2s_neon::hash_blocks(chunks, Self::PERSONAL, &mut out);
-            return out.to_vec();
+        if chunks.iter().all(|chunk| chunk.len() == Self::CHUNK) {
+            if let Ok(chunks) = <[&[u8]; blake2s_neon::BATCH_SIZE_8]>::try_from(chunks) {
+                let mut out = [[0; 32]; blake2s_neon::BATCH_SIZE_8];
+                blake2s_neon::hash_blocks_8(chunks, Self::PERSONAL, &mut out);
+                return out.to_vec();
+            }
+            if chunks.len() >= blake2s_neon::BATCH_SIZE {
+                let mut out = Vec::with_capacity(chunks.len());
+                let mut batch = [[0; 32]; blake2s_neon::BATCH_SIZE];
+                blake2s_neon::hash_blocks(
+                    chunks[..blake2s_neon::BATCH_SIZE].try_into().unwrap(),
+                    Self::PERSONAL,
+                    &mut batch,
+                );
+                out.extend_from_slice(&batch);
+                out.extend(
+                    chunks[blake2s_neon::BATCH_SIZE..]
+                        .iter()
+                        .map(|chunk| *params.hash(chunk).as_array()),
+                );
+                return out;
+            }
         }
         // The library fills the lanes of an x86-64 CPU that reports AVX2 or
         // SSE4.1, and hashes one message at a time on any other.
@@ -367,6 +437,12 @@ impl<'a, 'b> ChunkedSection<'a, 'b> {
 
     /// Append `pieces`, one after another, and hash the chunks they complete.
     pub(crate) fn update<P: AsRef<[u8]> + Sync>(&mut self, pieces: &[P]) {
+        #[cfg(feature = "hinoki-trace")]
+        if let Some(path) = self.capture {
+            for p in pieces {
+                crate::trace::record(path, p.as_ref());
+            }
+        }
         use alloc::borrow::Cow;
         let parts = || core::iter::once(&self.rest[..]).chain(pieces.iter().map(P::as_ref));
         // Where each part starts in the bytes not yet hashed.
@@ -638,10 +714,11 @@ mod tests {
     // Python hashlib.blake2s with Go x/crypto/blake2s.NewXOF in unknown-length mode.
     // BLAKE2s/BLAKE2Xs vector for 513 individual little-endian fields.
     #[test]
-    fn batched_fields_match_pinned_challenges() {
+    fn individual_fields_match_pinned_challenges() {
         let mut transcript = Blake2sTranscript::new();
-        let fields: Vec<_> = (0..513).map(F128::from_bits).collect();
-        transcript.absorb_fields(&fields);
+        for field in (0..513).map(F128::from_bits) {
+            transcript.absorb_slice(&field.to_bytes());
+        }
         assert_eq!(
             transcript.fields(4),
             [
@@ -655,33 +732,22 @@ mod tests {
     }
 
     #[test]
-    fn batched_fields_preserve_individual_frames_and_challenges() {
-        let batch = FIELDS_PER_BATCH;
-        for len in [
-            0,
-            1,
-            batch - 1,
-            batch,
-            batch + 1,
-            2 * batch,
-            2 * batch + 7,
-            1 << 17,
-        ] {
+    fn field_vector_matches_one_byte_frame() {
+        for len in [0, 1, 31, 32, 33, 65, 1 << 17] {
             let fields: Vec<_> = (0..len)
                 .map(|i| F128::from_bits((i as u128).wrapping_mul(u128::MAX / 37)))
                 .collect();
-            let mut individual = Blake2sTranscript::new();
-            let mut batched = Blake2sTranscript::new();
-            individual.absorb_slice(b"before");
-            batched.absorb_slice(b"before");
-            for field in &fields {
-                individual.absorb_slice(&field.to_bytes());
-            }
-            batched.absorb_fields(&fields);
-            assert_eq!(individual.0.finalize(), batched.0.finalize());
-            individual.absorb_slice(b"after");
-            batched.absorb_slice(b"after");
-            assert_eq!(individual.fields(4), batched.fields(4));
+            let bytes: Vec<_> = fields.iter().flat_map(|field| field.to_bytes()).collect();
+            let mut reference = Blake2sTranscript::new();
+            let mut chunked = Blake2sTranscript::new();
+            reference.absorb_slice(b"before");
+            chunked.absorb_slice(b"before");
+            reference.absorb_slice(&bytes);
+            chunked.absorb_field_vector(&fields);
+            assert_eq!(reference.0.finalize(), chunked.0.finalize());
+            reference.absorb_slice(b"after");
+            chunked.absorb_slice(b"after");
+            assert_eq!(reference.fields(4), chunked.fields(4));
         }
     }
 }

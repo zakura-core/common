@@ -58,7 +58,7 @@ impl Plan {
             let wave = block
                 .imports
                 .iter()
-                .map(|&(owner, _)| ready[owner])
+                .map(|&(owner, _)| ready[owner as usize])
                 .max()
                 .unwrap_or(0);
             ready.push(wave + 1);
@@ -199,12 +199,12 @@ impl Plan {
             slots = block.slots.end;
             // The imports of a block name few blocks, in runs.
             let mut wave = 0;
-            let mut last = usize::MAX;
+            let mut last = u32::MAX;
             for &(owner, _) in &block.imports {
                 if owner != last {
                     last = owner;
-                    wave = wave.max(ready[owner]);
-                    reads.push((owner as u32, i as u32));
+                    wave = wave.max(ready[owner as usize]);
+                    reads.push((owner, i as u32));
                 }
             }
             let inside = self.additions_inside(i, &mut additions);

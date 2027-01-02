@@ -5,8 +5,8 @@
 //! for the prefix and all suffixes, and discard the builder on error.
 
 use super::{
-    BLOCK_WORDS, COUNTER_WORD, CompressionLayout, DIGEST_WORDS, State, Word, compress,
-    constant_word, hash_blocks, initial_state, initial_state_s,
+    BLOCK_WORDS, COUNTER_WORD, CompressionLayout, DIGEST_WORDS, State, TreeDomain, Word, compress,
+    constant_word, hash_blocks, initial_state, initial_state_s, node_256s, path_level_256s,
 };
 use core::cell::RefCell;
 use hinoki::{BinaryCircuitBuilder, BinaryWire};
@@ -135,7 +135,7 @@ impl Block<'_> {
     }
 }
 
-const FULL: CompressionLayout<'static> = CompressionLayout::Temporary(Block::Full);
+pub(super) const FULL: CompressionLayout<'static> = CompressionLayout::Temporary(Block::Full);
 
 /// Hash a byte-aligned message with personalized BLAKE2b-512.
 /// Returns an error for partial bytes, foreign wires or a full builder.
@@ -165,6 +165,50 @@ pub fn hash_256s(
             .flatten()
             .collect(),
     )
+}
+
+/// Hash two 32-byte children at a tree position, as
+/// [`hash_256s_node_at`](super::hash_256s_node_at) does, with temporary carries
+/// in the additions of the compression.
+///
+/// The digest is the same, and so are the inputs of the compression and the
+/// 256 committed bits of its output. Only the bits between them differ: half
+/// of the carries of each addition are temporary products, which the proof
+/// does not commit. Choose between the two from the public shape of the
+/// circuit, never from a witness.
+///
+/// # Errors
+///
+/// Rejects children of another length, foreign wires or a full builder.
+pub fn hash_256s_node_at(
+    circuit: &mut BinaryCircuitBuilder,
+    domain: TreeDomain,
+    position: &[BinaryWire; 32],
+    children: [&[BinaryWire]; 2],
+    has_right: &BinaryWire,
+) -> Result<[[BinaryWire; 32]; 8], &'static str> {
+    node_256s(circuit, domain, position, children, has_right, true)
+}
+
+/// Route an authentication path one level toward the root, as
+/// [`hash_256s_path_level`](super::hash_256s_path_level) does, with temporary
+/// carries in the additions of the compression.
+///
+/// The level allocates the same inputs in the same order and commits the
+/// same digest. Choose between the two from the public shape of the circuit,
+/// never from a witness.
+///
+/// # Errors
+///
+/// Returns an error for foreign wires or a full builder.
+pub fn hash_256s_path_level(
+    circuit: &mut BinaryCircuitBuilder,
+    domain: TreeDomain,
+    position: &[BinaryWire; 32],
+    direction: &BinaryWire,
+    digest: &[[BinaryWire; 32]; DIGEST_WORDS],
+) -> Result<[[BinaryWire; 32]; DIGEST_WORDS], &'static str> {
+    path_level_256s(circuit, domain, position, direction, digest, true)
 }
 
 /// Chaining state after one non-final, zero-padded block of ordinary message data.

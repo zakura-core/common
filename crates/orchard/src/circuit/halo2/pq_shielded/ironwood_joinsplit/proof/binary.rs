@@ -9,7 +9,7 @@ use core::array;
 
 use crate::backend::ff::PrimeField;
 use crate::backend::halo2_gadgets::utilities::hinoki::blake2b::binary::{
-    CapturedHash, TreeDomain, hash_256s_node_at, hash_256s_path_level, message_bits,
+    CapturedHash, TreeDomain, hash_256s_node_at, hash_256s_path_level, message_bits, temporary,
 };
 use hinoki::{BinaryCircuit, BinaryCircuitBuilder, BinaryWire, CellAddress};
 #[cfg(feature = "multicore")]
@@ -43,21 +43,20 @@ const ROOT_LIMB_BITS: usize = ROOT_LIMB_BYTES * u8::BITS as usize;
 #[derive(Debug)]
 pub(crate) struct Recipe {
     input_count: usize,
-    /// The length of each hash, in the order of the circuit.
+    /// The length of each hash, in the order of the protocol.
     hash_bytes: Vec<usize>,
-    /// How many of the last hashes the circuit builds first.
-    grouped: usize,
 }
 
-/// The hashes of a statement in the order in which the binary circuit builds them:
-/// the last `grouped` first, then the others. `calls` has one entry for each hash, in
-/// the order of the protocol, and at least `grouped` of them.
-///
-/// [`compile`] and [`Recipe::witness_inputs`] both take their order from here, so the
-/// inputs of each hash are the bits of its own preimage.
-fn circuit_order<T>(calls: &[T], grouped: usize) -> impl Iterator<Item = &T> {
-    let (others, first) = calls.split_at(calls.len() - grouped);
-    first.iter().chain(others)
+/// How the binary circuit checks the additions of the delegated hashes.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Additions {
+    /// Up to this many additions of three operands as word additions, and the
+    /// rest with a gate for each carry ([`CapturedHash::bind`]).
+    Words(usize),
+    /// Every second carry as a temporary product, which takes no committed bit
+    /// ([`CapturedHash::bind_temporary`]). Only a payment takes these: a prover
+    /// of another statement may have no temporary products.
+    TemporaryCarries,
 }
 
 /// Bind every membership path to the field circuit, and add every delegated hash,
@@ -68,30 +67,27 @@ fn circuit_order<T>(calls: &[T], grouped: usize) -> impl Iterator<Item = &T> {
 /// computed root with the public anchor. All limbs of every computed root
 /// are bound even when that membership check is disabled.
 ///
-/// The last `grouped` hashes come first, with gates for every addition and their
-/// chaining values committed, so that equal ones among them share a projection
-/// ([`CapturedHash::bind_grouped`]). The others follow and spend `prf_budget`. Each
-/// hash binds the cells that it captured wherever it is built, so the order changes
-/// the key and not what the circuit checks.
+/// The hashes are built in the order of the protocol, with their additions checked
+/// as `additions` says. Each hash binds the cells that it captured, so `additions`
+/// changes the key and not what the circuit checks.
 pub(crate) fn compile<const N: usize>(
     circuit: BinaryCircuitBuilder,
     leaves: [[CellAddress; LEAF_FIELDS]; N],
     roots: [[CellAddress; ROOT_LIMBS]; N],
     hashes: &[CapturedHash],
-    grouped: usize,
-    prf_budget: usize,
+    additions: Additions,
     signature_cells: Option<&[CellAddress; bonsai_payment::CELLS]>,
 ) -> Result<(BinaryCircuit, Recipe), &'static str> {
     distinct_cells(&leaves, &roots)?;
-    let paths = paths::<N>(circuit)?;
+    // A payment is the statement with a signature check.
+    let paths = paths::<N>(circuit, signature_cells.is_some())?;
     compile_after(
         paths,
         || None,
         leaves,
         roots,
         hashes,
-        grouped,
-        prf_budget,
+        additions,
         signature_cells,
     )
 }
@@ -155,16 +151,13 @@ pub(crate) struct Signature(BinaryCircuitBuilder);
 
 /// Build the [`Signature`] of a statement with `notes` inputs in `circuit`.
 ///
-/// `additions` says whether the circuit it is appended to will have word
-/// additions of three operands left when it comes to the check, as it has
-/// when it groups hashes. The check takes none either way, but it has to
-/// be offered what the circuit would offer it: see [`compile_after`].
+/// It is offered no word addition, as it is in a circuit whose hashes have
+/// temporary carries: see [`compile_after`].
 pub(crate) fn signature(
     circuit: BinaryCircuitBuilder,
-    additions: bool,
     notes: u16,
 ) -> Result<Signature, &'static str> {
-    let mut circuit = configured(circuit).with_word_additions(0, usize::from(additions));
+    let mut circuit = configured(circuit);
     // Cell `i` of the check, until [`compile_after`] names it.
     let cells: [CellAddress; bonsai_payment::CELLS] = array::from_fn(|i| (usize::MAX - 1, i));
     signature::add(&mut circuit, &cells, notes)?;
@@ -198,7 +191,14 @@ fn distinct_cells<const N: usize>(
 pub(crate) struct Paths(Builder);
 
 /// Build the [`Paths`] of `N` notes in `circuit`.
-pub(crate) fn paths<const N: usize>(circuit: BinaryCircuitBuilder) -> Result<Paths, &'static str> {
+///
+/// `payment` says whether these are the paths of a payment, whose node
+/// hashes use temporary carries. It is a fact of the statement, and
+/// [`compile_after`] must be told of a signature check exactly when it is set.
+pub(crate) fn paths<const N: usize>(
+    circuit: BinaryCircuitBuilder,
+    payment: bool,
+) -> Result<Paths, &'static str> {
     // [`compile_after`] names the cells. Until then each binding has a
     // cell of its own that no circuit has.
     let mut next = 0;
@@ -214,6 +214,7 @@ pub(crate) fn paths<const N: usize>(circuit: BinaryCircuitBuilder) -> Result<Pat
     // word-addition budget only after all membership paths are complete.
     let mut builder = Builder {
         circuit: configured(circuit),
+        temporary_carries: payment,
     };
     for (leaf, roots) in leaves.into_iter().zip(roots) {
         let digest = builder.padded_root(leaf)?;
@@ -231,42 +232,39 @@ pub(crate) fn paths<const N: usize>(circuit: BinaryCircuitBuilder) -> Result<Pat
 /// the [`Signature`] if `signature` gives one. It is asked when the circuit
 /// has come to the signature, so that a caller who builds it on another
 /// thread is not waited for before then.
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn compile_after<const N: usize>(
     paths: Paths,
     signature: impl FnOnce() -> Option<Signature>,
     leaves: [[CellAddress; LEAF_FIELDS]; N],
     roots: [[CellAddress; ROOT_LIMBS]; N],
     hashes: &[CapturedHash],
-    grouped: usize,
-    prf_budget: usize,
+    additions: Additions,
     signature_cells: Option<&[CellAddress; bonsai_payment::CELLS]>,
 ) -> Result<(BinaryCircuit, Recipe), &'static str> {
-    if grouped > hashes.len() {
-        return Err("more grouped hashes than delegated hashes");
+    if additions == Additions::TemporaryCarries && signature_cells.is_none() {
+        return Err("only the hashes of a payment take temporary carries");
     }
     distinct_cells(&leaves, &roots)?;
     let Paths(mut builder) = paths;
+    if builder.temporary_carries != signature_cells.is_some() {
+        return Err("only the paths of a payment use temporary carries");
+    }
     // A path binds its leaf cells and then the limbs of its root.
     let cells: Vec<CellAddress> = (leaves.iter().zip(&roots))
         .flat_map(|(leaf, roots)| leaf.iter().chain(roots).copied())
         .collect();
     builder.circuit.set_bound_cells(&cells)?;
-    // The grouped hashes need the same gates for every addition as the paths do.
-    // The first of them would otherwise share its block with the last gates of the
-    // paths, and differ from the others.
-    if grouped != 0 {
-        builder.circuit.projection_boundary();
-    }
     let mut hash_bytes = Vec::with_capacity(hashes.len());
-    for (index, hash) in circuit_order(hashes, grouped).enumerate() {
-        if index < grouped {
-            hash.bind_grouped(&mut builder.circuit)?;
-        } else {
-            if index == grouped {
-                builder.circuit = builder.circuit.with_word_additions(0, prf_budget);
+    for (index, hash) in hashes.iter().enumerate() {
+        match additions {
+            Additions::Words(budget) => {
+                // The paths took none. The hashes take theirs from here.
+                if index == 0 {
+                    builder.circuit = builder.circuit.with_word_additions(0, budget);
+                }
+                hash.bind(&mut builder.circuit)?;
             }
-            hash.bind(&mut builder.circuit)?;
+            Additions::TemporaryCarries => hash.bind_temporary(&mut builder.circuit)?,
         }
         hash_bytes.push(hash.message_bytes());
     }
@@ -302,7 +300,6 @@ pub(crate) fn compile_after<const N: usize>(
     let recipe = Recipe {
         input_count: circuit.input_count(),
         hash_bytes,
-        grouped,
     };
     Ok((circuit, recipe))
 }
@@ -326,8 +323,7 @@ pub(crate) fn bindings<const N: usize>(
 
 impl Recipe {
     /// Encode inputs without rebuilding, pruning, or otherwise changing gates.
-    /// `hash_preimages` are in the order of the protocol, whatever the order of the
-    /// circuit is.
+    /// `hash_preimages` are in the order of the protocol.
     /// `signature` is the witness of a payment's signature check, and empty otherwise.
     pub(crate) fn witness_inputs(
         &self,
@@ -336,7 +332,7 @@ impl Recipe {
         signature: &[bool],
     ) -> Result<Vec<bool>, &'static str> {
         if hash_preimages.len() != self.hash_bytes.len()
-            || circuit_order(hash_preimages, self.grouped)
+            || (hash_preimages.iter())
                 .zip(&self.hash_bytes)
                 .any(|(message, &bytes)| message.len() != bytes)
         {
@@ -367,7 +363,9 @@ impl Recipe {
             }
         }
         inputs.extend(
-            circuit_order(hash_preimages, self.grouped).flat_map(|message| message_bits(message)),
+            hash_preimages
+                .iter()
+                .flat_map(|message| message_bits(message)),
         );
         inputs.extend(signature);
         if inputs.len() != self.input_count {
@@ -381,6 +379,9 @@ type Word = [BinaryWire; WORD_BITS];
 
 struct Builder {
     circuit: BinaryCircuitBuilder,
+    /// Whether the node hashes of a path use temporary carries. Only the
+    /// bits inside a compression differ. See [`temporary::hash_256s_node_at`].
+    temporary_carries: bool,
 }
 
 impl Builder {
@@ -434,7 +435,13 @@ impl Builder {
             personalization: PERSONALIZATION,
             layer,
         };
-        let mut digest = hash_256s_node_at(
+        let temporary_carries = self.temporary_carries;
+        let node = if temporary_carries {
+            temporary::hash_256s_node_at
+        } else {
+            hash_256s_node_at
+        };
+        let mut digest = node(
             &mut self.circuit,
             domain(LEAF_LAYER),
             &position,
@@ -443,7 +450,12 @@ impl Builder {
         )?;
         for level in 0..DEPTH {
             let direction = core::mem::take(&mut position[level]);
-            digest = hash_256s_path_level(
+            let path_level = if temporary_carries {
+                temporary::hash_256s_path_level
+            } else {
+                hash_256s_path_level
+            };
+            digest = path_level(
                 &mut self.circuit,
                 domain(level as u8),
                 &position,
@@ -478,34 +490,71 @@ mod tests {
     const UNIFORM_FIELD_BYTES: usize = 2 * FIELD_BYTES;
 
     #[test]
-    fn the_circuit_order_takes_each_call_once() {
-        for calls in 0..=24 {
-            let protocol: Vec<_> = (0..calls).collect();
-            for grouped in 0..=calls {
-                let order: Vec<_> = circuit_order(&protocol, grouped).copied().collect();
-                // The grouped calls come first, and both parts keep their order.
-                assert!(order[..grouped].iter().copied().eq(calls - grouped..calls));
-                assert!(order[grouped..].iter().copied().eq(0..calls - grouped));
-            }
-        }
-    }
-
-    #[test]
-    fn the_inputs_of_the_hashes_follow_the_circuit_order() {
-        // The circuit builds the last hash, of two bytes, before the first, of one.
+    fn the_inputs_of_the_hashes_follow_the_protocol_order() {
         let recipe = Recipe {
             input_count: 3 * u8::BITS as usize,
-            hash_bytes: vec![2, 1],
-            grouped: 1,
+            hash_bytes: vec![1, 2],
         };
         let protocol = [vec![0x0f], vec![0x55, 0x33]];
         let inputs = recipe.witness_inputs(&[], &protocol, &[]).unwrap();
-        let expected: Vec<_> = [0x55, 0x33, 0x0f].into_iter().flat_map(byte_bits).collect();
+        let expected: Vec<_> = [0x0f, 0x55, 0x33].into_iter().flat_map(byte_bits).collect();
         assert_eq!(inputs, expected);
-        // The preimages come in the order of the protocol, and not of the circuit.
-        let circuit = [protocol[1].clone(), protocol[0].clone()];
-        assert!(recipe.witness_inputs(&[], &circuit, &[]).is_err());
+        let exchanged = [protocol[1].clone(), protocol[0].clone()];
+        assert!(recipe.witness_inputs(&[], &exchanged, &[]).is_err());
         assert!(recipe.witness_inputs(&[], &protocol[..1], &[]).is_err());
+    }
+
+    /// A statement without a signature check is one whose prover may have no
+    /// temporary products, such as a key switch's. Its hashes keep their layout.
+    #[test]
+    fn only_a_payment_takes_hashes_with_temporary_carries() {
+        let compile = |additions| {
+            compile::<NOTES>(
+                BinaryCircuitBuilder::new().with_constant_folding(),
+                array::from_fn(|note| array::from_fn(|i| (LEAF_COLUMN, note * LEAF_FIELDS + i))),
+                array::from_fn(|note| array::from_fn(|i| (ROOT_COLUMN, note * ROOT_LIMBS + i))),
+                &[],
+                additions,
+                None,
+            )
+        };
+        assert_eq!(
+            compile(Additions::TemporaryCarries).unwrap_err(),
+            "only the hashes of a payment take temporary carries"
+        );
+        assert!(compile(Additions::Words(0)).is_ok());
+    }
+
+    /// Temporary carries are for the paths of a payment, which is the
+    /// statement with a signature check. A circuit that has one without the
+    /// other is refused, so no other key can come to use them.
+    #[test]
+    fn only_a_payment_takes_paths_with_temporary_carries() {
+        let leaves: [[CellAddress; LEAF_FIELDS]; NOTES] =
+            array::from_fn(|note| array::from_fn(|i| (LEAF_COLUMN, 8 * note + i)));
+        let roots: [[CellAddress; ROOT_LIMBS]; NOTES] =
+            array::from_fn(|note| array::from_fn(|i| (ROOT_COLUMN, 8 * note + i)));
+        let signature: [CellAddress; bonsai_payment::CELLS] = array::from_fn(|i| (2, i));
+        let build = |payment| {
+            paths::<NOTES>(BinaryCircuitBuilder::new().with_constant_folding(), payment).unwrap()
+        };
+        let finish = |paths, signature| {
+            compile_after(
+                paths,
+                || None,
+                leaves,
+                roots,
+                &[],
+                Additions::Words(0),
+                signature,
+            )
+        };
+        let refused = "only the paths of a payment use temporary carries";
+        assert_eq!(finish(build(false), Some(&signature)).unwrap_err(), refused);
+        assert_eq!(finish(build(true), None).unwrap_err(), refused);
+        let ordinary = finish(build(false), None).unwrap().0;
+        // The carries that are temporary are the bits that the paths no longer commit.
+        assert!(build(true).0.circuit.bit_count() < ordinary.bit_count());
     }
 
     proptest! {
@@ -534,78 +583,86 @@ mod tests {
                 }),
                 position: positions[note],
             });
-            let mut builder = Builder {
-                circuit: BinaryCircuitBuilder::new().with_constant_folding().require_aligned_projection(),
-            };
-            let mut root_slots = Vec::new();
-            for note in 0..NOTES {
-                let cells = array::from_fn(|coordinate| (LEAF_COLUMN, note * LEAF_FIELDS + coordinate));
-                let root = builder.padded_root(cells).unwrap();
-                for (limb, bits) in root.as_chunks::<ROOT_LIMB_BITS>().0.iter().enumerate() {
-                    builder.circuit.bind((ROOT_COLUMN, note * ROOT_LIMBS + limb), bits).unwrap();
+            // The carries are the only difference, so each layout meets every check.
+            let mut sizes = Vec::new();
+            for temporary_carries in [false, true] {
+                let mut builder = Builder {
+                    circuit: BinaryCircuitBuilder::new().with_constant_folding().require_aligned_projection(),
+                    temporary_carries,
+                };
+                let mut root_slots = Vec::new();
+                for note in 0..NOTES {
+                    let cells = array::from_fn(|coordinate| (LEAF_COLUMN, note * LEAF_FIELDS + coordinate));
+                    let root = builder.padded_root(cells).unwrap();
+                    for (limb, bits) in root.as_chunks::<ROOT_LIMB_BITS>().0.iter().enumerate() {
+                        builder.circuit.bind((ROOT_COLUMN, note * ROOT_LIMBS + limb), bits).unwrap();
+                    }
+                    root_slots.push(root.iter().map(|wire| builder.circuit.wire_index(wire).unwrap()).collect::<Vec<_>>());
                 }
-                root_slots.push(root.iter().map(|wire| builder.circuit.wire_index(wire).unwrap()).collect::<Vec<_>>());
-            }
-            let circuit = builder.circuit.build().unwrap();
-            let layout = circuit.aligned_projection().unwrap();
-            prop_assert!(layout.grouped_blocks >= NOTES * DEPTH);
-            let recipe = Recipe { input_count: circuit.input_count(), hash_bytes: Vec::new(), grouped: 0 };
-            let first_flag = LEAF_FIELDS * CANONICAL_BITS + u32::BITS as usize;
-            let path_bits = first_flag + DEPTH * (1 + DIGEST_BYTES * u8::BITS as usize);
-            let expected_inputs = NOTES * path_bits;
-            prop_assert_eq!(circuit.input_count(), expected_inputs);
-            let inputs = recipe.witness_inputs(&paths, &[], &[]).unwrap();
-            let bits = circuit.evaluate(&inputs).unwrap();
-            // Bypass the encoder. A right child cannot drop its left sibling,
-            // and a missing right child's padding cannot influence the root.
-            let mut altered = inputs.clone();
-            altered[first_flag] = false;
-            let padding = path_bits + first_flag + 1;
-            for bit in &mut altered[padding..padding + DIGEST_BYTES * u8::BITS as usize] {
-                *bit = !*bit;
-            }
-            let altered_bits = circuit.evaluate(&altered).unwrap();
-            // Check every direction bit at both endpoints of the address space.
-            let mut endpoints = paths.clone();
-            endpoints[0].position = u32::MAX;
-            endpoints[1].position = 0;
-            endpoints[1].siblings = [None; DEPTH];
-            let endpoint_bits = circuit.evaluate(&recipe.witness_inputs(&endpoints, &[], &[]).unwrap()).unwrap();
-            for (path, slots) in endpoints.iter().zip(&root_slots) {
-                let actual: Vec<_> = slots.iter().take(DIGEST_BYTES * u8::BITS as usize).map(|&slot| endpoint_bits[slot]).collect();
-                let expected: Vec<_> = path.native_root().unwrap().into_iter().flat_map(byte_bits).collect();
-                prop_assert_eq!(actual, expected);
-            }
-            for (path, slots) in paths.iter().zip(root_slots) {
-                prop_assert!(slots.iter().all(|&slot| bits[slot] == altered_bits[slot]));
-                let actual: Vec<_> = slots.iter().map(|&slot| bits[slot]).collect();
-                let mut expected: Vec<_> = path.native_root().unwrap().into_iter().flat_map(byte_bits).collect();
-                expected.resize(ROOT_LIMBS * ROOT_LIMB_BITS, false);
-                prop_assert_eq!(actual, expected);
-            }
-            prop_assert!(circuit.evaluate(&inputs[..inputs.len() - 1]).is_err());
-            let mut invalid = paths.clone();
-            invalid[0].siblings[0] = None;
-            prop_assert!(invalid[0].native_root().is_none());
-            prop_assert!(recipe.witness_inputs(&invalid, &[], &[]).is_err());
-
-            for coordinate in 0..LEAF_FIELDS {
+                let circuit = builder.circuit.build().unwrap();
+                sizes.push(circuit.bit_count());
+                let layout = circuit.aligned_projection().unwrap();
+                prop_assert!(layout.grouped_blocks >= NOTES * DEPTH);
+                let recipe = Recipe { input_count: circuit.input_count(), hash_bytes: Vec::new() };
+                let first_flag = LEAF_FIELDS * CANONICAL_BITS + u32::BITS as usize;
+                let path_bits = first_flag + DEPTH * (1 + DIGEST_BYTES * u8::BITS as usize);
+                let expected_inputs = NOTES * path_bits;
+                prop_assert_eq!(circuit.input_count(), expected_inputs);
+                let inputs = recipe.witness_inputs(&paths, &[], &[]).unwrap();
+                let bits = circuit.evaluate(&inputs).unwrap();
+                // Bypass the encoder. A right child cannot drop its left sibling,
+                // and a missing right child's padding cannot influence the root.
+                let mut altered = inputs.clone();
+                altered[first_flag] = false;
+                let padding = path_bits + first_flag + 1;
+                for bit in &mut altered[padding..padding + DIGEST_BYTES * u8::BITS as usize] {
+                    *bit = !*bit;
+                }
+                let altered_bits = circuit.evaluate(&altered).unwrap();
+                // Check every direction bit at both endpoints of the address space.
+                let mut endpoints = paths.clone();
+                endpoints[0].position = u32::MAX;
+                endpoints[1].position = 0;
+                endpoints[1].siblings = [None; DEPTH];
+                let endpoint_bits = circuit.evaluate(&recipe.witness_inputs(&endpoints, &[], &[]).unwrap()).unwrap();
+                for (path, slots) in endpoints.iter().zip(&root_slots) {
+                    let actual: Vec<_> = slots.iter().take(DIGEST_BYTES * u8::BITS as usize).map(|&slot| endpoint_bits[slot]).collect();
+                    let expected: Vec<_> = path.native_root().unwrap().into_iter().flat_map(byte_bits).collect();
+                    prop_assert_eq!(actual, expected);
+                }
+                for (path, slots) in paths.iter().zip(root_slots) {
+                    prop_assert!(slots.iter().all(|&slot| bits[slot] == altered_bits[slot]));
+                    let actual: Vec<_> = slots.iter().map(|&slot| bits[slot]).collect();
+                    let mut expected: Vec<_> = path.native_root().unwrap().into_iter().flat_map(byte_bits).collect();
+                    expected.resize(ROOT_LIMBS * ROOT_LIMB_BITS, false);
+                    prop_assert_eq!(actual, expected);
+                }
+                prop_assert!(circuit.evaluate(&inputs[..inputs.len() - 1]).is_err());
                 let mut invalid = paths.clone();
-                let high_byte = (coordinate + 1) * FIELD_BYTES - 1;
-                invalid[0].leaf[high_byte] |= 1 << (u8::BITS - 1);
+                invalid[0].siblings[0] = None;
+                prop_assert!(invalid[0].native_root().is_none());
                 prop_assert!(recipe.witness_inputs(&invalid, &[], &[]).is_err());
 
-                let mut invalid = paths.clone();
-                let mut modulus = (-Fp::from(1)).to_repr();
-                // p - 1 is even, so adding one changes only its low bit.
-                modulus[0] += 1;
-                invalid[0].leaf[coordinate * FIELD_BYTES..(coordinate + 1) * FIELD_BYTES].copy_from_slice(&modulus);
-                prop_assert!(recipe.witness_inputs(&invalid, &[], &[]).is_err());
+                for coordinate in 0..LEAF_FIELDS {
+                    let mut invalid = paths.clone();
+                    let high_byte = (coordinate + 1) * FIELD_BYTES - 1;
+                    invalid[0].leaf[high_byte] |= 1 << (u8::BITS - 1);
+                    prop_assert!(recipe.witness_inputs(&invalid, &[], &[]).is_err());
+
+                    let mut invalid = paths.clone();
+                    let mut modulus = (-Fp::from(1)).to_repr();
+                    // p - 1 is even, so adding one changes only its low bit.
+                    modulus[0] += 1;
+                    invalid[0].leaf[coordinate * FIELD_BYTES..(coordinate + 1) * FIELD_BYTES].copy_from_slice(&modulus);
+                    prop_assert!(recipe.witness_inputs(&invalid, &[], &[]).is_err());
+                }
+                prop_assert!(recipe.witness_inputs(&paths, &[vec![]], &[]).is_err());
+                let expects_message = Recipe { input_count: recipe.input_count, hash_bytes: vec![1] };
+                prop_assert!(expects_message.witness_inputs(&paths, &[vec![]], &[]).is_err());
+                prop_assert!(expects_message.witness_inputs(&paths, &[vec![0; 2]], &[]).is_err());
             }
-            prop_assert!(recipe.witness_inputs(&paths, &[vec![]], &[]).is_err());
-            let expects_message = Recipe { input_count: recipe.input_count, hash_bytes: vec![1], grouped: 0 };
-            prop_assert!(expects_message.witness_inputs(&paths, &[vec![]], &[]).is_err());
-            prop_assert!(expects_message.witness_inputs(&paths, &[vec![0; 2]], &[]).is_err());
+            // Temporary carries commit fewer bits for the same paths.
+            prop_assert!(sizes[1] < sizes[0]);
         }
     }
 }

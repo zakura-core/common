@@ -81,7 +81,7 @@ fn main() {
 #[cfg(feature = "recovery-circuit")]
 mod pq_shielded {
     use std::{
-        env::{self, VarError},
+        env,
         time::{Instant, SystemTime, UNIX_EPOCH},
     };
 
@@ -123,13 +123,6 @@ mod pq_shielded {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos()
-    }
-
-    fn benchmark_var(name: &str, legacy_name: &str) -> Result<String, VarError> {
-        match env::var(name) {
-            Err(VarError::NotPresent) => env::var(legacy_name),
-            value => value,
-        }
     }
 
     /// Measure the IronwoodJoinSplit proof of the size in `RECOVERY_NOTES`.
@@ -202,10 +195,9 @@ mod pq_shielded {
         println!(
             "fp64 Recovery layout notes={notes} packed_words={packed_words} arithmetic_columns={arithmetic}/{total}"
         );
-        let samples = benchmark_var("HINOKI_MASKED_FP64_SAMPLES", "HINOKI_MASKED_AKITA_SAMPLES")
-            .map_or(BENCHMARK_SAMPLES, |count| {
-                count.parse().expect("number of warm samples")
-            });
+        let samples = env::var("HINOKI_MASKED_FP64_SAMPLES").map_or(BENCHMARK_SAMPLES, |count| {
+            count.parse().expect("number of warm samples")
+        });
         println!("rss-key-ready {}", clock());
         for run in 0..=samples {
             let begin = clock();

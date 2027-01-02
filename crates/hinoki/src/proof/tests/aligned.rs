@@ -191,6 +191,7 @@ fn profile() -> OpeningProfile<'static> {
         recursive_k: 3,
         query_grinding: 0,
         final_log: 0,
+        fold_raise: 0,
     }
 }
 
@@ -393,8 +394,8 @@ fn aligned_key_digests_and_proof_are_fixed() {
         ],
         [
             "4f163e735ed372d44b9f99190b43fe0d5c4cfa44b26888844e1a34594b6cf1c9",
-            "971506ac99bfb236f55fd761508b158b0e40fd1ecfff619194bb0a7002c989f6",
-            "b64b254e2c5306331e6c67892d1d41796396cf06dc7e813d4687e13d0026bc67",
+            "5514308d89836b2342384dfbcc8a08370440c48464056f108f355ea6b98ce813",
+            "b162305f6096f05eae048be199ca5084f87388ae0543e9d4bf59f1fc1877a2e7",
         ]
     );
 

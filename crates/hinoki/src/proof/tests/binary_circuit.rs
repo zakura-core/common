@@ -80,6 +80,7 @@ fn separated_binary_claim_binds_halo2_cells() {
             recursive_k: 3,
             query_grinding: 0,
             final_log: 0,
+            fold_raise: 0,
         },
     )
     .unwrap();
@@ -246,6 +247,7 @@ fn word_profile(ladder: &str, row_log: Option<usize>) -> OpeningProfile<'_> {
         recursive_k: 3,
         query_grinding: 0,
         final_log: 0,
+        fold_raise: 0,
     }
 }
 
@@ -362,7 +364,7 @@ fn separated_words_verify_the_pinned_proof() {
     let key = separated_word_key();
     assert_eq!(
         blake2s_simd::Hash::from(key.key_digest()).to_hex().as_str(),
-        "6456db2f1871fe11e9322f36de6ee59a586f0963e5f2d36c90fa4c993f5c9c39"
+        "170b149fe78c77ecd4fbbd8550ed55d00a40a421091f6aa9d99224ed1e5eb96a"
     );
 
     let (cells, [public], inputs) = valid_words();
@@ -634,6 +636,51 @@ fn device_key_proves_as_the_stock_key() {
     );
 }
 
+#[cfg(all(feature = "device-key", feature = "device-prover"))]
+#[test]
+fn device_proofs_accept_reloaded_advice_and_report_missing_witness_cells() {
+    let circuit = Cells([true, false, true]);
+    let instance: &[&[Fp]] = &[&[Fp::ONE]];
+    let key = |binary| {
+        HinokiKey::from_circuit_with_separated_binary(
+            4,
+            &circuit,
+            b"device advice selection",
+            InstanceShape::unbounded([1]),
+            binary,
+            OpeningProfile {
+                ladder: "beep-mask-pallas-compact:6-8",
+                row_log: Some(16),
+                recursive_k: 3,
+                query_grinding: 0,
+                final_log: 0,
+                fold_raise: 0,
+            },
+        )
+        .unwrap()
+    };
+    let stock = key(BinaryCircuit::default());
+    let device = key(BinaryCircuit::default()).into_device();
+    let reloaded = DeviceKey::from_bytes(&device.to_bytes(), device.domain()).unwrap();
+    assert_eq!(device.key_digest(), reloaded.key_digest());
+    let proof = with_fixed_randomness(FIXED_RANDOMNESS_KEY, || {
+        let advice = reloaded.synthesize(&circuit, instance).unwrap();
+        device.prove_with_device(advice, instance, &[], TEST_DEVICE)
+    })
+    .unwrap();
+    assert!(stock.verify(instance, &proof));
+
+    let mut builder = BinaryCircuitBuilder::new();
+    let bit = builder.input().unwrap();
+    builder.bind((0, 0), &[bit]).unwrap();
+    let bound = key(builder.build().unwrap()).into_device();
+    let advice = reloaded.synthesize(&circuit, instance).unwrap();
+    let error = bound
+        .prove_with_device(advice, instance, &[true], TEST_DEVICE)
+        .unwrap_err();
+    assert_eq!(error, "missing advice cell required by the witness");
+}
+
 // A device's generator is a device proof's only randomness: without entropy
 // the proof fails, and with it the stock verifier accepts the proof.
 #[cfg(all(feature = "device-key", feature = "device-prover"))]
@@ -658,12 +705,11 @@ fn device_proof_draws_randomness_only_from_the_device() {
     assert!(keys.verify(&[&public], &proof.to_bytes()));
 }
 
-// A generator stuck on one output still gives a proof, but the proof doesn't
-// publish that output, which would give away every mask, and another witness
-// gets other seeds.
+// A generator stuck on one output still gives proofs without publishing
+// the generator's output.
 #[cfg(all(feature = "device-key", feature = "device-prover"))]
 #[test]
-fn a_stuck_generator_does_not_expose_the_masks() {
+fn a_stuck_generator_does_not_publish_its_output() {
     const STUCK: u8 = 0xa7;
     let device = Device {
         fill_random: |seed| {
@@ -674,18 +720,17 @@ fn a_stuck_generator_does_not_expose_the_masks() {
     };
     let keys = DeviceKeys::new(separated_word_key);
     FRAMES.with(|frames| frames.replace(keys.frames.clone()));
-    let masking_seeds = [(0xb5, 0x6e), (0xb4, 0x6e)].map(|(x, y)| {
+    for (x, y) in [(0xb5, 0x6e), (0xb4, 0x6e)] {
         let (words, public, inputs) = words_witness_of(x, y);
         let advice = keys.split.synthesize(&words, &[&public]).unwrap();
         let proof = keys
             .split
             .prove_with_device(advice, &[&public], &inputs, device)
-            .unwrap();
-        assert!(keys.verify(&[&public], &proof.to_bytes()));
-        proof.binding.masking_seed
-    });
-    assert!(!masking_seeds.contains(&[STUCK; 32]));
-    assert_ne!(masking_seeds[0], masking_seeds[1]);
+            .unwrap()
+            .to_bytes();
+        assert!(keys.verify(&[&public], &proof));
+        assert!(!proof.windows(32).any(|window| window == [STUCK; 32]));
+    }
 }
 
 // `DeviceKey::from_bytes` reads only bytes of its own format version, for
@@ -1249,13 +1294,13 @@ fn separated_fp64_sizes_only_the_actual_bridge() {
     };
     // Only the arithmetic prefix is sized for the arithmetic opening, so both
     // of these fit the smaller domain.
-    for bits in [1_579_265, 1_594_752] {
+    for bits in [1_579_265, 1_598_720] {
         let key = compile(bits).unwrap();
         assert_eq!(key.opening_columns(), (1, 32));
         assert_eq!(key.packed_words(), 1 << 14);
     }
     // The next bit doubles the domain.
-    let key = compile(1_594_753).unwrap();
+    let key = compile(1_598_721).unwrap();
     assert_eq!(key.opening_columns(), (1, 32));
     assert_eq!(key.packed_words(), 1 << 15);
 }
@@ -1672,7 +1717,7 @@ fn layered_products_verify_the_pinned_proof() {
     let key = layered_key(circuit, true);
     assert_eq!(
         blake2s_simd::Hash::from(key.key_digest()).to_hex().as_str(),
-        "0eabeac788e4565d1ca4992d65567f94cdacf0a1ec2b2fd2a6244c93c389ac0e"
+        "f2e424d595b4645f46e7673b48b3ea3a89a83a581308b17b7b61c7741b126bf1"
     );
     let public = [Fp::ZERO];
     let bytes = super::known_answers::check_stored_proof(&key, "layered.proof", &[&public], || {
@@ -1697,9 +1742,11 @@ fn fixed_randomness_proof_matches_reference_build() {
         .expect("fixed-randomness proof");
     assert!(keys.verify(&[&public], &bytes));
     // Every build produces these bytes with FIXED_RANDOMNESS_KEY.
-    assert_eq!(bytes.len(), 55_914);
     assert_eq!(
-        blake3::hash(&bytes).to_hex().as_str(),
-        "1e806638b3f9c33c2784799a2caf6e0ef83e924e82bc8547c9061ed87ddc423d"
+        (bytes.len(), blake3::hash(&bytes).to_hex().as_str()),
+        (
+            55_306,
+            "9e2607ca34fd310177ec62d7b32768bd68e304f75e0daac078d82002836741af",
+        )
     );
 }

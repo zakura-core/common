@@ -7,19 +7,73 @@ use crate::backend::ff::{Field, PrimeField};
 use crate::backend::halo2_proofs::{dev::MockProver, plonk::Circuit};
 use crate::constants::L_VALUE;
 
+use super::super::testing::sized_fixture;
 use super::super::{
-    BALANCE_COLUMN, BALANCE_ROW, FIELD_BYTES, Fp, IronwoodJoinSplit, NULLIFIER_ROW, PRIMARY_COLUMN,
-    ROOT_ROW, SIGHASH_COLUMN, commitment_row,
+    BALANCE_COLUMN, BALANCE_ROW, FIELD_BYTES, Fp, Instance, IronwoodJoinSplit, NULLIFIER_ROW,
+    PRIMARY_COLUMN, ROOT_ROW, SIGHASH_COLUMN, commitment_row,
     proof::{PROFILE, RecoveryKey},
     row_log,
 };
-use super::{NOTES, join_split_fixture};
+use super::{NOTES, five_note_recovery_key, join_split_fixture};
+use crate::pq_shielded::stored;
 
 // The standard profile fits both paths and masking in 2^23 bits.
 const RECOVERY_PACKED_WORDS: usize = (1 << 23) / u128::BITS as usize;
 const DESCRIPTION_PATH: &str = "src/circuit_data/circuit_description_ironwood_recovery";
 const FIVE_NOTE_DESCRIPTION_PATH: &str = "src/circuit_data/circuit_description_ironwood_recovery_5";
 const PROOF_PATH: &str = "src/circuit_data/circuit_proof_test_case_ironwood_recovery.bin";
+const FIVE_NOTE_PROOF_PATH: &str =
+    "src/circuit_data/circuit_proof_test_case_ironwood_recovery_5.bin";
+/// The stored case of the five-note key: its public columns and a proof of them.
+pub(super) const FIVE_NOTE_CASE: &[u8] =
+    include_bytes!("../../../../../circuit_data/circuit_proof_test_case_ironwood_recovery_5.bin");
+
+/// Decode the public columns of the pinned case and check them against the circuit fixture.
+pub(super) fn stored_proof(instance: &Instance<NOTES>) -> (Vec<Vec<Fp>>, &'static [u8]) {
+    let anchor = instance.anchor.root;
+    let instances = instance.to_halo2_instance();
+    let case =
+        include_bytes!("../../../../../circuit_data/circuit_proof_test_case_ironwood_recovery.bin");
+    let (stored_anchor, case) = case.split_at(anchor.len());
+    assert_eq!(stored_anchor, anchor);
+
+    let public_len = instances.iter().map(Vec::len).sum::<usize>() * FIELD_BYTES;
+    let (public, encoded_proof) = case.split_at(public_len);
+    let (encodings, _) = public.as_chunks::<FIELD_BYTES>();
+    let mut fields = encodings
+        .iter()
+        .map(|bytes| Fp::from_repr_vartime(*bytes).expect("canonical public input"));
+    let canonical: Vec<Vec<Fp>> = instances
+        .iter()
+        .map(|column| fields.by_ref().take(column.len()).collect())
+        .collect();
+    assert_eq!(canonical, instances, "pinned public inputs changed");
+    (canonical, encoded_proof)
+}
+
+/// The pinned five-note key accepts its stored case. Setting
+/// `ORCHARD_CIRCUIT_TEST_GENERATE_NEW_PROOF` proves the case again and writes it.
+#[test]
+fn stored_five_note_join_split_proof_verifies() {
+    let key = five_note_recovery_key();
+    let Some(case) = stored::Case::read(FIVE_NOTE_CASE) else {
+        let (circuit, instance) = sized_fixture::<5>();
+        let circuit = circuit.with_blake2b::<true>();
+        let proof = key.prove(&circuit, &instance).unwrap();
+        let columns = instance.to_halo2_instance();
+        assert!(key.verify_instances(&columns, &proof));
+        stored::Case::write(FIVE_NOTE_PROOF_PATH, &columns, &proof.to_bytes());
+        return;
+    };
+    let proof = key
+        .decode_proof(&case.columns, &case.proof)
+        .expect("the stored proof decodes");
+    assert_eq!(proof.to_bytes(), case.proof);
+    assert!(key.verify_instances(&case.columns, &proof));
+    let mut changed = case.columns.clone();
+    changed[PRIMARY_COLUMN][ROOT_ROW] += Fp::ONE;
+    assert!(!key.verify_instances(&changed, &proof));
+}
 
 #[test]
 fn stored_join_split_proof_verifies() {
@@ -68,22 +122,7 @@ fn stored_join_split_proof_verifies() {
     // A verifier compiles the same key without any witness.
     let verifier_key = RecoveryKey::from_circuit(&circuit.without_witnesses()).unwrap();
     assert_eq!(verifier_key.key_digest(), key.key_digest());
-    let case =
-        include_bytes!("../../../../../circuit_data/circuit_proof_test_case_ironwood_recovery.bin");
-    let (stored_anchor, case) = case.split_at(anchor.len());
-    assert_eq!(stored_anchor, anchor);
-
-    let public_len = instances.iter().map(Vec::len).sum::<usize>() * FIELD_BYTES;
-    let (public, encoded_proof) = case.split_at(public_len);
-    let (encodings, _) = public.as_chunks::<FIELD_BYTES>();
-    let mut fields = encodings
-        .iter()
-        .map(|bytes| Fp::from_repr_vartime(*bytes).expect("canonical public input"));
-    let canonical: Vec<Vec<Fp>> = instances
-        .iter()
-        .map(|column| fields.by_ref().take(column.len()).collect())
-        .collect();
-    assert_eq!(canonical, instances, "pinned public inputs changed");
+    let (canonical, encoded_proof) = stored_proof(&instance);
     let proof = key.decode_proof(&canonical, encoded_proof).unwrap();
     assert_eq!(proof.to_bytes(), encoded_proof);
     assert!(key.verify_instances(&canonical, &proof));

@@ -101,7 +101,10 @@ impl KeySwitchValidityKey {
         }
         #[cfg(not(feature = "multicore"))]
         Self::compile_with(|| {
-            binary::paths::<KEY_SWITCH_INPUTS>(BinaryCircuitBuilder::new().with_constant_folding())
+            binary::paths::<KEY_SWITCH_INPUTS>(
+                BinaryCircuitBuilder::new().with_constant_folding(),
+                false,
+            )
         })
     }
 
@@ -116,7 +119,7 @@ impl KeySwitchValidityKey {
         // to before would not be one that it waits for.
         let paths = Early::new(|| {
             ahead.wait();
-            binary::paths::<KEY_SWITCH_INPUTS>(part_builder(blocks))
+            binary::paths::<KEY_SWITCH_INPUTS>(part_builder(blocks), false)
         });
         std::thread::scope(|scope| {
             // As for a payment: the generators that the synthesis
@@ -167,8 +170,7 @@ impl KeySwitchValidityKey {
                     layout.leaves,
                     layout.roots,
                     &layout.hashes,
-                    0,
-                    PRF_WORD_BUDGET,
+                    binary::Additions::Words(PRF_WORD_BUDGET),
                     None,
                 )?;
                 recipe = Some(made);
@@ -194,7 +196,13 @@ impl KeySwitchValidityKey {
     ) -> Result<Proof, String> {
         let fvk = witness.viewing_key();
         self.prove_circuit(
-            &KeySwitchValidity::new(fvk, extra, trapdoor, witness.notes()),
+            &KeySwitchValidity::new(
+                fvk,
+                extra,
+                trapdoor,
+                witness.one_time_key(),
+                witness.notes(),
+            ),
             &preimages::capture_validity(witness, commitment_preimage(fvk, extra, trapdoor))?,
             &columns(
                 &witness.instance(sighash),
@@ -329,7 +337,8 @@ mod tests {
         note_encryption::testing::fake_compact_action,
         pq_shielded::{
             KeySwitchOrchardWitness, OrchardRecoveryTree,
-            ironwood_joinsplit::tests::wallet::{SIGHASH, Wallet},
+            ironwood_joinsplit::tests::wallet::{REFUND, SIGHASH, Wallet},
+            stored,
         },
         value::{NoteValue, ValueSum},
     };
@@ -432,6 +441,57 @@ mod tests {
         assert_eq!(digest, KEY_DIGEST);
     }
 
+    const PROOF_PATH: &str =
+        "src/circuit_data/circuit_proof_test_case_ironwood_key_switch_validity.bin";
+    /// The stored case of the key: its public columns and a proof of them.
+    const CASE: &[u8] = include_bytes!(
+        "../../../../circuit_data/circuit_proof_test_case_ironwood_key_switch_validity.bin"
+    );
+
+    /// The pinned key accepts its stored case. Setting
+    /// `ORCHARD_CIRCUIT_TEST_GENERATE_NEW_PROOF` proves the case again and writes it.
+    #[test]
+    fn the_stored_proof_verifies() {
+        let key = KeySwitchValidityKey::new().unwrap();
+        let Some(case) = stored::Case::read(CASE) else {
+            let mut wallet = Wallet::new();
+            let witness: Witness = wallet.witness();
+            let (extra, trapdoor) = opening(&wallet.sk, &witness);
+            let commitment = KeyCommitment::derive(&wallet.fvk, &extra, &trapdoor);
+            let proof = key.prove(&witness, &extra, &trapdoor, SIGHASH).unwrap();
+            let instance = witness.instance(SIGHASH);
+            assert!(key.verify_validity(&instance, &commitment, &proof));
+            stored::Case::write(PROOF_PATH, &columns(&instance, &commitment), proof.as_ref());
+            return;
+        };
+        let instances = instance_refs(&case.columns);
+        assert!(key.accepts(&instances));
+        let proof = HinokiProof::from_bytes(&key.key, &case.proof).expect("the proof decodes");
+        assert_eq!(proof.to_bytes(), case.proof);
+        assert!(key.key.verify(&instances, &proof));
+        let mut changed = case.columns.clone();
+        changed[SIGHASH_COLUMN][0] += Fp::ONE;
+        assert!(!key.key.verify(&instance_refs(&changed), &proof));
+    }
+
+    /// The verifier's run on the stored case, as a Lean fixture, and the key file.
+    /// `pq_shielded::fingerprint` says where they go.
+    #[cfg(feature = "recovery-fingerprint")]
+    #[test]
+    fn recovery_fingerprint_key_switch_validity() {
+        let key = KeySwitchValidityKey::new().unwrap();
+        let exports = crate::pq_shielded::fingerprint::Exports {
+            name: "KeySwitchValidity",
+            stem: "key_switch_validity",
+            pinned: KEY_DIGEST,
+        };
+        let Some(case) = stored::Case::read(CASE) else {
+            return;
+        };
+        exports.accepted(&key.key, &case.columns, &case.proof);
+        exports.key_file(&key.key);
+    }
+
     #[test]
     fn a_proof_binds_every_public_input() {
         let mut wallet = Wallet::new();
@@ -506,11 +566,11 @@ mod tests {
         assert!(!key.verify_validity(&honest.instance, &honest.commitment, &raw));
     }
 
-    /// A wallet with more notes than fit one JoinSplit, and one in the Orchard pool,
-    /// switches them all with one authorization.
+    /// A wallet with more notes than fit one JoinSplit, some of them of a one-time key, and
+    /// one in the Orchard pool, switches them all with one authorization.
     #[test]
     fn one_authorization_covers_every_proof_of_its_transaction() {
-        let mut wallet = Wallet::new();
+        let mut wallet = Wallet::new().with_one_time_key(REFUND);
         let witnesses: [Witness; 2] =
             [0, KEY_SWITCH_INPUTS].map(|first| wallet.witness_from(first));
         let (extra, trapdoor) = opening(&wallet.sk, &witnesses[0]);
@@ -629,7 +689,13 @@ mod tests {
             let (extra, trapdoor) = opening(&wallet.sk, witness);
             let preimage = commitment_preimage(&wallet.fvk, &extra, &trapdoor);
             Self {
-                circuit: KeySwitchValidity::new(&wallet.fvk, &extra, &trapdoor, witness.notes()),
+                circuit: KeySwitchValidity::new(
+                    &wallet.fvk,
+                    &extra,
+                    &trapdoor,
+                    witness.one_time_key(),
+                    witness.notes(),
+                ),
                 preimages: preimages::capture_validity(witness, preimage).unwrap(),
                 instance: witness.instance(SIGHASH),
                 commitment: KeyCommitment::derive(&wallet.fvk, &extra, &trapdoor),

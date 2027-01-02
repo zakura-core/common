@@ -75,7 +75,7 @@ impl<'a> CircuitChecker<'a> {
         let assemble = |bits: &[bool]| {
             relation
                 .witness_from_advice(instance, bits, |cell| {
-                    advice[selection.rank(cell).expect("a selected advice cell")]
+                    Some(advice[selection.rank(cell).expect("a selected advice cell")])
                 })
                 .map_err(|error| CheckError::Rejected(error.into()))
         };

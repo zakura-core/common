@@ -5,10 +5,10 @@ use super::super::{
     repeated_parts::{Instance, Parts, Replays, Template},
 };
 use super::{
-    Block, Boundary, COMPACT_FEEDBACK, LEFT_FEEDBACK, LEFT_SUM, PRODUCT, Plan, RIGHT_FEEDBACK, RUN,
-    blocks::{
-        SHORT_LENGTHS, Shape, StepWord, gate_header_parts, hash_page, step_header, without_factors,
-    },
+    Block, Boundary, COMPACT_FEEDBACK, Import, LEFT_FEEDBACK, LEFT_SUM, PRODUCT, Plan,
+    RIGHT_FEEDBACK, RUN,
+    blocks::{SHORT_LENGTHS, Shape, StepWord, gate_header_parts, hash_page, step_header},
+    import,
 };
 use core::hash::BuildHasher;
 use std::{collections::HashMap, sync::Arc};
@@ -488,7 +488,7 @@ impl Compiler {
         &mut self,
         block: usize,
         end: Boundary,
-        imports: Vec<(usize, usize)>,
+        imports: Vec<Import>,
     ) {
         let from = self.end;
         self.blocks.push(Block {
@@ -518,7 +518,7 @@ impl Compiler {
         block: &Block,
         hashes: &[u64],
         end: Boundary,
-        imports: Vec<(usize, usize)>,
+        imports: Vec<Import>,
     ) -> usize {
         let found = self.shapes.get_key_value(&block.shape);
         let (shape, compiled) = if let Some((shape, compiled)) = found {
@@ -583,7 +583,7 @@ impl Compiler {
         let from = self.end;
         let first = self.blocks.len();
         let hidden = self.hidden_end();
-        for block in other.blocks {
+        for mut block in other.blocks {
             let found = self.shapes.get_key_value(&block.shape);
             let (shape, compiled) = if let Some((shape, compiled)) = found {
                 (shape.clone(), compiled.clone())
@@ -616,9 +616,12 @@ impl Compiler {
                 derived: from.derived + block.derived.start..from.derived + block.derived.end,
                 gate: from.gates + block.gate,
                 product: from.products + block.product,
-                imports: (block.imports.into_iter())
-                    .map(|(owner, register)| (first + owner, register))
-                    .collect(),
+                imports: {
+                    for (owner, _) in &mut block.imports {
+                        *owner += first as u32;
+                    }
+                    block.imports
+                },
                 shape,
                 gates: compiled.gates,
                 definitions: compiled.definitions,
@@ -740,18 +743,13 @@ impl Compiler {
                 registers.resolve(&mut repeated, instance, &template.derived_inputs)?;
                 let bases = registers.bases(instance);
                 let inputs = repeated.registers_of(instance);
-                let first = starts.len();
-                for &[start, end] in &template.derived {
-                    starts.push(u32::try_from(raw.len()).ok()?);
-                    let words = &template.words[start as usize..end as usize];
-                    write_part(&mut raw, words, bases, inputs);
-                }
-                // The step of a temporary product says here that it has no
-                // factors, as the step of every derived wire does.
-                for &[wire, ..] in &template.temporaries {
-                    let header = &mut raw[starts[first + wire as usize] as usize];
-                    *header = without_factors(*header);
-                }
+                // The part keeps these steps one after another, and the
+                // step of a temporary product says there that it has no
+                // factors, as the step of every derived wire does here.
+                let first = u32::try_from(raw.len()).ok()?;
+                u32::try_from(raw.len() + template.derived_words.len()).ok()?;
+                starts.extend(template.derived_starts.iter().map(|&start| first + start));
+                write_part(&mut raw, &template.derived_words, bases, inputs);
                 registers.lengths |= template.lengths[0];
                 next += template.derived.len();
                 continue 'derived;
@@ -975,7 +973,7 @@ struct Registers<'a> {
     blocks: &'a [Block],
     slots: core::ops::Range<usize>,
     derived: core::ops::Range<usize>,
-    imports: Vec<(usize, usize)>,
+    imports: Vec<Import>,
     indices: HashMap<Wire, usize, FormBuild>,
     // The wires a block imports mostly come a word at a time from one
     // earlier block. Try the block of the last import before searching.
@@ -1060,7 +1058,7 @@ impl Registers<'_> {
             let index = 1 + self.slots.len() + self.derived.len() + self.imports.len();
             let place = locate_near(self.blocks, wire, self.last);
             self.last = place.0;
-            self.imports.push(place);
+            self.imports.push(import(place));
             index
         })
     }

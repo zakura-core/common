@@ -83,18 +83,36 @@ unsafe fn mul_vec_128(a: __m128i, b: __m128i, poly: __m128i) -> __m128i {
     }
 }
 
-/// Constant-multiplier 128-bit Karatsuba with precomputed `b_xor = b ^ (b >> 64)`.
+/// Precompute shifted-scalar R/F vectors `(bc0, bc1)` for a fixed scalar `b`
+/// (the standard-basis analogue of Tarsha Kurdi & Möller, ePrint 2025/2171,
+/// Lemmas 2-3): `c = X^64 * b mod (X^128 + 0x87) = (b0 * X^64) ^ (b1 * 0x87)`,
+/// `bc0 = [b0, c0]`, `bc1 = [b1, c1]`.
+///
+/// When `b` is short (`b1 == 0`), `c0 == 0` so `bc0 == b`, allowing `bc0` to
+/// be passed directly to the short-twiddle fast path.
 #[inline]
 #[target_feature(enable = "pclmulqdq")]
-unsafe fn mul_const_128(a: __m128i, b: __m128i, b_xor: __m128i, poly: __m128i) -> __m128i {
-    unsafe {
-        let lo = _mm_clmulepi64_si128::<0x00>(a, b);
-        let hi = _mm_clmulepi64_si128::<0x11>(a, b);
-        let ax = _mm_xor_si128(a, _mm_srli_si128::<8>(a));
-        let mid = _mm_clmulepi64_si128::<0x00>(ax, b_xor);
-        let cross = _mm_xor_si128(mid, _mm_xor_si128(lo, hi));
-        reduce_cross_128(lo, cross, hi, poly)
-    }
+unsafe fn precompute_rf_128(b: __m128i, poly: __m128i) -> (__m128i, __m128i) {
+    let t = _mm_clmulepi64_si128::<0x01>(b, poly);
+    let c = _mm_xor_si128(_mm_slli_si128::<8>(b), t);
+    (_mm_unpacklo_epi64(b, c), _mm_unpackhi_epi64(b, c))
+}
+
+/// Constant-multiplier 128-bit multiplication via precomputed shifted-scalar
+/// R/F (5 PCLMULs, 9 instructions, 2 serial PCLMULs deep vs. 13 instructions / 4 deep for Karatsuba).
+#[inline]
+#[target_feature(enable = "pclmulqdq")]
+unsafe fn mul_const_128(a: __m128i, bc0: __m128i, bc1: __m128i, poly: __m128i) -> __m128i {
+    let l = _mm_xor_si128(
+        _mm_clmulepi64_si128::<0x00>(a, bc0),
+        _mm_clmulepi64_si128::<0x11>(a, bc0),
+    );
+    let h = _mm_xor_si128(
+        _mm_clmulepi64_si128::<0x00>(a, bc1),
+        _mm_clmulepi64_si128::<0x11>(a, bc1),
+    );
+    let red = _mm_clmulepi64_si128::<0x01>(h, poly);
+    _mm_xor_si128(_mm_xor_si128(l, red), _mm_slli_si128::<8>(h))
 }
 
 #[inline]
@@ -317,11 +335,10 @@ pub(crate) unsafe fn mul_scalar_into_128(src: &[F128], dst: &mut [F128], scalar:
     unsafe {
         debug_assert_eq!(src.len(), dst.len());
         let poly = poly_128();
-        let vs = from_u128(scalar.bits());
-        let vs_xor = _mm_xor_si128(vs, _mm_srli_si128::<8>(vs));
+        let (bc0, bc1) = precompute_rf_128(from_u128(scalar.bits()), poly);
         for i in 0..src.len() {
             let va = load_128(src.as_ptr().add(i));
-            store_128(dst.as_mut_ptr().add(i), mul_const_128(va, vs, vs_xor, poly));
+            store_128(dst.as_mut_ptr().add(i), mul_const_128(va, bc0, bc1, poly));
         }
     }
 }
@@ -330,14 +347,10 @@ pub(crate) unsafe fn mul_scalar_into_128(src: &[F128], dst: &mut [F128], scalar:
 pub(crate) unsafe fn mul_scalar_in_place_128(data: &mut [F128], scalar: F128) {
     unsafe {
         let poly = poly_128();
-        let vs = from_u128(scalar.bits());
-        let vs_xor = _mm_xor_si128(vs, _mm_srli_si128::<8>(vs));
+        let (bc0, bc1) = precompute_rf_128(from_u128(scalar.bits()), poly);
         for i in 0..data.len() {
             let va = load_128(data.as_ptr().add(i));
-            store_128(
-                data.as_mut_ptr().add(i),
-                mul_const_128(va, vs, vs_xor, poly),
-            );
+            store_128(data.as_mut_ptr().add(i), mul_const_128(va, bc0, bc1, poly));
         }
     }
 }
@@ -347,11 +360,10 @@ pub(crate) unsafe fn mul_and_xor_scalar_128(lo: &mut [F128], hi: &mut [F128], sc
     unsafe {
         debug_assert_eq!(lo.len(), hi.len());
         let poly = poly_128();
-        let vs = from_u128(scalar.bits());
-        let vs_xor = _mm_xor_si128(vs, _mm_srli_si128::<8>(vs));
+        let (bc0, bc1) = precompute_rf_128(from_u128(scalar.bits()), poly);
         for i in 0..lo.len() {
             let va = load_128(lo.as_ptr().add(i));
-            let vh = mul_const_128(va, vs, vs_xor, poly);
+            let vh = mul_const_128(va, bc0, bc1, poly);
             store_128(lo.as_mut_ptr().add(i), _mm_xor_si128(va, vh));
             store_128(hi.as_mut_ptr().add(i), vh);
         }
@@ -369,12 +381,11 @@ pub(crate) unsafe fn mul_add_scalar_into_128(
         debug_assert_eq!(lo.len(), hi.len());
         debug_assert_eq!(lo.len(), out.len());
         let poly = poly_128();
-        let vs = from_u128(scalar.bits());
-        let vs_xor = _mm_xor_si128(vs, _mm_srli_si128::<8>(vs));
+        let (bc0, bc1) = precompute_rf_128(from_u128(scalar.bits()), poly);
         for i in 0..lo.len() {
             let vlo = load_128(lo.as_ptr().add(i));
             let vhi = load_128(hi.as_ptr().add(i));
-            let p = mul_const_128(vhi, vs, vs_xor, poly);
+            let p = mul_const_128(vhi, bc0, bc1, poly);
             store_128(out.as_mut_ptr().add(i), _mm_xor_si128(vlo, p));
         }
     }
@@ -385,14 +396,13 @@ pub(crate) unsafe fn bind_pairs_128(values: &mut [F128], x: F128) {
     unsafe {
         let half = values.len() / 2;
         let poly = poly_128();
-        let vx = from_u128(x.bits());
-        let vx_xor = _mm_xor_si128(vx, _mm_srli_si128::<8>(vx));
+        let (bc0, bc1) = precompute_rf_128(from_u128(x.bits()), poly);
         let ptr = values.as_mut_ptr();
         for i in 0..half {
             let lo = load_128(ptr.add(2 * i));
             let hi = load_128(ptr.add(2 * i + 1));
             let diff = _mm_xor_si128(lo, hi);
-            let res = _mm_xor_si128(lo, mul_const_128(diff, vx, vx_xor, poly));
+            let res = _mm_xor_si128(lo, mul_const_128(diff, bc0, bc1, poly));
             store_128(ptr.add(i), res);
         }
     }
@@ -403,13 +413,12 @@ pub(crate) unsafe fn bind_halves_128(lo: &mut [F128], hi: &[F128], x: F128) {
     unsafe {
         debug_assert_eq!(lo.len(), hi.len());
         let poly = poly_128();
-        let vx = from_u128(x.bits());
-        let vx_xor = _mm_xor_si128(vx, _mm_srli_si128::<8>(vx));
+        let (bc0, bc1) = precompute_rf_128(from_u128(x.bits()), poly);
         for i in 0..lo.len() {
             let vlo = load_128(lo.as_ptr().add(i));
             let vhi = load_128(hi.as_ptr().add(i));
             let diff = _mm_xor_si128(vlo, vhi);
-            let res = _mm_xor_si128(vlo, mul_const_128(diff, vx, vx_xor, poly));
+            let res = _mm_xor_si128(vlo, mul_const_128(diff, bc0, bc1, poly));
             store_128(lo.as_mut_ptr().add(i), res);
         }
     }
@@ -488,8 +497,7 @@ pub(crate) unsafe fn fold_sumcheck_dot_round_128(
         debug_assert_eq!(left.len(), right.len());
         let len = left.len();
         let poly = poly_128();
-        let vx = from_u128(at.bits());
-        let vx_xor = _mm_xor_si128(vx, _mm_srli_si128::<8>(vx));
+        let (vx, vx_xor) = precompute_rf_128(from_u128(at.bits()), poly);
         let pl = left.as_mut_ptr();
         let pr = right.as_mut_ptr();
         let mut e_lo = _mm_setzero_si128();
@@ -778,8 +786,7 @@ pub(crate) unsafe fn gkr_fold_round_block_128(
 ) -> [F128; 2] {
     unsafe {
         let poly = poly_128();
-        let vx = from_u128(challenge.bits());
-        let vx_xor = _mm_xor_si128(vx, _mm_srli_si128::<8>(vx));
+        let (vx, vx_xor) = precompute_rf_128(from_u128(challenge.bits()), poly);
         let mut e_lo = _mm_setzero_si128();
         let mut e_m = _mm_setzero_si128();
         let mut e_hi = _mm_setzero_si128();
@@ -879,12 +886,9 @@ unsafe fn coset_two_stage_128_inner<const SHORT_HIGH: bool, const SHORT_LOW: boo
 ) {
     unsafe {
         let n = block.len() / 4;
-        let vh = from_u128(high.bits());
-        let vh_x = _mm_xor_si128(vh, _mm_srli_si128::<8>(vh));
-        let vll = from_u128(low_left.bits());
-        let vll_x = _mm_xor_si128(vll, _mm_srli_si128::<8>(vll));
-        let vlr = from_u128(low_right.bits());
-        let vlr_x = _mm_xor_si128(vlr, _mm_srli_si128::<8>(vlr));
+        let (vh, vh_x) = precompute_rf_128(from_u128(high.bits()), poly);
+        let (vll, vll_x) = precompute_rf_128(from_u128(low_left.bits()), poly);
+        let (vlr, vlr_x) = precompute_rf_128(from_u128(low_right.bits()), poly);
         let ptr = block.as_mut_ptr();
         for k in 0..n {
             let a = load_128(ptr.add(k));
@@ -940,8 +944,7 @@ unsafe fn coset_one_stage_128_inner<const SHORT: bool>(
 ) {
     unsafe {
         let half = block.len() / 2;
-        let vt = from_u128(twiddle.bits());
-        let vt_x = _mm_xor_si128(vt, _mm_srli_si128::<8>(vt));
+        let (vt, vt_x) = precompute_rf_128(from_u128(twiddle.bits()), poly);
         let ptr = block.as_mut_ptr();
         for k in 0..half {
             let a = load_128(ptr.add(k));
@@ -1156,8 +1159,7 @@ pub(crate) unsafe fn ring_switch_bind_and_packed_round_128(
 ) -> [F128; 2] {
     unsafe {
         let poly = poly_128();
-        let vx = from_u128(x.bits());
-        let vx_xor = _mm_xor_si128(vx, _mm_srli_si128::<8>(vx));
+        let (vx, vx_xor) = precompute_rf_128(from_u128(x.bits()), poly);
         let mut e_lo = _mm_setzero_si128();
         let mut e_m = _mm_setzero_si128();
         let mut e_hi = _mm_setzero_si128();
@@ -1231,10 +1233,8 @@ pub(crate) unsafe fn gkr_cross_sums_2fold_128(
 ) {
     unsafe {
         let poly = poly_128();
-        let sc0 = from_u128(scale0.bits());
-        let sc0x = _mm_xor_si128(sc0, _mm_srli_si128::<8>(sc0));
-        let sc1 = from_u128(scale1.bits());
-        let sc1x = _mm_xor_si128(sc1, _mm_srli_si128::<8>(sc1));
+        let (sc0, sc0x) = precompute_rf_128(from_u128(scale0.bits()), poly);
+        let (sc1, sc1x) = precompute_rf_128(from_u128(scale1.bits()), poly);
 
         let mut r0s = [_mm_setzero_si128(); 8];
         let mut r0x = [_mm_setzero_si128(); 8];
@@ -1360,10 +1360,8 @@ pub(crate) unsafe fn triple_products_4_128(
 ) -> ([F128; 4], [F128; 4], [F128; 4]) {
     unsafe {
         let poly = poly_128();
-        let vgh = from_u128(g_hi.bits());
-        let vghx = _mm_xor_si128(vgh, _mm_srli_si128::<8>(vgh));
-        let vlh = from_u128(l_hi.bits());
-        let vlhx = _mm_xor_si128(vlh, _mm_srli_si128::<8>(vlh));
+        let (vgh, vghx) = precompute_rf_128(from_u128(g_hi.bits()), poly);
+        let (vlh, vlhx) = precompute_rf_128(from_u128(l_hi.bits()), poly);
         let mut gs = [F128::ZERO; 4];
         let mut ls = [F128::ZERO; 4];
         let mut rs = [F128::ZERO; 4];
@@ -1437,17 +1435,31 @@ unsafe fn mul_vec_256(a: __m256i, b: __m256i, poly: __m256i) -> __m256i {
     }
 }
 
+/// Precompute shifted-scalar R/F vectors `(bc0, bc1)` per 128-bit lane for a
+/// fixed scalar `b` (standard-basis analogue of Tarsha Kurdi & Möller, ePrint 2025/2171).
 #[inline]
 #[target_feature(enable = "avx2,pclmulqdq,vpclmulqdq")]
-unsafe fn mul_const_256(a: __m256i, b: __m256i, b_xor: __m256i, poly: __m256i) -> __m256i {
-    unsafe {
-        let lo = _mm256_clmulepi64_epi128::<0x00>(a, b);
-        let hi = _mm256_clmulepi64_epi128::<0x11>(a, b);
-        let ax = _mm256_xor_si256(a, _mm256_srli_si256::<8>(a));
-        let mid = _mm256_clmulepi64_epi128::<0x00>(ax, b_xor);
-        let cross = _mm256_xor_si256(mid, _mm256_xor_si256(lo, hi));
-        reduce_cross_256(lo, cross, hi, poly)
-    }
+unsafe fn precompute_rf_256(b: __m256i, poly: __m256i) -> (__m256i, __m256i) {
+    let t = _mm256_clmulepi64_epi128::<0x01>(b, poly);
+    let c = _mm256_xor_si256(_mm256_slli_si256::<8>(b), t);
+    (_mm256_unpacklo_epi64(b, c), _mm256_unpackhi_epi64(b, c))
+}
+
+/// Constant-multiplier 256-bit (2 x GF(2^128)) multiplication via precomputed
+/// shifted-scalar R/F (5 VPCLMULs, 9 instructions, 2 serial VPCLMULs deep vs. 13 / 4 deep).
+#[inline]
+#[target_feature(enable = "avx2,pclmulqdq,vpclmulqdq")]
+unsafe fn mul_const_256(a: __m256i, bc0: __m256i, bc1: __m256i, poly: __m256i) -> __m256i {
+    let l = _mm256_xor_si256(
+        _mm256_clmulepi64_epi128::<0x00>(a, bc0),
+        _mm256_clmulepi64_epi128::<0x11>(a, bc0),
+    );
+    let h = _mm256_xor_si256(
+        _mm256_clmulepi64_epi128::<0x00>(a, bc1),
+        _mm256_clmulepi64_epi128::<0x11>(a, bc1),
+    );
+    let red = _mm256_clmulepi64_epi128::<0x01>(h, poly);
+    _mm256_xor_si256(_mm256_xor_si256(l, red), _mm256_slli_si256::<8>(h))
 }
 
 #[inline]
@@ -1632,8 +1644,7 @@ pub(crate) unsafe fn mul_scalar_into_256(src: &[F128], dst: &mut [F128], scalar:
     unsafe {
         debug_assert_eq!(src.len(), dst.len());
         let poly = poly_256();
-        let vs = broadcast_256(scalar);
-        let vs_xor = _mm256_xor_si256(vs, _mm256_srli_si256::<8>(vs));
+        let (vs, vs_xor) = precompute_rf_256(broadcast_256(scalar), poly);
         let len = src.len();
         let mut i = 0;
         while i + 4 <= len {
@@ -1670,8 +1681,7 @@ pub(crate) unsafe fn mul_scalar_into_256(src: &[F128], dst: &mut [F128], scalar:
 pub(crate) unsafe fn mul_scalar_in_place_256(data: &mut [F128], scalar: F128) {
     unsafe {
         let poly = poly_256();
-        let vs = broadcast_256(scalar);
-        let vs_xor = _mm256_xor_si256(vs, _mm256_srli_si256::<8>(vs));
+        let (vs, vs_xor) = precompute_rf_256(broadcast_256(scalar), poly);
         let len = data.len();
         let mut i = 0;
         while i + 4 <= len {
@@ -1715,8 +1725,7 @@ pub(crate) unsafe fn mul_and_xor_scalar_256(lo: &mut [F128], hi: &mut [F128], sc
     unsafe {
         debug_assert_eq!(lo.len(), hi.len());
         let poly = poly_256();
-        let vs = broadcast_256(scalar);
-        let vs_xor = _mm256_xor_si256(vs, _mm256_srli_si256::<8>(vs));
+        let (vs, vs_xor) = precompute_rf_256(broadcast_256(scalar), poly);
         let len = lo.len();
         let mut i = 0;
         while i + 4 <= len {
@@ -1762,8 +1771,7 @@ pub(crate) unsafe fn mul_add_scalar_into_256(
         debug_assert_eq!(lo.len(), hi.len());
         debug_assert_eq!(lo.len(), out.len());
         let poly = poly_256();
-        let vs = broadcast_256(scalar);
-        let vs_xor = _mm256_xor_si256(vs, _mm256_srli_si256::<8>(vs));
+        let (vs, vs_xor) = precompute_rf_256(broadcast_256(scalar), poly);
         let len = lo.len();
         let mut i = 0;
         while i + 2 <= len {
@@ -1792,8 +1800,7 @@ pub(crate) unsafe fn bind_pairs_256(values: &mut [F128], x: F128) {
     unsafe {
         let half = values.len() / 2;
         let poly = poly_256();
-        let vx = broadcast_256(x);
-        let vx_xor = _mm256_xor_si256(vx, _mm256_srli_si256::<8>(vx));
+        let (vx, vx_xor) = precompute_rf_256(broadcast_256(x), poly);
         let ptr = values.as_mut_ptr();
         let mut i = 0;
         while i + 2 <= half {
@@ -1830,8 +1837,7 @@ pub(crate) unsafe fn bind_halves_256(lo: &mut [F128], hi: &[F128], x: F128) {
     unsafe {
         debug_assert_eq!(lo.len(), hi.len());
         let poly = poly_256();
-        let vx = broadcast_256(x);
-        let vx_xor = _mm256_xor_si256(vx, _mm256_srli_si256::<8>(vx));
+        let (vx, vx_xor) = precompute_rf_256(broadcast_256(x), poly);
         let len = lo.len();
         let mut i = 0;
         while i + 2 <= len {
@@ -1959,8 +1965,7 @@ pub(crate) unsafe fn fold_sumcheck_dot_round_256(
         debug_assert_eq!(left.len(), right.len());
         let len = left.len();
         let poly = poly_256();
-        let vx = broadcast_256(at);
-        let vx_xor = _mm256_xor_si256(vx, _mm256_srli_si256::<8>(vx));
+        let (vx, vx_xor) = precompute_rf_256(broadcast_256(at), poly);
         let pl = left.as_mut_ptr();
         let pr = right.as_mut_ptr();
         let mut e_lo = _mm256_setzero_si256();
@@ -2419,8 +2424,7 @@ pub(crate) unsafe fn gkr_fold_round_block_256(
 ) -> [F128; 2] {
     unsafe {
         let poly = poly_256();
-        let vx = broadcast_256(challenge);
-        let vx_xor = _mm256_xor_si256(vx, _mm256_srli_si256::<8>(vx));
+        let (vx, vx_xor) = precompute_rf_256(broadcast_256(challenge), poly);
         let mut e_lo = _mm256_setzero_si256();
         let mut e_m = _mm256_setzero_si256();
         let mut e_hi = _mm256_setzero_si256();
@@ -2576,12 +2580,9 @@ unsafe fn coset_two_stage_256_inner<const SHORT_HIGH: bool, const SHORT_LOW: boo
             );
             return;
         }
-        let vh = broadcast_256(high);
-        let vh_x = _mm256_xor_si256(vh, _mm256_srli_si256::<8>(vh));
-        let vll = broadcast_256(low_left);
-        let vll_x = _mm256_xor_si256(vll, _mm256_srli_si256::<8>(vll));
-        let vlr = broadcast_256(low_right);
-        let vlr_x = _mm256_xor_si256(vlr, _mm256_srli_si256::<8>(vlr));
+        let (vh, vh_x) = precompute_rf_256(broadcast_256(high), poly);
+        let (vll, vll_x) = precompute_rf_256(broadcast_256(low_left), poly);
+        let (vlr, vlr_x) = precompute_rf_256(broadcast_256(low_right), poly);
         let ptr = block.as_mut_ptr();
         let mut k = 0;
         while k + 2 <= n {
@@ -2694,8 +2695,7 @@ unsafe fn coset_one_stage_256_inner<const SHORT: bool>(
             coset_one_stage_128_inner::<SHORT>(block, twiddle, _mm256_castsi256_si128(poly));
             return;
         }
-        let vt = broadcast_256(twiddle);
-        let vt_x = _mm256_xor_si256(vt, _mm256_srli_si256::<8>(vt));
+        let (vt, vt_x) = precompute_rf_256(broadcast_256(twiddle), poly);
         let ptr = block.as_mut_ptr();
         let mut k = 0;
         while k + 2 <= half {
@@ -3091,8 +3091,7 @@ pub(crate) unsafe fn ring_switch_bind_and_packed_round_256(
             return ring_switch_bind_and_packed_round_128(words, weights, x, lookup, width);
         }
         let poly = poly_256();
-        let vx = broadcast_256(x);
-        let vx_xor = _mm256_xor_si256(vx, _mm256_srli_si256::<8>(vx));
+        let (vx, vx_xor) = precompute_rf_256(broadcast_256(x), poly);
         let mut e_lo = _mm256_setzero_si256();
         let mut e_m = _mm256_setzero_si256();
         let mut e_hi = _mm256_setzero_si256();
@@ -3189,10 +3188,8 @@ pub(crate) unsafe fn gkr_cross_sums_2fold_256(
 ) {
     unsafe {
         let poly = poly_256();
-        let sc0 = broadcast_256(scale0);
-        let sc0x = _mm256_xor_si256(sc0, _mm256_srli_si256::<8>(sc0));
-        let sc1 = broadcast_256(scale1);
-        let sc1x = _mm256_xor_si256(sc1, _mm256_srli_si256::<8>(sc1));
+        let (sc0, sc0x) = precompute_rf_256(broadcast_256(scale0), poly);
+        let (sc1, sc1x) = precompute_rf_256(broadcast_256(scale1), poly);
 
         let mut r0v = [_mm256_setzero_si256(); 4];
         let mut r0x = [_mm256_setzero_si256(); 4];
@@ -3359,10 +3356,8 @@ pub(crate) unsafe fn triple_products_4_256(
 ) -> ([F128; 4], [F128; 4], [F128; 4]) {
     unsafe {
         let poly = poly_256();
-        let vgh = broadcast_256(g_hi);
-        let vghx = _mm256_xor_si256(vgh, _mm256_srli_si256::<8>(vgh));
-        let vlh = broadcast_256(l_hi);
-        let vlhx = _mm256_xor_si256(vlh, _mm256_srli_si256::<8>(vlh));
+        let (vgh, vghx) = precompute_rf_256(broadcast_256(g_hi), poly);
+        let (vlh, vlhx) = precompute_rf_256(broadcast_256(l_hi), poly);
 
         let g0 = mul_const_256(load_256(g_lo.as_ptr()), vgh, vghx, poly);
         let g1 = mul_const_256(load_256(g_lo.as_ptr().add(2)), vgh, vghx, poly);

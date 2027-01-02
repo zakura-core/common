@@ -80,6 +80,10 @@ pub mod mainnet {
     /// [ZIP 316]: https://zips.z.cash/zip-0316
     pub const HRP_UNIFIED_ADDRESS_R2_TI: &str = "tu";
 
+    /// The provisional HRP for a Bech32m-encoded mainnet PIR discovery Revision 2 Unified
+    /// Address. See [`hrp_unified_address_r2_pir`](super::hrp_unified_address_r2_pir).
+    pub const HRP_UNIFIED_ADDRESS_R2_PIR: &str = "zd";
+
     /// The HRP for a Bech32m-encoded mainnet Revision 2 Unified FVK.
     ///
     /// Defined in [ZIP 316].
@@ -166,6 +170,10 @@ pub mod testnet {
     /// [ZIP 316]: https://zips.z.cash/zip-0316
     pub const HRP_UNIFIED_ADDRESS_R2_TI: &str = "tutest";
 
+    /// The provisional HRP for a Bech32m-encoded testnet PIR discovery Revision 2 Unified
+    /// Address. See [`hrp_unified_address_r2_pir`](super::hrp_unified_address_r2_pir).
+    pub const HRP_UNIFIED_ADDRESS_R2_PIR: &str = "zdtest";
+
     /// The HRP for a Bech32m-encoded testnet Revision 2 Unified FVK.
     ///
     /// Defined in [ZIP 316].
@@ -246,6 +254,10 @@ pub mod regtest {
     ///
     /// [ZIP 316]: https://zips.z.cash/zip-0316
     pub const HRP_UNIFIED_ADDRESS_R2_TI: &str = "turegtest";
+
+    /// The provisional HRP for a Bech32m-encoded regtest PIR discovery Revision 2 Unified
+    /// Address. See [`hrp_unified_address_r2_pir`](super::hrp_unified_address_r2_pir).
+    pub const HRP_UNIFIED_ADDRESS_R2_PIR: &str = "zdregtest";
 
     /// The HRP for a Bech32m-encoded regtest Revision 2 Unified FVK.
     ///
@@ -355,6 +367,23 @@ pub const fn hrp_unified_address_r2_ti(net: NetworkType) -> &'static str {
         NetworkType::Main => mainnet::HRP_UNIFIED_ADDRESS_R2_TI,
         NetworkType::Test => testnet::HRP_UNIFIED_ADDRESS_R2_TI,
         NetworkType::Regtest => regtest::HRP_UNIFIED_ADDRESS_R2_TI,
+    }
+}
+
+/// Returns the provisional HRP for a Bech32m-encoded PIR discovery Revision 2 Unified
+/// Address on the given network.
+///
+/// Such an address is shielded, and asks the sender to add a tag by which its owner can find
+/// the payment with private information retrieval (PIR). The tag can make payments to one
+/// address linkable on chain, so this prefix promises less privacy than the shielded-only
+/// one. [ZIP 316] does not define it yet.
+///
+/// [ZIP 316]: https://zips.z.cash/zip-0316
+pub const fn hrp_unified_address_r2_pir(net: NetworkType) -> &'static str {
+    match net {
+        NetworkType::Main => mainnet::HRP_UNIFIED_ADDRESS_R2_PIR,
+        NetworkType::Test => testnet::HRP_UNIFIED_ADDRESS_R2_PIR,
+        NetworkType::Regtest => regtest::HRP_UNIFIED_ADDRESS_R2_PIR,
     }
 }
 
