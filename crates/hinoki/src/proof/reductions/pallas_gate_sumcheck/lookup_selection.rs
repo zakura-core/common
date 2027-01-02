@@ -9,7 +9,7 @@ use pasta_curves::{deferred::DeferredField, pallas::Base as Fp};
 
 use super::{Batch, Sum, add_coefficients, eq_table, product_weights};
 use crate::circuit::relation::{
-    HIGH_BITS, HIGH_SUBSETS, SELECTION_LOG, SIDE_BITS, SIDE_SUBSETS, SplitSelection,
+    HIGH_BITS, HIGH_SUBSETS, SELECTION_LOG, SIDE_BITS, SIDE_SUBSETS, SplitSelection, Words,
     monomial_coefficients,
 };
 
@@ -238,63 +238,109 @@ pub(super) fn fold_in_place(values: &mut Vec<Fp>, at: Fp) {
     values.truncate(keep);
 }
 
+/// What the terminal claim adds to the slots for a selection, with the
+/// weights that its rows share worked out. The rows can then be added in
+/// pieces, in any order.
+pub(super) struct Projection<'a> {
+    selection: &'a SplitSelection,
+    low: Vec<[Fp; 1]>,
+    middle: Vec<[Fp; 1]>,
+    high: [[Fp; 1]; HIGH_SUBSETS],
+    queries: Vec<Fp>,
+}
+
+impl<'a> Projection<'a> {
+    pub(super) fn new(
+        selection: &'a SplitSelection,
+        point: &[Fp],
+        [a, b, c]: [Fp; 3],
+        coordinate_mix: Fp,
+    ) -> Self {
+        let (indices, queries) = point.split_at(SELECTION_LOG);
+        let (low, rest) = indices.split_at(SIDE_BITS);
+        let (middle, _) = rest.split_at(SIDE_BITS);
+
+        let weights_for_monomials = |at: &[Fp], scale: Fp| {
+            let mut weights: Vec<_> = eq_table(at).into_iter().map(|weight| [weight]).collect();
+            monomial_coefficients(&mut weights, SIDE_BITS);
+            for [weight] in &mut weights {
+                *weight *= scale;
+            }
+            weights
+        };
+        let low = weights_for_monomials(low, a);
+        let middle = weights_for_monomials(middle, b);
+        let selection_weights = eq_table(indices);
+        // Contract the two coordinates before mixing them, once per entry.
+        let mut sums = [[Sum::default(); 2]; HIGH_SUBSETS];
+        for ([x, y], weight) in selection.coefficients.iter().zip(selection_weights) {
+            for (([sum_x, sum_y], x), y) in sums.iter_mut().zip(x).zip(y) {
+                Fp::mul_accumulate(sum_x, &weight, x);
+                Fp::mul_accumulate(sum_y, &weight, y);
+            }
+        }
+        let mut high = sums.map(|[x, y]| {
+            let x = Fp::reduce(x);
+            let y = Fp::reduce(y);
+            [x + coordinate_mix * (y - x)]
+        });
+        monomial_coefficients(&mut high, HIGH_BITS);
+        for [coefficient] in &mut high {
+            *coefficient *= c;
+        }
+        Self {
+            selection,
+            low,
+            middle,
+            high,
+            queries: product_weights(queries, selection.rows.len()),
+        }
+    }
+
+    /// How many rows the selection has.
+    pub(super) fn rows(&self) -> usize {
+        self.selection.rows.len()
+    }
+
+    /// Add what the rows in `rows` give the slots.
+    pub(super) fn add(
+        &self,
+        rows: core::ops::Range<usize>,
+        equations: &[Fp],
+        words: &mut impl Words,
+    ) {
+        let queries = &self.queries[rows.clone()];
+        for (row, &query) in self.selection.rows[rows].iter().zip(queries) {
+            for (&slot, &[weight]) in row.low.iter().zip(&self.low) {
+                if let Some(slot) = slot {
+                    words.add(slot, || query * weight);
+                }
+            }
+            for (&slot, &[weight]) in row.middle.iter().zip(&self.middle) {
+                if let Some(slot) = slot {
+                    words.add(slot, || query * weight);
+                }
+            }
+            let c = query * (equations[row.equation] + equations[row.equation + 1]);
+            for (&slot, &[coefficient]) in row.high.iter().zip(&self.high) {
+                if let Some(slot) = slot {
+                    words.add(slot, || c * coefficient);
+                }
+            }
+        }
+    }
+}
+
+/// Add what the terminal claim gives the slots for a selection.
 pub(super) fn project(
     selection: &SplitSelection,
     point: &[Fp],
-    [a, b, c]: [Fp; 3],
+    weights: [Fp; 3],
     batch: &mut Batch,
 ) {
-    let (indices, queries) = point.split_at(SELECTION_LOG);
-    let (low, rest) = indices.split_at(SIDE_BITS);
-    let (middle, _) = rest.split_at(SIDE_BITS);
-
-    let weights_for_monomials = |at: &[Fp], scale: Fp| {
-        let mut weights: Vec<_> = eq_table(at).into_iter().map(|weight| [weight]).collect();
-        monomial_coefficients(&mut weights, SIDE_BITS);
-        for [weight] in &mut weights {
-            *weight *= scale;
-        }
-        weights
-    };
-    let low = weights_for_monomials(low, a);
-    let middle = weights_for_monomials(middle, b);
-    let selection_weights = eq_table(indices);
-    // Contract the two coordinates before mixing them, once per entry.
-    let mut sums = [[Sum::default(); 2]; HIGH_SUBSETS];
-    for ([x, y], weight) in selection.coefficients.iter().zip(selection_weights) {
-        for (([sum_x, sum_y], x), y) in sums.iter_mut().zip(x).zip(y) {
-            Fp::mul_accumulate(sum_x, &weight, x);
-            Fp::mul_accumulate(sum_y, &weight, y);
-        }
-    }
-    let mut contracted = sums.map(|[x, y]| {
-        let x = Fp::reduce(x);
-        let y = Fp::reduce(y);
-        [x + batch.coordinate_mix * (y - x)]
-    });
-    monomial_coefficients(&mut contracted, HIGH_BITS);
-    for [coefficient] in &mut contracted {
-        *coefficient *= c;
-    }
-
-    let queries = product_weights(queries, selection.rows.len());
-    for (row, query) in selection.rows.iter().zip(queries) {
-        let mut update = |slot: Option<u32>, weight| {
-            if let Some(slot) = slot {
-                batch.words[slot as usize] += weight;
-            }
-        };
-        for (&slot, &[weight]) in row.low.iter().zip(&low) {
-            update(slot, query * weight);
-        }
-        for (&slot, &[weight]) in row.middle.iter().zip(&middle) {
-            update(slot, query * weight);
-        }
-        let c = query * (batch.equations[row.equation] + batch.equations[row.equation + 1]);
-        for (&slot, [coefficient]) in row.high.iter().zip(contracted) {
-            update(slot, c * coefficient);
-        }
-    }
+    let projection = Projection::new(selection, point, weights, batch.coordinate_mix);
+    let mut words = batch.words.as_mut_slice();
+    projection.add(0..projection.rows(), &batch.equations, &mut words);
 }
 
 #[cfg(test)]
