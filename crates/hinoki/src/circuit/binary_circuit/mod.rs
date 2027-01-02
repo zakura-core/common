@@ -1657,6 +1657,8 @@ pub struct BinaryCircuitBuilder {
     // Whether a temporary product depends on another.
     nested: bool,
     alignment: Alignment,
+    #[cfg(feature = "benchmark-slab-layout")]
+    benchmark_slabs: bool,
     fold_constants: bool,
     block_digest: bool,
     compression_blocks: bool,
@@ -1722,6 +1724,16 @@ impl BinaryCircuitBuilder {
     /// [`Self::with_aligned_projection`].
     pub fn require_aligned_projection(mut self) -> Self {
         self.alignment = Alignment::Required;
+        self
+    }
+
+    /// Benchmark placing repeated blocks in fixed-offset sumcheck slabs.
+    ///
+    /// The circuit must use a block digest, temporary products and aligned
+    /// witness packing. This layout has its own key digest and proof format.
+    #[cfg(feature = "benchmark-slab-layout")]
+    pub fn with_benchmark_slab_layout(mut self) -> Self {
+        self.benchmark_slabs = true;
         self
     }
 
@@ -2990,6 +3002,12 @@ impl BinaryCircuitBuilder {
         if self.open_temporary {
             return Err("temporary product requires a subsequent gate");
         }
+        #[cfg(feature = "benchmark-slab-layout")]
+        if self.benchmark_slabs
+            && (!self.bounded || self.nested || self.alignment == Alignment::Off)
+        {
+            return Err("slab layout requires an aligned depth-one block plan");
+        }
         self.circuit.alignment = self.alignment;
         if !self.bounded {
             // The circuit is its tables.
@@ -3016,7 +3034,10 @@ impl BinaryCircuitBuilder {
         let mut plan = self.blocks.finish();
         plan.block_digest = self.block_digest;
         if self.alignment != Alignment::Off && !self.nested {
-            plan.align();
+            plan.align(
+                #[cfg(feature = "benchmark-slab-layout")]
+                self.benchmark_slabs,
+            )?;
             #[cfg(feature = "parallel-projection")]
             if let Some(tail) = tail {
                 plan.schedule_tail(tail);

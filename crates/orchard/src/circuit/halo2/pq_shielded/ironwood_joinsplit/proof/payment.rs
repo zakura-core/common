@@ -979,6 +979,125 @@ mod tests {
         binds_every_public_input(&mut wallet, &witness, &proof, &key.into_verifier());
     }
 
+    #[cfg(feature = "benchmark-slab-layout")]
+    fn compile_slab_key<const N: usize>() -> BonsaiJoinSplitKey<N> {
+        BonsaiJoinSplitKey::compile_with(
+            || {
+                binary::paths::<N>(
+                    BinaryCircuitBuilder::new()
+                        .with_constant_folding()
+                        .with_benchmark_slab_layout(),
+                    true,
+                )
+            },
+            || None,
+            ADDITIONS,
+        )
+        .unwrap()
+    }
+
+    #[cfg(feature = "benchmark-slab-layout")]
+    #[test]
+    fn slab_layout_proofs_use_their_own_keys() {
+        let _guard = keygen_test_guard();
+        fn check<const N: usize>() {
+            let main = BonsaiJoinSplitKey::<N>::new().unwrap();
+            let slabs = compile_slab_key::<N>();
+            assert_ne!(main.key.key_digest(), slabs.key.key_digest());
+            let (mut wallet, authorization) = Wallet::with_bonsai_key();
+            let witness = wallet.witness();
+            let instance = witness.instance(SIGHASH);
+            let prove = |key: &BonsaiJoinSplitKey<N>| {
+                key.prove(&authorization, &witness, SIGHASH, 0).unwrap()
+            };
+            let (main_proof, slab_proof) = (prove(&main), prove(&slabs));
+            assert!(main.verify(&instance, 0, &main_proof));
+            assert!(slabs.verify(&instance, 0, &slab_proof));
+            assert!(!main.verify(&instance, 0, &slab_proof));
+            assert!(!slabs.verify(&instance, 0, &main_proof));
+        }
+
+        check::<2>();
+        check::<5>();
+    }
+
+    #[cfg(feature = "benchmark-slab-layout")]
+    #[test]
+    #[ignore = "measures release-mode payment proofs with the slab layout"]
+    fn benchmark_bonsai_slab_layout() {
+        use std::{env, time::Instant};
+
+        fn measure<const N: usize>() {
+            const PROVE_SAMPLES: usize = 6;
+            const VERIFY_WARMUPS: usize = 5;
+            const VERIFY_SAMPLES: usize = 30;
+
+            let layout = env::var("SLAB_BENCH_LAYOUT").unwrap();
+            let operation = env::var("SLAB_BENCH_OPERATION").unwrap();
+            let key = match layout.as_str() {
+                "main" => BonsaiJoinSplitKey::<N>::new().unwrap(),
+                "slab" => compile_slab_key::<N>(),
+                _ => panic!("expected main or slab"),
+            };
+            let (mut wallet, authorization) = Wallet::with_bonsai_key();
+            let witness = wallet.witness();
+            let instance = witness.instance(SIGHASH);
+            let prove = || key.prove(&authorization, &witness, SIGHASH, 0).unwrap();
+            let proof = prove();
+
+            std::eprintln!(
+                "slab_profile notes={N} layout={layout} packed={} queries={:?} bytes={}",
+                key.key.packed_words(),
+                key.key.beep_query_counts(),
+                proof.as_ref().len(),
+            );
+            #[cfg(feature = "recovery-fingerprint")]
+            {
+                let capture = key.key.capture_key();
+                std::eprintln!(
+                    "slab_domain notes={N} layout={layout} data={} rows={}",
+                    capture.data_words,
+                    1 << capture.log_rows,
+                );
+            }
+
+            match operation.as_str() {
+                "prove" => {
+                    assert!(key.verify(&instance, 0, &proof));
+                    for sample in 0..PROVE_SAMPLES {
+                        let start = Instant::now();
+                        let proof = prove();
+                        let elapsed = start.elapsed().as_secs_f64() * 1.0e3;
+                        assert!(key.verify(&instance, 0, &proof));
+                        std::eprintln!(
+                            "slab_prove notes={N} layout={layout} sample={sample} ms={elapsed:.6}"
+                        );
+                    }
+                }
+                "verify" => {
+                    for _ in 0..VERIFY_WARMUPS {
+                        assert!(key.verify(&instance, 0, &proof));
+                    }
+                    for sample in 0..VERIFY_SAMPLES {
+                        let start = Instant::now();
+                        assert!(key.verify(&instance, 0, &proof));
+                        let elapsed = start.elapsed().as_secs_f64() * 1.0e3;
+                        std::eprintln!(
+                            "slab_verify notes={N} layout={layout} sample={sample} ms={elapsed:.6}"
+                        );
+                    }
+                }
+                _ => panic!("expected prove or verify"),
+            }
+        }
+
+        match env::var("SLAB_BENCH_NOTES").unwrap().as_str() {
+            "2" => measure::<2>(),
+            "5" => measure::<5>(),
+            _ => panic!("expected 2 or 5 payment notes"),
+        }
+    }
+
     #[test]
     #[ignore = "collects release-mode payment timings"]
     fn benchmark_bonsai_payment_query_budget_baseline() {

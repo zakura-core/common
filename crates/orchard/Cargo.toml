@@ -117,6 +117,8 @@ recovery-circuit = ["closed-pool-recovery", "test-dependencies"]
 # Export Lean fixtures and key files from the stored proofs of the pinned Hinoki keys in
 # unit tests.
 recovery-fingerprint = ["recovery-circuit", "hinoki/verifier-fingerprint"]
+# Compare experimental slab keys with pinned payment keys in benchmarks.
+benchmark-slab-layout = ["recovery-circuit", "hinoki/benchmark-slab-layout"]
 closed-pool-verification = ["pq-shielded-proofs", "dep:jubjub", "dep:sapling"]
 closed-pool-recovery = ["closed-pool-verification", "circuit", "sapling/wallet", "dep:zip32"]
 # Transactions need the proof implementation without the generated benchmark fixtures.

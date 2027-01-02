@@ -3,6 +3,8 @@
 
 #[cfg(feature = "parallel-projection")]
 pub(super) mod parallel;
+#[cfg(feature = "benchmark-slab-layout")]
+mod slabs;
 pub(super) mod slots;
 use super::{
     Plan, ProjectedSlots,
@@ -30,6 +32,8 @@ pub(super) struct Position {
 #[derive(Debug)]
 pub(super) struct Layout {
     positions: Vec<Position>,
+    #[cfg(feature = "benchmark-slab-layout")]
+    slabs: Option<slabs::Slabs>,
     groups: Vec<usize>,
     incoming_counts: Vec<usize>,
     // A block can contribute to a temporary product of its own or through
@@ -65,6 +69,10 @@ impl Plan {
     /// Where block `i` is in the sumchecks, with or without alignment.
     pub(super) fn position(&self, i: usize) -> Position {
         if let Some(layout) = &self.alignment {
+            #[cfg(feature = "benchmark-slab-layout")]
+            if let Some(slabs) = &layout.slabs {
+                return slabs.positions[i];
+            }
             return layout.positions[i];
         }
         let block = &self.blocks[i];
@@ -97,7 +105,10 @@ impl Plan {
         [layout.groups.len(), blocks, slots]
     }
 
-    pub(in crate::circuit::binary_circuit) fn align(&mut self) {
+    pub(in crate::circuit::binary_circuit) fn align(
+        &mut self,
+        #[cfg(feature = "benchmark-slab-layout")] use_slabs: bool,
+    ) -> Result<(), &'static str> {
         let (gates, products, hidden_count) = (self.gates, self.products, self.temporaries);
         // A shared block must have no incoming derived contributions.
         // Writes to its final witness slots can still arrive independently.
@@ -161,7 +172,11 @@ impl Plan {
             }
         }
         if runs.is_empty() {
-            return;
+            #[cfg(feature = "benchmark-slab-layout")]
+            if use_slabs {
+                return Err("slab layout requires interleavable witness groups");
+            }
+            return Ok(());
         }
         // Descending powers of two make every base a multiple of its width.
         runs.sort_unstable_by_key(|ids| (std::cmp::Reverse(ids.len()), ids[0]));
@@ -200,14 +215,38 @@ impl Plan {
         assert_eq!((gate, product), (gates, products));
         // The runs of products are those of the positions before this.
         self.product_runs = Default::default();
+        #[cfg(feature = "benchmark-slab-layout")]
+        let slabs = if use_slabs {
+            if !self.block_digest || hidden_count == 0 {
+                return Err("slab layout requires a digest by blocks and temporary products");
+            }
+            if self.blocks.iter().any(|b| !b.hidden_len.is_multiple_of(2)) {
+                return Err("slab layout requires even temporary-product block lengths");
+            }
+            let families = candidates
+                .into_values()
+                .filter(|members| members.len() >= 2)
+                .collect();
+            let (slabs, sizes) = slabs::Slabs::new(self, families);
+            if sizes.into_iter().any(|size| u32::try_from(size).is_err()) {
+                return Err("slab layout exceeded the sumcheck index space");
+            }
+            [self.gates, self.products, self.temporaries] = sizes;
+            Some(slabs)
+        } else {
+            None
+        };
         self.alignment = Some(Layout {
             positions,
+            #[cfg(feature = "benchmark-slab-layout")]
+            slabs,
             groups,
             incoming_counts,
             temporary_dependencies,
             #[cfg(feature = "parallel-projection")]
             parallel: None,
         });
+        Ok(())
     }
 
     pub(in crate::circuit::binary_circuit) fn absorb_alignment(
@@ -216,6 +255,15 @@ impl Plan {
     ) {
         if let Some(layout) = &self.alignment {
             hash.update(b"hinoki-interleaved-projections-v1");
+            #[cfg(feature = "benchmark-slab-layout")]
+            if let Some(slabs) = &layout.slabs {
+                hash.update(b"hinoki-experimental-slabs-v1");
+                for p in &slabs.positions {
+                    for n in [p.gate, p.product, p.hidden] {
+                        hash.update(&(n as u64).to_le_bytes());
+                    }
+                }
+            }
             hash.update(&(self.blocks.len() as u64).to_le_bytes());
             for (b, p) in self.blocks.iter().zip(&layout.positions) {
                 if b.hidden_len != 0 {
@@ -333,9 +381,9 @@ impl<const N: usize> Components<N> {
 pub(crate) struct TemporaryWeights {
     len: usize,
     regions: Vec<(usize, RegionWeights)>,
-    /// The registers of each group that the weights were read from, once
-    /// every weight that the group gives itself has arrived: the terms that
-    /// the gates give them. The projection after the layer starts from them.
+    /// The gate terms of the registers in each group or slab shape, after
+    /// their internal contributions arrive. The projection after the
+    /// temporary-product layer starts from these terms.
     templates: Vec<Option<Vec<Components<3>>>>,
 }
 
@@ -348,6 +396,15 @@ pub(crate) enum RegionWeights {
         rows: Vec<[F; 3]>,
         scales: Vec<[F; 3]>,
     },
+    /// Consecutive products of one slab copy, sharing rows with other copies.
+    #[cfg(feature = "benchmark-slab-layout")]
+    SlabCopy {
+        rows: std::sync::Arc<[[F; 3]]>,
+        scales: [F; 3],
+    },
+    /// Addresses left empty by the slab placement.
+    #[cfg(feature = "benchmark-slab-layout")]
+    Zero(usize),
     /// One for each product.
     Each(Vec<F>),
 }
@@ -356,6 +413,10 @@ impl RegionWeights {
     pub(crate) fn len(&self) -> usize {
         match self {
             Self::Rows { rows, scales } => rows.len() * scales.len(),
+            #[cfg(feature = "benchmark-slab-layout")]
+            Self::SlabCopy { rows, .. } => rows.len(),
+            #[cfg(feature = "benchmark-slab-layout")]
+            Self::Zero(len) => *len,
             Self::Each(weights) => weights.len(),
         }
     }
@@ -371,6 +432,8 @@ impl TemporaryWeights {
         for (start, weights) in &regions {
             let lanes = match weights {
                 RegionWeights::Rows { scales, .. } => scales.len(),
+                #[cfg(feature = "benchmark-slab-layout")]
+                RegionWeights::SlabCopy { .. } | RegionWeights::Zero(_) => 2,
                 RegionWeights::Each(_) => 2,
             };
             if *start != end || start % 2 != 0 || lanes < 2 || !lanes.is_power_of_two() {
@@ -403,6 +466,10 @@ impl TemporaryWeights {
                 let (row, lane) = ((i - start) / scales.len(), (i - start) % scales.len());
                 Components(rows[row]).scaled(&scales[lane])
             }
+            #[cfg(feature = "benchmark-slab-layout")]
+            RegionWeights::SlabCopy { rows, scales } => Components(rows[i - start]).scaled(scales),
+            #[cfg(feature = "benchmark-slab-layout")]
+            RegionWeights::Zero(_) => F::ZERO,
             RegionWeights::Each(weights) => weights[i - start],
         }
     }
@@ -432,6 +499,14 @@ impl Plan {
         weights: Option<&TemporaryWeights>,
     ) -> Option<(ProjectedSlots<'_>, F)> {
         let shared = order.is_some();
+        #[cfg(feature = "benchmark-slab-layout")]
+        if let Some(slabs) = &self.alignment.as_ref()?.slabs {
+            let (lo, hi, left, right) = hidden?;
+            let tables = [Table(g.0, g.1), Table(l.0, l.1)];
+            let kept = weights.map(|w| w.templates.as_slice());
+            let templates = slabs.templates(self, tables, (Table(lo, hi), left, right), kept);
+            return self.project_with(g, l, shared, hidden, templates, Templates::Layered);
+        }
         // Choose the width once per proof. Ordinary circuits never allocate
         // or evaluate the four additional terms for temporary products.
         match (hidden, weights) {
@@ -462,6 +537,11 @@ impl Plan {
         let layout = self.alignment.as_ref()?;
         let gates = Table(g.0, g.1);
         let products = Table(l.0, l.1);
+
+        #[cfg(feature = "benchmark-slab-layout")]
+        if let Some(slabs) = &layout.slabs {
+            return slabs.temporary_weights(self, layout, gates, products);
+        }
 
         // Aligned groups receive no contributions to derived registers.
         // Evaluate their templates once and give each group its own weights.
@@ -808,9 +888,16 @@ impl Plan {
             let n = b.slots.len();
             let start = buffer.len();
             offsets[i] = start;
-            if p.width == 1 {
+            let template = (p.width != 1).then_some((p.group, p.lane));
+            #[cfg(feature = "benchmark-slab-layout")]
+            let template = layout
+                .slabs
+                .as_ref()
+                .map_or(template, |slabs| slabs.owners[i]);
+            let Some((group, lane)) = template else {
+                let position = self.position(i);
                 let mut evaluate = |work: &mut [F]| {
-                    b.evaluate_at(work, &gates, &products, p.gate, p.product);
+                    b.evaluate_at(work, &gates, &products, position.gate, position.product);
                     if b.hidden_len == 0 {
                         let incoming = std::mem::take(&mut pending[i]);
                         constant += b.finish(work, incoming, |owner, register, weight| {
@@ -824,7 +911,7 @@ impl Plan {
                         }
                         let (lo, hi, left, right) = hidden?;
                         b.layer_propagate(work, |k, w| {
-                            let q = Table(lo, hi).at(p.hidden + k);
+                            let q = Table(lo, hi).at(position.hidden + k);
                             [q * left, q * right * w]
                         });
                         for (&(owner, r), &w) in b.imports.iter().zip(&work[b.imports_start()..]) {
@@ -868,11 +955,11 @@ impl Plan {
                 }
                 buffer.truncate(start + n);
                 continue;
-            }
-            let t = &templates[p.group];
-            let combine = |j: usize| t.weight(j, p.lane);
+            };
+            let t = &templates[group];
+            let combine = |j: usize| t.weight(j, lane);
             constant += combine(0);
-            if shared {
+            if shared && p.width != 1 {
                 if !pending[i].is_empty() {
                     updates.push((i, std::mem::take(&mut pending[i])));
                 }
@@ -899,6 +986,16 @@ impl Plan {
             }
         }
         assert_eq!(buffer.len(), bits);
+        #[cfg(feature = "benchmark-slab-layout")]
+        let templates = if let Some(slabs) = &layout.slabs {
+            if shared {
+                slabs.witness_templates(layout, templates)
+            } else {
+                Vec::new()
+            }
+        } else {
+            templates
+        };
         Some((
             ProjectedSlots {
                 plan: self,

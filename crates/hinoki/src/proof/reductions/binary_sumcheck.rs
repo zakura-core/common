@@ -1106,6 +1106,8 @@ struct LayerSource<'a> {
 
 #[cfg(feature = "std")]
 impl LayerSource<'_> {
+    const EVEN_PRODUCTS: u32 = 0x5555_5555;
+
     /// The operands of the products from product `start` of the layer.
     fn operands_from(&self, start: usize) -> ContiguousOperands<'_> {
         ContiguousOperands {
@@ -1133,7 +1135,17 @@ impl LayerSource<'_> {
     /// products that a table bound twice joins are then in one stretch, so
     /// the stretches are bound one at a time.
     fn in_fours(&self) -> bool {
-        (self.weights.regions().iter()).all(|(start, _)| start % 4 == 0)
+        self.weights.regions().iter().all(|(start, weights)| {
+            #[cfg(feature = "benchmark-slab-layout")]
+            if matches!(
+                weights,
+                RegionWeights::SlabCopy { .. } | RegionWeights::Zero(_)
+            ) {
+                return false;
+            }
+            let _ = weights;
+            start % 4 == 0
+        })
     }
 
     /// For each four lanes of a group, the sum of the entries of each set of
@@ -1312,12 +1324,44 @@ impl LayerSource<'_> {
         interpolate(pair(0), pair(2), next)
     }
 
+    /// Accumulate the three local terms of a slab copy before taking its scales.
+    #[cfg(feature = "benchmark-slab-layout")]
+    fn first_round_of_copy(&self, start: usize, rows: &[[Gf; 3]], scales: &[Gf; 3]) -> [Gf; 3] {
+        const WORD: usize = Operands::PAIRS;
+        let operands = self.operands_from(start);
+        let mut sums = [[Gf::ZERO; 3]; 3];
+        for (word, rows) in rows.chunks(WORD).enumerate() {
+            let [left, right] = operands
+                .operands
+                .sides(operands.start + word * WORD, rows.len());
+            let at_one = left & right;
+            let differ = (left ^ (left >> 1)) & Self::EVEN_PRODUCTS;
+            let quadratic = (differ | differ << 1) & right;
+            for (terms, mut set) in
+                sums.iter_mut()
+                    .zip([at_one, at_one & Self::EVEN_PRODUCTS, quadratic])
+            {
+                while set != 0 {
+                    let i = set.trailing_zeros() as usize;
+                    for (total, &term) in terms.iter_mut().zip(&rows[i]) {
+                        *total += term;
+                    }
+                    set &= set - 1;
+                }
+            }
+        }
+        sums.map(|terms| {
+            let mut total = ProductSum::default();
+            total.add_pairs(&terms, scales);
+            total.sum() * self.scale
+        })
+    }
+
     /// [`Products::first_round`] for the rows of a group from `start`.
     fn first_round_of_rows(&self, start: usize, rows: &[[Gf; 3]], scales: &[[Gf; 3]]) -> [Gf; 3] {
         const WORD: usize = Operands::PAIRS;
         const BYTE: usize = u8::BITS as usize;
         // The lane-zero bits of adjacent lanes.
-        const EVEN: u32 = 0x5555_5555;
         let width = scales.len();
         // The sum of the scales of each set of lanes in a byte of them.
         let mut tables = vec![[Gf::ZERO; 3]; width.div_ceil(BYTE) << BYTE];
@@ -1347,9 +1391,11 @@ impl LayerSource<'_> {
                         let at_one = left & right;
                         // The quadratic coefficient has the right factors of
                         // both products of a pair whose left bits differ.
-                        let differ = (left ^ (left >> 1)) & EVEN;
+                        let differ = (left ^ (left >> 1)) & Self::EVEN_PRODUCTS;
                         let quadratic = (differ | differ << 1) & right;
-                        for (sum, lanes) in sums.iter_mut().zip([at_one, at_one & EVEN, quadratic])
+                        for (sum, lanes) in
+                            sums.iter_mut()
+                                .zip([at_one, at_one & Self::EVEN_PRODUCTS, quadratic])
                         {
                             for byte in 0..count.div_ceil(BYTE) {
                                 let set = (lanes >> (byte * BYTE)) as usize & 0xff;
@@ -1403,6 +1449,12 @@ impl Products for LayerSource<'_> {
                 RegionWeights::Rows { rows, scales } => {
                     self.first_round_of_rows(*start, rows, scales)
                 }
+                #[cfg(feature = "benchmark-slab-layout")]
+                RegionWeights::SlabCopy { rows, scales } => {
+                    self.first_round_of_copy(*start, rows, scales)
+                }
+                #[cfg(feature = "benchmark-slab-layout")]
+                RegionWeights::Zero(_) => continue,
                 RegionWeights::Each(weights) => self.each(*start, weights).first_round(),
             };
             for (total, part) in round.iter_mut().zip(part) {
@@ -1427,6 +1479,8 @@ impl Products for LayerSource<'_> {
                 RegionWeights::Each(weights) => {
                     ProductTables::new(&self.each(*start, weights), at).packed_round(&[at])
                 }
+                #[cfg(feature = "benchmark-slab-layout")]
+                RegionWeights::SlabCopy { .. } | RegionWeights::Zero(_) => return None,
                 RegionWeights::Rows { .. } => {
                     let dense = self.dense(*start, weights);
                     ProductTables::new(&self.each(*start, &dense), at).packed_round(&[at])
@@ -1525,6 +1579,12 @@ impl Products for LayerSource<'_> {
                         scale.map(|term| term * factor)
                     })
                     .collect(),
+                #[cfg(feature = "benchmark-slab-layout")]
+                RegionWeights::SlabCopy { scales, .. } => [Gf::ONE + at, at]
+                    .map(|at| scales.map(|term| term * (at * self.scale)))
+                    .into(),
+                #[cfg(feature = "benchmark-slab-layout")]
+                RegionWeights::Zero(_) => Vec::new(),
                 RegionWeights::Each(_) => Vec::new(),
             })
             .collect();
@@ -1580,6 +1640,27 @@ impl Products for LayerSource<'_> {
                     }
                 }
                 return values;
+            }
+            #[cfg(feature = "benchmark-slab-layout")]
+            if first + count <= end(*region) {
+                match weights {
+                    RegionWeights::SlabCopy { rows, .. } => {
+                        let rows = &rows[first - start..first - start + count];
+                        let scales = &bound[*region];
+                        for (j, (value, pair)) in values.iter_mut().zip(rows.chunks(2)).enumerate()
+                        {
+                            let mut sum = ProductSum::default();
+                            for (lane, row) in pair.iter().enumerate() {
+                                let terms = row.map(|term| select(term, bit(2 * j + lane)));
+                                sum.add_pairs(&terms, &scales[lane]);
+                            }
+                            *value = sum.sum();
+                        }
+                        return values;
+                    }
+                    RegionWeights::Zero(_) => return values,
+                    RegionWeights::Rows { .. } | RegionWeights::Each(_) => {}
+                }
             }
             // A word at the end of a stretch, or with a weight for each
             // product.
@@ -3789,13 +3870,26 @@ mod tests {
         ];
         let each = |len: usize| RegionWeights::Each((0..len).map(|_| field()).collect());
         let mut without_a_table = 0;
-        for (mut regions, last) in [
+        let cases = [
             (aligned, each(37)),
             (shifted, each(6)),
             (vec![each(38)], rows(4, 32)),
             (vec![], each(1)),
             (vec![], rows(1, 2)),
-        ] {
+        ];
+        #[cfg(feature = "benchmark-slab-layout")]
+        let cases = {
+            let copy = |len: usize| RegionWeights::SlabCopy {
+                rows: (0..len).map(|_| [field(), field(), field()]).collect(),
+                scales: [field(), field(), field()],
+            };
+            cases.into_iter().chain([
+                (vec![copy(58), RegionWeights::Zero(18), copy(34)], each(19)),
+                (vec![RegionWeights::Zero(44), copy(102), each(2)], copy(3)),
+                (vec![], RegionWeights::Zero(1)),
+            ])
+        };
+        for (mut regions, last) in cases {
             regions.push(last);
             let mut len = 0;
             let regions = regions
@@ -3804,6 +3898,10 @@ mod tests {
                     let start = len;
                     len += match &region {
                         RegionWeights::Rows { rows, scales } => rows.len() * scales.len(),
+                        #[cfg(feature = "benchmark-slab-layout")]
+                        RegionWeights::SlabCopy { rows, .. } => rows.len(),
+                        #[cfg(feature = "benchmark-slab-layout")]
+                        RegionWeights::Zero(len) => *len,
                         RegionWeights::Each(weights) => weights.len(),
                     };
                     (start, region)
