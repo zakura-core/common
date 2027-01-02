@@ -130,6 +130,7 @@ unsafe fn square_vec_128(a: __m128i, poly: __m128i) -> __m128i {
 
 // The caller checks PCLMULQDQ once before entering a kernel.
 
+#[inline]
 #[target_feature(enable = "pclmulqdq")]
 pub(crate) unsafe fn mul_128(a: u128, b: u128) -> u128 {
     unsafe {
@@ -146,6 +147,7 @@ pub(crate) unsafe fn square_128(a: u128) -> u128 {
     }
 }
 
+#[inline]
 #[target_feature(enable = "pclmulqdq")]
 pub(crate) unsafe fn reduce_karatsuba_128(parts: [u128; 3]) -> u128 {
     unsafe {
