@@ -578,6 +578,16 @@ mod device {
 #[cfg(all(target_arch = "arm", not(feature = "std")))]
 use device::{carryless, product};
 
+// Keep a callable dot product so reviewers can inspect the same routine
+// across optimized x86-64 callers. Check each target in the linked binary.
+#[cfg_attr(
+    all(
+        target_arch = "x86_64",
+        target_feature = "pclmulqdq",
+        feature = "experimental-field"
+    ),
+    inline(never)
+)]
 pub(super) fn dot(left: &[F128], right: &[F128]) -> F128 {
     // `zip` would silently ignore the tail of the longer side.
     assert_eq!(left.len(), right.len(), "dot product of unequal lengths");

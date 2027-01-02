@@ -5,7 +5,9 @@
 //! stored explicitly. The inputs to the final opening include the sumcheck
 //! mask and the trace masks under the original witness commitment.
 
-use crate::LazyLock;
+mod basis;
+
+use self::basis::BASIS;
 use alloc::{vec, vec::Vec};
 
 use super::super::{BitLinearMap, Exchange, F, PACKING_LOG, dot};
@@ -14,14 +16,15 @@ use super::{PackedPoint, PackedWeights};
 const LANES: usize = 1 << PACKING_LOG;
 pub(in crate::pcs) const MASK_WORDS: usize = LANES + 2;
 
-static BASIS: LazyLock<TraceBasis> = LazyLock::new(TraceBasis::new);
-
+// Keep the dual array and trace mask together in this order for inspection in the linked binary.
+#[repr(C)]
 struct TraceBasis {
-    trace: u128,
     dual: [F; LANES],
+    trace: u128,
 }
 
 impl TraceBasis {
+    #[cfg(test)]
     fn new() -> Self {
         let mut trace = 0;
         for i in 0..LANES {
@@ -31,8 +34,8 @@ impl TraceBasis {
                 power *= power;
                 sum += power;
             }
-            // Any other value would set stray bits in the trace mask. This
-            // runs once, when the basis is first used.
+            // Any other value would set stray bits in the trace mask. Check
+            // each coefficient before comparing the table with the linked data.
             assert!(sum == F::ZERO || sum == F::ONE, "trace outside GF(2)");
             trace |= sum.bits() << i;
         }
@@ -78,34 +81,32 @@ pub(super) struct Claim<'a> {
     pub(super) sumcheck_weights: &'a [F],
 }
 
+// Keep trace reduction callable for inspection in optimized x86-64 builds.
+#[cfg_attr(
+    all(
+        target_arch = "x86_64",
+        target_feature = "pclmulqdq",
+        feature = "experimental-field"
+    ),
+    inline(never)
+)]
 pub(super) fn reduce(
     exchange: &mut Exchange<'_>,
     claim: Claim<'_>,
     prover: Option<(&[F; LANES], &[F])>,
 ) -> Option<(PackedWeights, F)> {
-    let basis = &*BASIS;
+    let basis = &BASIS;
     let rho = F::from_bits(1 << basis.trace.trailing_zeros());
     let prover = prover.map(|(slices, masks)| {
         let (sumcheck, trace) = masks.split_at(claim.sumcheck_weights.len());
         let (seeds, blind) = trace.split_at(LANES);
         let mask_eval = dot(sumcheck, claim.sumcheck_weights);
-        let mut values = core::array::from_fn::<_, LANES, _>(|i| {
-            let seed = seeds[i];
-            let bit = claim.target.bits() >> i & 1;
-            let sq = if crate::binary_field::opt_f_enabled() {
-                seed.square()
-            } else {
-                seed * seed
-            };
-            sq + seed
-                + basis.dual[i] * mask_eval
-                + F::from_bits(rho.bits() & 0u128.wrapping_sub(bit))
-        });
-
-        // Q_{word,k} is a bit-linear map of the word weight. Evaluate it
-        // against the existing tensor slices locally. None of those slices
-        // are sent to the verifier.
-        accumulate_shifted(&mut values, claim.lane_weights, &basis.dual, slices);
+        let values = build_prover_row(
+            seeds.try_into().expect("split at LANES"),
+            mask_eval,
+            &claim,
+            slices,
+        );
         (values, seeds, blind[0])
     });
     let mut values = [F::ZERO; LANES];
@@ -182,6 +183,35 @@ pub(super) fn reduce(
     Some((PackedWeights::new(claim.point, packed_map, masks), target))
 }
 
+/// Construct the trace row from the evaluated mask and the prover's
+/// local slices. Keep the row calculation inside `reduce` after inlining.
+#[inline(always)]
+fn build_prover_row(
+    seeds: &[F; LANES],
+    mask_eval: F,
+    claim: &Claim<'_>,
+    slices: &[F; LANES],
+) -> [F; LANES] {
+    let basis = &BASIS;
+    let rho = F::from_bits(1 << basis.trace.trailing_zeros());
+    let mut values = core::array::from_fn::<_, LANES, _>(|i| {
+        let seed = seeds[i];
+        let bit = claim.target.bits() >> i & 1;
+        let sq = if crate::binary_field::opt_f_enabled() {
+            seed.square()
+        } else {
+            seed * seed
+        };
+        sq + seed + basis.dual[i] * mask_eval + F::from_bits(rho.bits() & 0u128.wrapping_sub(bit))
+    });
+
+    // Q_{word,k} is a bit-linear map of the word weight. Evaluate it
+    // against the existing tensor slices locally. None of those slices
+    // are sent to the verifier.
+    accumulate_shifted(&mut values, claim.lane_weights, &basis.dual, slices);
+    values
+}
+
 /// Add the slice contributions with one rolling row of shifted weights.
 // Keep the prover's row out of the verifier's frame.
 #[inline(never)]
@@ -215,6 +245,13 @@ mod tests {
     use super::*;
 
     #[test]
+    fn linked_basis_matches_constructor() {
+        let computed = TraceBasis::new();
+        assert_eq!(BASIS.trace, computed.trace);
+        assert_eq!(BASIS.dual, computed.dual);
+    }
+
+    #[test]
     fn shifted_row_matches_direct_polynomial_products() {
         let weights = core::array::from_fn(|i| {
             let bit = 1u128 << i;
@@ -237,6 +274,35 @@ mod tests {
         let mut actual = [F::ONE; LANES];
         accumulate_shifted(&mut actual, &weights, &BASIS.dual, &slices);
         assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn prover_row_includes_seed_mask_target_and_slice_terms() {
+        let seeds = core::array::from_fn(|i| F::from_bits(1u128.rotate_left(i as u32) ^ 7));
+        let weights = core::array::from_fn(|i| F::from_bits(1 << i));
+        let mut slices = [F::ZERO; LANES];
+        slices[0] = F::from_bits(0x1234);
+        let mask = F::from_bits(1 << 127 | 3);
+        let claim = Claim {
+            target: F::from_bits(1 << 127 | 1 << 64 | 1 << 63 | 1),
+            point: PackedPoint::new(&[], 1),
+            lane_weights: &weights,
+            sumcheck_weights: &[],
+        };
+        let actual = build_prover_row(&seeds, mask, &claim, &slices);
+        // Slice zero has multiplier one, and weight i sets only coordinate i.
+        for i in 0..LANES {
+            let target = if matches!(i, 0 | 63 | 64 | 127) {
+                F::from_bits(1 << 121)
+            } else {
+                F::ZERO
+            };
+            let seed = seeds[i];
+            assert_eq!(
+                actual[i],
+                seed * seed + seed + BASIS.dual[i] * (mask + slices[0]) + target
+            );
+        }
     }
 
     #[test]
