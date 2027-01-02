@@ -453,6 +453,28 @@ impl Opening<'_> {
         Ok(PairedProof { reduction, opening })
     }
 
+    pub(super) fn replay_reduction(
+        &self,
+        layout: bitz::Layout,
+        proof: &PairedProof,
+    ) -> Option<(bitz::VerifierReduction, [u8; 32])> {
+        let mut reduction = self.exchange(FP64_REDUCTION_DOMAIN, Wire::Verify(&proof.reduction));
+        let state = bitz::replay_verifier(&mut reduction, layout)?;
+        // Every reduction message and work nonce has been absorbed. A
+        // verifier can hand off the digest only after consuming the wire.
+        let digest = reduction.completed_verifier_digest()?;
+        Some((state, digest))
+    }
+
+    pub(super) fn finish_reduction(
+        &self,
+        state: bitz::VerifierReduction,
+        layout: bitz::Layout,
+        claim: &bitz::Claim<'_>,
+    ) -> Option<SumClaimGf<'static>> {
+        bitz::finish_verifier(state, layout, claim)
+    }
+
     pub(super) fn verify_reduction(
         &self,
         layout: bitz::Layout,
@@ -461,14 +483,42 @@ impl Opening<'_> {
     ) -> Option<(SumClaimGf<'static>, [u8; 32])> {
         #[cfg(feature = "verifier-fingerprint")]
         capture::stage(Stage::Fp64Reduction);
-        let mut reduction = self.exchange(FP64_REDUCTION_DOMAIN, Wire::Verify(&proof.reduction));
-        let arithmetic = bitz::reduce(&mut reduction, layout, claim, None)?;
-        // Every reduction message and work nonce has been absorbed. A
-        // verifier can hand off the digest only after consuming the wire.
-        let digest = reduction.completed_verifier_digest()?;
+        let (state, digest) = self.replay_reduction(layout, proof)?;
+        let arithmetic = self.finish_reduction(state, layout, claim)?;
         #[cfg(feature = "verifier-fingerprint")]
         capture::claim(|claims| claims.arithmetic = Some(arithmetic.capture(self.shape)));
         Some((arithmetic, digest))
+    }
+
+    pub(super) fn verify_binary_prefix<'a>(
+        &'a self,
+        reduction_digest: [u8; 32],
+        proof: &'a PairedProof,
+    ) -> Option<(Option<SumClaimGf<'a>>, Exchange<'a>)> {
+        let mut opening = self.exchange(RING_SWITCH_DOMAIN, Wire::Verify(&proof.opening));
+        opening.transcript.absorb_slice(&reduction_digest);
+        let binary = self.masked_binary_claim(&mut opening, None)?;
+        Some((binary, opening))
+    }
+
+    #[cfg(all(feature = "multicore", not(feature = "verifier-fingerprint")))]
+    pub(super) fn finish_opening(
+        &self,
+        mut opening: Exchange<'_>,
+        arithmetic: SumClaimGf<'static>,
+        binary: Option<SumClaimGf<'_>>,
+    ) -> Option<()> {
+        let claim = batch(&mut opening, arithmetic, binary);
+        let (weights, target) =
+            ring_switch::reduce_masked(&mut opening, self.shape, claim, self.binary_masks, None)?;
+        let claim = PackedClaim {
+            root: self.root.0,
+            binding: self.binding,
+            context: opening.context(),
+            weights,
+            target,
+        };
+        beep::verify(self.policy, claim, opening.remaining()).then_some(())
     }
 
     pub(super) fn verify_opening(
@@ -478,9 +528,7 @@ impl Opening<'_> {
     ) -> Option<()> {
         #[cfg(feature = "verifier-fingerprint")]
         capture::stage(Stage::RingSwitch);
-        let mut opening = self.exchange(RING_SWITCH_DOMAIN, Wire::Verify(&proof.opening));
-        opening.transcript.absorb_slice(&reduction_digest);
-        let binary = self.masked_binary_claim(&mut opening, None)?;
+        let (binary, mut opening) = self.verify_binary_prefix(reduction_digest, proof)?;
         #[cfg(feature = "verifier-fingerprint")]
         capture::claim(|claims| {
             claims.binary = binary.as_ref().map(|binary| binary.capture(self.shape))

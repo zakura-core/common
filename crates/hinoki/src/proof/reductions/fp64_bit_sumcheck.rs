@@ -128,6 +128,12 @@ pub(in crate::proof) struct Terminal {
     pub(in crate::proof) bridge_weights: [Fq2; COLUMNS],
 }
 
+pub(in crate::proof) struct VerifierReplay {
+    value: Fq2,
+    point: Vec<Fq2>,
+    mixes: [Fq2; COLUMNS],
+}
+
 impl Layout {
     // The weight evaluation reads one interval per limb, in order. An
     // interval left over would be silently ignored, so refuse such a
@@ -313,6 +319,31 @@ impl Layout {
         Some((proof, terminal(value, point, weight, mixes)))
     }
 
+    pub(in crate::proof) fn replay_verify(
+        &self,
+        log_bits: usize,
+        proof: &Proof,
+        transcript: &mut Blake2sTranscript,
+    ) -> Option<VerifierReplay> {
+        let mixes = self.mixes(&proof.columns, transcript)?;
+        let initial = combine_columns(&proof.columns, &mixes);
+        let (value, point) = replay(&proof.rounds, log_bits, initial, transcript)?;
+        Some(VerifierReplay {
+            value,
+            point,
+            mixes,
+        })
+    }
+
+    pub(in crate::proof) fn finish_verify(
+        &self,
+        pallas_weights: &[Fp],
+        replay: VerifierReplay,
+    ) -> Terminal {
+        let weight = self.evaluate_weights(pallas_weights, &replay.mixes, &replay.point);
+        terminal(replay.value, replay.point, weight, replay.mixes)
+    }
+
     pub(in crate::proof) fn verify(
         &self,
         pallas_weights: &[Fp],
@@ -320,11 +351,8 @@ impl Layout {
         proof: &Proof,
         transcript: &mut Blake2sTranscript,
     ) -> Option<Terminal> {
-        let mixes = self.mixes(&proof.columns, transcript)?;
-        let initial = combine_columns(&proof.columns, &mixes);
-        let (value, point) = replay(&proof.rounds, log_bits, initial, transcript)?;
-        let weight = self.evaluate_weights(pallas_weights, &mixes, &point);
-        Some(terminal(value, point, weight, mixes))
+        let replay = self.replay_verify(log_bits, proof, transcript)?;
+        Some(self.finish_verify(pallas_weights, replay))
     }
 
     fn evaluate_weights(&self, weights: &[Fp], mixes: &[Fq2; COLUMNS], point: &[Fq2]) -> Fq2 {
@@ -348,11 +376,52 @@ impl Layout {
             .map(|w| w[0] - w[LAST_LIMB_BITS].scale_pow2(LAST_LIMB_BITS as u32))
             .collect();
         let mut rows = vec![Fq2Products::default(); high.len()];
+        #[cfg(feature = "multicore")]
+        {
+            let workers = crate::multicore::current_num_threads();
+            if workers > 1 && self.limb_counts.len() >= 8192 {
+                let runs = self.slot_runs();
+                let per_worker = runs.len().div_ceil(workers);
+                let groups: Vec<_> = runs.chunks(per_worker).collect();
+                let partial: Vec<Vec<Fq2Products>> = groups
+                    .into_par_iter()
+                    .map(|group| {
+                        let slots = group[0].0.start..group[group.len() - 1].0.end;
+                        let limbs = group[0].1.start..group[group.len() - 1].1.end;
+                        let mut local_rows = vec![Fq2Products::default(); high.len()];
+                        zakura_simd::dispatch(EvaluateWeightsOp {
+                            limb_counts: &self.limb_counts[slots.clone()],
+                            weights: &weights[slots],
+                            chunks: &self.chunks,
+                            limb_start: limbs.start,
+                            mixes,
+                            low: &low,
+                            suffix: &suffix,
+                            full: &full,
+                            last_full: &last_full,
+                            rows: &mut local_rows,
+                        });
+                        local_rows
+                    })
+                    .collect();
+                let mut total = Fq2Products::default();
+                for (r, h) in high.into_iter().enumerate() {
+                    let mut row_sum = Fq2::ZERO;
+                    for local in &partial {
+                        row_sum = row_sum + local[r].sum();
+                    }
+                    total.add(h, row_sum);
+                }
+                return total.sum();
+            }
+        }
         // Dispatch ONCE around the entire slot-evaluation loop so there is zero
         // per-slot dispatch overhead and LLVM keeps SIMD vectors live in registers.
         zakura_simd::dispatch(EvaluateWeightsOp {
-            layout: self,
+            limb_counts: &self.limb_counts,
             weights,
+            chunks: &self.chunks,
+            limb_start: 0,
             mixes,
             low: &low,
             suffix: &suffix,
@@ -819,8 +888,10 @@ impl<S: Simd> Operation<S> for FillRunWeights<'_> {
 }
 
 struct EvaluateWeightsOp<'a> {
-    layout: &'a Layout,
+    limb_counts: &'a [u8],
     weights: &'a [Fp],
+    chunks: &'a BitChunks,
+    limb_start: usize,
     mixes: &'a [Fq2; COLUMNS],
     low: &'a [Fq2],
     suffix: &'a [Fq2],
@@ -836,20 +907,19 @@ impl EvaluateWeightsOp<'_> {
         let low_mask = low_len - 1;
         let low_log = low_len.ilog2();
         let mut scratch = [Fq2::ZERO; LIMBS];
-        let mut words = self.layout.chunks.intervals();
-        for (slot, &count) in self.layout.limb_counts.iter().enumerate() {
+        let mut limb_idx = self.limb_start;
+        for (slot, &count) in self.limb_counts.iter().enumerate() {
             let count = usize::from(count);
             if self.weights[slot] == Fp::SC_ZERO {
-                for _ in 0..count {
-                    words.next().expect("one interval per limb");
-                }
+                limb_idx += count;
                 continue;
             }
             let digits = digits(&self.weights[slot]);
             let slot_weights = &mut scratch[..count];
             fill_slot(&digits, slot_weights);
             for &weight in slot_weights.iter() {
-                let word = words.next().expect("one interval per limb");
+                let word = self.chunks.interval(limb_idx);
+                limb_idx += 1;
                 let mut bit = word.bit;
                 let mut remaining = usize::from(word.width);
                 if remaining == 1 {
@@ -1231,8 +1301,10 @@ fn short_limb_weights_match_per_bit_evaluation_across_rows() {
             fn portable(self, simd: S) -> Fq2 {
                 let mut rows = vec![Fq2Products::default(); self.high.len()];
                 EvaluateWeightsOp {
-                    layout: self.layout,
+                    limb_counts: &self.layout.limb_counts,
                     weights: self.weights,
+                    chunks: &self.layout.chunks,
+                    limb_start: 0,
                     mixes: self.mixes,
                     low: self.low,
                     suffix: self.suffix,
@@ -1249,8 +1321,10 @@ fn short_limb_weights_match_per_bit_evaluation_across_rows() {
             {
                 let mut rows = vec![Fq2Products::default(); self.high.len()];
                 EvaluateWeightsOp {
-                    layout: self.layout,
+                    limb_counts: &self.layout.limb_counts,
                     weights: self.weights,
+                    chunks: &self.layout.chunks,
+                    limb_start: 0,
                     mixes: self.mixes,
                     low: self.low,
                     suffix: self.suffix,
@@ -1267,8 +1341,10 @@ fn short_limb_weights_match_per_bit_evaluation_across_rows() {
             {
                 let mut rows = vec![Fq2Products::default(); self.high.len()];
                 EvaluateWeightsOp {
-                    layout: self.layout,
+                    limb_counts: &self.layout.limb_counts,
                     weights: self.weights,
+                    chunks: &self.layout.chunks,
+                    limb_start: 0,
                     mixes: self.mixes,
                     low: self.low,
                     suffix: self.suffix,
