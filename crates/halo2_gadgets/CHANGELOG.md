@@ -10,6 +10,16 @@ internal implementation details are not tracked here.
 
 ## [Unreleased]
 
+## [8.0.0-alpha.14] - 2027-01-01
+
+### Added
+
+- Added `temporary::hash_256s_node_at` and `temporary::hash_256s_path_level`,
+  which hash a BLAKE2s tree node and route a path level as the functions of
+  the same names do, with temporary carries in the additions of the
+  compression
+  ([#1235](https://github.com/zakura-core/common/pull/1235)).
+
 ## [8.0.0-alpha.11] - 2026-12-31
 
 ### Added

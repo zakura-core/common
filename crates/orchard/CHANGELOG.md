@@ -10,6 +10,24 @@ internal implementation details are not tracked here.
 
 ## [Unreleased]
 
+## [8.0.0-alpha.14] - 2027-01-01
+
+### Changed
+
+- Changed the keys of Bonsai payments of 2 and of 5 notes, which now commit
+  410,058 and 1,025,145 fewer witness bits for their membership paths. A proof
+  made with an earlier key does not verify with the new one, and the reverse
+  ([#1235](https://github.com/zakura-core/common/pull/1235)).
+- Changed every Hinoki proof with the BEEP transcript: payment, key switch
+  and Recovery proofs made before this change no longer verify. This change
+  alone leaves the key digests as they were
+  ([#1511](https://github.com/zakura-core/common/pull/1511)).
+- Changed the key digests and the proofs of every payment, key switch and
+  Recovery circuit with Hinoki's new check of multiplication triples. The
+  device key of the key switch authorization changed too. Proofs do not verify
+  across this change
+  ([#1474](https://github.com/zakura-core/common/pull/1474)).
+
 ## [8.0.0-alpha.13] - 2027-01-01
 
 ### Added

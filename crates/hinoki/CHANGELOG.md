@@ -10,6 +10,34 @@ internal implementation details are not tracked here.
 
 ## [Unreleased]
 
+## [0.8.0] - 2027-01-01
+
+### Changed
+
+- Batched GKR, binary-circuit, and Pallas multiplication triple checks using
+  BBCGI19 polynomial interpolation instead of per-layer SPDZ sacrifices,
+  reducing proof sizes by ~815 bytes and halving compact-work nesting pressure.
+  Existing key pins and proofs need a coordinated protocol upgrade
+  ([#1474](https://github.com/zakura-core/common/pull/1474)).
+- Truncated trailing zero suffixes during BEEP folding and added fused AArch64 NEON/PMULL kernels (including precomputed shifted-scalar R/F multiplication and 3-stage LCH butterflies) for BEEP folding, DEEP evaluation, row evaluation, fixed-scalar sweeps, and coset FFTs. Proofs and key digests are unchanged
+  ([#1502](https://github.com/zakura-core/common/pull/1502)).
+- Stopped absorbing the Merkle authentication data of a BEEP opening into
+  the transcript at every level, as the last level already did. Every proof
+  changes, and a proof made before this change no longer verifies. Key
+  digests are unchanged
+  ([#1511](https://github.com/zakura-core/common/pull/1511)).
+- Sped up one-worker Pallas equation batching and factor projection in proving
+  and verification
+  ([#1518](https://github.com/zakura-core/common/pull/1518)).
+- Optimized single-core `fp64` bit-sumcheck verification by deferring row reductions with `Fq2Products`, precomputing 15-bit terminal limb tables, skipping zero-weight slots, unpacking 20-bit limbs word-wise, and adding an AArch64 NEON `LimbMixes` backend. Proofs, key digests, and verifier captures are unchanged
+  ([#1520](https://github.com/zakura-core/common/pull/1520)).
+- Optimized single-core BitZ and BEEP verification by fusing BitZ verifier reductions without materializing `Vec<Factor>` or `row_images`, accelerating Miller-Rabin primality checks with Montgomery multiplication, caching `NovelBasis` tables, and reusing scratch buffers in terminal BEEP checks. Proofs, key digests, and verifier captures are unchanged
+  ([#1521](https://github.com/zakura-core/common/pull/1521)).
+- Sped up verification of proofs with temporary products: the verifier evaluates a group of repeated blocks that has no temporary products with three terms per register in place of seven. Proofs and key digests are unchanged
+  ([#1528](https://github.com/zakura-core/common/pull/1528)).
+- Reduced the memory a verification allocates: the verifier evaluates its groups of repeated blocks one after another in one buffer and keeps only the slots and imports of each. Proofs and key digests are unchanged
+  ([#1529](https://github.com/zakura-core/common/pull/1529)).
+
 ## [0.7.2] - 2027-01-01
 
 ### Added
