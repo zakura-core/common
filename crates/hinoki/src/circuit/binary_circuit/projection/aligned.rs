@@ -878,6 +878,7 @@ impl Plan {
             .collect()
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn project_with<const N: usize>(
         &self,
         g: (&[F], &[F]),
