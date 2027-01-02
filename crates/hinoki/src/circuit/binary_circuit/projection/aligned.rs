@@ -31,11 +31,28 @@ pub(super) struct Position {
 pub(super) struct Layout {
     positions: Vec<Position>,
     groups: Vec<usize>,
+    incoming_counts: Vec<usize>,
     // A block can contribute to a temporary product of its own or through
     // an import of a derived register in an earlier block.
     temporary_dependencies: Vec<bool>,
     #[cfg(feature = "parallel-projection")]
     parallel: Option<parallel::Schedule>,
+}
+
+impl Layout {
+    /// Reserve a block's incoming weights on the first write to its queue.
+    /// Each import sends exactly one weight, and its owner is still pending.
+    fn pending_for<'a>(
+        &self,
+        pending: &'a mut [Vec<(usize, F)>],
+        owner: usize,
+    ) -> &'a mut Vec<(usize, F)> {
+        let queue = &mut pending[owner];
+        if queue.capacity() == 0 {
+            queue.reserve_exact(self.incoming_counts[owner]);
+        }
+        queue
+    }
 }
 
 impl Plan {
@@ -90,11 +107,13 @@ impl Plan {
         // list of what each block receives, which aligned execution has no
         // use for.
         let mut receives_derived = vec![false; self.blocks.len()];
+        let mut incoming_counts = vec![0; self.blocks.len()];
         let mut temporary_dependencies = Vec::with_capacity(self.blocks.len());
         for block in &self.blocks {
             let mut needed = block.hidden_len != 0;
             for &(owner, register) in &block.imports {
                 let (owner, register) = (owner as usize, register as usize);
+                incoming_counts[owner] += 1;
                 if !self.is_slot(owner, register) {
                     receives_derived[owner] = true;
                     needed |= temporary_dependencies[owner];
@@ -184,6 +203,7 @@ impl Plan {
         self.alignment = Some(Layout {
             positions,
             groups,
+            incoming_counts,
             temporary_dependencies,
             #[cfg(feature = "parallel-projection")]
             parallel: None,
@@ -792,7 +812,12 @@ impl Plan {
                 let mut evaluate = |work: &mut [F]| {
                     b.evaluate_at(work, &gates, &products, p.gate, p.product);
                     if b.hidden_len == 0 {
-                        constant += b.finish(i, work, &mut pending);
+                        let incoming = std::mem::take(&mut pending[i]);
+                        constant += b.finish(work, incoming, |owner, register, weight| {
+                            layout
+                                .pending_for(&mut pending, owner)
+                                .push((register, weight));
+                        });
                     } else {
                         for (reg, w) in std::mem::take(&mut pending[i]) {
                             work[reg] += w;
@@ -803,7 +828,9 @@ impl Plan {
                             [q * left, q * right * w]
                         });
                         for (&(owner, r), &w) in b.imports.iter().zip(&work[b.imports_start()..]) {
-                            pending[owner as usize].push((r as usize, w));
+                            layout
+                                .pending_for(&mut pending, owner as usize)
+                                .push((r as usize, w));
                         }
                         constant += work[0];
                     }
@@ -863,7 +890,7 @@ impl Plan {
             // Extend by the whole run so its buffer can grow in one allocation.
             let mut first = 1 + n;
             for run in b.imports.chunk_by(|a, b| a.0 == b.0) {
-                pending[run[0].0 as usize].extend(
+                layout.pending_for(&mut pending, run[0].0 as usize).extend(
                     run.iter()
                         .enumerate()
                         .map(|(j, &(_, r))| (r as usize, combine(first + j))),

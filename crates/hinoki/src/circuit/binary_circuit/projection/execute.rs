@@ -138,7 +138,10 @@ impl Plan {
             let work = &mut buffer[start..];
             let previous = std::mem::replace(&mut work[0], F::ZERO);
             block.evaluate(work, gate, product);
-            constant += block.finish(i, work, &mut pending);
+            let incoming = std::mem::take(&mut pending[i]);
+            constant += block.finish(work, incoming, |owner, register, weight| {
+                pending[owner].push((register, weight));
+            });
             work[0] = previous;
         }
         buffer.truncate(bits + 1);
@@ -411,17 +414,17 @@ impl Block {
     // later blocks finish. Substitution must see all their contributions.
     pub(super) fn finish(
         &self,
-        index: usize,
         work: &mut [F],
-        pending: &mut [Vec<(usize, F)>],
+        incoming: Vec<(usize, F)>,
+        mut route: impl FnMut(usize, usize, F),
     ) -> F {
-        for (register, weight) in std::mem::take(&mut pending[index]) {
+        for (register, weight) in incoming {
             work[register] += weight;
         }
         self.propagate(work);
         let imports = &work[self.imports_start()..];
         for (&(owner, register), &weight) in self.imports.iter().zip(imports) {
-            pending[owner as usize].push((register as usize, weight));
+            route(owner as usize, register as usize, weight);
         }
         work[0]
     }
@@ -1055,7 +1058,10 @@ mod tests {
         for (i, block) in plan.blocks.iter().enumerate().rev() {
             let mut work = vec![F::ZERO; block.work_len()];
             block.evaluate(&mut work, &gate, &product);
-            constant += block.finish(i, &mut work, &mut pending);
+            let incoming = std::mem::take(&mut pending[i]);
+            constant += block.finish(&mut work, incoming, |owner, register, weight| {
+                pending[owner].push((register, weight));
+            });
             expected[block.slots.clone()].copy_from_slice(&work[1..1 + block.slots.len()]);
         }
 
