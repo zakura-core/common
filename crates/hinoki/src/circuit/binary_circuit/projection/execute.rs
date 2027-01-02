@@ -261,6 +261,17 @@ pub(super) trait Coefficient:
     fn gate(x: F) -> Self;
     fn left(x: F) -> Self;
     fn right(x: F) -> Self;
+
+    fn apply_carry_run(
+        _destinations: [&mut [Self]; 3],
+        _kind: u32,
+        _gate: &impl Weights,
+        _product: &impl Weights,
+        _gate_start: usize,
+        _product_start: usize,
+    ) -> Option<Self> {
+        None
+    }
 }
 
 impl Coefficient for F {
@@ -272,6 +283,80 @@ impl Coefficient for F {
     }
     fn right(x: F) -> Self {
         x
+    }
+
+    #[cfg(all(
+        target_arch = "x86_64",
+        feature = "experimental-field",
+        target_feature = "pclmulqdq",
+        target_feature = "avx2",
+        target_feature = "vpclmulqdq"
+    ))]
+    #[allow(unsafe_code)]
+    fn apply_carry_run(
+        [carry, x, sum]: [&mut [Self]; 3],
+        kind: u32,
+        gate: &impl Weights,
+        product: &impl Weights,
+        gate_start: usize,
+        product_start: usize,
+    ) -> Option<Self> {
+        use crate::binary_field_x86::accumulate_carry_row;
+
+        // Only factored tables can handle the run as rows. Check both before
+        // making any updates.
+        let gate = gate.factored()?;
+        let product = product.factored()?;
+
+        let mut previous = F::ZERO;
+        let mut start = 0;
+        while start < carry.len() {
+            let (g, gh) = factored_row(gate, gate_start + start);
+            let (l, lh) = factored_row(product, product_start + start);
+            let count = g.len().min(l.len()).min(carry.len() - start);
+            let even = count & !1;
+            let range = start..start + even;
+            macro_rules! accumulate {
+                ($carry:expr, $x:expr, $sum:expr) => {
+                    // SAFETY: this method requires all three instruction-set
+                    // features. Every slice has exactly `even` elements.
+                    unsafe {
+                        accumulate_carry_row::<$carry, $x, $sum>(
+                            (&g[..even], gh),
+                            (&l[..even], lh),
+                            &mut carry[range.clone()],
+                            &mut x[range.clone()],
+                            &mut sum[range.clone()],
+                            previous,
+                        )
+                    }
+                };
+            }
+            if even != 0 {
+                const G: u8 = 1;
+                const L: u8 = 2;
+                const R: u8 = 4;
+                previous = match kind {
+                    LEFT_SUM => accumulate!({ L | R }, { G | R }, L),
+                    LEFT_FEEDBACK => accumulate!({ G | R }, { L | R }, L),
+                    RIGHT_FEEDBACK => accumulate!({ G | L }, { L | R }, R),
+                    COMPACT_FEEDBACK => accumulate!(R, { G | L | R }, L),
+                    _ => unreachable!("only compiler-generated runs are evaluated"),
+                };
+            }
+            if count != even {
+                let g = g[even] * gh;
+                let l = l[even] * lh;
+                let [c, a, b] = run_weights::<F>(kind, g, l, g * l);
+                let last = start + even;
+                carry[last] += previous + c;
+                x[last] += a;
+                sum[last] += b;
+                previous = g;
+            }
+            start += count;
+        }
+        Some(previous)
     }
 }
 
@@ -389,10 +474,23 @@ pub(super) trait Weights {
         std::array::from_fn(|k| self.at(i + k))
     }
 
-    #[inline]
-    fn four_factored(&self, _i: usize) -> Option<([F; 4], F)> {
+    /// The low and high tables, when the weights are factored.
+    fn factored(&self) -> Option<(&[F], &[F])> {
         None
     }
+
+    #[inline]
+    fn four_factored(&self, i: usize) -> Option<([F; 4], F)> {
+        let (row, high) = factored_row(self.factored()?, i);
+        Some((*row.first_chunk()?, high))
+    }
+}
+
+/// The low weights left in this row and their common high weight.
+#[inline]
+fn factored_row<'a>((low, high): (&'a [F], &[F]), i: usize) -> (&'a [F], F) {
+    let width = low.len();
+    (&low[i & (width - 1)..], high[i >> width.trailing_zeros()])
 }
 
 impl<T: Fn(usize) -> F> Weights for T {
@@ -462,6 +560,21 @@ impl Block {
                             && work.len() >= a + count
                             && work.len() >= sum + count
                     );
+                    if count >= 8
+                        && let Ok(destinations) = work.get_disjoint_mut([
+                            out - 1..out - 1 + count,
+                            a..a + count,
+                            sum..sum + count,
+                        ])
+                        && let Some(previous) =
+                            C::apply_carry_run(destinations, kind, gate, product, i, p)
+                    {
+                        work[out + count - 1] += previous;
+                        i += count;
+                        p += count;
+                        code = &code[6..];
+                        continue;
+                    }
                     // Merge each output weight into the next carry update.
                     // The first carry and the final output occur just once.
                     let mut previous = C::gate(F::ZERO);
@@ -888,6 +1001,59 @@ mod tests {
         assert_eq!(constant.bits(), 8 ^ 32);
         let actual: Vec<_> = slots.ordered().flatten().map(|x| x.bits()).collect();
         assert_eq!(actual, [2 ^ 4 ^ 8 ^ 16 ^ 32 ^ 512, 8 ^ 32, 4, 2, 16]);
+    }
+
+    #[test]
+    fn carry_runs_match_scalar_updates_across_rows_and_tails() {
+        use super::super::aligned::Table;
+
+        let entries = |seed| {
+            (0..16)
+                .map(|i| F::from_bits((seed as u128 * (i + 1)).rotate_left(17 * i as u32)))
+                .collect::<Vec<_>>()
+        };
+        let (glo, ghi, llo, lhi) = (entries(3), entries(5), entries(7), entries(11));
+        let gate = Table(&glo[..8], &ghi);
+        let product = Table(&llo, &lhi);
+        for kind in [LEFT_SUM, LEFT_FEEDBACK, RIGHT_FEEDBACK, COMPACT_FEEDBACK] {
+            for count in [8, 9, 18, 33] {
+                for (i, p) in [(0, 0), (3, 5), (7, 15)] {
+                    for a in [40, 4] {
+                        let block = Block {
+                            slots: 0..110,
+                            derived: 0..0,
+                            gate: 0,
+                            product: 0,
+                            imports: vec![],
+                            shape: Default::default(),
+                            gates: [vec![PRODUCT, count, kind, 2, a, 76].into()].into(),
+                            definitions: [].into(),
+                            hidden_start: 0,
+                            hidden_len: 0,
+                            layered: [].into(),
+                        };
+                        let mut expected: Vec<_> = (0..block.work_len())
+                            .map(|j| F::from_bits(j as u128))
+                            .collect();
+                        let mut actual = expected.clone();
+                        for k in 0..count as usize {
+                            let g = gate.at(i + k);
+                            let l = product.at(p + k);
+                            let [carry, x, sum] = run_weights::<F>(kind, g, l, g * l);
+                            expected[1 + k] += carry;
+                            expected[2 + k] += g;
+                            expected[a as usize + k] += x;
+                            expected[76 + k] += sum;
+                        }
+                        block.evaluate_at(&mut actual, &gate, &product, i, p);
+                        assert_eq!(
+                            actual, expected,
+                            "kind={kind} count={count} i={i} p={p} a={a}"
+                        );
+                    }
+                }
+            }
+        }
     }
 
     #[test]

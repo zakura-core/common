@@ -3378,3 +3378,71 @@ pub(crate) unsafe fn triple_products_4_256(
         (gs, ls, rs)
     }
 }
+
+#[inline]
+#[target_feature(enable = "avx2,pclmulqdq,vpclmulqdq")]
+fn select_run_weights<const TERMS: u8>(g: __m256i, l: __m256i, r: __m256i) -> __m256i {
+    let mut weight = _mm256_setzero_si256();
+    if TERMS & 1 != 0 {
+        weight = _mm256_xor_si256(weight, g);
+    }
+    if TERMS & 2 != 0 {
+        weight = _mm256_xor_si256(weight, l);
+    }
+    if TERMS & 4 != 0 {
+        weight = _mm256_xor_si256(weight, r);
+    }
+    weight
+}
+
+/// Seed the three disjoint destination ranges of a segment of a carry run.
+/// Each low-weight slice and destination must have the same nonzero even
+/// length. The term masks select contributions from the gate, its left
+/// factor and its right factor in bits zero through two.
+#[target_feature(enable = "avx2,pclmulqdq,vpclmulqdq")]
+pub(crate) unsafe fn accumulate_carry_row<const CARRY: u8, const X: u8, const SUM: u8>(
+    (g, gh): (&[F128], F128),
+    (l, lh): (&[F128], F128),
+    carry: &mut [F128],
+    x: &mut [F128],
+    sum: &mut [F128],
+    previous: F128,
+) -> F128 {
+    debug_assert!(
+        g.len() >= 2
+            && g.len() % 2 == 0
+            && g.len() == l.len()
+            && g.len() == carry.len()
+            && g.len() == x.len()
+            && g.len() == sum.len()
+    );
+    unsafe {
+        let poly = poly_256();
+        let (gh, ghx) = precompute_rf_256(broadcast_256(gh), poly);
+        let (lh, lhx) = precompute_rf_256(broadcast_256(lh), poly);
+        let mut previous = broadcast_256(previous);
+        for i in (0..g.len()).step_by(2) {
+            let g = mul_const_256(load_256(g.as_ptr().add(i)), gh, ghx, poly);
+            let l = mul_const_256(load_256(l.as_ptr().add(i)), lh, lhx, poly);
+            let r = mul_vec_256(g, l, poly);
+            let c = select_run_weights::<CARRY>(g, l, r);
+            let a = select_run_weights::<X>(g, l, r);
+            let b = select_run_weights::<SUM>(g, l, r);
+            // Put the previous gate's weight before this pair's first one.
+            let shifted = _mm256_permute2x128_si256::<0x21>(previous, g);
+            let c = _mm256_xor_si256(c, shifted);
+            previous = g;
+            for (dst, weight) in [
+                (carry.as_mut_ptr(), c),
+                (x.as_mut_ptr(), a),
+                (sum.as_mut_ptr(), b),
+            ] {
+                let dst = dst.add(i);
+                store_256(dst, _mm256_xor_si256(load_256(dst), weight));
+            }
+        }
+        F128::from_bits(transmute::<__m128i, u128>(_mm256_extracti128_si256::<1>(
+            previous,
+        )))
+    }
+}

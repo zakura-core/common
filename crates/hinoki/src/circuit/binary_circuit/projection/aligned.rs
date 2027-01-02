@@ -258,13 +258,8 @@ impl Weights for Table<'_> {
     }
 
     #[inline]
-    fn four_factored(&self, i: usize) -> Option<([F; 4], F)> {
-        let width = self.0.len();
-        debug_assert!(width.is_power_of_two());
-        let start = i & (width - 1);
-        self.0[start..]
-            .first_chunk::<4>()
-            .map(|&row| (row, self.1[i >> width.trailing_zeros()]))
+    fn factored(&self) -> Option<(&[F], &[F])> {
+        Some((self.0, self.1))
     }
 }
 
